@@ -30,8 +30,10 @@ use crate::dom::{Marks, Realizer};
 pub struct LiveProps<C: Component> {
     /// The WebSocket path of its sessions (`/_rn/live/notes`).
     pub url: String,
-    /// The component's props, which are also the state a new session
-    /// starts from.
+    /// The component's props: the page's first paint, and in `Auto` mode
+    /// the client module's start until the session sends its own state. A
+    /// new session starts from `LiveApp::root(None)`, not from these: the
+    /// browser carries them, so the server never trusts them.
     pub props: C::Props,
     /// In `Auto` mode, the client module that takes over.
     pub then: Option<&'static ClientModule>,

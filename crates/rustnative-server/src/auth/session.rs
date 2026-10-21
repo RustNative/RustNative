@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
 use http::{HeaderValue, header};
@@ -132,26 +132,85 @@ impl FromRequest for Session {
     }
 }
 
+/// Seals bytes with AES-256-GCM under a 32-byte key (a random nonce per
+/// seal; URL-safe base64 out) and opens them again: what the session
+/// cookie is, for anything else the server hands a client to give back
+/// unchanged (a live session's state snapshot). `purpose` is bound into
+/// each seal, so a value sealed for one use never opens as another's, even
+/// under the same key.
+#[derive(Clone)]
+pub struct Sealer {
+    cipher: Arc<Aes256Gcm>,
+    previous: Arc<Vec<Aes256Gcm>>,
+}
+
+impl Sealer {
+    /// Seals with `key`.
+    #[must_use]
+    pub fn new(key: &Secret<[u8; 32]>) -> Self {
+        Self {
+            cipher: Arc::new(Aes256Gcm::new(key.expose().into())),
+            previous: Arc::new(Vec::new()),
+        }
+    }
+
+    /// Also opens values sealed with `keys`, the keys this one replaced.
+    #[must_use]
+    pub fn with_previous_keys(mut self, keys: &[Secret<[u8; 32]>]) -> Self {
+        self.previous =
+            Arc::new(keys.iter().map(|key| Aes256Gcm::new(key.expose().into())).collect());
+        self
+    }
+
+    /// `plain`, sealed for `purpose`; `None` only if the operating system
+    /// has no random nonce to give.
+    #[must_use]
+    pub fn seal(&self, purpose: &[u8], plain: &[u8]) -> Option<String> {
+        let mut nonce = [0u8; 12];
+        getrandom::getrandom(&mut nonce).ok()?;
+        let mut sealed = nonce.to_vec();
+        let payload = Payload { msg: plain, aad: purpose };
+        sealed.extend(self.cipher.encrypt(&Nonce::from(nonce), payload).ok()?);
+        Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sealed))
+    }
+
+    /// What `sealed` holds, and whether a previous key sealed it (so it
+    /// should be resealed); `None` for anything forged, tampered, or sealed
+    /// for another purpose.
+    #[must_use]
+    pub fn open(&self, purpose: &[u8], sealed: &str) -> Option<(Vec<u8>, bool)> {
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(sealed).ok()?;
+        let (nonce, ciphertext) = bytes.split_first_chunk::<12>()?;
+        let nonce = Nonce::from(*nonce);
+        let payload = || Payload { msg: ciphertext, aad: purpose };
+        match self.cipher.decrypt(&nonce, payload()) {
+            Ok(plain) => Some((plain, false)),
+            Err(_) => Some((
+                self.previous.iter().find_map(|cipher| cipher.decrypt(&nonce, payload()).ok())?,
+                true,
+            )),
+        }
+    }
+}
+
 /// The session middleware, keyed by a 32-byte secret.
 #[derive(Clone)]
 pub struct Sessions {
-    cipher: Arc<Aes256Gcm>,
-    previous: Arc<Vec<Aes256Gcm>>,
+    sealer: Sealer,
     lifetime: Duration,
     revoked: Option<Revocation>,
 }
+
+/// The session cookie's seal purpose: empty, as cookies were sealed before
+/// purposes existed.
+const COOKIE_PURPOSE: &[u8] = b"";
 
 impl Sessions {
     /// Sessions encrypted with `key`, lasting `lifetime` from their last
     /// change.
     #[must_use]
     pub fn new(key: &Secret<[u8; 32]>, lifetime: Duration) -> Self {
-        Self {
-            cipher: Arc::new(Aes256Gcm::new(key.expose().into())),
-            previous: Arc::new(Vec::new()),
-            lifetime,
-            revoked: None,
-        }
+        Self { sealer: Sealer::new(key), lifetime, revoked: None }
     }
 
     /// Also accepts cookies sealed with `keys` — the keys this one
@@ -159,8 +218,7 @@ impl Sessions {
     /// response. Drop an old key once every session it sealed has expired.
     #[must_use]
     pub fn with_previous_keys(mut self, keys: &[Secret<[u8; 32]>]) -> Self {
-        self.previous =
-            Arc::new(keys.iter().map(|key| Aes256Gcm::new(key.expose().into())).collect());
+        self.sealer = self.sealer.with_previous_keys(keys);
         self
     }
 
@@ -180,16 +238,7 @@ impl Sessions {
     /// previous key (so it should be resealed). `None` for anything forged,
     /// tampered, expired, or revoked.
     fn open(&self, sealed: &str) -> Option<(Data, bool)> {
-        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(sealed).ok()?;
-        let (nonce, ciphertext) = bytes.split_first_chunk::<12>()?;
-        let nonce = Nonce::from(*nonce);
-        let (plain, rotated) = match self.cipher.decrypt(&nonce, ciphertext) {
-            Ok(plain) => (plain, false),
-            Err(_) => (
-                self.previous.iter().find_map(|cipher| cipher.decrypt(&nonce, ciphertext).ok())?,
-                true,
-            ),
-        };
+        let (plain, rotated) = self.sealer.open(COOKIE_PURPOSE, sealed)?;
         let data: Data = serde_json::from_slice(&plain).ok()?;
         if data.expires <= Self::now() {
             return None;
@@ -208,12 +257,7 @@ impl Sessions {
     }
 
     fn seal(&self, data: &Data) -> Option<String> {
-        let mut nonce = [0u8; 12];
-        getrandom::getrandom(&mut nonce).ok()?;
-        let plain = serde_json::to_vec(data).ok()?;
-        let mut sealed = nonce.to_vec();
-        sealed.extend(self.cipher.encrypt(&Nonce::from(nonce), plain.as_slice()).ok()?);
-        Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sealed))
+        self.sealer.seal(COOKIE_PURPOSE, &serde_json::to_vec(data).ok()?)
     }
 
     /// The middleware pair: attach the session before routing, write it

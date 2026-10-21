@@ -102,13 +102,22 @@ origin is refused).
 
 | Frame | From | Fields |
 |---|---|---|
-| `hello` | browser | `session` (to resume, or `null`), `snapshot` (the state to start from), `dom` (`{scope, flow}`: send elements) |
+| `hello` | browser | `session` (to resume, or `null`), `secret` (the session's, from its `welcome`), `sealed` (the last sealed state, to start from if the server no longer has the session), `dom` (`{scope, flow}`: send elements) |
 | `event` | browser | `event` (`click`, `text_changed`, `toggled`, `value_changed`, with `target` the element id without the scope), `sequence` |
-| `welcome` | server | `session` |
-| `dom` | server | `element` (the subtree's element), `rules` (the `(class, rule)` pairs it needs), `acknowledged` (the last event applied), `snapshot` |
-| `drain` | server | `to`, `after_ms`, `snapshot`, `acknowledged`: this instance is going away |
+| `welcome` | server | `session`, `secret` (a resume must present it) |
+| `dom` | server | `element` (the subtree's element), `rules` (the `(class, rule)` pairs it needs), `acknowledged` (the last event applied), `snapshot` (for `Auto` mode's client module; never read back), `sealed` |
+| `drain` | server | `to`, `after_ms`, `sealed`, `acknowledged`: this instance is going away |
 
-A dropped connection reconnects with its session id and resends the events
-not yet acknowledged; within the grace period the session is still there.
+A dropped connection reconnects with its session id and secret and resends
+the events not yet acknowledged; within the grace period the session is
+still there. An id without its secret resumes nothing: the connection gets
+a fresh session. `sealed` is AES-256-GCM under the deployment's key, bound
+to the session, its secret, and an expiry; the browser only carries it, and
+a server without the key (or a forged value) starts the session fresh. No
+client-supplied state is ever a session's state: the props a page renders
+a live subtree with are its first paint, and the session starts from
+`LiveApp::root(None)`. Input at a node that is disabled, hidden, or not in
+the session's tree never reaches `update`. A connection sending more than
+200 frames a second is closed.
 In `Auto` mode, once the client module has loaded, the runtime starts it
 from the last `snapshot` and closes the socket.

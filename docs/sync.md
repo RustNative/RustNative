@@ -78,13 +78,29 @@ Application::new(RemoteView::new(client), window)
   reconnect, and the server applies each number once. Nothing is lost or
   doubled. A text input's typing is echoed locally at once (the optimistic
   hook) until the server acknowledges it.
-- **Reconnection.** The client reconnects with its session id. Within the
-  grace period the tree is still there, and nothing is lost. After it, the
-  client offers its last state snapshot, and the new session starts from
-  that. The root component's `inspect` supplies the snapshot.
+- **Ownership.** A session's id and secret are 128-bit random tokens sent
+  only to the connection that started it (`welcome`). A resume must
+  present both; an id alone, guessed or observed, gets a fresh session.
+  One client address holds at most 64 sessions
+  (`set_max_sessions_per_client`); a connection sending more than 200
+  frames a second is closed; a wire key over 1 KiB is dropped.
+- **Events are checked by the server.** The core refuses input at a node
+  that is disabled, hidden (itself or through a container), or absent from
+  the session's tree, in `ComponentTree::dispatch`: one place for every
+  backend and wire, so a client naming a disabled "Delete" never reaches
+  `update`.
+- **Reconnection.** The client reconnects with its session id and secret.
+  Within the grace period the tree is still there, and nothing is lost.
+  After it, the client offers the sealed state it last received, and the
+  new session starts from that. The root component's `inspect` supplies
+  the state; `LiveServer::seal_snapshots(sealer, lifetime)` (`server`
+  feature, a `rustnative_server::auth::session::Sealer` with the
+  deployment's key) seals it with AES-256-GCM, bound to the session, its
+  secret, and an expiry. Without a key no state leaves the server, and a
+  session the server no longer holds starts fresh.
 - **Deployment draining.** `LiveServer::drain(new_url, pause)` sends each
-  client its state and the new address. The clients move to the new
-  instance without losing state.
+  client its sealed state and the new address. The clients move to the new
+  instance (which must share the key) without losing state.
 - **Render mode per subtree.** `Subtree` has four modes:
   - `Static`: rendered once.
   - `ServerInteractive`.
@@ -96,6 +112,16 @@ Application::new(RemoteView::new(client), window)
 - **Protocol.** WebSocket frames of JSON:
   - client to server: `hello` and `event`;
   - server to client: `welcome`, `tree`, and `drain`.
+  - **Migration (layer-solidity U01).** `hello` lost `snapshot` and gained
+    `secret` and `sealed`; `welcome` gained `secret`; `tree` and `dom`
+    gained `sealed`; `drain`'s `snapshot` became `sealed`. A server never
+    starts a session from client JSON any more: `LiveApp::root` gets
+    `None` for a new session, so a page's live props are only its first
+    paint. To keep state across a restart or deploy, call
+    `seal_snapshots` with the key every instance shares.
+    `rustnative_server::Upgrade` handlers now receive the client's address
+    (resolved through trusted proxies) instead of the peer's socket
+    address.
   - The browser client is built (Web milestone H): `LiveIsland` in the
     runtime, with reconnect and the automatic hand-over to the client
     module (`docs/web/wire-format.md`, `pages_in_a_browser`).

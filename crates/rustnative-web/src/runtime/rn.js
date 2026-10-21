@@ -2142,8 +2142,11 @@ export function setNavigate(handler) { navigate = handler; }
 /// A subtree held on the server (`C33`): its events go there over a
 /// WebSocket (`rustnative-sync`'s frames), and the trees it renders come
 /// back and are patched in. A dropped connection reconnects with the
-/// session id, resending what was not acknowledged; in `Auto` mode, the
-/// client module takes over from the session's last state once loaded.
+/// session id and secret (only the connection that started a session may
+/// resume it), resending what was not acknowledged, and offers the sealed
+/// state the server last sent, which only the server can open; in `Auto`
+/// mode, the client module takes over from the session's last state once
+/// loaded.
 export class LiveIsland {
   constructor(spec, root) {
     this.index = spec.i;
@@ -2154,6 +2157,8 @@ export class LiveIsland {
     this.tree = null;
     this.snapshot = spec.s ?? null;
     this.session = null;
+    this.secret = null;
+    this.sealed = null;
     this.sequence = 0;
     this.unacknowledged = [];
     this.socket = null;
@@ -2170,7 +2175,7 @@ export class LiveIsland {
     const socket = new WebSocket(url);
     this.socket = socket;
     socket.onopen = () => {
-      socket.send(JSON.stringify({ frame: "hello", session: this.session, snapshot: this.snapshot, dom: { scope: this.scope, flow: this.flow } }));
+      socket.send(JSON.stringify({ frame: "hello", session: this.session, secret: this.secret, sealed: this.sealed, dom: { scope: this.scope, flow: this.flow } }));
       for (const [event, sequence] of this.unacknowledged) socket.send(JSON.stringify({ frame: "event", event, sequence }));
     };
     socket.onmessage = (message) => this.receive(JSON.parse(message.data));
@@ -2187,6 +2192,7 @@ export class LiveIsland {
     switch (frame.frame) {
       case "welcome":
         this.session = frame.session;
+        this.secret = frame.secret;
         this.retries = 0;
         this.lastHost = null;
         this.reportHost();
@@ -2198,6 +2204,7 @@ export class LiveIsland {
       case "dom": {
         this.unacknowledged = this.unacknowledged.filter(([, sequence]) => sequence > frame.acknowledged);
         if (frame.snapshot !== undefined && frame.snapshot !== null) this.snapshot = frame.snapshot;
+        if (frame.sealed) this.sealed = frame.sealed;
         applySheet({ entries: () => frame.rules || [] });
         const element = frame.element;
         if (this.tree === null) {
@@ -2219,8 +2226,9 @@ export class LiveIsland {
         this.shortcuts = frame.keys || [];
         break;
       case "drain":
-        if (frame.snapshot !== undefined && frame.snapshot !== null) this.snapshot = frame.snapshot;
-        this.session = null;
+        // The session and secret stay: the sealed state opens only with them.
+        if (frame.sealed) this.sealed = frame.sealed;
+        this.unacknowledged = this.unacknowledged.filter(([, sequence]) => sequence > frame.acknowledged);
         if (frame.to) this.spec.url = frame.to;
         this.socket?.close();
         this.socket = null;
@@ -2288,6 +2296,10 @@ export class LiveIsland {
 
   send(event) {
     const sequence = ++this.sequence;
+    // A text change carries the whole text: one right after another for the
+    // same input replaces it in the resend queue, which so stays short.
+    const last = this.unacknowledged[this.unacknowledged.length - 1];
+    if (last && event.event === "text_changed" && last[0].event === "text_changed" && last[0].target === event.target) this.unacknowledged.pop();
     this.unacknowledged.push([event, sequence]);
     if (this.socket && this.socket.readyState === 1) this.socket.send(JSON.stringify({ frame: "event", event, sequence }));
   }

@@ -115,8 +115,14 @@ async fn until(what: &str, check: impl Fn() -> bool) {
     }
 }
 
+/// The key every instance of the test deployment seals state with.
+fn sealer() -> rustnative_server::auth::session::Sealer {
+    rustnative_server::auth::session::Sealer::new(&rustnative_server::config::Secret::new([7; 32]))
+}
+
 async fn server() -> (std::sync::Arc<LiveServer<CounterApp>>, String) {
     let server = LiveServer::new(CounterApp, Duration::from_secs(30));
+    server.seal_snapshots(sealer(), Duration::from_secs(3600));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     tokio::spawn(std::sync::Arc::clone(&server).serve(listener));
@@ -389,4 +395,283 @@ async fn connections_past_the_ceiling_are_closed_and_freed_slots_serve_again() {
         label(&client, "count").as_deref() == Some("Count 0")
     })
     .await;
+}
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// A raw connection that has said `hello`.
+async fn raw_hello(url: &str, hello: Value) -> Socket {
+    use futures_util::SinkExt;
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    socket.send(tokio_tungstenite::tungstenite::Message::Text(hello.to_string())).await.unwrap();
+    socket
+}
+
+/// The next server frame whose `frame` is `kind`, within ten seconds.
+async fn next_frame(socket: &mut Socket, kind: &str) -> Option<Value> {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, socket.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => {
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                if frame["frame"] == kind {
+                    return Some(frame);
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+            _ => return None,
+        }
+    }
+}
+
+/// A tree frame's text at `key`.
+fn frame_text(frame: &Value, key: &str) -> Option<String> {
+    let tree: rustnative_core::wire::WireNode =
+        serde_json::from_value(frame["tree"].clone()).unwrap();
+    find(&tree, key)
+}
+
+// L9-F1: an id another client guessed or observed resumes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_client_with_anothers_session_id_gets_a_fresh_session() {
+    let (_server, url) = server().await;
+    let victim = LiveClient::connect(&url);
+    until("the victim's tree", || label(&victim, "name").is_some()).await;
+    victim.send(&Event::TextChanged {
+        target: NodeId::from_key("name"),
+        value: "victim-secret-4111".into(),
+    });
+    until("the victim's text", || {
+        victim.snapshot().is_some_and(|state| state["name"] == "victim-secret-4111")
+    })
+    .await;
+    let id = victim.session().unwrap();
+
+    let mut attacker = raw_hello(&url, json!({ "frame": "hello", "session": id })).await;
+    let welcome = next_frame(&mut attacker, "welcome").await.unwrap();
+    assert_ne!(welcome["session"], json!(id), "not the victim's session");
+    let tree = next_frame(&mut attacker, "tree").await.unwrap();
+    assert_eq!(frame_text(&tree, "name").as_deref(), Some(""), "a fresh tree");
+}
+
+// L9-F2: state a client makes up never becomes the server's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forged_snapshot_in_hello_is_refused() {
+    let (_server, url) = server().await;
+    let forged = json!({ "count": 1_000_000, "name": "forged" });
+    let mut socket = raw_hello(
+        &url,
+        json!({ "frame": "hello", "session": null, "snapshot": forged, "sealed": "AAAA" }),
+    )
+    .await;
+    let tree = next_frame(&mut socket, "tree").await.unwrap();
+    assert_eq!(frame_text(&tree, "count").as_deref(), Some("Count 0"));
+}
+
+/// Buttons a person cannot act on, and one they can; the label lists the
+/// clicks `update` saw.
+struct Guarded {
+    clicks: Vec<String>,
+}
+
+impl Component for Guarded {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { clicks: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "guarded",
+            [
+                Node::button("delete", "Delete").disabled(true),
+                Node::button("approve", "Approve").hidden(true),
+                Node::column("closed", [Node::button("inside", "Inside")]).hidden(true),
+                Node::button("ok", "Ok"),
+                Node::label("clicks", self.clicks.join(",")),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Click { target } = event {
+            for key in ["delete", "approve", "inside", "ok", "never-rendered"] {
+                if target == NodeId::from_key(key) {
+                    self.clicks.push(key.to_owned());
+                }
+            }
+        }
+    }
+}
+
+struct GuardedApp;
+
+impl LiveApp for GuardedApp {
+    type Root = Guarded;
+    fn root(&self, _: Option<Value>) -> Guarded {
+        Guarded::new(())
+    }
+}
+
+// L9-F3: a click at a disabled, hidden, or never-rendered node never
+// reaches `update`, though the wire can name any key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_click_at_a_disabled_or_hidden_node_never_reaches_update() {
+    let server = LiveServer::new(GuardedApp, Duration::from_secs(30));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(server.serve(listener));
+    let client = LiveClient::connect(&url);
+    until("the first tree", || label(&client, "clicks").is_some()).await;
+    for key in ["delete", "approve", "inside", "never-rendered", "ok"] {
+        client.send(&Event::Click { target: NodeId::from_key(key) });
+    }
+    until("the enabled click", || label(&client, "clicks").is_some_and(|c| c.contains("ok"))).await;
+    assert_eq!(label(&client, "clicks").as_deref(), Some("ok"));
+}
+
+// L9-F48: a resume while the old socket is still open leaves the new
+// socket attached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_while_the_old_socket_is_open_keeps_the_new_one() {
+    use futures_util::SinkExt;
+    let (_server, url) = server().await;
+    let mut first = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut first, "welcome").await.unwrap();
+    let hello = json!({
+        "frame": "hello", "session": welcome["session"], "secret": welcome["secret"],
+    });
+    let mut second = raw_hello(&url, hello).await;
+    let resumed = next_frame(&mut second, "welcome").await.unwrap();
+    assert_eq!(resumed["session"], welcome["session"], "resumed by its owner");
+    assert!(next_frame(&mut second, "tree").await.is_some());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let click = json!({
+        "frame": "event", "sequence": 1, "event": { "event": "click", "target": "increment" },
+    });
+    second.send(tokio_tungstenite::tungstenite::Message::Text(click.to_string())).await.unwrap();
+    let tree = next_frame(&mut second, "tree").await.expect("the new socket still receives");
+    assert_eq!(frame_text(&tree, "count").as_deref(), Some("Count 1"));
+}
+
+// L9-F4: a client sending frames without pause is cut off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_flooding_frames_is_closed() {
+    use futures_util::SinkExt;
+    let (_server, url) = server().await;
+    let mut socket = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    assert!(next_frame(&mut socket, "welcome").await.is_some());
+    let host =
+        json!({ "frame": "host", "viewport": [1, 1], "safe_area": [0, 0, 0, 0], "sizes": [] });
+    for _ in 0..2000 {
+        let frame = tokio_tungstenite::tungstenite::Message::Text(host.to_string());
+        if socket.send(frame).await.is_err() {
+            break;
+        }
+    }
+    assert!(ended_within(&mut socket, Duration::from_secs(5)).await, "the flood is closed");
+}
+
+// L9-F2: sealed state opens only for the session and secret it was sealed
+// to, and only under the deployment's key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sealed_state_resumes_only_its_own_session() {
+    use futures_util::SinkExt;
+    let (_old, old_url) = server().await;
+    let mut socket = raw_hello(&old_url, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let click = json!({
+        "frame": "event", "sequence": 1, "event": { "event": "click", "target": "increment" },
+    });
+    socket.send(tokio_tungstenite::tungstenite::Message::Text(click.to_string())).await.unwrap();
+    let mut sealed = None;
+    while sealed.is_none() {
+        let tree = next_frame(&mut socket, "tree").await.unwrap();
+        if frame_text(&tree, "count").as_deref() == Some("Count 1") {
+            sealed = Some(tree["sealed"].clone());
+        }
+    }
+    let sealed = sealed.unwrap();
+    assert!(sealed.is_string(), "the state travels sealed");
+
+    // Another instance of the deployment: only the owner resumes the state.
+    let (_new, new_url) = server().await;
+    let resume = |secret: &Value| {
+        json!({
+            "frame": "hello", "session": welcome["session"], "secret": secret, "sealed": sealed,
+        })
+    };
+    let mut owner = raw_hello(&new_url, resume(&welcome["secret"])).await;
+    let tree = next_frame(&mut owner, "tree").await.unwrap();
+    assert_eq!(frame_text(&tree, "count").as_deref(), Some("Count 1"), "the owner's state");
+    let mut stranger = raw_hello(&new_url, resume(&json!("0".repeat(32)))).await;
+    let tree = next_frame(&mut stranger, "tree").await.unwrap();
+    assert_eq!(frame_text(&tree, "count").as_deref(), Some("Count 0"), "not for another secret");
+
+    // An instance with another key, or none, opens nothing.
+    let unkeyed = LiveServer::new(CounterApp, Duration::from_secs(30));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unkeyed_url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(unkeyed.serve(listener));
+    let mut elsewhere = raw_hello(&unkeyed_url, resume(&welcome["secret"])).await;
+    let tree = next_frame(&mut elsewhere, "tree").await.unwrap();
+    assert_eq!(frame_text(&tree, "count").as_deref(), Some("Count 0"), "no key, no state");
+    assert!(tree.get("sealed").is_none(), "and none leaves it");
+}
+
+// L9-F4: one client address cannot take every session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_client_cannot_hold_more_than_its_share_of_sessions() {
+    let (server, url) = server().await;
+    server.set_max_sessions_per_client(2);
+    let mut first = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut first, "welcome").await.unwrap();
+    let mut second = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    assert!(next_frame(&mut second, "welcome").await.is_some());
+    let mut third = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    assert!(next_frame(&mut third, "welcome").await.is_none(), "past its share, closed");
+    assert_eq!(server.sessions(), 2);
+
+    drop(first);
+    let hello = json!({
+        "frame": "hello", "session": welcome["session"], "secret": welcome["secret"],
+    });
+    let mut again = raw_hello(&url, hello).await;
+    assert!(next_frame(&mut again, "welcome").await.is_some(), "its own reconnect gets in");
+}
+
+// L9-F4: typing done while the connection was down reaches the server
+// without tripping the frame rate it enforces.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn long_offline_typing_arrives_within_the_frame_rate() {
+    let address = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let url = format!("ws://{address}");
+    let client = LiveClient::connect(&url);
+    let mut text = String::new();
+    for _ in 0..1000 {
+        text.push('a');
+        client.send(&Event::TextChanged { target: NodeId::from_key("name"), value: text.clone() });
+    }
+    let server = LiveServer::new(CounterApp, Duration::from_secs(30));
+    let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+    tokio::spawn(std::sync::Arc::clone(&server).serve(listener));
+    until("the typing", || client.snapshot().is_some_and(|state| state["name"] == text.as_str()))
+        .await;
+    client.send(&click());
+    until("a click after it", || label(&client, "count").as_deref() == Some("Count 1")).await;
+}
+
+// E3: a key longer than any the server renders is dropped, not dispatched.
+#[test]
+fn an_oversized_wire_key_is_dropped() {
+    use rustnative_sync::live::WireEvent;
+    let event = WireEvent::Click { target: "k".repeat(64 * 1024) };
+    assert_eq!(event.into_event(), None);
 }

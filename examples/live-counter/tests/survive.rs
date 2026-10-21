@@ -35,6 +35,13 @@ fn the_count_survives_a_reconnect_and_a_deploy() {
     let _inside = runtime.enter();
     let start = || {
         let server = LiveServer::new(CounterApp, Duration::from_secs(30));
+        // Both instances share the deployment's key: the old one's state
+        // opens on the new one.
+        let key = rustnative_server::config::Secret::new([7; 32]);
+        server.seal_snapshots(
+            rustnative_server::auth::session::Sealer::new(&key),
+            Duration::from_secs(3600),
+        );
         let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         runtime.spawn(Arc::clone(&server).serve(listener));

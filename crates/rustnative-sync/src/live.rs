@@ -8,17 +8,34 @@
 //!   latest tree through the ordinary reconciler and sends events back.
 //!   Typing is echoed locally at once (the optimistic hook) and replaced by
 //!   the server's tree when it arrives.
-//! - A dropped connection reconnects with its session id: within the grace
-//!   period the server still holds the tree, and nothing is lost. After
-//!   it, or on another instance, the client offers the state snapshot it
-//!   last received, and the new session starts from it.
-//! - [`LiveServer::drain`] (a deploy) sends every client its state and
-//!   where to reconnect; the clients move to the new instance without
+//! - A session belongs to the connection that started it: its id and its
+//!   secret are 128-bit random tokens, sent only to that connection
+//!   ([`ServerFrame::Welcome`]), and a resume must present both. Another
+//!   client naming the id gets a fresh session of its own.
+//! - A dropped connection reconnects with its session id and secret:
+//!   within the grace period the server still holds the tree, and nothing
+//!   is lost. After it, or on another instance, the client offers the
+//!   sealed state it last received, and the new session starts from it.
+//!   Sealed state is AES-256-GCM under the deployment's key
+//!   (`LiveServer::seal_snapshots`, `server` feature), bound to the
+//!   session, its secret, and an expiry: a client can carry it but never
+//!   read, forge, or reuse it for another session. Without a key no state
+//!   leaves the server, and such a session starts fresh.
+//! - [`LiveServer::drain`] (a deploy) sends every client its sealed state
+//!   and where to reconnect; the clients move to the new instance without
 //!   losing state.
+//! - The server, not the client, decides what an event may touch: the
+//!   core refuses input at a node that is disabled, hidden, or not in the
+//!   session's tree (`ComponentTree::dispatch`), and a wire key longer than
+//!   [`MAX_WIRE_KEY`] is dropped before it.
+//! - One client address holds at most
+//!   [`DEFAULT_MAX_SESSIONS_PER_CLIENT`] sessions, and a connection sending
+//!   more than [`MAX_CLIENT_FRAMES_PER_SECOND`] frames is closed.
 //!
 //! The transport is a WebSocket carrying JSON frames.
 
 use std::collections::{BTreeMap, HashMap};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -161,9 +178,22 @@ impl WireEvent {
         })
     }
 
-    /// The server-side event; `None` for an action this side does not know.
+    /// The server-side event; `None` for an action this side does not know,
+    /// or a key or name longer than [`MAX_WIRE_KEY`].
     #[must_use]
     pub fn into_event(self) -> Option<Event> {
+        let names: &[&str] = match &self {
+            Self::Click { target }
+            | Self::TextChanged { target, .. }
+            | Self::Toggled { target, .. }
+            | Self::ValueChanged { target, .. }
+            | Self::VisibleRangeChanged { target, .. } => &[target],
+            Self::KeyDown { target, .. } => &[target.as_deref().unwrap_or_default()],
+            Self::AccessibilityAction { target, element, action } => &[target, element, action],
+        };
+        if names.iter().any(|name| name.len() > MAX_WIRE_KEY) {
+            return None;
+        }
         Some(match self {
             Self::Click { target } => Event::Click { target: node_id(&target) },
             Self::TextChanged { target, value } => {
@@ -214,13 +244,20 @@ pub enum ClientFrame {
     /// The page's host facts, when they change; the latest wins, so they are
     /// not numbered as events are.
     Host(HostFacts),
-    /// The first frame: the session to resume, and the state to start
-    /// from if the server no longer has it.
+    /// The first frame: the session to resume, and the sealed state to
+    /// start from if the server no longer has it.
     Hello {
         /// The session to resume.
         session: Option<String>,
-        /// The last state snapshot the client received.
-        snapshot: Option<Value>,
+        /// The session's secret, from its [`ServerFrame::Welcome`]: without
+        /// it, the id resumes nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<String>,
+        /// The last sealed state the client received, opened only by a
+        /// server holding the deployment's key, and only for this session
+        /// and secret.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sealed: Option<String>,
         /// A browser's options (its element-id scope and layout flow): the
         /// client wants rendered elements ([`ServerFrame::Dom`]) rather
         /// than trees, encoded by the server's browser encoding
@@ -245,6 +282,9 @@ pub enum ServerFrame {
     Welcome {
         /// Its id.
         session: String,
+        /// Its secret: a resume must present it, so keep it as private as
+        /// the session.
+        secret: String,
     },
     /// The tree, with the last event it reflects and the state snapshot.
     Tree {
@@ -252,8 +292,12 @@ pub enum ServerFrame {
         tree: Box<WireNode>,
         /// The last event applied.
         acknowledged: u64,
-        /// The root component's state.
+        /// The root component's state, for a client component that takes
+        /// over ([`RenderMode::Auto`]); never read back by the server.
         snapshot: Option<Value>,
+        /// The root component's state, sealed, to resume with.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sealed: Option<String>,
     },
     /// The tree as a browser patches it: its elements and the rules they
     /// need, from the server's browser encoding.
@@ -264,8 +308,12 @@ pub enum ServerFrame {
         rules: Value,
         /// The last event applied.
         acknowledged: u64,
-        /// The root component's state.
+        /// The root component's state, for a client module that takes over
+        /// ([`RenderMode::Auto`]); never read back by the server.
         snapshot: Option<Value>,
+        /// The root component's state, sealed, to resume with.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sealed: Option<String>,
     },
     /// The nodes whose laid-out size a component reads (container-relative
     /// decisions), by wire key, sent when they change: the browser reports
@@ -287,8 +335,8 @@ pub enum ServerFrame {
         to: String,
         /// How long to wait first.
         after_ms: u64,
-        /// The state to resume with.
-        snapshot: Option<Value>,
+        /// The sealed state to resume with (none: start fresh).
+        sealed: Option<String>,
         /// The last event the state reflects.
         acknowledged: u64,
     },
@@ -300,7 +348,9 @@ pub enum ServerFrame {
 pub trait LiveApp: Send + Sync + 'static {
     /// The root component.
     type Root: Component;
-    /// The root, started from `snapshot` when there is one.
+    /// The root, started from `snapshot` when there is one. A snapshot is
+    /// only ever one this deployment's servers sealed themselves: `None`
+    /// for every new session that brought no sealed state.
     fn root(&self, snapshot: Option<Value>) -> Self::Root;
 }
 
@@ -323,7 +373,7 @@ impl<A: LiveApp> LiveServer<A> {
         let server = Arc::clone(self);
         app.upgrade(
             path,
-            Arc::new(move |mut request: http::Request<hyper::body::Incoming>, _peer| {
+            Arc::new(move |mut request: http::Request<hyper::body::Incoming>, client| {
                 let refuse = |status: u16| {
                     let mut response =
                         http::Response::new(rustnative_server::Body::from(bytes::Bytes::new()));
@@ -359,7 +409,7 @@ impl<A: LiveApp> LiveServer<A> {
                             Some(websocket_config()),
                         )
                         .await;
-                        server.accept(socket).await;
+                        server.accept_from(socket, client).await;
                     }
                 });
                 let mut response = refuse(101);
@@ -385,6 +435,19 @@ pub const MAX_CLIENT_FRAME: usize = 256 * 1024;
 /// How many connections a [`LiveServer`] serves at once unless told
 /// otherwise ([`LiveServer::set_max_connections`]).
 pub const DEFAULT_MAX_CONNECTIONS: usize = 4096;
+
+/// How many sessions one client address holds at once unless told
+/// otherwise ([`LiveServer::set_max_sessions_per_client`]), so one client
+/// cannot take every session from the rest.
+pub const DEFAULT_MAX_SESSIONS_PER_CLIENT: usize = 64;
+
+/// The most frames a live client may send in a second: more closes the
+/// connection. Typing and a resizing window stay well under it.
+pub const MAX_CLIENT_FRAMES_PER_SECOND: u32 = 200;
+
+/// The longest wire key, element key, or action name an event may carry,
+/// in bytes; an event with a longer one is dropped.
+pub const MAX_WIRE_KEY: usize = 1024;
 
 /// How long a connection has to finish its WebSocket handshake and send
 /// its hello.
@@ -429,8 +492,11 @@ pub type BrowserEncoding = Arc<dyn Fn(&Node, &Value) -> Value + Send + Sync>;
 enum Command {
     Event(WireEvent, u64),
     Host(HostFacts),
-    Attach(async_mpsc::UnboundedSender<ServerFrame>, Option<(BrowserEncoding, Value)>),
-    Detach,
+    /// A connection attaches, numbered so a later detach can tell whether
+    /// it is still the one attached.
+    Attach(u64, async_mpsc::UnboundedSender<ServerFrame>, Option<(BrowserEncoding, Value)>),
+    /// The numbered connection went away (`None`: whichever is attached).
+    Detach(Option<u64>),
     Snapshot(oneshot::Sender<Option<Value>>),
     Drain(String, u64),
     Stop,
@@ -439,6 +505,121 @@ enum Command {
 struct SessionHandle {
     commands: mpsc::Sender<Command>,
     detached_at: Option<Instant>,
+    /// The secret its creator was sent; a resume must present it.
+    secret: String,
+    /// The client address that created it, for the per-client ceiling.
+    client: Option<IpAddr>,
+    /// The connection attached last.
+    attachment: u64,
+}
+
+/// A fresh 128-bit token from the operating system's random source, in
+/// hex; `None` if the source fails (and then no session is made, rather
+/// than one with a guessable id).
+fn token() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(format!("{:032x}", u128::from_le_bytes(bytes)))
+}
+
+/// Whether two secrets are equal, in time that does not depend on where
+/// they differ.
+fn same_secret(left: &str, right: &str) -> bool {
+    left.len() == right.len()
+        && left.bytes().zip(right.bytes()).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+}
+
+/// What seals a session's state: the deployment's key.
+#[cfg(feature = "server")]
+type Sealer = rustnative_server::auth::session::Sealer;
+
+/// Without the `server` feature there is no key to seal with, so no state
+/// leaves the server.
+#[cfg(not(feature = "server"))]
+#[derive(Clone)]
+enum Sealer {}
+
+/// How a server seals state: its key, and how long a seal stays good.
+#[derive(Clone)]
+struct Seal {
+    sealer: Sealer,
+    lifetime: Duration,
+}
+
+/// Sealed state, inside its seal: the state and the session it belongs to.
+#[derive(Serialize, Deserialize)]
+struct SealedState {
+    session: String,
+    secret: String,
+    /// Seconds since the Unix epoch.
+    expires: u64,
+    state: Value,
+}
+
+/// What a live snapshot's seal is bound to, so no other value sealed under
+/// the same key (a session cookie) opens as one.
+#[cfg(feature = "server")]
+const SNAPSHOT_PURPOSE: &[u8] = b"rustnative-live-snapshot";
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+impl Seal {
+    /// `state`, sealed to session `session` and its `secret`.
+    fn seal(&self, session: &str, secret: &str, state: Value) -> Option<String> {
+        let sealed = SealedState {
+            session: session.to_owned(),
+            secret: secret.to_owned(),
+            expires: unix_now().saturating_add(self.lifetime.as_secs()),
+            state,
+        };
+        self.seal_bytes(&serde_json::to_vec(&sealed).ok()?)
+    }
+
+    /// The state in `sealed`, if this deployment sealed it for session
+    /// `session` with `secret` and it has not expired.
+    fn open(&self, sealed: &str, session: &str, secret: &str) -> Option<Value> {
+        let opened: SealedState = serde_json::from_slice(&self.open_bytes(sealed)?).ok()?;
+        let owned = same_secret(&opened.session, session) & same_secret(&opened.secret, secret);
+        (owned && opened.expires > unix_now()).then_some(opened.state)
+    }
+
+    #[cfg(feature = "server")]
+    fn seal_bytes(&self, plain: &[u8]) -> Option<String> {
+        self.sealer.seal(SNAPSHOT_PURPOSE, plain)
+    }
+
+    #[cfg(feature = "server")]
+    fn open_bytes(&self, sealed: &str) -> Option<Vec<u8>> {
+        self.sealer.open(SNAPSHOT_PURPOSE, sealed).map(|(plain, _)| plain)
+    }
+
+    #[cfg(not(feature = "server"))]
+    fn seal_bytes(&self, _: &[u8]) -> Option<String> {
+        match self.sealer {}
+    }
+
+    #[cfg(not(feature = "server"))]
+    fn open_bytes(&self, _: &str) -> Option<Vec<u8>> {
+        match self.sealer {}
+    }
+}
+
+/// The session a session's thread seals its state for.
+struct Sealing {
+    seal: Seal,
+    session: String,
+    secret: String,
+}
+
+impl Sealing {
+    fn seal(sealing: Option<&Self>, state: Option<Value>) -> Option<String> {
+        let sealing = sealing?;
+        sealing.seal.seal(&sealing.session, &sealing.secret, state?)
+    }
 }
 
 /// The server side of server-interactive mode.
@@ -448,8 +629,10 @@ pub struct LiveServer<A: LiveApp> {
     grace: Duration,
     draining: AtomicBool,
     drain_to: Mutex<String>,
+    /// The number the next attaching connection gets.
     next: AtomicU64,
-    instance: u64,
+    /// How state is sealed for a client to carry (none: it is not).
+    seal: Mutex<Option<Seal>>,
     encoding: Mutex<Option<BrowserEncoding>>,
     /// The most sessions held at once: each owns a thread, so this is the
     /// thread ceiling too ([`Self::set_max_sessions`]).
@@ -458,6 +641,9 @@ pub struct LiveServer<A: LiveApp> {
     /// ([`Self::set_max_connections`]), and how many are.
     max_connections: std::sync::atomic::AtomicUsize,
     connections: std::sync::atomic::AtomicUsize,
+    /// The most sessions one client address holds
+    /// ([`Self::set_max_sessions_per_client`]).
+    max_sessions_per_client: std::sync::atomic::AtomicUsize,
 }
 
 /// How many sessions a [`LiveServer`] holds at once unless told otherwise.
@@ -492,10 +678,16 @@ fn apply_host(tree: &mut ComponentTree, facts: HostFacts) {
 
 /// One session's thread: owns the tree, applies events, pumps tasks, and
 /// sends the tree whenever it changed.
-fn run_session<A: LiveApp>(app: &A, snapshot: Option<Value>, commands: &mpsc::Receiver<Command>) {
+fn run_session<A: LiveApp>(
+    app: &A,
+    snapshot: Option<Value>,
+    sealing: Option<&Sealing>,
+    commands: &mpsc::Receiver<Command>,
+) {
     let mut tree = ComponentTree::new(app.root(snapshot));
     let _ = tree.render();
     let mut outbound: Option<async_mpsc::UnboundedSender<ServerFrame>> = None;
+    let mut attached = 0;
     let mut browser: Option<(BrowserEncoding, Value)> = None;
     let mut acknowledged = 0;
     let mut last: Option<Node> = None;
@@ -524,14 +716,21 @@ fn run_session<A: LiveApp>(app: &A, snapshot: Option<Value>, commands: &mpsc::Re
                 }
             }
             Ok(Command::Host(facts)) => apply_host(&mut tree, facts),
-            Ok(Command::Attach(sender, encoding)) => {
+            Ok(Command::Attach(attachment, sender, encoding)) => {
+                attached = attachment;
                 outbound = Some(sender);
                 browser = encoding;
                 last = None;
                 shortcuts_sent = None;
                 watch_sent = None;
             }
-            Ok(Command::Detach) => outbound = None,
+            // Only the connection still attached detaches: one replaced by a
+            // resume leaves its successor attached.
+            Ok(Command::Detach(attachment)) => {
+                if attachment.is_none_or(|attachment| attachment == attached) {
+                    outbound = None;
+                }
+            }
             Ok(Command::Snapshot(reply)) => {
                 let _ = reply.send(root_snapshot(&tree));
             }
@@ -540,7 +739,7 @@ fn run_session<A: LiveApp>(app: &A, snapshot: Option<Value>, commands: &mpsc::Re
                     let _ = sender.send(ServerFrame::Drain {
                         to,
                         after_ms,
-                        snapshot: root_snapshot(&tree),
+                        sealed: Sealing::seal(sealing, root_snapshot(&tree)),
                         acknowledged,
                     });
                 }
@@ -556,6 +755,8 @@ fn run_session<A: LiveApp>(app: &A, snapshot: Option<Value>, commands: &mpsc::Re
         let view = if browser.is_some() { tree.unresolved_view() } else { tree.view() };
         if last.as_ref() != Some(&view) {
             if let Some(sender) = &outbound {
+                let snapshot = root_snapshot(&tree);
+                let sealed = Sealing::seal(sealing, snapshot.clone());
                 let frame = match &browser {
                     Some((encode, options)) => {
                         let mut encoded = encode(&view, options);
@@ -566,13 +767,15 @@ fn run_session<A: LiveApp>(app: &A, snapshot: Option<Value>, commands: &mpsc::Re
                                 .unwrap_or_default(),
                             rules: encoded.get_mut("rules").map(Value::take).unwrap_or_default(),
                             acknowledged,
-                            snapshot: root_snapshot(&tree),
+                            snapshot,
+                            sealed,
                         }
                     }
                     None => ServerFrame::Tree {
                         tree: Box::new(WireNode::from_node(&view)),
                         acknowledged,
-                        snapshot: root_snapshot(&tree),
+                        snapshot,
+                        sealed,
                     },
                 };
                 if sender.send(frame).is_err() {
@@ -623,34 +826,61 @@ impl<A: LiveApp> LiveServer<A> {
             draining: AtomicBool::new(false),
             drain_to: Mutex::new(String::new()),
             next: AtomicU64::new(1),
+            seal: Mutex::new(None),
             encoding: Mutex::new(None),
             max_sessions: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_SESSIONS),
             max_connections: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_CONNECTIONS),
             connections: std::sync::atomic::AtomicUsize::new(0),
-            // A per-instance random part, so two instances (even in one
-            // process) never mint the same session id.
-            instance: {
-                use std::hash::{BuildHasher, Hasher};
-                std::collections::hash_map::RandomState::new().build_hasher().finish()
-            },
+            max_sessions_per_client: std::sync::atomic::AtomicUsize::new(
+                DEFAULT_MAX_SESSIONS_PER_CLIENT,
+            ),
         })
     }
 
-    fn start_session(&self, snapshot: Option<Value>) -> (String, mpsc::Sender<Command>) {
-        let id = format!("s{:x}-{}", self.instance, self.next.fetch_add(1, Ordering::SeqCst));
+    /// Seals the state a client carries for a resume after the grace period
+    /// or on another instance (a deploy): with AES-256-GCM under `sealer`'s
+    /// key, which every instance of the deployment must share, good for
+    /// `lifetime`. Without it no state leaves the server, and a session the
+    /// server no longer holds starts fresh.
+    #[cfg(feature = "server")]
+    pub fn seal_snapshots(
+        &self,
+        sealer: rustnative_server::auth::session::Sealer,
+        lifetime: Duration,
+    ) {
+        *self.seal.lock().unwrap_or_else(PoisonError::into_inner) = Some(Seal { sealer, lifetime });
+    }
+
+    /// A new session for `client`, started from `snapshot`: its id, its
+    /// secret, and its commands. `None` when the random source fails.
+    fn start_session(
+        &self,
+        snapshot: Option<Value>,
+        client: Option<IpAddr>,
+    ) -> Option<(String, String, mpsc::Sender<Command>)> {
+        let (id, secret) = (token()?, token()?);
         let (sender, receiver) = mpsc::channel();
         let app = Arc::clone(&self.app);
+        let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let sealing =
+            seal.map(|seal| Sealing { seal, session: id.clone(), secret: secret.clone() });
         // One thread per session, named for a profiler; `accept` keeps their
         // number at or under `max_sessions`.
         let spawned = std::thread::Builder::new()
             .name("rustnative-live".to_owned())
-            .spawn(move || run_session(&*app, snapshot, &receiver));
+            .spawn(move || run_session(&*app, snapshot, sealing.as_ref(), &receiver));
         drop(spawned);
-        self.sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.clone(), SessionHandle { commands: sender.clone(), detached_at: None });
-        (id, sender)
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner).insert(
+            id.clone(),
+            SessionHandle {
+                commands: sender.clone(),
+                detached_at: None,
+                secret: secret.clone(),
+                client,
+                attachment: 0,
+            },
+        );
+        Some((id, secret, sender))
     }
 
     /// Stops sessions detached longer than the grace period.
@@ -686,6 +916,15 @@ impl<A: LiveApp> LiveServer<A> {
         self.max_connections.store(max, Ordering::SeqCst);
     }
 
+    /// Sets the most sessions one client address holds at once (default
+    /// [`DEFAULT_MAX_SESSIONS_PER_CLIENT`]). A connection that would start
+    /// one more is closed without a session; its own reconnects still get
+    /// in. A connection whose address is unknown ([`Self::accept`]) is not
+    /// counted.
+    pub fn set_max_sessions_per_client(&self, max: usize) {
+        self.max_sessions_per_client.store(max, Ordering::SeqCst);
+    }
+
     /// How browsers get the tree ([`ServerFrame::Dom`]): the web
     /// backend's element encoding (`rustnative_web::live::encode`).
     pub fn set_browser_encoding(&self, encoding: BrowserEncoding) {
@@ -699,7 +938,7 @@ impl<A: LiveApp> LiveServer<A> {
     pub async fn serve(self: Arc<Self>, listener: tokio::net::TcpListener) {
         use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
-        while let Ok((stream, _)) = crate::listen::accept(&listener).await {
+        while let Ok((stream, peer)) = crate::listen::accept(&listener).await {
             let server = Arc::clone(&self);
             tokio::spawn(async move {
                 #[allow(
@@ -722,7 +961,7 @@ impl<A: LiveApp> LiveServer<A> {
                     Some(websocket_config()),
                 );
                 if let Ok(Ok(socket)) = tokio::time::timeout(HELLO_TIMEOUT, handshake).await {
-                    server.accept(socket).await;
+                    server.accept_from(socket, Some(peer.ip())).await;
                 }
             });
         }
@@ -731,9 +970,23 @@ impl<A: LiveApp> LiveServer<A> {
     /// Runs one connection that has already been upgraded to a WebSocket
     /// (by this server's listener, or by an application's own, as
     /// `rustnative-server` does), until it closes. It has ten seconds to say
-    /// hello, and past the connection ceiling it is closed at once.
+    /// hello, and past the connection ceiling it is closed at once. The
+    /// client's address is unknown, so the per-client session ceiling does
+    /// not count it: prefer [`Self::accept_from`].
     pub async fn accept<S>(&self, socket: tokio_tungstenite::WebSocketStream<S>)
     where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        self.accept_from(socket, None).await;
+    }
+
+    /// [`Self::accept`], for a connection from `client`, whose sessions
+    /// count against its ceiling ([`Self::set_max_sessions_per_client`]).
+    pub async fn accept_from<S>(
+        &self,
+        socket: tokio_tungstenite::WebSocketStream<S>,
+        client: Option<IpAddr>,
+    ) where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
         let held = self.connections.fetch_add(1, Ordering::SeqCst);
@@ -748,8 +1001,8 @@ impl<A: LiveApp> LiveServer<A> {
                 match stream.next().await {
                     Some(Ok(Message::Text(text))) => {
                         return match serde_json::from_str::<ClientFrame>(&text) {
-                            Ok(ClientFrame::Hello { session, snapshot, dom }) => {
-                                Some((session, snapshot, dom))
+                            Ok(ClientFrame::Hello { session, secret, sealed, dom }) => {
+                                Some((session, secret, sealed, dom))
                             }
                             _ => None,
                         };
@@ -760,52 +1013,78 @@ impl<A: LiveApp> LiveServer<A> {
             }
         };
         // A connection that says nothing gives its slot back.
-        let Ok(Some(hello)) = tokio::time::timeout(HELLO_TIMEOUT, hello).await else { return };
+        let Ok(Some((session, secret, sealed, dom))) =
+            tokio::time::timeout(HELLO_TIMEOUT, hello).await
+        else {
+            return;
+        };
         self.reap();
         let send =
             |frame: &ServerFrame| Message::Text(serde_json::to_string(frame).unwrap_or_default());
         if self.draining.load(Ordering::SeqCst) {
+            // The client's own sealed state goes back as it came: only the
+            // instance it moves to opens it.
             let to = self.drain_to.lock().unwrap_or_else(PoisonError::into_inner).clone();
             let _ = sink
-                .send(send(&ServerFrame::Drain {
-                    to,
-                    after_ms: 0,
-                    snapshot: hello.1,
-                    acknowledged: 0,
-                }))
+                .send(send(&ServerFrame::Drain { to, after_ms: 0, sealed, acknowledged: 0 }))
                 .await;
             return;
         }
-        let existing = hello.0.as_ref().and_then(|id| {
-            let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-            sessions.get(id).map(|handle| (id.clone(), handle.commands.clone()))
+        let attachment = self.next.fetch_add(1, Ordering::SeqCst);
+        // A resume needs the id and the secret its creator was sent; an id
+        // alone, guessed or observed, resumes nothing.
+        let existing = session.as_ref().zip(secret.as_ref()).and_then(|(id, secret)| {
+            let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+            let handle =
+                sessions.get_mut(id).filter(|handle| same_secret(&handle.secret, secret))?;
+            handle.attachment = attachment;
+            handle.detached_at = None;
+            Some((id.clone(), secret.clone(), handle.commands.clone()))
         });
-        let (id, commands) = if let Some(existing) = existing {
+        let (id, secret, commands) = if let Some(existing) = existing {
             existing
         } else {
-            let held = self.sessions.lock().unwrap_or_else(PoisonError::into_inner).len();
-            if held >= self.max_sessions.load(Ordering::SeqCst) {
-                // At the ceiling: no new thread. The page keeps its
+            let full = {
+                let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+                let own = client.map_or(0, |client| {
+                    sessions.values().filter(|handle| handle.client == Some(client)).count()
+                });
+                sessions.len() >= self.max_sessions.load(Ordering::SeqCst)
+                    || own >= self.max_sessions_per_client.load(Ordering::SeqCst)
+            };
+            if full {
+                // At a ceiling: no new thread. The page keeps its
                 // server-rendered content and retries later.
                 let _ = sink.send(Message::Close(None)).await;
                 return;
             }
-            self.start_session(hello.1)
+            // Only state this deployment sealed for this very session and
+            // secret becomes a session's state; anything else starts fresh.
+            let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let snapshot = seal.zip(sealed).zip(session.zip(secret)).and_then(
+                |((seal, sealed), (session, secret))| seal.open(&sealed, &session, &secret),
+            );
+            let Some(started) = self.start_session(snapshot, client) else {
+                let _ = sink.send(Message::Close(None)).await;
+                return;
+            };
+            if let Some(handle) =
+                self.sessions.lock().unwrap_or_else(PoisonError::into_inner).get_mut(&started.0)
+            {
+                handle.attachment = attachment;
+            }
+            started
         };
         let (outbound, mut frames) = async_mpsc::unbounded_channel();
-        if let Some(handle) =
-            self.sessions.lock().unwrap_or_else(PoisonError::into_inner).get_mut(&id)
-        {
-            handle.detached_at = None;
-        }
-        let encoding = hello.2.and_then(|options| {
+        let encoding = dom.and_then(|options| {
             let encoding = self.encoding.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
             Some((encoding, options))
         });
-        let _ = commands.send(Command::Attach(outbound, encoding));
-        if sink.send(send(&ServerFrame::Welcome { session: id.clone() })).await.is_err() {
+        let _ = commands.send(Command::Attach(attachment, outbound, encoding));
+        if sink.send(send(&ServerFrame::Welcome { session: id.clone(), secret })).await.is_err() {
             return;
         }
+        let mut window = (Instant::now(), 0u32);
         loop {
             tokio::select! {
                 frame = frames.recv() => {
@@ -815,6 +1094,15 @@ impl<A: LiveApp> LiveServer<A> {
                     }
                 }
                 message = stream.next() => {
+                    // A client sending without pause is cut off.
+                    if window.0.elapsed() >= Duration::from_secs(1) {
+                        window = (Instant::now(), 0);
+                    }
+                    window.1 += 1;
+                    if window.1 > MAX_CLIENT_FRAMES_PER_SECOND {
+                        let _ = sink.send(Message::Close(None)).await;
+                        break;
+                    }
                     match message {
                         Some(Ok(Message::Text(text))) => {
                             match serde_json::from_str(&text) {
@@ -833,9 +1121,15 @@ impl<A: LiveApp> LiveServer<A> {
                 }
             }
         }
-        let _ = commands.send(Command::Detach);
-        if let Some(handle) =
-            self.sessions.lock().unwrap_or_else(PoisonError::into_inner).get_mut(&id)
+        // Only if this connection is still the one attached: a resume that
+        // replaced it keeps the session.
+        let _ = commands.send(Command::Detach(Some(attachment)));
+        if let Some(handle) = self
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&id)
+            .filter(|handle| handle.attachment == attachment)
         {
             handle.detached_at = Some(Instant::now());
         }
@@ -845,7 +1139,7 @@ impl<A: LiveApp> LiveServer<A> {
     /// stay for the grace period.
     pub fn drop_connections(&self) {
         for handle in self.sessions.lock().unwrap_or_else(PoisonError::into_inner).values() {
-            let _ = handle.commands.send(Command::Detach);
+            let _ = handle.commands.send(Command::Detach(None));
         }
     }
 
@@ -889,7 +1183,12 @@ struct ClientState {
     tree: Option<WireNode>,
     acknowledged: u64,
     session: Option<String>,
+    /// The session's secret, which a resume presents.
+    secret: Option<String>,
     snapshot: Option<Value>,
+    /// The last sealed state, offered when the server no longer has the
+    /// session.
+    sealed: Option<String>,
     echoes: BTreeMap<String, (String, u64)>,
     connected: bool,
     /// Events sent but not yet reflected in a tree: resent after a
@@ -935,11 +1234,15 @@ impl LiveClient {
                 continue;
             };
             let (mut sink, mut stream) = socket.split();
-            let (session, snapshot) = {
+            let hello = {
                 let state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-                (state.session.clone(), state.snapshot.clone())
+                ClientFrame::Hello {
+                    session: state.session.clone(),
+                    secret: state.secret.clone(),
+                    sealed: state.sealed.clone(),
+                    dom: None,
+                }
             };
-            let hello = ClientFrame::Hello { session, snapshot, dom: None };
             if sink
                 .send(Message::Text(serde_json::to_string(&hello).unwrap_or_default()))
                 .await
@@ -947,7 +1250,10 @@ impl LiveClient {
             {
                 continue;
             }
-            // Events not yet reflected by the server go (again) first.
+            // Events not yet reflected by the server go (again) first. Those
+            // queued while the connection was down are among them (`send`
+            // keeps each), so the queue's copies are dropped, not sent twice.
+            while outbound.try_recv().is_ok() {}
             let resend =
                 inner.state.lock().unwrap_or_else(PoisonError::into_inner).unacknowledged.clone();
             for frame in resend {
@@ -970,31 +1276,36 @@ impl LiveClient {
                             break;
                         };
                         match serde_json::from_str::<ServerFrame>(&text) {
-                            Ok(ServerFrame::Welcome { session }) => {
+                            Ok(ServerFrame::Welcome { session, secret }) => {
                                 let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
                                 state.session = Some(session);
+                                state.secret = Some(secret);
                                 state.connected = true;
                                 drop(state);
                                 inner.changed.send_modify(|version| *version += 1);
                             }
-                            Ok(ServerFrame::Tree { tree, acknowledged, snapshot }) => {
+                            Ok(ServerFrame::Tree { tree, acknowledged, snapshot, sealed }) => {
                                 {
                                     let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
                                     state.tree = Some(*tree);
                                     state.snapshot = snapshot;
+                                    if sealed.is_some() {
+                                        state.sealed = sealed;
+                                    }
                                     state.acknowledge(acknowledged);
                                 }
                                 inner.changed.send_modify(|version| *version += 1);
                             }
-                            Ok(ServerFrame::Drain { to, after_ms, snapshot, acknowledged }) => {
+                            Ok(ServerFrame::Drain { to, after_ms, sealed, acknowledged }) => {
                                 {
                                     let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-                                    if snapshot.is_some() {
-                                        state.snapshot = snapshot;
+                                    // The session and secret stay: the
+                                    // sealed state opens only with them.
+                                    if sealed.is_some() {
+                                        state.sealed = sealed;
                                     }
-                                    state.session = None;
-                                    // The snapshot includes these; the new
-                                    // instance must not apply them again.
+                                    // The sealed state includes these; the
+                                    // new instance must not apply them again.
                                     state.acknowledge(acknowledged);
                                     let done = state.acknowledged;
                                     state.unacknowledged.retain(|frame| !matches!(frame, ClientFrame::Event { sequence, .. } if *sequence <= done));
@@ -1039,12 +1350,26 @@ impl LiveClient {
             self.inner.changed.send_modify(|version| *version += 1);
         }
         let frame = ClientFrame::Event { event: wire, sequence };
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .unacknowledged
-            .push(frame.clone());
+        {
+            let mut state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+            // A text change carries the whole text: one right after another
+            // for the same input replaces it in the resend queue, which so
+            // stays under the server's frame rate however long the typing
+            // went on offline.
+            let replaces = |last: &ClientFrame| match (last, &frame) {
+                (
+                    ClientFrame::Event {
+                        event: WireEvent::TextChanged { target: last, .. }, ..
+                    },
+                    ClientFrame::Event { event: WireEvent::TextChanged { target, .. }, .. },
+                ) => last == target,
+                _ => false,
+            };
+            if state.unacknowledged.last().is_some_and(replaces) {
+                state.unacknowledged.pop();
+            }
+            state.unacknowledged.push(frame.clone());
+        }
         let _ = self.inner.outbound.send(frame);
     }
 

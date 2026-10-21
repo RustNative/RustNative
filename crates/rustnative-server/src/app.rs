@@ -35,11 +35,12 @@ pub type After = Arc<dyn Fn(&RequestContext, &mut Response) + Send + Sync>;
 
 #[cfg(feature = "serve")]
 /// Answers a request that asks to switch protocols (a WebSocket): the
-/// request as the connection received it, and the peer's address. The
-/// handler returns the `101` response and takes the upgraded connection
-/// with `hyper::upgrade::on`.
+/// request as the connection received it, and the client's address (the
+/// peer, or the address a trusted proxy forwarded, as the rate limit
+/// resolves it). The handler returns the `101` response and takes the
+/// upgraded connection with `hyper::upgrade::on`.
 pub type Upgrade = Arc<
-    dyn Fn(http::Request<hyper::body::Incoming>, Option<SocketAddr>) -> http::Response<Body>
+    dyn Fn(http::Request<hyper::body::Incoming>, Option<std::net::IpAddr>) -> http::Response<Body>
         + Send
         + Sync,
 >;
@@ -649,7 +650,12 @@ impl AppService {
                                 .find(|(path, _)| request.uri().path() == path)
                                 .map(|(_, handler)| Arc::clone(handler));
                             if let Some(handler) = upgrade {
-                                return Ok::<_, Infallible>(handler(request, Some(peer)));
+                                let client = service
+                                    .0
+                                    .app
+                                    .security
+                                    .client_address(Some(peer.ip()), request.headers());
+                                return Ok::<_, Infallible>(handler(request, client));
                             }
                             Ok::<_, Infallible>(
                                 service
