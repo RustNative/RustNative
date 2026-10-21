@@ -511,6 +511,24 @@ struct SessionHandle {
     client: Option<IpAddr>,
     /// The connection attached last.
     attachment: u64,
+    /// The version of the last state its thread sealed.
+    issued: Arc<AtomicU64>,
+    /// Its frames this second, across every connection attached to it, so
+    /// a reconnect does not reset the rate.
+    frames: FrameWindow,
+}
+
+/// A session's frames in the current second: when the second began, and
+/// how many.
+type FrameWindow = Arc<Mutex<(Instant, u32)>>;
+
+/// The address a client's sessions count against: an IPv6 address by its
+/// /64, which one host is commonly given whole.
+fn client_bucket(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V4(_) => address,
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !u128::from(u64::MAX)).into()),
+    }
 }
 
 /// A fresh 128-bit token from the operating system's random source, in
@@ -525,8 +543,7 @@ fn token() -> Option<String> {
 /// Whether two secrets are equal, in time that does not depend on where
 /// they differ.
 fn same_secret(left: &str, right: &str) -> bool {
-    left.len() == right.len()
-        && left.bytes().zip(right.bytes()).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+    rustnative_core::secret::constant_time_eq(left.as_bytes(), right.as_bytes())
 }
 
 /// What seals a session's state: the deployment's key.
@@ -551,9 +568,23 @@ struct Seal {
 struct SealedState {
     session: String,
     secret: String,
+    /// Counts up with each seal of the session: an instance that has seen
+    /// version `n` of a session opens nothing older.
+    version: u64,
     /// Seconds since the Unix epoch.
     expires: u64,
     state: Value,
+}
+
+/// State opened from a seal, and the session it belongs to.
+struct Opened {
+    session: String,
+    secret: String,
+    version: u64,
+    state: Value,
+    /// The seal it came in, which stays the session's latest until its
+    /// state changes.
+    sealed: String,
 }
 
 /// What a live snapshot's seal is bound to, so no other value sealed under
@@ -568,11 +599,13 @@ fn unix_now() -> u64 {
 }
 
 impl Seal {
-    /// `state`, sealed to session `session` and its `secret`.
-    fn seal(&self, session: &str, secret: &str, state: Value) -> Option<String> {
+    /// `state`, sealed as version `version` of session `session` and its
+    /// `secret`.
+    fn seal(&self, session: &str, secret: &str, version: u64, state: Value) -> Option<String> {
         let sealed = SealedState {
             session: session.to_owned(),
             secret: secret.to_owned(),
+            version,
             expires: unix_now().saturating_add(self.lifetime.as_secs()),
             state,
         };
@@ -580,11 +613,18 @@ impl Seal {
     }
 
     /// The state in `sealed`, if this deployment sealed it for session
-    /// `session` with `secret` and it has not expired.
-    fn open(&self, sealed: &str, session: &str, secret: &str) -> Option<Value> {
+    /// `session` with `secret` and it has not expired. Whether its version
+    /// is still current is for the caller, who knows what it has seen.
+    fn open(&self, sealed: &str, session: &str, secret: &str) -> Option<Opened> {
         let opened: SealedState = serde_json::from_slice(&self.open_bytes(sealed)?).ok()?;
         let owned = same_secret(&opened.session, session) & same_secret(&opened.secret, secret);
-        (owned && opened.expires > unix_now()).then_some(opened.state)
+        (owned && opened.expires > unix_now()).then_some(Opened {
+            session: opened.session,
+            secret: opened.secret,
+            version: opened.version,
+            state: opened.state,
+            sealed: sealed.to_owned(),
+        })
     }
 
     #[cfg(feature = "server")]
@@ -608,17 +648,31 @@ impl Seal {
     }
 }
 
-/// The session a session's thread seals its state for.
+/// The session a session's thread seals its state for, and its last seal.
 struct Sealing {
     seal: Seal,
     session: String,
     secret: String,
+    /// The last version sealed, shared with the session's handle.
+    issued: Arc<AtomicU64>,
+    /// The state last sealed, and its seal: an unchanged state is not
+    /// sealed again (each seal spends a random nonce under the key).
+    last: Option<(Value, String)>,
 }
 
 impl Sealing {
-    fn seal(sealing: Option<&Self>, state: Option<Value>) -> Option<String> {
-        let sealing = sealing?;
-        sealing.seal.seal(&sealing.session, &sealing.secret, state?)
+    fn seal(sealing: Option<&mut Self>, state: Option<Value>) -> Option<String> {
+        let (sealing, state) = (sealing?, state?);
+        if let Some((last, sealed)) = &sealing.last {
+            if *last == state {
+                return Some(sealed.clone());
+            }
+        }
+        let version = sealing.issued.fetch_add(1, Ordering::SeqCst) + 1;
+        let sealed =
+            sealing.seal.seal(&sealing.session, &sealing.secret, version, state.clone())?;
+        sealing.last = Some((state, sealed.clone()));
+        Some(sealed)
     }
 }
 
@@ -633,6 +687,10 @@ pub struct LiveServer<A: LiveApp> {
     next: AtomicU64,
     /// How state is sealed for a client to carry (none: it is not).
     seal: Mutex<Option<Seal>>,
+    /// For each session this instance held and let go, the oldest version
+    /// of its sealed state still accepted (its last), and until when that
+    /// is remembered (its seals' lifetime). Taken inside `sessions`.
+    floors: Mutex<HashMap<String, (u64, Instant)>>,
     encoding: Mutex<Option<BrowserEncoding>>,
     /// The most sessions held at once: each owns a thread, so this is the
     /// thread ceiling too ([`Self::set_max_sessions`]).
@@ -681,7 +739,7 @@ fn apply_host(tree: &mut ComponentTree, facts: HostFacts) {
 fn run_session<A: LiveApp>(
     app: &A,
     snapshot: Option<Value>,
-    sealing: Option<&Sealing>,
+    mut sealing: Option<Sealing>,
     commands: &mpsc::Receiver<Command>,
 ) {
     let mut tree = ComponentTree::new(app.root(snapshot));
@@ -739,7 +797,7 @@ fn run_session<A: LiveApp>(
                     let _ = sender.send(ServerFrame::Drain {
                         to,
                         after_ms,
-                        sealed: Sealing::seal(sealing, root_snapshot(&tree)),
+                        sealed: Sealing::seal(sealing.as_mut(), root_snapshot(&tree)),
                         acknowledged,
                     });
                 }
@@ -756,7 +814,7 @@ fn run_session<A: LiveApp>(
         if last.as_ref() != Some(&view) {
             if let Some(sender) = &outbound {
                 let snapshot = root_snapshot(&tree);
-                let sealed = Sealing::seal(sealing, snapshot.clone());
+                let sealed = Sealing::seal(sealing.as_mut(), snapshot.clone());
                 let frame = match &browser {
                     Some((encode, options)) => {
                         let mut encoded = encode(&view, options);
@@ -827,6 +885,7 @@ impl<A: LiveApp> LiveServer<A> {
             drain_to: Mutex::new(String::new()),
             next: AtomicU64::new(1),
             seal: Mutex::new(None),
+            floors: Mutex::new(HashMap::new()),
             encoding: Mutex::new(None),
             max_sessions: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_SESSIONS),
             max_connections: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_CONNECTIONS),
@@ -842,6 +901,15 @@ impl<A: LiveApp> LiveServer<A> {
     /// key, which every instance of the deployment must share, good for
     /// `lifetime`. Without it no state leaves the server, and a session the
     /// server no longer holds starts fresh.
+    ///
+    /// A resume from sealed state is the same session (its id and secret),
+    /// and each seal is numbered: an instance holding the session, or that
+    /// held it within `lifetime`, opens only its latest seal, so a client
+    /// cannot roll it back or fork it there. An instance that never saw the
+    /// session accepts any unexpired seal of it once, so keep `lifetime`
+    /// short — the drain pause plus the grace period, minutes rather than
+    /// hours. State is sealed only when it changed; rotate the key with
+    /// `Sealer::with_previous_keys` well before 2^32 seals under one key.
     #[cfg(feature = "server")]
     pub fn seal_snapshots(
         &self,
@@ -851,45 +919,103 @@ impl<A: LiveApp> LiveServer<A> {
         *self.seal.lock().unwrap_or_else(PoisonError::into_inner) = Some(Seal { sealer, lifetime });
     }
 
-    /// A new session for `client`, started from `snapshot`: its id, its
-    /// secret, and its commands. `None` when the random source fails.
+    /// A new session for `client`: the session `opened` sealed, if this
+    /// instance does not hold it and the seal is its latest seen here, and
+    /// otherwise a fresh one. Its id, its secret, its commands, and its
+    /// frame window; `None` at a ceiling, or when the random source or the
+    /// thread fails. The ceilings are checked and the session recorded
+    /// under one lock, so hellos arriving together cannot pass them.
     fn start_session(
         &self,
-        snapshot: Option<Value>,
+        opened: Option<Opened>,
         client: Option<IpAddr>,
-    ) -> Option<(String, String, mpsc::Sender<Command>)> {
-        let (id, secret) = (token()?, token()?);
+    ) -> Option<(String, String, mpsc::Sender<Command>, FrameWindow)> {
+        let fresh = (token()?, token()?);
         let (sender, receiver) = mpsc::channel();
+        let issued = Arc::new(AtomicU64::new(0));
+        let frames = Arc::new(Mutex::new((Instant::now(), 0)));
+        let (id, secret, resumed) = {
+            let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+            let own = client.map_or(0, |client| {
+                sessions.values().filter(|handle| handle.client == Some(client)).count()
+            });
+            if sessions.len() >= self.max_sessions.load(Ordering::SeqCst)
+                || own >= self.max_sessions_per_client.load(Ordering::SeqCst)
+            {
+                return None;
+            }
+            let floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
+            let current = |opened: &Opened| {
+                !sessions.contains_key(&opened.session)
+                    && floors.get(&opened.session).is_none_or(|(floor, _)| opened.version >= *floor)
+            };
+            let started = match opened.filter(current) {
+                Some(opened) => {
+                    issued.store(opened.version, Ordering::SeqCst);
+                    (opened.session, opened.secret, Some((opened.state, opened.sealed)))
+                }
+                None => (fresh.0, fresh.1, None),
+            };
+            drop(floors);
+            sessions.insert(
+                started.0.clone(),
+                SessionHandle {
+                    commands: sender.clone(),
+                    detached_at: None,
+                    secret: started.1.clone(),
+                    client,
+                    attachment: 0,
+                    issued: Arc::clone(&issued),
+                    frames: Arc::clone(&frames),
+                },
+            );
+            started
+        };
         let app = Arc::clone(&self.app);
         let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let sealing =
-            seal.map(|seal| Sealing { seal, session: id.clone(), secret: secret.clone() });
-        // One thread per session, named for a profiler; `accept` keeps their
-        // number at or under `max_sessions`.
+        let sealing = seal.map(|seal| Sealing {
+            seal,
+            session: id.clone(),
+            secret: secret.clone(),
+            issued,
+            last: resumed.clone(),
+        });
+        let snapshot = resumed.map(|(state, _)| state);
+        // One thread per session, named for a profiler; the ceilings above
+        // keep their number at or under `max_sessions`.
         let spawned = std::thread::Builder::new()
             .name("rustnative-live".to_owned())
-            .spawn(move || run_session(&*app, snapshot, sealing.as_ref(), &receiver));
-        drop(spawned);
-        self.sessions.lock().unwrap_or_else(PoisonError::into_inner).insert(
-            id.clone(),
-            SessionHandle {
-                commands: sender.clone(),
-                detached_at: None,
-                secret: secret.clone(),
-                client,
-                attachment: 0,
-            },
-        );
-        Some((id, secret, sender))
+            .spawn(move || run_session(&*app, snapshot, sealing, &receiver));
+        if spawned.is_err() {
+            self.sessions.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+            return None;
+        }
+        Some((id, secret, sender, frames))
     }
 
     /// Stops sessions detached longer than the grace period.
+    /// Its last seal stays the oldest this instance opens for it, for as
+    /// long as its seals live.
     fn reap(&self) {
         let grace = self.grace;
-        self.sessions.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, handle| {
+        let lifetime = self
+            .seal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|seal| seal.lifetime);
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        floors.retain(|_, (_, until)| *until > now);
+        sessions.retain(|id, handle| {
             let expired = handle.detached_at.is_some_and(|at| at.elapsed() > grace);
             if expired {
                 let _ = handle.commands.send(Command::Stop);
+                if let Some(lifetime) = lifetime {
+                    floors
+                        .insert(id.clone(), (handle.issued.load(Ordering::SeqCst), now + lifetime));
+                }
             }
             !expired
         });
@@ -989,6 +1115,7 @@ impl<A: LiveApp> LiveServer<A> {
     ) where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
+        let client = client.map(client_bucket);
         let held = self.connections.fetch_add(1, Ordering::SeqCst);
         let _slot = ConnectionSlot(&self.connections);
         let (mut sink, mut stream) = socket.split();
@@ -1039,32 +1166,20 @@ impl<A: LiveApp> LiveServer<A> {
                 sessions.get_mut(id).filter(|handle| same_secret(&handle.secret, secret))?;
             handle.attachment = attachment;
             handle.detached_at = None;
-            Some((id.clone(), secret.clone(), handle.commands.clone()))
+            Some((id.clone(), secret.clone(), handle.commands.clone(), Arc::clone(&handle.frames)))
         });
-        let (id, secret, commands) = if let Some(existing) = existing {
+        let (id, secret, commands, rate) = if let Some(existing) = existing {
             existing
         } else {
-            let full = {
-                let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-                let own = client.map_or(0, |client| {
-                    sessions.values().filter(|handle| handle.client == Some(client)).count()
-                });
-                sessions.len() >= self.max_sessions.load(Ordering::SeqCst)
-                    || own >= self.max_sessions_per_client.load(Ordering::SeqCst)
-            };
-            if full {
-                // At a ceiling: no new thread. The page keeps its
-                // server-rendered content and retries later.
-                let _ = sink.send(Message::Close(None)).await;
-                return;
-            }
             // Only state this deployment sealed for this very session and
             // secret becomes a session's state; anything else starts fresh.
             let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            let snapshot = seal.zip(sealed).zip(session.zip(secret)).and_then(
+            let opened = seal.zip(sealed).zip(session.zip(secret)).and_then(
                 |((seal, sealed), (session, secret))| seal.open(&sealed, &session, &secret),
             );
-            let Some(started) = self.start_session(snapshot, client) else {
+            let Some(started) = self.start_session(opened, client) else {
+                // At a ceiling: no new thread. The page keeps its
+                // server-rendered content and retries later.
                 let _ = sink.send(Message::Close(None)).await;
                 return;
             };
@@ -1084,7 +1199,6 @@ impl<A: LiveApp> LiveServer<A> {
         if sink.send(send(&ServerFrame::Welcome { session: id.clone(), secret })).await.is_err() {
             return;
         }
-        let mut window = (Instant::now(), 0u32);
         loop {
             tokio::select! {
                 frame = frames.recv() => {
@@ -1094,12 +1208,17 @@ impl<A: LiveApp> LiveServer<A> {
                     }
                 }
                 message = stream.next() => {
-                    // A client sending without pause is cut off.
-                    if window.0.elapsed() >= Duration::from_secs(1) {
-                        window = (Instant::now(), 0);
-                    }
-                    window.1 += 1;
-                    if window.1 > MAX_CLIENT_FRAMES_PER_SECOND {
+                    // A client sending without pause is cut off; the count is
+                    // the session's, so reconnecting does not reset it.
+                    let flooding = {
+                        let mut window = rate.lock().unwrap_or_else(PoisonError::into_inner);
+                        if window.0.elapsed() >= Duration::from_secs(1) {
+                            *window = (Instant::now(), 0);
+                        }
+                        window.1 += 1;
+                        window.1 > MAX_CLIENT_FRAMES_PER_SECOND
+                    };
+                    if flooding {
                         let _ = sink.send(Message::Close(None)).await;
                         break;
                     }

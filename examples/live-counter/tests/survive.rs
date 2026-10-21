@@ -40,7 +40,7 @@ fn the_count_survives_a_reconnect_and_a_deploy() {
         let key = rustnative_server::config::Secret::new([7; 32]);
         server.seal_snapshots(
             rustnative_server::auth::session::Sealer::new(&key),
-            Duration::from_secs(3600),
+            Duration::from_secs(120),
         );
         let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());

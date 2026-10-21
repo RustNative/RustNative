@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return runtime.block_on(async {
             let server = LiveServer::new(CounterApp, Duration::from_secs(30));
             if let Some(key) = std::env::var("LIVE_COUNTER_KEY").ok().as_deref().and_then(key) {
-                server.seal_snapshots(Sealer::new(&Secret::new(key)), Duration::from_secs(3600));
+                server.seal_snapshots(Sealer::new(&Secret::new(key)), Duration::from_secs(120));
             }
             let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await?;
             server.serve(listener).await;

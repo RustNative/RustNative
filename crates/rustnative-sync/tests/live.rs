@@ -122,7 +122,7 @@ fn sealer() -> rustnative_server::auth::session::Sealer {
 
 async fn server() -> (std::sync::Arc<LiveServer<CounterApp>>, String) {
     let server = LiveServer::new(CounterApp, Duration::from_secs(30));
-    server.seal_snapshots(sealer(), Duration::from_secs(3600));
+    server.seal_snapshots(sealer(), Duration::from_secs(120));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     tokio::spawn(std::sync::Arc::clone(&server).serve(listener));
@@ -154,8 +154,8 @@ async fn a_screen_survives_a_reconnect_and_a_deploy() {
     // A deploy: the old instance drains to the new one.
     let (new, new_url) = server().await;
     old.drain(&new_url, Duration::from_millis(20));
-    until("the move", || client.session().is_some_and(|id| id != session) && client.is_connected())
-        .await;
+    until("the move", || new.sessions() == 1 && client.is_connected()).await;
+    assert_eq!(client.session().unwrap(), session, "the same session, moved");
     until("the state on the new instance", || {
         label(&client, "count").as_deref() == Some("Count 3")
     })
@@ -666,6 +666,128 @@ async fn long_offline_typing_arrives_within_the_frame_rate() {
         .await;
     client.send(&click());
     until("a click after it", || label(&client, "count").as_deref() == Some("Count 1")).await;
+}
+
+/// A server holding a disconnected session for `grace`, sealing with the
+/// test deployment's key.
+async fn server_with_grace(grace: Duration) -> (std::sync::Arc<LiveServer<CounterApp>>, String) {
+    let server = LiveServer::new(CounterApp, grace);
+    server.seal_snapshots(sealer(), Duration::from_secs(120));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(std::sync::Arc::clone(&server).serve(listener));
+    (server, url)
+}
+
+/// Clicks `increment` on `socket` until its tree shows `count`, and
+/// returns that tree's sealed state.
+async fn click_to(socket: &mut Socket, count: i64, sequence: &mut u64) -> Value {
+    use futures_util::SinkExt;
+    *sequence += 1;
+    let click = json!({
+        "frame": "event", "sequence": *sequence,
+        "event": { "event": "click", "target": "increment" },
+    });
+    socket.send(tokio_tungstenite::tungstenite::Message::Text(click.to_string())).await.unwrap();
+    loop {
+        let tree = next_frame(socket, "tree").await.unwrap();
+        if frame_text(&tree, "count") == Some(format!("Count {count}")) {
+            return tree["sealed"].clone();
+        }
+    }
+}
+
+fn resume_hello(welcome: &Value, sealed: &Value) -> Value {
+    json!({
+        "frame": "hello", "session": welcome["session"], "secret": welcome["secret"],
+        "sealed": sealed,
+    })
+}
+
+// U01 review I1: hellos arriving together cannot overshoot a client's share.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_hellos_cannot_overshoot_a_clients_share() {
+    // Several rounds: the race, when there is one, shows in most of them.
+    for _ in 0..5 {
+        let (server, url) = server().await;
+        server.set_max_sessions_per_client(2);
+        let hellos = (0..24).map(|_| {
+            let url = url.clone();
+            tokio::spawn(async move {
+                let hello = json!({ "frame": "hello", "session": null });
+                let mut socket = raw_hello(&url, hello).await;
+                let welcomed = next_frame(&mut socket, "welcome").await.is_some();
+                (socket, welcomed)
+            })
+        });
+        let mut held = Vec::new();
+        for hello in hellos.collect::<Vec<_>>() {
+            held.push(hello.await.unwrap());
+        }
+        let welcomed = held.iter().filter(|(_, welcomed)| *welcomed).count();
+        assert!(welcomed <= 2, "{welcomed} sessions for one client");
+        assert!(server.sessions() <= 2);
+    }
+}
+
+// U01 review I2: an older seal never rolls a session back or forks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_seal_cannot_roll_a_session_back() {
+    let (_old, old_url) = server_with_grace(Duration::from_secs(30)).await;
+    let mut socket = raw_hello(&old_url, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let mut sequence = 0;
+    let one = click_to(&mut socket, 1, &mut sequence).await;
+    let two = click_to(&mut socket, 2, &mut sequence).await;
+
+    // The deploy's new instance: the latest seal resumes the same session.
+    let (new, new_url) = server_with_grace(Duration::from_millis(1)).await;
+    let mut moved = raw_hello(&new_url, resume_hello(&welcome, &two)).await;
+    let resumed = next_frame(&mut moved, "welcome").await.unwrap();
+    assert_eq!(resumed["session"], welcome["session"], "the session itself moved");
+    let tree = next_frame(&mut moved, "tree").await.unwrap();
+    assert_eq!(frame_text(&tree, "count").as_deref(), Some("Count 2"));
+
+    // While it is held, the older seal only reaches it, as it is now.
+    let mut again = raw_hello(&new_url, resume_hello(&welcome, &one)).await;
+    let tree = next_frame(&mut again, "tree").await.unwrap();
+    assert_eq!(frame_text(&tree, "count").as_deref(), Some("Count 2"), "no rollback");
+    drop((moved, again));
+
+    // Once the session is gone, the older seal opens nothing.
+    until("the session's end", || new.sessions() == 0).await;
+    let mut late = raw_hello(&new_url, resume_hello(&welcome, &one)).await;
+    let tree = next_frame(&mut late, "tree").await.unwrap();
+    assert_eq!(frame_text(&tree, "count").as_deref(), Some("Count 0"), "an older seal is refused");
+    let mut latest = raw_hello(&new_url, resume_hello(&welcome, &two)).await;
+    let tree = next_frame(&mut latest, "tree").await.unwrap();
+    assert_eq!(frame_text(&tree, "count").as_deref(), Some("Count 2"), "the latest still opens");
+}
+
+// U01 review m4: a client presenting its own id and secret with another
+// session's seal, or a tampered one, starts fresh.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_or_tampered_seal_with_ones_own_id_is_refused() {
+    let (_old, old_url) = server().await;
+    let mut victim = raw_hello(&old_url, json!({ "frame": "hello", "session": null })).await;
+    assert!(next_frame(&mut victim, "welcome").await.is_some());
+    let mut sequence = 0;
+    let foreign = click_to(&mut victim, 1, &mut sequence).await;
+    let mut attacker = raw_hello(&old_url, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut attacker, "welcome").await.unwrap();
+    let mut sequence = 0;
+    let own = click_to(&mut attacker, 1, &mut sequence).await;
+    let mut tampered = own.as_str().unwrap().to_owned().into_bytes();
+    let middle = tampered.len() / 2;
+    tampered[middle] = if tampered[middle] == b'A' { b'B' } else { b'A' };
+    let tampered = json!(String::from_utf8(tampered).unwrap());
+
+    let (_new, new_url) = server().await;
+    for sealed in [&foreign, &tampered] {
+        let mut socket = raw_hello(&new_url, resume_hello(&welcome, sealed)).await;
+        let tree = next_frame(&mut socket, "tree").await.unwrap();
+        assert_eq!(frame_text(&tree, "count").as_deref(), Some("Count 0"));
+    }
 }
 
 // E3: a key longer than any the server renders is dropped, not dispatched.
