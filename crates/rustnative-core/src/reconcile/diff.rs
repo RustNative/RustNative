@@ -60,9 +60,12 @@ impl TreeDiff {
                 continue;
             };
 
-            if node_changed(previous_node, node) {
-                layout_dirty |= is_layout_relevant_change(previous_node, node);
-                operations.push(TreeOp::Update(node.clone()));
+            match classify(previous_node, node) {
+                Change::None => {}
+                change => {
+                    layout_dirty |= change == Change::Geometry;
+                    operations.push(TreeOp::Update(node.clone()));
+                }
             }
 
             if previous_node.parent != node.parent || previous_node.index != node.index {
@@ -92,7 +95,7 @@ impl TreeDiff {
     /// This is deliberately *not* "any `Update` happened": a purely visual
     /// change (color, border) or an accessibility-only change (name,
     /// description) never affects size or position, so it must not force a
-    /// relayout on every such update — see `is_layout_relevant_change` for
+    /// relayout on every such update — see `classify` for
     /// the exact classification, and the standards audit's P1.12 finding
     /// ("layout invalidation is far too coarse") for why this matters.
     #[must_use]
@@ -101,56 +104,96 @@ impl TreeDiff {
     }
 }
 
-fn node_changed(previous: &TreeNode, next: &TreeNode) -> bool {
-    previous.kind != next.kind
-        || previous.text != next.text
-        || previous.layout != next.layout
-        || previous.column_style != next.column_style
-        || previous.row_style != next.row_style
-        || previous.accessibility != next.accessibility
-        || previous.style_override != next.style_override
-        || previous.visual_style != next.visual_style
-        || previous.disabled != next.disabled
-        || previous.input != next.input
-        || previous.opacity != next.opacity
-        || previous.transitions != next.transitions
-        || previous.item_index != next.item_index
-        || previous.virtualization != next.virtualization
-        // Redraws the canvas; never a layout change, since a canvas is as
-        // big as layout makes it, whatever it draws.
-        || previous.draw_list != next.draw_list
-        || previous.tabs != next.tabs
-        || previous.hidden != next.hidden
+/// How a surviving node's data changed between two snapshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// Nothing a backend applies changed.
+    None,
+    /// Something changed that cannot move geometry: the backend re-applies
+    /// it, and layout stands.
+    InPlace,
+    /// Something changed that can move geometry (size, wrapping, or child
+    /// layout): the backend re-applies it, and layout runs again.
+    Geometry,
 }
 
-/// Classifies whether the difference between two versions of the same node
-/// can change its geometry (size, wrapping, or child layout), as opposed to
-/// being purely visual (colors, borders) or accessibility-only (name,
-/// description, role). Only a layout-relevant change needs to invalidate
-/// layout; the caller ([`TreeDiff::between`]) still emits an `Update`
-/// operation either way, since a backend must repaint/re-realize the node
-/// regardless of which kind of change it was.
-fn is_layout_relevant_change(previous: &TreeNode, next: &TreeNode) -> bool {
-    previous.kind != next.kind
-        || previous.text != next.text
-        || previous.layout != next.layout
-        || previous.column_style != next.column_style
-        || previous.row_style != next.row_style
+/// Classifies every field of a node, so the diff cannot be blind to one
+/// (L3-F1: `control`, `grid`, `cursor`, `foreign`, and `shared_id` were
+/// once compared nowhere, and native objects kept their old values).
+///
+/// The destructuring is exhaustive on purpose: a field added to
+/// [`TreeNode`] does not compile here until it is classified as geometry,
+/// in-place, or not node data at all.
+fn classify(previous: &TreeNode, next: &TreeNode) -> Change {
+    let TreeNode {
+        // Identity pairs the two nodes; position is a `Move`, not an `Update`.
+        id: _,
+        parent: _,
+        index: _,
+        kind,
+        text,
+        layout,
+        column_style,
+        row_style,
+        accessibility,
+        style_override,
+        visual_style,
+        disabled,
+        input,
+        opacity,
+        transitions,
+        item_index,
+        virtualization,
+        draw_list,
+        tabs,
+        control,
+        grid,
+        hidden,
+        cursor,
+        shared_id,
+        foreign,
+    } = next;
+    let geometry = previous.kind != *kind
+        || previous.text != *text
+        || previous.layout != *layout
+        || previous.column_style != *column_style
+        || previous.row_style != *row_style
+        || previous.grid != *grid
         // An item that changed which index it realizes moves to that
         // index's offset, and a list whose item count or extent policy
         // changed has a different length and a different scroll range.
-        || previous.item_index != next.item_index
-        || previous.virtualization != next.virtualization
+        || previous.item_index != *item_index
+        || previous.virtualization != *virtualization
         // A hidden node gives up its space, and a shown one takes it back.
-        || previous.hidden != next.hidden
-        || typography_changed(previous, next)
-}
-
-fn typography_changed(previous: &TreeNode, next: &TreeNode) -> bool {
-    previous.visual_style.properties().typography_override()
-        != next.visual_style.properties().typography_override()
+        || previous.hidden != *hidden
+        // A control and a foreign object measure by what they are.
+        // ponytail: any control change relayouts (a slider drag included);
+        // a per-variant "can this change the measured size" rule if that
+        // shows up in a profile, kept in one place with `measure_control`.
+        || previous.control != *control
+        || previous.foreign != *foreign
+        || previous.visual_style.properties().typography_override()
+            != visual_style.properties().typography_override()
         || previous.style_override.properties().typography_override()
-            != next.style_override.properties().typography_override()
+            != style_override.properties().typography_override();
+    if geometry {
+        return Change::Geometry;
+    }
+    let in_place = previous.accessibility != *accessibility
+        || previous.style_override != *style_override
+        || previous.visual_style != *visual_style
+        || previous.disabled != *disabled
+        || previous.input != *input
+        || previous.opacity != *opacity
+        || previous.transitions != *transitions
+        // Redraws the canvas; never a layout change, since a canvas is as
+        // big as layout makes it, whatever it draws.
+        || previous.draw_list != *draw_list
+        // A tab strip measures by its labels, which are its `text`.
+        || previous.tabs != *tabs
+        || previous.cursor != *cursor
+        || previous.shared_id != *shared_id;
+    if in_place { Change::InPlace } else { Change::None }
 }
 
 #[cfg(test)]

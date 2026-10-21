@@ -1,12 +1,12 @@
 //! The realized model: what the headless backend "created" for a tree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibilityTree, ExtentCache, LayoutEngine, Node,
-    NodeId, NodeKind, Overflow, Point, Rect, ResolvedStyle, Size, Tabs, Theme, TreeDiff, TreeOp,
-    TreeSnapshot, VirtualRange,
+    NodeId, NodeKind, Overflow, Point, Rect, ResolvedStyle, Size, Tabs, Theme, TreeDiff, TreeNode,
+    TreeOp, TreeSnapshot, VirtualRange,
 };
 
 use crate::measure::HeadlessMeasurer;
@@ -107,6 +107,11 @@ impl RealizationStats {
 /// The realized model of one window.
 #[derive(Debug, Clone, Default)]
 pub struct HeadlessTree {
+    /// The "native objects": each node's data as the diff's operations
+    /// left it, never copied from a snapshot (L4-F1).
+    objects: HashMap<NodeId, TreeNode>,
+    /// Each object's children, in the order the operations left them.
+    children: HashMap<Option<NodeId>, Vec<NodeId>>,
     nodes: HashMap<NodeId, RealizedNode>,
     order: Vec<NodeId>,
     snapshot: TreeSnapshot,
@@ -139,39 +144,13 @@ impl HeadlessTree {
             return;
         };
         let diff = TreeDiff::between(&self.snapshot, &snapshot);
-        let mut changed = false;
-        for op in diff.operations() {
-            match op {
-                TreeOp::Insert(_) => {
-                    self.stats.created += 1;
-                    changed = true;
-                }
-                TreeOp::Remove(node) => {
-                    self.stats.destroyed += 1;
-                    self.native_values.remove(&node.id);
-                    self.rendered_values.remove(&node.id);
-                    self.scroll.remove(&node.id);
-                    changed = true;
-                }
-                _ => changed = true,
-            }
-        }
-        if changed {
+        if self.apply(&diff, &snapshot) {
             self.stats.updates += 1;
         }
-
-        // A text field keeps what the person typed until a render supplies
-        // a *different* value — the controlled-input contract every native
-        // backend implements.
-        for node in snapshot.nodes() {
-            if node.kind == NodeKind::TextInput {
-                let rendered = node.text.clone().unwrap_or_default();
-                if self.rendered_values.get(&node.id) != Some(&rendered) {
-                    self.native_values.insert(node.id, rendered.clone());
-                    self.rendered_values.insert(node.id, rendered);
-                }
-            }
-        }
+        // The shadow: what the operations built must be what the snapshot
+        // says. A field the diff cannot see fails here, in every test.
+        #[cfg(debug_assertions)]
+        self.check_against(&snapshot);
 
         let extents: HashMap<NodeId, ExtentCache> = snapshot
             .nodes()
@@ -208,7 +187,8 @@ impl HeadlessTree {
 
         let mut nodes = HashMap::new();
         let mut order = Vec::new();
-        for node in snapshot.ordered_nodes() {
+        for id in self.applied_order() {
+            let node = &self.objects[&id];
             let rect = physical.get(&node.id).copied().unwrap_or_default();
             let (parent_origin, parent_visible) =
                 node.parent.and_then(|parent| nodes.get(&parent)).map_or(
@@ -256,7 +236,7 @@ impl HeadlessTree {
                 key: node.id.local_key(),
                 kind: node.kind,
                 parent: node.parent,
-                children: snapshot.children_of(node.id).map(|child| child.id).collect(),
+                children: self.children.get(&Some(node.id)).cloned().unwrap_or_default(),
                 text,
                 rect,
                 window_rect,
@@ -264,7 +244,7 @@ impl HeadlessTree {
                 accessibility: node.accessibility.clone(),
                 name: accessibility.name_of(node.id),
                 disabled: node.disabled,
-                hidden: snapshot.is_effectively_hidden(node.id),
+                hidden: self.is_effectively_hidden(node.id),
                 focused: self.focused == Some(node.id),
                 style: node.visual_style.clone(),
                 opacity: node.opacity.get(),
@@ -282,6 +262,141 @@ impl HeadlessTree {
         self.snapshot = snapshot;
         self.accessibility = accessibility;
         self.size = size;
+    }
+
+    /// Applies `diff` to the objects exactly as the native backends do:
+    /// creation, in-place update, reparenting, and destruction, each from
+    /// its operation alone; then every parent an operation touched takes
+    /// its children's order from `next` (the Android and GTK `reorder`).
+    /// Returns whether anything changed.
+    fn apply(&mut self, diff: &TreeDiff, next: &TreeSnapshot) -> bool {
+        let mut touched = HashSet::new();
+        for op in diff.operations() {
+            match op {
+                TreeOp::Insert(node) => {
+                    self.stats.created += 1;
+                    touched.insert(node.parent);
+                    self.children.entry(node.parent).or_default().push(node.id);
+                    self.apply_rendered_value(node);
+                    self.objects.insert(node.id, node.clone());
+                }
+                TreeOp::Update(node) => {
+                    self.apply_rendered_value(node);
+                    if let Some(object) = self.objects.get_mut(&node.id) {
+                        // Where the object sits is a `Move`'s to change.
+                        let parent = object.parent;
+                        *object = node.clone();
+                        object.parent = parent;
+                    }
+                }
+                TreeOp::Move { id, parent, .. } => {
+                    let Some(object) = self.objects.get_mut(id) else { continue };
+                    let previous = std::mem::replace(&mut object.parent, *parent);
+                    if let Some(siblings) = self.children.get_mut(&previous) {
+                        siblings.retain(|child| child != id);
+                    }
+                    self.children.entry(*parent).or_default().push(*id);
+                    touched.insert(previous);
+                    touched.insert(*parent);
+                }
+                TreeOp::Remove(node) => {
+                    self.stats.destroyed += 1;
+                    if let Some(object) = self.objects.remove(&node.id) {
+                        if let Some(siblings) = self.children.get_mut(&object.parent) {
+                            siblings.retain(|child| *child != node.id);
+                        }
+                        touched.insert(object.parent);
+                    }
+                    self.children.remove(&Some(node.id));
+                    self.native_values.remove(&node.id);
+                    self.rendered_values.remove(&node.id);
+                    self.scroll.remove(&node.id);
+                }
+            }
+        }
+        for parent in touched.into_iter().flatten() {
+            let order: Vec<NodeId> = next.children_of(parent).map(|child| child.id).collect();
+            if let Some(children) = self.children.get_mut(&Some(parent)) {
+                children.sort_by_key(|id| order.iter().position(|other| other == id));
+            }
+        }
+        !diff.operations().is_empty()
+    }
+
+    /// A text field keeps what the person typed until a render supplies a
+    /// *different* value — the controlled-input contract every native
+    /// backend implements, applied when the field is created or updated.
+    fn apply_rendered_value(&mut self, node: &TreeNode) {
+        if node.kind != NodeKind::TextInput {
+            return;
+        }
+        let rendered = node.text.clone().unwrap_or_default();
+        if self.rendered_values.get(&node.id) != Some(&rendered) {
+            self.native_values.insert(node.id, rendered.clone());
+            self.rendered_values.insert(node.id, rendered);
+        }
+    }
+
+    /// The objects in tree (preorder) order, walking the applied children.
+    fn applied_order(&self) -> Vec<NodeId> {
+        let mut order = Vec::with_capacity(self.objects.len());
+        let mut stack: Vec<NodeId> =
+            self.children.get(&None).into_iter().flatten().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            order.push(id);
+            stack.extend(self.children.get(&Some(id)).into_iter().flatten().rev().copied());
+        }
+        order
+    }
+
+    /// Whether object `id` is hidden, by its own flag or an ancestor's.
+    fn is_effectively_hidden(&self, id: NodeId) -> bool {
+        let mut current = self.objects.get(&id);
+        while let Some(object) = current {
+            if object.hidden {
+                return true;
+            }
+            current = object.parent.and_then(|parent| self.objects.get(&parent));
+        }
+        false
+    }
+
+    /// The debug shadow (L4.1): the objects the operations built, compared
+    /// with the snapshot they were meant to realize, field by field.
+    ///
+    /// # Panics
+    ///
+    /// When they differ: an object is missing, left over, stale in a named
+    /// field, or has its children out of order.
+    #[cfg(debug_assertions)]
+    fn check_against(&self, snapshot: &TreeSnapshot) {
+        let name = |id: NodeId| id.local_key().unwrap_or_else(|| format!("{id:?}"));
+        let mut problems = Vec::new();
+        for expected in snapshot.nodes() {
+            match self.objects.get(&expected.id) {
+                None => problems.push(format!("#{} was never created", name(expected.id))),
+                Some(applied) => {
+                    let stale = stale_fields(applied, expected);
+                    if !stale.is_empty() {
+                        problems.push(format!("#{} is stale in {stale:?}", name(expected.id)));
+                    }
+                }
+            }
+            let applied = self.children.get(&Some(expected.id)).map_or(&[][..], Vec::as_slice);
+            let wanted: Vec<NodeId> = snapshot.children_of(expected.id).map(|c| c.id).collect();
+            if applied != wanted.as_slice() {
+                problems.push(format!("#{} has its children out of order", name(expected.id)));
+            }
+        }
+        for id in self.objects.keys().filter(|id| !snapshot.contains(**id)) {
+            problems.push(format!("#{} was never destroyed", name(*id)));
+        }
+        assert!(
+            problems.is_empty(),
+            "the realized objects differ from the snapshot they realize; a diff operation is \
+             missing (L4.1):\n  {}",
+            problems.join("\n  ")
+        );
     }
 
     /// The realized node for `id`.
@@ -485,4 +600,74 @@ fn contains(rect: Rect, point: Point) -> bool {
         && point.y >= rect.y
         && point.x < rect.x.saturating_add(rect.width)
         && point.y < rect.y.saturating_add(rect.height)
+}
+
+/// The fields of `applied` that differ from `expected`, by name. Position
+/// among siblings is left out: an object's place is its parent's child
+/// order, which the shadow compares on its own. Destructured exhaustively,
+/// so a new [`TreeNode`] field does not compile until it is compared.
+#[cfg(debug_assertions)]
+fn stale_fields(applied: &TreeNode, expected: &TreeNode) -> Vec<&'static str> {
+    let TreeNode {
+        id,
+        kind,
+        parent,
+        index: _,
+        text,
+        layout,
+        column_style,
+        row_style,
+        accessibility,
+        style_override,
+        visual_style,
+        disabled,
+        input,
+        opacity,
+        transitions,
+        item_index,
+        virtualization,
+        draw_list,
+        tabs,
+        control,
+        grid,
+        hidden,
+        cursor,
+        shared_id,
+        foreign,
+    } = expected;
+    let mut stale = Vec::new();
+    macro_rules! compare {
+        ($($field:ident),*) => {
+            $(if applied.$field != *$field {
+                stale.push(stringify!($field));
+            })*
+        };
+    }
+    compare!(
+        id,
+        kind,
+        parent,
+        text,
+        layout,
+        column_style,
+        row_style,
+        accessibility,
+        style_override,
+        visual_style,
+        disabled,
+        input,
+        opacity,
+        transitions,
+        item_index,
+        virtualization,
+        draw_list,
+        tabs,
+        control,
+        grid,
+        hidden,
+        cursor,
+        shared_id,
+        foreign
+    );
+    stale
 }

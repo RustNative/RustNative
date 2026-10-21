@@ -274,3 +274,102 @@ fn native_host_content_is_the_hosts_player_or_the_stated_fallback() {
     assert!(harness.control(WindowId::PRIMARY, "page").is_none());
     assert!(harness.control(WindowId::PRIMARY, "page-fallback").is_some());
 }
+
+/// Each click changes what only a node's `control` or `foreign` field
+/// carries — the changes L3-F1's diff could not see, which left the native
+/// object showing the old value.
+struct Swapped {
+    second: bool,
+}
+
+impl Component for Swapped {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { second: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let named =
+            rustnative_core::AccessibilityInfo::new(rustnative_core::AccessibilityRole::CheckBox)
+                .name("Remember me");
+        Node::column(
+            "swapped",
+            [
+                Node::button("go", "Go"),
+                Node::select(
+                    "fruit",
+                    ["Apple", if self.second { "Plum" } else { "Pear" }],
+                    Some(0),
+                ),
+                Node::checkbox("remember", "Remember", self.second).with_accessibility(named),
+                Node::foreign(
+                    "embed",
+                    if self.second { "test-edit" } else { "test-static" },
+                    rustnative_core::LayoutStyle::new(),
+                ),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { target } if target == NodeId::from_key("go")) {
+            self.second = true;
+        }
+    }
+}
+
+fn foreign_child(class: &str, parent: HWND) -> Option<crate::ForeignControl> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_CHILD, WS_VISIBLE};
+    let class = super::util::wide(class);
+    let empty = super::util::wide("");
+    // SAFETY: `parent` is the live window the factory is given; the class
+    // and title are NUL-terminated and alive for the call.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            empty.as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            40,
+            20,
+            parent,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    (!hwnd.is_null()).then_some(crate::ForeignControl { hwnd, ownership: crate::Ownership::Owned })
+}
+
+/// L3-F1: options, a named check box's state, and a foreign object's kind
+/// are read back from the native controls after they change.
+#[test]
+fn a_change_only_the_control_carries_reaches_the_native_control() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CB_GETCOUNT, CB_GETLBTEXT};
+    crate::register_foreign("test-static", Size::new(40, 20), |parent| {
+        foreign_child("Static", parent)
+    });
+    crate::register_foreign("test-edit", Size::new(40, 20), |parent| foreign_child("Edit", parent));
+    let mut application =
+        Application::new(Swapped::new(()), Window::new("swapped", Size::new(420, 400)));
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let control = |harness: &NativeHarness, key| harness.expect_control(WindowId::PRIMARY, key);
+    assert_eq!(class(control(&harness, "embed")), "Static");
+
+    harness.click(WindowId::PRIMARY, "go");
+
+    let fruit = control(&harness, "fruit");
+    assert_eq!(send(fruit, CB_GETCOUNT, 0, 0), 2);
+    let mut buffer = [0_u16; 32];
+    let length = send(fruit, CB_GETLBTEXT, 1, buffer.as_mut_ptr() as isize);
+    let second = String::from_utf16_lossy(&buffer[..usize::try_from(length).unwrap_or(0)]);
+    assert_eq!(second, "Plum", "the options changed under the same selection");
+    assert_eq!(send(control(&harness, "remember"), BM_GETCHECK, 0, 0), 1, "named, toggled");
+    assert_eq!(class(control(&harness, "embed")), "Edit", "a different factory kind");
+}
