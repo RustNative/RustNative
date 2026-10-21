@@ -142,6 +142,7 @@ pub struct ComponentTree {
     components: HashMap<ComponentId, ComponentEntry>,
     pending_children: HashMap<ComponentId, HashMap<String, ComponentId>>,
     node_owners: HashMap<NodeId, (ComponentId, NodeId)>,
+    /// Each local key's owners, with the global id each gave it.
     local_node_owners: HashMap<NodeId, Vec<(ComponentId, NodeId)>>,
     generation: u64,
     next_component_id: u64,
@@ -941,7 +942,18 @@ impl ComponentTree {
     /// Routes `event` to its owning component, re-rendering if it (or any
     /// message it caused to be sent) changed component state. Returns
     /// whether the event was delivered to a component.
+    ///
+    /// A person's input at a node that is disabled or hidden (itself, or
+    /// through a container) is refused here, for every backend and wire
+    /// alike; news about such a node (focus leaving it, an animation
+    /// ending) still arrives.
     pub fn dispatch(&mut self, event: Event) -> bool {
+        let routed = event.target().map(|target| self.route(target));
+        if let Some(Some((_, global, _))) = routed {
+            if acts_on_target(&event) && self.is_inert(global) {
+                return false;
+            }
+        }
         // A node bound to a command invokes it when activated.
         if let Event::Click { target } = &event {
             let bound = self.root_view.as_ref().and_then(|root| {
@@ -957,18 +969,11 @@ impl ComponentTree {
                 return self.invoke_command(command, Some(*target));
             }
         }
-        let (owner, event) = match event.target() {
-            Some(target) => match self.node_owners.get(&target).copied().or_else(|| {
-                self.local_node_owners
-                    .get(&target)
-                    .filter(|owners| owners.len() == 1)
-                    .and_then(|owners| owners.first().copied())
-            }) {
-                Some((owner, local)) => (owner, event.with_local_target(Some(local))),
-                // Targeted native events for removed objects are stale. They
-                // must never be repurposed as root-component events.
-                None => return false,
-            },
+        let (owner, event) = match routed {
+            Some(Some((owner, _, local))) => (owner, event.with_local_target(Some(local))),
+            // Targeted native events for removed objects are stale. They
+            // must never be repurposed as root-component events.
+            Some(None) => return false,
             None => (ComponentId::ROOT, event),
         };
 
@@ -988,6 +993,45 @@ impl ComponentTree {
         }
 
         handled || had_messages
+    }
+
+    /// The owner of the node `target` names (its global id, or a local key
+    /// exactly one component uses), with the node's global and local ids.
+    fn route(&self, target: NodeId) -> Option<(ComponentId, NodeId, NodeId)> {
+        if let Some(&(owner, local)) = self.node_owners.get(&target) {
+            return Some((owner, target, local));
+        }
+        match self.local_node_owners.get(&target)?.as_slice() {
+            [(owner, global)] => Some((*owner, *global, target)),
+            _ => None,
+        }
+    }
+
+    /// Whether the rendered node `global` is disabled or hidden, itself or
+    /// through a container, or is not in the rendered view at all (refused
+    /// too: input for a node a person cannot see is never theirs).
+    fn is_inert(&self, global: NodeId) -> bool {
+        fn inert(node: &Node, target: NodeId, above: bool) -> Option<bool> {
+            let here = above || node.is_disabled() || node.is_hidden();
+            if node.id() == target {
+                return Some(here);
+            }
+            // Every variant by name: a new container kind fails to compile
+            // here until its children are walked.
+            let children = match node {
+                Node::Column(column) => column.children(),
+                Node::Row(row) => row.children(),
+                Node::Label(_)
+                | Node::Button(_)
+                | Node::TextInput(_)
+                | Node::Canvas(_)
+                | Node::Surface(_)
+                | Node::TabBar(_)
+                | Node::Control(_) => return None,
+            };
+            children.iter().find_map(|child| inert(child, target, here))
+        }
+        self.root_view.as_ref().and_then(|root| inert(root, global, false)).unwrap_or(true)
     }
 
     /// Delivers every completed background-task result to its owning
@@ -1515,7 +1559,7 @@ impl ComponentTree {
                     previous.is_none(),
                     "duplicate node identity after component composition: {global:?}"
                 );
-                self.local_node_owners.entry(*local).or_default().push((*component, *local));
+                self.local_node_owners.entry(*local).or_default().push((*component, *global));
             }
         }
     }
@@ -1724,6 +1768,28 @@ mod resilience;
 mod responsiveness;
 
 pub use responsiveness::Deferred;
+
+/// Whether `event` is something a person does to its target, refused at a
+/// disabled or hidden node, rather than news about it (focus moving, a
+/// pointer passing, a list scrolled, an animation ending), which arrives
+/// whatever the node's state.
+const fn acts_on_target(event: &Event) -> bool {
+    !matches!(
+        event,
+        Event::FocusGained { .. }
+            | Event::FocusLost { .. }
+            | Event::PointerMove { .. }
+            | Event::PointerCancel { .. }
+            | Event::PointerEnter { .. }
+            | Event::PointerLeave { .. }
+            | Event::DragEnter { .. }
+            | Event::DragOver { .. }
+            | Event::DragLeave { .. }
+            | Event::AnimationFinished { .. }
+            | Event::VisibleRangeChanged { .. }
+            | Event::SurfaceResized { .. }
+    )
+}
 
 #[cfg(test)]
 mod tests;

@@ -188,3 +188,92 @@ fn clipboard_changed_routes_to_the_named_window_root() {
     assert!(application.dispatch(Event::ClipboardChanged { window: other }));
     assert!(log.borrow()[0].starts_with("root saw ClipboardChanged"));
 }
+
+/// Buttons in every state a person cannot act on, and one they can.
+struct Guarded {
+    log: Log,
+}
+
+const REMOVE: rustnative_core::command::CommandId =
+    rustnative_core::command::CommandId::new("remove");
+
+impl Component for Guarded {
+    type Props = Log;
+    type Message = ();
+    fn new(log: Log) -> Self {
+        Self { log }
+    }
+    fn props(&self) -> &Log {
+        &self.log
+    }
+    fn set_props(&mut self, log: Log) {
+        self.log = log;
+    }
+    fn view(&self) -> Node {
+        Node::column(
+            "guarded",
+            [
+                Node::button("disabled", "Delete").disabled(true),
+                Node::button("hidden", "Approve").hidden(true),
+                Node::column("closed", [Node::button("inside", "Inside")]).hidden(true),
+                Node::column("off", [Node::text_input("name", "")]).disabled(true),
+                Node::button("bound", "Remove").with_command(REMOVE).disabled(true),
+                Node::grid(
+                    "form",
+                    rustnative_core::GridStyle::default(),
+                    rustnative_core::LayoutStyle::new(),
+                    [Node::button("in-grid", "Send").disabled(true)],
+                ),
+                Node::virtual_list(
+                    "rows",
+                    rustnative_core::VirtualListStyle::new(
+                        1,
+                        rustnative_core::ItemExtent::Fixed(28),
+                    ),
+                    [Node::button("in-list", "Open")],
+                )
+                .hidden(true),
+                Node::button("ok", "Ok"),
+            ],
+        )
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.command(rustnative_core::command::Command::new(REMOVE, "Remove"));
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        let entry = match &event {
+            Event::Click { target } => format!("click {target:?}"),
+            Event::Command { id } => format!("command {id:?}"),
+            Event::TextChanged { .. } => "text".to_owned(),
+            Event::AnimationFinished { .. } => "animation".to_owned(),
+            _ => return,
+        };
+        self.log.borrow_mut().push(entry);
+    }
+}
+
+// L3-F12, L9-F3: the core refuses a person's input at a node that is
+// disabled or hidden (itself or through a container), whichever backend or
+// wire delivered it; notifications about such a node still arrive.
+#[test]
+fn input_at_a_disabled_or_hidden_node_never_reaches_update() {
+    let log: Log = Rc::default();
+    let mut tree = rustnative_core::ComponentTree::new(Guarded::new(Rc::clone(&log)));
+    let _ = tree.render();
+    // Disabled or hidden directly, through a column, a grid, or a virtual
+    // list; bound to a command; or never rendered at all.
+    for key in ["disabled", "hidden", "inside", "bound", "in-grid", "in-list", "never-rendered"] {
+        tree.dispatch(Event::Click { target: NodeId::from_key(key) });
+    }
+    tree.dispatch(Event::TextChanged { target: NodeId::from_key("name"), value: "x".into() });
+    assert!(log.borrow().is_empty(), "refused: {:?}", log.borrow());
+
+    tree.dispatch(Event::Click { target: NodeId::from_key("ok") });
+    assert_eq!(log.borrow().len(), 1, "an enabled, shown node still gets its click");
+    tree.dispatch(Event::AnimationFinished {
+        target: NodeId::from_key("hidden"),
+        property: rustnative_core::AnimatedProperty::Size,
+    });
+    assert_eq!(log.borrow().len(), 2, "a notification about a hidden node arrives");
+}
