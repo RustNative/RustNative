@@ -21,9 +21,13 @@ use windows_sys::Win32::System::Threading::{
 };
 
 /// Turns crash capture on for application `id` at `version`: the portable
-/// panic report, a minidump beside each, and unhandled exceptions reported.
+/// panic report, a minidump beside each report of a panic that ends the
+/// application, and unhandled exceptions reported. Nothing, when there is
+/// no crash directory for `id` ([`directory`]).
 pub fn install(id: &str, version: &str) {
-    rustnative_core::crash::install(id, version);
+    if !rustnative_core::crash::install(id, version) {
+        return;
+    }
     rustnative_core::crash::set_dump_writer(|path| write_dump(path, None));
     // SAFETY: the filter is a plain `extern "system"` function that lives
     // for the whole process.

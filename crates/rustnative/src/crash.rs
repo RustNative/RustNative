@@ -31,7 +31,12 @@ pub enum CrashCommand {
 /// The project cannot be read, or there is no such report.
 pub fn run(here: &Path, command: &CrashCommand) -> Result<()> {
     let project = Project::find(here)?;
-    let directory = directory(&project.config.app.id);
+    let id = &project.config.app.id;
+    let directory = directory(id).ok_or_else(|| {
+        Error::Usage(format!(
+            "crash: no crash directory for {id:?}: the id is not a plain name, or none of              LOCALAPPDATA, XDG_STATE_HOME, HOME is set"
+        ))
+    })?;
     let reports = reports(&directory);
     match command {
         CrashCommand::List => {
@@ -39,7 +44,8 @@ pub fn run(here: &Path, command: &CrashCommand) -> Result<()> {
                 println!("crash: no reports in {}", directory.display());
             }
             for report in &reports {
-                println!("{}  {}  {}", report.id, report.app_version, report.message);
+                let contained = if report.contained { "(contained) " } else { "" };
+                println!("{}  {}  {contained}{}", report.id, report.app_version, report.message);
             }
             Ok(())
         }

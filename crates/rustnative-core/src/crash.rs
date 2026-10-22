@@ -9,11 +9,28 @@
 //! ([`set_dump_writer`]) and reports unhandled exceptions through
 //! [`write_report`]. The tree at the moment of failure is the last one this
 //! thread viewed ([`Application::view_for`](crate::Application::view_for)
-//! records it while capture is on).
+//! records it while capture is on), as its structure alone: no text a
+//! person typed or was shown ([`record_view`]).
+//!
+//! Reports are private and bounded: the directory is the user's own (never
+//! the shared temporary directory; owner-only on Unix), an application id
+//! must be a plain name, a contained panic is a marked, rate-limited
+//! diagnostic rather than a crash, and the directory keeps the newest
+//! [`KEPT_REPORTS`].
+//!
+//! # Migrating
+//!
+//! [`directory`] and [`directory_in`] return `Option<PathBuf>` (`None`
+//! when there is no private directory, or the id is not a plain name);
+//! [`install`] returns whether capture is on; [`CrashReport`] has a
+//! `contained` field (absent in older reports, which read as `false`).
 
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,18 +49,36 @@ pub struct CrashReport {
     pub app_version: String,
     /// The operating system and architecture.
     pub os: String,
-    /// The UI tree when it failed (wire JSON), when known.
+    /// The UI tree when it failed, when known (wire JSON). An
+    /// application's tree is kept as its structure alone — every text is
+    /// replaced ([`record_view`]).
     pub tree: Option<String>,
     /// The host's dump beside the report, when one was written.
     pub dump: Option<String>,
+    /// Whether the panic was contained ([`crate::panic::catch`]) and the
+    /// application kept running: a diagnostic, not a crash. Contained
+    /// panics are reported at most once per [`CONTAINED_REPORT_INTERVAL`],
+    /// without a dump.
+    #[serde(default)]
+    pub contained: bool,
 }
 
-struct Settings {
+/// How many reports a crash directory keeps; writing another removes the
+/// oldest (and its dump).
+pub const KEPT_REPORTS: usize = 32;
+
+/// The shortest time between two reports of contained panics.
+pub const CONTAINED_REPORT_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Where reports go, and when a contained one last did.
+struct Capture {
     directory: PathBuf,
     version: String,
+    sequence: AtomicU32,
+    last_contained: Mutex<Option<Instant>>,
 }
 
-static SETTINGS: OnceLock<Settings> = OnceLock::new();
+static SETTINGS: OnceLock<Capture> = OnceLock::new();
 static DUMP_WRITER: OnceLock<fn(&Path) -> bool> = OnceLock::new();
 
 thread_local! {
@@ -52,41 +87,66 @@ thread_local! {
 
 /// The folder reports go to for application `id` on a desktop host: under
 /// `%LOCALAPPDATA%` where it is set (Windows), else `$XDG_STATE_HOME` or
-/// `~/.local/state` (Linux and other Unix desktops), else the temporary
-/// directory. A host without these (Android) passes its own directory to
-/// [`install_in`].
+/// `~/.local/state` (Linux and other Unix desktops). `None` — capture
+/// stays off — when none of those names an absolute directory: a shared
+/// folder such as the temporary directory is never used (L6-F6); and when
+/// `id` cannot name a folder ([`directory_in`]). A host without these
+/// (Android) passes its own directory to [`install_in`].
 #[must_use]
-pub fn directory(id: &str) -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_STATE_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
-        })
-        .unwrap_or_else(std::env::temp_dir);
-    directory_in(&base, id)
+pub fn directory(id: &str) -> Option<PathBuf> {
+    directory_in(&base_from(&|name| std::env::var_os(name))?, id)
 }
 
-/// The folder reports go to for application `id` under `base`.
+fn base_from(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let absolute = |value: OsString| Some(PathBuf::from(value)).filter(|path| path.is_absolute());
+    var("LOCALAPPDATA")
+        .and_then(absolute)
+        .or_else(|| var("XDG_STATE_HOME").and_then(absolute))
+        .or_else(|| var("HOME").and_then(absolute).map(|home| home.join(".local").join("state")))
+}
+
+/// The folder reports go to for application `id` under `base`, or `None`
+/// when `id` is not a plain name — empty, starting with a dot, containing
+/// `..`, a separator, or anything but ASCII letters, digits, `.`, `-` and
+/// `_` — so an id can never point outside `base` (L6-F6).
 #[must_use]
-pub fn directory_in(base: &Path, id: &str) -> PathBuf {
-    base.join(id).join("crashes")
+pub fn directory_in(base: &Path, id: &str) -> Option<PathBuf> {
+    let plain = !id.is_empty()
+        && !id.starts_with('.')
+        && !id.contains("..")
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    plain.then(|| base.join(id).join("crashes"))
 }
 
 /// Turns crash capture on for application `id` at `version`, reporting to
-/// [`directory`]`(id)`.
-pub fn install(id: &str, version: &str) {
-    install_in(directory(id), version);
+/// [`directory`]`(id)`. Returns whether capture is on: it stays off when
+/// there is no such directory.
+#[must_use]
+pub fn install(id: &str, version: &str) -> bool {
+    match directory(id) {
+        Some(directory) => {
+            install_in(directory, version);
+            true
+        }
+        None => installed(),
+    }
 }
 
 /// Turns crash capture on, reporting to `directory`. The first call wins;
 /// the panic hook it installs chains to the one before it.
+///
+/// A panic is reported from the hook, before anything unwinds, so a build
+/// with `panic = "abort"` is reported too. A contained panic
+/// ([`crate::panic::is_contained`]) is reported as such, at most once per
+/// [`CONTAINED_REPORT_INTERVAL`] and without a dump; the directory keeps
+/// the newest [`KEPT_REPORTS`].
 pub fn install_in(directory: PathBuf, version: &str) {
-    if SETTINGS.set(Settings { directory, version: version.to_owned() }).is_err() {
+    if SETTINGS.set(Capture::new(directory, version)).is_err() {
         return;
     }
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let contained = crate::panic::is_contained();
         let message = info
             .payload()
             .downcast_ref::<&str>()
@@ -97,8 +157,10 @@ pub fn install_in(directory: PathBuf, version: &str) {
             .location()
             .map(|location| format!(" at {}:{}", location.file(), location.line()))
             .unwrap_or_default();
-        let dump = DUMP_WRITER.get().copied();
-        let _ = write_report(&format!("panicked: {message}{location}"), dump);
+        if let Some(capture) = SETTINGS.get() {
+            let dump = DUMP_WRITER.get().copied().filter(|_| !contained);
+            let _ = capture.write(&format!("panicked: {message}{location}"), contained, dump);
+        }
         previous(info);
     }));
 }
@@ -109,48 +171,152 @@ pub fn installed() -> bool {
     SETTINGS.get().is_some()
 }
 
-/// Gives every report a host dump: `writer` writes one at the path it is
-/// handed and says whether it did. The first call wins.
+/// Gives every report of a panic that ends the application a host dump:
+/// `writer` writes one at the path it is handed and says whether it did.
+/// The first call wins.
 pub fn set_dump_writer(writer: fn(&Path) -> bool) {
     let _ = DUMP_WRITER.set(writer);
 }
 
 /// Keeps `tree` (wire JSON) as the tree to report if this thread crashes,
-/// computing it only while capture is on.
+/// computing it only while capture is on. It is written as given; an
+/// application's view goes through [`record_view`].
 pub fn record_tree(tree: impl FnOnce() -> String) {
     if installed() {
         LAST_TREE.with(|last| *last.borrow_mut() = Some(tree()));
     }
 }
 
-/// Writes a report of `message` now, with a dump from `dump` when given,
-/// returning the report's path — for a host's own failure path (an
-/// unhandled exception) as well as the panic hook. `None` when capture is
-/// off or the report cannot be written.
-pub fn write_report(message: &str, dump: Option<impl FnOnce(&Path) -> bool>) -> Option<PathBuf> {
-    let settings = SETTINGS.get()?;
-    std::fs::create_dir_all(&settings.directory).ok()?;
-    let time = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    let id = format!("{time}-{}", std::process::id());
-    let dump = dump.and_then(|write| {
-        let path = settings.directory.join(format!("{id}.dmp"));
-        write(&path).then(|| path.display().to_string())
+/// Keeps `view` as the tree to report if this thread crashes, with every
+/// text in it replaced (L3-F5) — a text input's value, a label, an
+/// accessible name. What stays is the structure: each node's kind, key
+/// and role, and the numbers of its layout. Every string is replaced
+/// except those three, rather than the known text fields, so a node kind
+/// added later is private without anyone remembering to make it so.
+pub fn record_view(view: &crate::Node) {
+    record_tree(|| {
+        let mut tree =
+            serde_json::to_value(crate::wire::WireNode::from_node(view)).unwrap_or_default();
+        redact(&mut tree);
+        tree.to_string()
     });
-    let report = CrashReport {
-        id: id.clone(),
-        time,
-        message: message.to_owned(),
-        backtrace: std::backtrace::Backtrace::force_capture().to_string(),
-        app_version: settings.version.clone(),
-        os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-        tree: LAST_TREE.with(|last| last.try_borrow().ok().and_then(|tree| tree.clone())),
-        dump,
-    };
-    let path = settings.directory.join(format!("{id}.json"));
-    std::fs::write(&path, serde_json::to_string_pretty(&report).ok()?).ok()?;
-    Some(path)
+}
+
+fn redact(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (name, field) in fields {
+                if !(matches!(name.as_str(), "kind" | "key" | "role") && field.is_string()) {
+                    redact(field);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(redact),
+        serde_json::Value::String(text) => "<redacted>".clone_into(text),
+        _ => {}
+    }
+}
+
+/// Writes a report of `message` now, as a failure that ends the
+/// application, with a dump from `dump` when given, returning the report's
+/// path — for a host's own failure path (an unhandled exception). `None`
+/// when capture is off or the report cannot be written.
+pub fn write_report(message: &str, dump: Option<impl FnOnce(&Path) -> bool>) -> Option<PathBuf> {
+    SETTINGS.get()?.write(message, false, dump)
+}
+
+impl Capture {
+    fn new(directory: PathBuf, version: &str) -> Self {
+        Self {
+            directory,
+            version: version.to_owned(),
+            sequence: AtomicU32::new(0),
+            last_contained: Mutex::new(None),
+        }
+    }
+
+    fn write(
+        &self,
+        message: &str,
+        contained: bool,
+        dump: Option<impl FnOnce(&Path) -> bool>,
+    ) -> Option<PathBuf> {
+        if contained {
+            let mut last =
+                self.last_contained.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = Instant::now();
+            if last.is_some_and(|last| now.duration_since(last) < CONTAINED_REPORT_INTERVAL) {
+                return None;
+            }
+            *last = Some(now);
+        }
+        private_directory(&self.directory).ok()?;
+        prune(&self.directory, KEPT_REPORTS - 1);
+        let time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        // Unique within the process, so two reports in one second do not
+        // overwrite each other; the time first and padded, so names sort
+        // by age.
+        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
+        let id = format!("{time:011}-{}-{sequence:04}", std::process::id());
+        let dump = dump.and_then(|write| {
+            let path = self.directory.join(format!("{id}.dmp"));
+            write(&path).then(|| path.display().to_string())
+        });
+        let report = CrashReport {
+            id: id.clone(),
+            time,
+            message: message.to_owned(),
+            backtrace: std::backtrace::Backtrace::force_capture().to_string(),
+            app_version: self.version.clone(),
+            os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            tree: LAST_TREE.with(|last| last.try_borrow().ok().and_then(|tree| tree.clone())),
+            dump,
+            contained,
+        };
+        let path = self.directory.join(format!("{id}.json"));
+        private_file(&path, serde_json::to_string_pretty(&report).ok()?.as_bytes()).ok()?;
+        Some(path)
+    }
+}
+
+/// Removes the oldest reports, and their dumps, until at most `keep`
+/// remain.
+fn prune(directory: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(directory) else { return };
+    let mut reports = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
+        .collect::<Vec<_>>();
+    if reports.len() <= keep {
+        return;
+    }
+    reports.sort();
+    for report in &reports[..reports.len() - keep] {
+        let _ = std::fs::remove_file(report);
+        let _ = std::fs::remove_file(report.with_extension("dmp"));
+    }
+}
+
+/// Creates `directory` readable by this user alone where the host has
+/// permission bits; on Windows, `%LOCALAPPDATA%` is the user's already.
+fn private_directory(directory: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(directory)
+}
+
+fn private_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(contents)
 }
 
 /// The reports in `directory`, newest first.
@@ -180,8 +346,80 @@ mod tests {
     #[test]
     fn the_desktop_directory_is_per_application() {
         let base = Path::new("base");
-        assert_eq!(directory_in(base, "dev.example"), base.join("dev.example").join("crashes"));
-        assert!(directory("dev.example").ends_with(Path::new("dev.example").join("crashes")));
+        assert_eq!(
+            directory_in(base, "dev.example"),
+            Some(base.join("dev.example").join("crashes"))
+        );
+    }
+
+    // L6-F6
+    #[test]
+    fn an_id_that_could_leave_its_base_is_refused() {
+        let base = Path::new("base");
+        for id in
+            ["", ".", "..", "../escape", "a/b", r"a\b", "dev..example", ".hidden", "C:x", "x y"]
+        {
+            assert_eq!(directory_in(base, id), None, "{id:?}");
+        }
+        assert!(directory_in(base, "dev.example-app_2").is_some());
+    }
+
+    // L6-F6
+    #[test]
+    fn with_no_home_there_is_no_crash_directory() {
+        assert_eq!(base_from(&|_| None), None, "never the shared temporary directory");
+        let relative = |name: &str| (name == "XDG_STATE_HOME").then(|| OsString::from("state"));
+        assert_eq!(base_from(&relative), None, "a relative directory is not used either");
+        let home = std::env::temp_dir();
+        let only_home = |name: &str| (name == "HOME").then(|| home.clone().into_os_string());
+        assert_eq!(base_from(&only_home), Some(home.join(".local").join("state")));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir()
+            .join(format!("rustnative-crash-{name}-{}", std::process::id()))
+            .join("crashes");
+        let _ = std::fs::remove_dir_all(&folder);
+        folder
+    }
+
+    fn no_dump() -> Option<fn(&Path) -> bool> {
+        None
+    }
+
+    // L3-F6
+    #[test]
+    fn contained_panics_are_rate_limited_and_the_directory_is_bounded() {
+        let folder = scratch("bounded");
+        let capture = Capture::new(folder.clone(), "1");
+        assert!(capture.write("contained", true, no_dump()).is_some());
+        assert!(capture.write("contained again", true, no_dump()).is_none(), "within the interval");
+        let mut ids = std::collections::HashSet::new();
+        for _ in 0..KEPT_REPORTS + 8 {
+            let path = capture.write("fatal", false, Some(|_: &Path| true)).unwrap();
+            assert!(ids.insert(path.clone()), "two reports in one second keep their own names");
+        }
+        let kept = reports(&folder);
+        assert_eq!(kept.len(), KEPT_REPORTS);
+        assert!(kept.iter().all(|report| !report.contained), "the oldest went first");
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    // L3-F5
+    #[test]
+    fn a_recorded_view_keeps_its_structure_and_none_of_its_text() {
+        let view = crate::Node::column(
+            "form",
+            [
+                crate::Node::label("prompt", "Your password, Alice"),
+                crate::Node::text_input("password", "hunter2-marker"),
+            ],
+        );
+        let mut tree = serde_json::to_value(crate::wire::WireNode::from_node(&view)).unwrap();
+        redact(&mut tree);
+        let text = tree.to_string();
+        assert!(!text.contains("hunter2") && !text.contains("Alice"), "{text}");
+        assert!(text.contains("text_input") && text.contains("password"), "{text}");
     }
 
     #[test]
@@ -200,6 +438,7 @@ mod tests {
                 os: "test".into(),
                 tree: None,
                 dump: None,
+                contained: false,
             };
             std::fs::write(
                 folder.join(format!("{time}.json")),

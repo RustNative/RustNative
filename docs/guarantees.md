@@ -61,6 +61,34 @@ Firefox and Safari are not run.
 | **Input and capabilities**: pointer, wheel, composition, clipboard, navigation, and permission-gated capabilities | `rustnative-server/tests/input_browser.rs::input_navigation_and_services_in_a_browser`; the permissions policy opens only declared capabilities: `rustnative-server/tests/pages.rs::the_permissions_policy_opens_only_declared_capabilities` |
 | **The development loop**: a new web application reloads on save with its islands' state, and shows a broken build over the page | `rustnative/tests/web_dev.rs::a_new_web_application_develops_in_the_browser` |
 
+## Panics
+
+A panic is a bug, and what the application does about one is its
+`PanicPolicy` (`rustnative_core::panic`). Whatever the policy, a panic that
+is contained — by an error boundary, or by a backend whose policy keeps the
+application running — changes nothing outside the failed component but one
+bounded diagnostic record (`docs/superpowers/plans/2026-10-15-layer-solidity.md`, U23).
+
+| Guarantee | Test |
+|---|---|
+| The tree works after a panic nothing contained (the policy continued) | `rustnative-core/tests/panic_containment.rs::the_tree_renders_again_after_a_render_panic_it_did_not_contain` |
+| Every component callback is inside its boundary: render, `update`, messages, effects and their cleanups, tasks (shared-thread and local) | `…::a_panic_in_an_effect_is_contained_at_its_boundary`, `…::a_panic_in_a_spawned_task_reaches_its_components_boundary`, `…::a_panic_in_a_local_task_reaches_its_components_boundary` |
+| A teardown that panics still unmounts the whole subtree | `…::a_cleanup_that_panics_still_unmounts_the_whole_subtree` |
+| A store takes updates after one panicked | `…::a_store_keeps_changing_after_a_panic_inside_an_update` |
+| Panic hooks know whether a panic is contained | `…::the_panic_hook_sees_whether_a_panic_is_contained` |
+| The terminal stays as the session set it after a contained panic | `rustnative-tui/tests/real_terminal.rs::a_contained_panic_leaves_the_terminal_raw` |
+| Crash reports hold no typed text, mark contained panics, and are rate-limited and bounded | `rustnative-core/tests/crash_capture.rs`; `crash::tests::contained_panics_are_rate_limited_and_the_directory_is_bounded` |
+| No crash directory outside the user's own, and none from an id that is not a plain name | `crash::tests::with_no_home_there_is_no_crash_directory`, `crash::tests::an_id_that_could_leave_its_base_is_refused` |
+
+**Under `panic = "abort"`** nothing can be caught, so every panic ends the
+process and every policy behaves as `Terminate`: boundaries do not show
+their fallbacks, and `rustnative_core::panic::is_contained` is always false.
+What still happens runs in the panic hook, before the abort: crash capture
+writes its report (and, on Windows, the minidump), and the terminal
+backend restores the terminal. Restoring other hosts' state (`TeardownPolicy`) needs the
+backend's own code to run, which an abort does not allow. No CI job builds
+with `panic = "abort"` yet (owed, `docs/superpowers/plans/layer-solidity/OWED.md`).
+
 ## Findings this milestone's suites made
 
 - **Wrapping labels were measured at one line.** A column measured each

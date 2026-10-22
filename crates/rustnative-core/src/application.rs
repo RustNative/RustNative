@@ -497,9 +497,7 @@ impl Application {
         let view = self.windows.get(&id).map(|entry| entry.components.view())?;
         // ponytail: serializes the whole tree per view while crash capture
         // is on; keep a dirty flag and serialize on crash if this shows up.
-        crate::crash::record_tree(|| {
-            serde_json::to_string(&crate::wire::WireNode::from_node(&view)).unwrap_or_default()
-        });
+        crate::crash::record_view(&view);
         Some(view)
     }
 

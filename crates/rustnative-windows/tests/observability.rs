@@ -69,7 +69,7 @@ fn a_panic_leaves_a_report_with_the_tree_and_a_dump() {
     let appdata = scratch("panic");
     let output = crash_child("child_panics", &appdata);
     assert!(!output.status.success(), "the child crashed");
-    let reports = crash::reports(&crash::directory_in(&appdata, "dev.rustnative.crashes"));
+    let reports = crash::reports(&crash::directory_in(&appdata, "dev.rustnative.crashes").unwrap());
     let report = reports.first().expect("a report was written");
     assert!(report.message.contains("the save button broke"), "{}", report.message);
     assert_eq!(report.app_version, "1.2.3");
@@ -91,7 +91,7 @@ fn an_access_violation_leaves_a_report_and_a_dump() {
     let appdata = scratch("fault");
     let output = crash_child("child_faults", &appdata);
     assert!(!output.status.success());
-    let reports = crash::reports(&crash::directory_in(&appdata, "dev.rustnative.crashes"));
+    let reports = crash::reports(&crash::directory_in(&appdata, "dev.rustnative.crashes").unwrap());
     let report = reports.first().expect("a report was written");
     assert!(report.message.contains("0xC0000005"), "{}", report.message);
     assert!(report.dump.is_some());

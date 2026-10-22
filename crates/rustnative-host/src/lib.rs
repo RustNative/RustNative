@@ -351,7 +351,7 @@ mod host {
 
     pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) {
         // `$XDG_STATE_HOME/<id>/crashes`.
-        rustnative_core::crash::install(&app.id, version);
+        let _ = rustnative_core::crash::install(&app.id, version);
     }
 
     pub(super) fn run_catalogue(
@@ -442,7 +442,7 @@ mod host {
     }
 
     pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) {
-        rustnative_core::crash::install(&app.id, version);
+        let _ = rustnative_core::crash::install(&app.id, version);
     }
 
     pub(super) fn run_catalogue(
