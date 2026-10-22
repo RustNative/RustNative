@@ -1,0 +1,11 @@
+# The core's algorithmic budgets (plan Task 3.1 step 4). See SCHEMA.md.
+# Not a shipped target: nothing here is measured by `rustnative bench`. The
+# ratio is checked by `rustnative-core`'s own test
+# `diffing_ten_times_the_children_is_at_most_the_budgeted_ratio_more_work`,
+# in steps of diff work; `diff_1e4_instructions`, an instruction count from
+# `iai-callgrind` on Linux, is owed to CI (U24).
+target = "core"
+
+[budget]
+# One changed child among 10^5 keyed children, over the same among 10^4.
+diff_ratio_1e5_1e4 = { max = 12, tolerance = 0.0 }

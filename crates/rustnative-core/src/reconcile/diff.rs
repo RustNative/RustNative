@@ -3,6 +3,25 @@
 use super::snapshot::{TreeNode, TreeSnapshot};
 use crate::identity::NodeId;
 
+#[cfg(test)]
+thread_local! {
+    /// Steps of diff work, counted only in this crate's own tests: the
+    /// wall-clock-free stand-in for an instruction count (plan Task 3.1).
+    static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `steps` of work in a test build; compiles to nothing otherwise.
+/// ponytail: counts only the steps this file takes (`HashMap` work is
+/// amortized O(1) per step); an instruction count (`iai-callgrind`, owed to
+/// U24's CI job) sees everything.
+#[inline]
+fn tally(steps: usize) {
+    #[cfg(test)]
+    WORK.with(|work| work.set(work.get() + steps));
+    #[cfg(not(test))]
+    let _ = steps;
+}
+
 /// One structural change a backend must apply to keep its native objects
 /// in sync with a new [`TreeSnapshot`] (see [`TreeDiff`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,7 +30,14 @@ pub enum TreeOp {
     Insert(TreeNode),
     /// A node whose data changed since the previous snapshot.
     Update(TreeNode),
-    /// A node whose parent or sibling position changed.
+    /// A node whose parent changed, or whose order among the siblings it
+    /// kept changed.
+    ///
+    /// A sibling whose index shifted only because another was inserted or
+    /// removed does not move, and a reorder moves only the siblings outside
+    /// the longest run already in order. So `index` is where the node ends
+    /// up, not a step to replay: a backend places the children of every
+    /// parent an operation touched in the new snapshot's order (L3-F9).
     Move {
         /// The moved node's identity.
         id: NodeId,
@@ -56,6 +82,7 @@ impl TreeDiff {
         // Existing nodes are updated only when their semantic data changed;
         // order/parent changes are represented separately as Move operations.
         for node in next.nodes() {
+            tally(1);
             let Some(previous_node) = previous.get(node.id) else {
                 continue;
             };
@@ -67,16 +94,11 @@ impl TreeDiff {
                     operations.push(TreeOp::Update(node.clone()));
                 }
             }
-
-            if previous_node.parent != node.parent || previous_node.index != node.index {
-                layout_dirty = true;
-                operations.push(TreeOp::Move {
-                    id: node.id,
-                    parent: node.parent,
-                    index: node.index,
-                });
-            }
         }
+
+        let moves = moves(previous, next);
+        layout_dirty |= !moves.is_empty();
+        operations.extend(moves);
 
         Self { operations, layout_dirty }
     }
@@ -102,6 +124,64 @@ impl TreeDiff {
     pub fn invalidates_layout(&self) -> bool {
         self.layout_dirty
     }
+}
+
+/// The moves from `previous` to `next`: each surviving node whose parent
+/// changed, and, among the siblings that kept their parent, those outside
+/// the longest run that is already in order — the fewest a reorder needs.
+fn moves(previous: &TreeSnapshot, next: &TreeSnapshot) -> Vec<TreeOp> {
+    let mut moves = Vec::new();
+    let mut push = |node: &TreeNode| {
+        moves.push(TreeOp::Move { id: node.id, parent: node.parent, index: node.index });
+    };
+    for parent in next.nodes() {
+        tally(1);
+        let kept: Vec<(&TreeNode, usize)> = next
+            .children_of(parent.id)
+            .filter_map(|child| {
+                tally(1);
+                let old = previous.get(child.id).filter(|old| old.parent == child.parent)?;
+                Some((child, old.index))
+            })
+            .collect();
+        let old_order: Vec<usize> = kept.iter().map(|(_, index)| *index).collect();
+        for ((child, _), stays) in kept.iter().zip(longest_in_order(&old_order)) {
+            if !stays {
+                push(child);
+            }
+        }
+    }
+    for node in next.nodes() {
+        if previous.get(node.id).is_some_and(|old| old.parent != node.parent) {
+            push(node);
+        }
+    }
+    moves
+}
+
+/// Marks the members of one longest strictly increasing subsequence of
+/// `values` (patience sorting, O(n log n)).
+fn longest_in_order(values: &[usize]) -> Vec<bool> {
+    let mut tails: Vec<usize> = Vec::new();
+    let mut before = vec![None; values.len()];
+    let search = 1 + usize::try_from(values.len().max(1).ilog2()).unwrap_or(0);
+    for (at, &value) in values.iter().enumerate() {
+        tally(search);
+        let slot = tails.partition_point(|&tail| values[tail] < value);
+        before[at] = slot.checked_sub(1).map(|slot| tails[slot]);
+        if slot == tails.len() {
+            tails.push(at);
+        } else {
+            tails[slot] = at;
+        }
+    }
+    let mut keep = vec![false; values.len()];
+    let mut cursor = tails.last().copied();
+    while let Some(at) = cursor {
+        keep[at] = true;
+        cursor = before[at];
+    }
+    keep
 }
 
 /// How a surviving node's data changed between two snapshots.
@@ -250,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn diff_detects_insert_remove_and_move() {
+    fn diff_detects_insert_and_remove_without_moving_shifted_siblings() {
         let previous = Node::column("root", [label("a", "a"), label("b", "b")]);
         let next = Node::column("root", [label("b", "b"), label("c", "c")]);
         let previous_snapshot = TreeSnapshot::from_node(&previous).unwrap();
@@ -267,10 +347,8 @@ mod tests {
                 .iter()
                 .any(|op| matches!(op, TreeOp::Insert(node) if node.id == NodeId::from_key("c")))
         );
-        assert!(diff.operations().iter().any(|op| matches!(
-            op,
-            TreeOp::Move { id, .. } if *id == NodeId::from_key("b")
-        )));
+        // `b` shifted only because `a` went: not a move (L3-F9).
+        assert!(!diff.operations().iter().any(|op| matches!(op, TreeOp::Move { .. })));
     }
 
     #[test]
@@ -305,6 +383,43 @@ mod tests {
         let diff = TreeDiff::between(&previous, &next);
         assert_eq!(diff.operations().len(), 1);
         assert!(matches!(diff.operations()[0], TreeOp::Update(_)));
+    }
+
+    /// Plan Task 3.1 step 4: one changed child among 10⁵ costs at most
+    /// `diff_ratio_1e5_1e4` times what it costs among 10⁴ (linear work is
+    /// 10), counted in steps of diff work rather than time.
+    #[test]
+    fn diffing_ten_times_the_children_is_at_most_the_budgeted_ratio_more_work() {
+        let budget = include_str!("../../../../budgets/core.toml");
+        let max: usize = budget
+            .lines()
+            .find(|line| line.starts_with("diff_ratio_1e5_1e4"))
+            .and_then(|line| line.split("max = ").nth(1))
+            .and_then(|rest| rest.split([',', ' ', '}']).next())
+            .and_then(|max| max.parse().ok())
+            .expect("budgets/core.toml has diff_ratio_1e5_1e4 = { max = N, ... }");
+        let work = |count: usize| {
+            let tree = |changed: bool| {
+                Node::column(
+                    "root",
+                    (0..count)
+                        .map(|index| {
+                            let text =
+                                if changed && index == count / 2 { "changed" } else { "same" };
+                            label(&format!("item-{index}"), text)
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            };
+            let previous = TreeSnapshot::from_node(&tree(false)).unwrap();
+            let next = TreeSnapshot::from_node(&tree(true)).unwrap();
+            WORK.with(|work| work.set(0));
+            let diff = TreeDiff::between(&previous, &next);
+            assert_eq!(diff.operations().len(), 1);
+            WORK.with(std::cell::Cell::get)
+        };
+        let (small, large) = (work(10_000), work(100_000));
+        assert!(large <= small * max, "10⁴: {small} steps, 10⁵: {large} steps (budget ×{max})");
     }
 
     #[test]

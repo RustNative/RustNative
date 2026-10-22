@@ -874,3 +874,202 @@ mod url_policy {
         }
     }
 }
+
+// ---------------------------------------------------------------------
+// Reconciliation: moves, and the naive-diff oracle (L3-F9, plan Task 3.1).
+// ---------------------------------------------------------------------
+
+#[allow(clippy::expect_used, clippy::panic, reason = "a failed expectation is the test failing")]
+mod moves {
+    use std::collections::{HashMap, HashSet};
+
+    use proptest::prelude::*;
+
+    use rustnative_core::{
+        Control, Cursor, LayoutStyle, Node, NodeId, TreeDiff, TreeNode, TreeOp, TreeSnapshot,
+    };
+
+    fn labels(keys: &[usize]) -> Node {
+        Node::column(
+            "root",
+            keys.iter().map(|key| Node::label(format!("item-{key}"), "x")).collect::<Vec<_>>(),
+        )
+    }
+
+    fn diff(previous: &Node, next: &Node) -> TreeDiff {
+        let (Ok(previous), Ok(next)) =
+            (TreeSnapshot::from_node(previous), TreeSnapshot::from_node(next))
+        else {
+            panic!("unique keys");
+        };
+        TreeDiff::between(&previous, &next)
+    }
+
+    /// L3-F9: removing the first of 1 000 children was 1 remove and 999
+    /// moves, each a native reorder; the siblings did not change order.
+    #[test]
+    fn removing_the_first_of_many_children_is_one_operation() {
+        let all: Vec<usize> = (0..1_000).collect();
+        let ops = diff(&labels(&all), &labels(&all[1..]));
+        assert_eq!(ops.operations().len(), 1, "{} operations", ops.operations().len());
+        assert!(matches!(ops.operations()[0], TreeOp::Remove(_)));
+    }
+
+    #[test]
+    fn inserting_at_the_front_is_one_operation() {
+        let all: Vec<usize> = (0..100).collect();
+        let ops = diff(&labels(&all[1..]), &labels(&all));
+        assert_eq!(ops.operations().len(), 1, "{} operations", ops.operations().len());
+        assert!(matches!(ops.operations()[0], TreeOp::Insert(_)));
+    }
+
+    /// The length of the longest increasing subsequence: the siblings a
+    /// reorder can leave where they are.
+    fn longest_increasing(values: &[usize]) -> usize {
+        let mut tails: Vec<usize> = Vec::new();
+        for &value in values {
+            let at = tails.partition_point(|&tail| tail < value);
+            if at == tails.len() {
+                tails.push(value);
+            } else {
+                tails[at] = value;
+            }
+        }
+        tails.len()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// A keyed reorder keeps every object (no remove and insert of a
+        /// surviving key) and moves only the fewest siblings it must.
+        #[test]
+        fn a_keyed_reorder_is_only_the_fewest_moves(
+            order in Just((0..24usize).collect::<Vec<_>>()).prop_shuffle()
+        ) {
+            let ops = diff(&labels(&(0..24).collect::<Vec<_>>()), &labels(&order));
+            let only_moves = ops.operations().iter().all(|op| matches!(op, TreeOp::Move { .. }));
+            prop_assert!(only_moves, "a surviving key was removed or inserted");
+            prop_assert_eq!(ops.operations().len(), 24 - longest_increasing(&order));
+        }
+    }
+
+    // The oracle: a backend that applies the real diff ends with exactly the
+    // tree a backend that removes everything and inserts everything ends
+    // with, which is the next tree.
+
+    /// What a backend holds: each object's data and each parent's children.
+    #[derive(Debug, Default, PartialEq)]
+    struct Model {
+        objects: HashMap<NodeId, TreeNode>,
+        children: HashMap<Option<NodeId>, Vec<NodeId>>,
+    }
+
+    impl Model {
+        /// Applies `ops` as the native backends do, then reorders every
+        /// touched parent from `next` (their `reorder`). Position fields are
+        /// cleared: an object's place is its parent's child list.
+        fn apply(&mut self, ops: &[TreeOp], next: &TreeSnapshot) {
+            let mut touched = HashSet::new();
+            for op in ops {
+                match op {
+                    TreeOp::Insert(node) => {
+                        touched.insert(node.parent);
+                        self.children.entry(node.parent).or_default().push(node.id);
+                        self.objects.insert(node.id, TreeNode { index: 0, ..node.clone() });
+                    }
+                    TreeOp::Update(node) => {
+                        let object = self.objects.get_mut(&node.id).expect("updated object exists");
+                        *object = TreeNode { index: 0, parent: object.parent, ..node.clone() };
+                    }
+                    TreeOp::Move { id, parent, .. } => {
+                        let object = self.objects.get_mut(id).expect("moved object exists");
+                        let previous = std::mem::replace(&mut object.parent, *parent);
+                        if let Some(siblings) = self.children.get_mut(&previous) {
+                            siblings.retain(|child| child != id);
+                        }
+                        self.children.entry(*parent).or_default().push(*id);
+                        touched.insert(previous);
+                        touched.insert(*parent);
+                    }
+                    TreeOp::Remove(node) => {
+                        let object = self.objects.remove(&node.id).expect("removed object exists");
+                        if let Some(siblings) = self.children.get_mut(&object.parent) {
+                            siblings.retain(|child| *child != node.id);
+                        }
+                        self.children.remove(&Some(node.id));
+                        touched.insert(object.parent);
+                    }
+                }
+            }
+            for parent in touched.into_iter().flatten() {
+                let order: Vec<NodeId> = next.children_of(parent).map(|child| child.id).collect();
+                if let Some(children) = self.children.get_mut(&Some(parent)) {
+                    children.sort_by_key(|id| order.iter().position(|other| other == id));
+                }
+            }
+            self.children.retain(|_, children| !children.is_empty());
+        }
+
+        fn of(snapshot: &TreeSnapshot) -> Self {
+            let mut model = Self::default();
+            let all: Vec<TreeOp> =
+                snapshot.ordered_nodes().into_iter().cloned().map(TreeOp::Insert).collect();
+            model.apply(&all, snapshot);
+            model
+        }
+    }
+
+    fn leaf() -> impl Strategy<Value = Node> {
+        let key = prop_oneof![Just("a"), Just("b"), Just("c"), Just("d"), Just("e")];
+        (key, 0u8..6, any::<bool>()).prop_map(|(key, variant, flag)| match variant {
+            0 => Node::label(key, if flag { "x" } else { "y" }),
+            1 => Node::checkbox(key, "check", flag),
+            2 => Node::select(key, ["one", if flag { "two" } else { "three" }], Some(0)),
+            3 => {
+                Node::label(key, "c").with_cursor(if flag { Cursor::Pointer } else { Cursor::Text })
+            }
+            4 => Node::foreign(key, if flag { "clock" } else { "map" }, LayoutStyle::new()),
+            _ => Node::control(key, Control::Toggle { label: "t".into(), on: flag }),
+        })
+    }
+
+    fn tree() -> impl Strategy<Value = Node> {
+        leaf().prop_recursive(3, 24, 5, |inner| {
+            let key = prop_oneof![Just("p"), Just("q"), Just("r"), Just("s")];
+            (key, proptest::collection::vec(inner, 0..5), any::<bool>()).prop_map(
+                |(key, children, row)| {
+                    if row { Node::row(key, children) } else { Node::column(key, children) }
+                },
+            )
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1_024))]
+
+        #[test]
+        fn the_real_diff_builds_the_same_tree_as_the_naive_one(
+            previous in tree(),
+            next in tree(),
+        ) {
+            let root = |node| Node::column("root", [node]);
+            let (Ok(previous), Ok(next)) =
+                (TreeSnapshot::from_node(&root(previous)), TreeSnapshot::from_node(&root(next)))
+            else {
+                return Ok(());
+            };
+            let mut real = Model::of(&previous);
+            real.apply(TreeDiff::between(&previous, &next).operations(), &next);
+
+            let mut naive = Model::of(&previous);
+            let mut everything: Vec<TreeOp> =
+                previous.ordered_nodes().into_iter().rev().cloned().map(TreeOp::Remove).collect();
+            everything.extend(next.ordered_nodes().into_iter().cloned().map(TreeOp::Insert));
+            naive.apply(&everything, &next);
+
+            prop_assert_eq!(&naive, &Model::of(&next));
+            prop_assert_eq!(real, naive);
+        }
+    }
+}

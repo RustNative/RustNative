@@ -1359,17 +1359,27 @@ impl Node {
         }
     }
 
+    /// Fails on the first node, in preorder, whose id an earlier node
+    /// already has — the same one every time, whatever else repeats. A
+    /// debug build also names both nodes on standard error, by key and
+    /// position, since the id alone does not say which two collided.
     pub(crate) fn validate_unique_ids(&self) -> Result<(), TreeError> {
-        let mut count = HashMap::new();
-        self.visit(&mut |node, _, _| {
-            *count.entry(node.id()).or_insert(0usize) += 1;
+        let mut seen = HashMap::new();
+        let mut duplicate = None;
+        self.visit(&mut |node, parent, index| {
+            if duplicate.is_none() {
+                if let Some(first) = seen.insert(node.id(), (parent, index)) {
+                    duplicate = Some((node.id(), first, (parent, index)));
+                }
+            }
         });
-
-        if let Some((id, _)) = count.into_iter().find(|(_, count)| *count > 1) {
-            return Err(TreeError::DuplicateNodeId(id));
+        let Some((id, first, second)) = duplicate else {
+            return Ok(());
+        };
+        if cfg!(debug_assertions) {
+            eprintln!("rustnative: {}", duplicate_diagnostic(id, first, second));
         }
-
-        Ok(())
+        Err(TreeError::DuplicateNodeId(id))
     }
 
     /// Used only by the component runtime while scoping a freshly-rendered
@@ -1390,6 +1400,26 @@ impl Node {
             Self::Row(node) => node.id = id,
         }
     }
+}
+
+/// Names the two nodes that share `id`, each by its position: which child
+/// of which parent (by key) it is.
+fn duplicate_diagnostic(
+    id: NodeId,
+    first: (Option<NodeId>, usize),
+    second: (Option<NodeId>, usize),
+) -> String {
+    let key = |id: NodeId| id.local_key().unwrap_or_else(|| format!("{}", id.get()));
+    let at = |(parent, index): (Option<NodeId>, usize)| match parent {
+        Some(parent) => format!("child {index} of \"{}\"", key(parent)),
+        None => "the root".to_owned(),
+    };
+    format!(
+        "two nodes share the key \"{}\": {} and {}; the tree is not realized",
+        key(id),
+        at(first),
+        at(second)
+    )
 }
 
 /// The style spellings (`PLAN.md` 2.14, Milestone 58): utility classes
@@ -1967,6 +1997,50 @@ mod tests {
         assert!(button.is_disabled());
         let button = button.disabled(false);
         assert!(!button.is_disabled());
+    }
+
+    #[test]
+    fn the_first_duplicate_in_tree_order_is_the_one_reported() {
+        // Task 3.1 step 2: two pairs repeat; the earlier pair is reported,
+        // every time, rather than whichever a hash map yields first.
+        let tree = Node::column(
+            "root",
+            [
+                Node::label("x", "1"),
+                Node::label("y", "1"),
+                Node::label("x", "2"),
+                Node::label("y", "2"),
+            ],
+        );
+        for _ in 0..32 {
+            assert_eq!(
+                tree.validate_unique_ids(),
+                Err(TreeError::DuplicateNodeId(NodeId::from_key("x")))
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_debug_build_names_both_nodes_that_share_a_key() {
+        let message = duplicate_diagnostic(
+            NodeId::from_key("dup"),
+            (Some(NodeId::from_key("root")), 0),
+            (Some(NodeId::from_key("list")), 3),
+        );
+        assert!(message.contains("\"dup\""), "{message}");
+        assert!(message.contains("child 0 of \"root\""), "{message}");
+        assert!(message.contains("child 3 of \"list\""), "{message}");
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_release_build_reports_the_same_duplicate() {
+        let tree = Node::column("root", [Node::label("dup", "a"), Node::label("dup", "b")]);
+        assert_eq!(
+            tree.validate_unique_ids(),
+            Err(TreeError::DuplicateNodeId(NodeId::from_key("dup")))
+        );
     }
 
     #[test]
