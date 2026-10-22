@@ -241,12 +241,16 @@ impl<T: 'static> Store<T> {
     ///
     /// Called from inside another update of the same store, the change is
     /// queued and applied as soon as the running one finishes.
+    ///
+    /// A change that panics ends its update there: the changes queued
+    /// behind it are dropped, readers are told the value changed (it may
+    /// have, part way), and the store takes updates again (L3-F40).
     pub fn update(&self, change: impl FnOnce(&mut T) + 'static) {
         if self.inner.applying.get() {
             self.inner.pending.borrow_mut().push(Box::new(change));
             return;
         }
-        self.inner.applying.set(true);
+        let _applying = Applying::begin(&self.inner);
         change(&mut self.inner.value.borrow_mut());
         loop {
             let next = {
@@ -256,8 +260,26 @@ impl<T: 'static> Store<T> {
             let Some(next) = next else { break };
             next(&mut self.inner.value.borrow_mut());
         }
-        self.inner.applying.set(false);
-        self.inner.version.set(self.inner.version.get().wrapping_add(1));
+    }
+}
+
+/// An update in progress; ends it however the update ends.
+struct Applying<'a, T>(&'a Inner<T>);
+
+impl<'a, T> Applying<'a, T> {
+    fn begin(inner: &'a Inner<T>) -> Self {
+        inner.applying.set(true);
+        Self(inner)
+    }
+}
+
+impl<T> Drop for Applying<'_, T> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.pending.borrow_mut().clear();
+        }
+        self.0.applying.set(false);
+        self.0.version.set(self.0.version.get().wrapping_add(1));
         EPOCH.with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
     }
 }

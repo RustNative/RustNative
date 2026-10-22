@@ -3,15 +3,25 @@
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 use std::rc::Rc;
 
-use super::{ComponentTree, RenderCause};
+use super::{ComponentEntry, ComponentTree, RenderCause};
 use crate::component::boundary::{BoundaryState, Failure};
 use crate::component::context::AnimationRequest;
 use crate::identity::ComponentId;
 use crate::scheduler::{SupervisionPolicy, panic_message};
 use crate::state::{Selection, Store};
+
+/// How [`ComponentTree::call`] went.
+pub(super) enum Called<R> {
+    /// There is no such component.
+    Missing,
+    /// It panicked and a boundary contained the panic.
+    Contained,
+    /// It returned this.
+    Done(R),
+}
 
 impl ComponentTree {
     pub(crate) fn register_boundary(&mut self, id: ComponentId, state: Rc<RefCell<BoundaryState>>) {
@@ -39,13 +49,15 @@ impl ComponentTree {
             .filter(|id| self.is_descendant(*id, boundary))
             .collect::<Vec<_>>();
         for id in doomed {
-            // A component that was rendering when the panic unwound is not
-            // in the map any more; its entry, and with it its task scope,
-            // was dropped by the unwind.
+            // Every component is still in the map, the ones rendering when
+            // the panic unwound included (`abandon_render`), so each is torn
+            // down as if unmounted. A panic in that teardown is a second
+            // failure of a subtree already being discarded: contained too.
             if let Some(mut entry) = self.components.remove(&id) {
+                let mut failure = None;
                 entry.task_scope.cancel_all();
-                Self::dispose_effects(&mut entry);
-                let _ = catch_unwind(AssertUnwindSafe(|| entry.component.unmounted()));
+                Self::dispose_effects(&mut entry, &mut failure, true);
+                let _ = crate::panic::catch(true, || entry.component.unmounted());
             }
             self.paths.remove(&id);
             self.forget(id);
@@ -89,6 +101,15 @@ impl ComponentTree {
     /// nearest boundary above it that contains failures; with none, the
     /// panic continues to the application's panic policy.
     pub(crate) fn fail(&mut self, id: ComponentId, payload: Box<dyn Any + Send>) {
+        let Some(boundary) = self.containing_boundary(id) else {
+            resume_unwind(payload);
+        };
+        self.contain(boundary, panic_message(&*payload));
+        self.mark_dirty(boundary, RenderCause::Failure);
+    }
+
+    /// The nearest boundary above `id` that contains failures.
+    fn containing_boundary(&self, id: ComponentId) -> Option<ComponentId> {
         let mut current = self.parents.get(&id).copied();
         while let Some(ancestor) = current {
             let contains = self
@@ -96,13 +117,41 @@ impl ComponentTree {
                 .get(&ancestor)
                 .is_some_and(|state| state.borrow().policy != SupervisionPolicy::Escalate);
             if contains {
-                self.contain(ancestor, panic_message(&*payload));
-                self.mark_dirty(ancestor, RenderCause::Failure);
-                return;
+                return Some(ancestor);
             }
             current = self.parents.get(&ancestor).copied();
         }
-        resume_unwind(payload);
+        None
+    }
+
+    /// Runs component `id`'s own code outside rendering — an event, a
+    /// message, its effects — with its entry out of the map. Every such
+    /// call goes through here, so the entry is back in the map however `f`
+    /// ends (L3-F2), and a panic is contained at the nearest boundary that
+    /// contains failures, or continues to the application's panic policy
+    /// ([`Self::fail`]). The panic hook sees which of the two it is
+    /// ([`crate::panic::catch`]).
+    ///
+    /// [`Called::Missing`] when there is no such component;
+    /// [`Called::Contained`] when `f` panicked and a boundary contained it.
+    pub(super) fn call<R>(
+        &mut self,
+        id: ComponentId,
+        f: impl FnOnce(&mut Self, &mut ComponentEntry) -> R,
+    ) -> Called<R> {
+        let Some(mut entry) = self.components.remove(&id) else {
+            return Called::Missing;
+        };
+        let contains = self.containing_boundary(id).is_some();
+        let outcome = crate::panic::catch(contains, || f(self, &mut entry));
+        self.components.insert(id, entry);
+        match outcome {
+            Ok(value) => Called::Done(value),
+            Err(payload) => {
+                self.fail(id, payload);
+                Called::Contained
+            }
+        }
     }
 
     /// The failures contained since the last call, oldest first.

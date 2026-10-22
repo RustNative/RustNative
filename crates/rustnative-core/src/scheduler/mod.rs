@@ -37,6 +37,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 use crate::identity::ComponentId;
+use supervise::CatchUnwind;
 
 /// Stable identity for one spawned task.
 #[derive(
@@ -292,8 +293,37 @@ impl Drop for TaskScopeInner {
 
 pub(crate) struct CompletedTask {
     pub(crate) target: ComponentId,
-    pub(crate) message: Box<dyn Any + Send>,
+    /// The message, or the panic that ended the task instead (L3-F21): a
+    /// task's panic is its component's, raised on the component's thread.
+    pub(crate) message: std::thread::Result<Box<dyn Any + Send>>,
     cancelled: Arc<AtomicBool>,
+}
+
+fn boxed<M: Send + 'static>(message: M) -> Box<dyn Any + Send> {
+    Box::new(message)
+}
+
+impl SchedulerInner {
+    /// Queues `message` for `target`, unless the task was cancelled, and
+    /// wakes the host.
+    fn complete(
+        &self,
+        target: ComponentId,
+        message: std::thread::Result<Box<dyn Any + Send>>,
+        cancelled: &Arc<AtomicBool>,
+    ) {
+        if cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        self.completed.lock().push_back(CompletedTask {
+            target,
+            message,
+            cancelled: Arc::clone(cancelled),
+        });
+        if let Some(waker) = self.waker.lock().clone() {
+            waker();
+        }
+    }
 }
 
 struct SchedulerInner {
@@ -441,23 +471,14 @@ impl Scheduler {
         let task_cancelled = Arc::clone(&cancelled);
         let task_settled = Arc::clone(&settled);
         let handle = self.inner.executor.spawn(Box::pin(async move {
-            let value = future.await;
+            let outcome = CatchUnwind::contained(future).await;
             // Re-checked authoritatively in `drain` against the same shared
             // flag: even if this check races a concurrent `cancel()` and
             // sees a stale `false`, the entry is filtered out for real at
             // drain time, so a cancelled task's result can never reach the
             // component regardless of exactly when `cancel()` ran relative
             // to this line (see `scheduler_stress` tests below).
-            if !task_cancelled.load(Ordering::Acquire) {
-                inner.completed.lock().push_back(CompletedTask {
-                    target,
-                    message: Box::new(value),
-                    cancelled: task_cancelled,
-                });
-                if let Some(waker) = inner.waker.lock().clone() {
-                    waker();
-                }
-            }
+            inner.complete(target, outcome.map(boxed), &task_cancelled);
             task_settled(id);
         }));
         TaskHandle { id, abort: Arc::from(handle), cancelled, settled }
@@ -488,17 +509,8 @@ impl Scheduler {
         let task_cancelled = Arc::clone(&cancelled);
         let task_settled = Arc::clone(&settled);
         let handle = local.spawn_local(Box::pin(async move {
-            let value = future.await;
-            if !task_cancelled.load(Ordering::Acquire) {
-                inner.completed.lock().push_back(CompletedTask {
-                    target,
-                    message: Box::new(value),
-                    cancelled: task_cancelled,
-                });
-                if let Some(waker) = inner.waker.lock().clone() {
-                    waker();
-                }
-            }
+            let outcome = CatchUnwind::contained(future).await;
+            inner.complete(target, outcome.map(boxed), &task_cancelled);
             task_settled(id);
         }));
         TaskHandle { id, abort: Arc::from(handle), cancelled, settled }

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::{ComponentTree, RenderCause};
+use super::{Called, ComponentTree, RenderCause};
 use crate::identity::{ComponentId, NodeId};
 use crate::scheduler::TaskHandle;
 use crate::state::Store;
@@ -39,25 +39,21 @@ impl ComponentTree {
         let mut delivered = false;
         while let Some(queued) = self.deferred_messages.pop_front() {
             let target = queued.target;
-            let Some(mut entry) = self.components.remove(&target) else { continue };
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let outcome = self.call(target, |_, entry| {
                 let accepted = entry.component.message_any(queued.message);
                 if accepted {
                     entry.component.updated();
                 }
                 accepted
-            }));
-            self.components.insert(target, entry);
+            });
             match outcome {
-                Ok(true) => {
+                Called::Missing | Called::Done(false) => {}
+                Called::Done(true) => {
                     self.mark_dirty(target, RenderCause::Message);
                     delivered = true;
                 }
-                Ok(false) => {}
-                Err(payload) => {
-                    self.fail(target, payload);
-                    delivered = true;
-                }
+                // Contained at a boundary, which now shows its fallback.
+                Called::Contained => delivered = true,
             }
             if self.scheduler.now().saturating_sub(started) >= self.render_budget {
                 break;

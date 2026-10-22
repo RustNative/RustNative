@@ -39,7 +39,7 @@
 //! prepared value.
 
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -49,9 +49,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use super::{
-    CompletedTask, ExecutorHandle, LocalExecutor, Scheduler, TaskHandle, TaskId, TaskScope,
-};
+use super::{ExecutorHandle, LocalExecutor, Scheduler, TaskHandle, TaskId, TaskScope};
 
 /// What happens when supervised work fails; see the [module
 /// documentation](crate::scheduler::supervise).
@@ -130,17 +128,28 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "a panic with a non-string payload".to_owned())
 }
 
-/// A future that turns a panic while polling into an `Err`.
-struct CatchUnwind<F> {
+/// A future that turns a panic while polling into an `Err`; `contains` as
+/// [`crate::panic::catch`] takes it.
+pub(crate) struct CatchUnwind<F> {
     future: Pin<Box<F>>,
+    contains: bool,
+}
+
+impl<F> CatchUnwind<F> {
+    /// A task's own catch: its panic is delivered to its component, so it
+    /// is contained where it is raised.
+    pub(crate) fn contained(future: F) -> Self {
+        Self { future: Box::pin(future), contains: true }
+    }
 }
 
 impl<F: Future> Future for CatchUnwind<F> {
     type Output = std::thread::Result<F::Output>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let contains = self.contains;
         let future = self.future.as_mut();
-        match catch_unwind(AssertUnwindSafe(move || future.poll(cx))) {
+        match crate::panic::catch(contains, move || future.poll(cx)) {
             Ok(Poll::Pending) => Poll::Pending,
             Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),
             Err(payload) => Poll::Ready(Err(payload)),
@@ -184,7 +193,11 @@ impl TaskScope {
             let mut attempt = 0_u32;
             loop {
                 attempt += 1;
-                match (CatchUnwind { future: Box::pin(make()) }).await {
+                let attempt_run = CatchUnwind {
+                    future: Box::pin(make()),
+                    contains: policy != SupervisionPolicy::Escalate,
+                };
+                match attempt_run.await {
                     Ok(value) => return Ok(value),
                     Err(payload) => {
                         if policy == SupervisionPolicy::Escalate {
@@ -263,17 +276,7 @@ pub(crate) struct Poster {
 
 impl Poster {
     fn post<M: Send + 'static>(&self, message: M) {
-        if self.cancelled.load(Ordering::Acquire) {
-            return;
-        }
-        self.scheduler.inner.completed.lock().push_back(CompletedTask {
-            target: self.target,
-            message: Box::new(message),
-            cancelled: Arc::clone(&self.cancelled),
-        });
-        if let Some(waker) = self.scheduler.inner.waker.lock().clone() {
-            waker();
-        }
+        self.scheduler.inner.complete(self.target, Ok(Box::new(message)), &self.cancelled);
     }
 }
 
@@ -298,8 +301,12 @@ impl Scheduler {
         let poster = Poster { scheduler: self.clone(), target, cancelled: Arc::clone(&cancelled) };
         let future = body(poster);
         let task_settled = Arc::clone(&settled);
+        let scheduler = self.clone();
+        let task_cancelled = Arc::clone(&cancelled);
         let handle = self.inner.executor.spawn(Box::pin(async move {
-            future.await;
+            if let Err(payload) = CatchUnwind::contained(future).await {
+                scheduler.inner.complete(target, Err(payload), &task_cancelled);
+            }
             task_settled(id);
         }));
         TaskHandle { id, abort: Arc::from(handle), cancelled, settled }
@@ -325,9 +332,12 @@ impl std::fmt::Debug for Background {
     }
 }
 
+/// Where offloaded work leaves its outcome, and who to wake for it.
+type Slot<T> = Arc<Mutex<(Option<std::thread::Result<T>>, Option<Waker>)>>;
+
 /// A result being computed on the executor; see [`Background::offload`].
 pub struct Offloaded<T> {
-    slot: Arc<Mutex<(Option<T>, Option<Waker>)>>,
+    slot: Slot<T>,
     handle: Box<dyn ExecutorHandle>,
 }
 
@@ -336,8 +346,13 @@ impl<T> Future for Offloaded<T> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
         let mut slot = self.slot.lock();
-        if let Some(value) = slot.0.take() {
-            return Poll::Ready(value);
+        match slot.0.take() {
+            Some(Ok(value)) => return Poll::Ready(value),
+            Some(Err(payload)) => {
+                drop(slot);
+                resume_unwind(payload);
+            }
+            None => {}
         }
         slot.1 = Some(cx.waker().clone());
         Poll::Pending
@@ -383,7 +398,8 @@ impl Background {
         let slot = Arc::new(Mutex::new((None, None::<Waker>)));
         let filled = Arc::clone(&slot);
         let handle = self.scheduler.inner.executor.spawn(Box::pin(async move {
-            let value = future.await;
+            // A panic is the awaiting task's, raised where it awaits.
+            let value = CatchUnwind::contained(future).await;
             let waker = {
                 let mut slot = filled.lock();
                 slot.0 = Some(value);

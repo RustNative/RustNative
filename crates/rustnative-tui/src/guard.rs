@@ -8,7 +8,7 @@
 //! | Path | How |
 //! |---|---|
 //! | normal exit | the terminal's `Drop` |
-//! | a panic, caught or not | a panic hook installed once and chained to the hook before it, so the report prints on the restored screen |
+//! | a panic that ends the run | a panic hook installed once and chained to the hook before it, so the report prints on the restored screen |
 //! | `SIGTERM`, `SIGINT`, `SIGQUIT`, `SIGHUP` | the loop ends cleanly (flushing state) and drops the terminal; a second signal while it is stuck restores from the signal handler and exits with `128 + signal` |
 //! | `SIGTSTP` | restored, stopped, and retaken on `SIGCONT` with a full redraw |
 //! | Ctrl+Break, the console closing, logoff, shutdown (Windows) | the control handler tells the loop, waits up to three seconds for it, then restores itself |
@@ -18,24 +18,51 @@
 //! screen, cursor visibility and shape, autowrap, mouse reporting, focus
 //! reporting, bracketed paste, the kitty keyboard protocol, a frame left
 //! open by synchronized output, the SGR state, and the window title.
+//!
+//! A panic the application survives restores nothing (L6-F1): one a
+//! boundary or the session contains under the [`rustnative_core::PanicPolicy`]
+//! ([`rustnative_core::panic::is_contained`]), and one on a thread other
+//! than the one holding the terminal, which ends that thread, not the run.
+//! The session draws its next frame whole, over whatever the report
+//! printed. Under `panic = "abort"` every panic ends the process, so every
+//! panic restores.
 
-use std::sync::Once;
+use std::sync::{Mutex, Once};
+use std::thread::ThreadId;
 
 use rustnative_core::{Restoration, TeardownPolicy};
 
 static HOOK: Once = Once::new();
 
+/// The thread that took the terminal last.
+static HOLDER: Mutex<Option<ThreadId>> = Mutex::new(None);
+
 /// Installs the panic hook that restores the terminal, chained to the hook
 /// already installed (the core's crash capture, the test harness's, or the
-/// default). Done once per process.
+/// default), once per process; and records the calling thread as the one
+/// holding the terminal.
 pub(crate) fn install_panic_hook() {
+    *HOLDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some(std::thread::current().id());
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            restore();
+            if ends_the_run() {
+                restore();
+            }
             previous(info);
         }));
     });
+}
+
+/// Whether the panic being raised on this thread ends the run that holds
+/// the terminal.
+fn ends_the_run() -> bool {
+    if cfg!(panic = "abort") {
+        return true;
+    }
+    let holder = *HOLDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    !rustnative_core::panic::is_contained() && holder == Some(std::thread::current().id())
 }
 
 /// Restores the terminal now, if a session holds it — what an application

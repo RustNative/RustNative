@@ -27,7 +27,7 @@
 //! [`ComponentTree::take_failures`]: crate::ComponentTree::take_failures
 
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -129,9 +129,10 @@ impl<C: Component> Component for Boundary<C> {
         if self.state.borrow().failure.is_none() {
             let depth = crate::i18n::depth();
             let props = self.props.props.clone();
-            let rendered = catch_unwind(AssertUnwindSafe(|| {
+            let contains = self.state.borrow().policy != SupervisionPolicy::Escalate;
+            let rendered = crate::panic::catch(contains, || {
                 context.child_with_props("content", props, C::new)
-            }));
+            });
             match rendered {
                 Ok(node) => return node,
                 Err(payload) => {

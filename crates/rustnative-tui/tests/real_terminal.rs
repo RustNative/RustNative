@@ -17,7 +17,8 @@ mod pty;
 use std::time::Duration;
 
 use rustnative_core::{
-    Application, Component, Event, KeyCode, KeyModifiers, Node, NodeId, Platform, Size, Window,
+    Application, Component, Event, KeyCode, KeyModifiers, Node, NodeId, PanicPolicy, Platform,
+    Size, Window,
 };
 use rustnative_tui::TuiPlatform;
 
@@ -59,6 +60,7 @@ impl Component for Probe {
                 ),
                 Node::label("key", format!("key [{}]", self.key)),
                 Node::label("text", format!("text [{}]", self.text)),
+                Node::label("mode", format!("mode [{}]", terminal_state())),
                 Node::button("boom", "Boom"),
             ],
         )
@@ -145,6 +147,9 @@ fn child() {
         first = TuiPlatform::new().run(&mut application);
     }
     let mut application = Application::new(Probe::new(()), Window::new("Probe", Size::new(0, 0)));
+    if scenario == "contained" {
+        application.set_panic_policy(PanicPolicy::ReportAndContinue);
+    }
     let outcome = first.and(TuiPlatform::new().run(&mut application));
     println!("AFTER {}", terminal_state());
     match outcome {
@@ -265,6 +270,39 @@ fn a_panic_restores_the_terminal() {
     assert_same_mode(&terminal);
     #[cfg(unix)]
     assert_cooked(&terminal);
+}
+
+/// The mode the child showed last, from its `mode [...]` label.
+fn shown_mode(terminal: &pty::Pty) -> Option<String> {
+    let text = terminal.screen.text();
+    let (_, rest) = text.rsplit_once("mode [")?;
+    Some(rest.split_once(']')?.0.to_owned())
+}
+
+// L6-F1: the verify6 assertion — after a panic the policy contains, the
+// terminal is as the session set it, and a key arrives without Enter.
+#[test]
+fn a_contained_panic_leaves_the_terminal_raw() {
+    let mut terminal = pty::Pty::spawn("contained", 60, 16);
+    assert!(terminal.wait_for("hello pty", WAIT), "{}", terminal.screen.text());
+    terminal.pump(Duration::from_millis(300));
+    let before = shown_mode(&terminal).expect("the mode is shown");
+    terminal.send(b"\t\r"); // focus Boom, press it: the policy continues
+    terminal.pump(Duration::from_millis(500));
+    terminal.send(b"x");
+    assert!(
+        terminal.wait_for("text [x]", WAIT),
+        "the key reached the application without Enter:\n{}",
+        terminal.screen.text()
+    );
+    assert_eq!(shown_mode(&terminal), Some(before), "the console mode is unchanged");
+    #[cfg(unix)]
+    assert_eq!(terminal.local_flags() & (libc::ICANON | libc::ECHO), 0, "still raw");
+    terminal.send(&[0x03]);
+    assert!(terminal.wait_exit(WAIT).is_some());
+    assert!(terminal.wait_for("RESULT ok", WAIT), "{}", terminal.screen.text());
+    assert_restored(&terminal);
+    assert_same_mode(&terminal);
 }
 
 #[test]

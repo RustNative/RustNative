@@ -704,30 +704,47 @@ impl<T: Terminal> Session<T> {
     // ------------------------------------------------------------------
 
     fn dispatch(&mut self, window: WindowId, event: Event) {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.app.dispatch_to_window(window, event)
-        }));
+        let contains = self.contains_panics_in(window);
+        let outcome =
+            rustnative_core::panic::catch(contains, || self.app.dispatch_to_window(window, event));
         if let Err(payload) = outcome {
             self.panicked(window, panic_message(payload.as_ref()));
         }
         self.dirty = true;
     }
 
+    /// Whether the panic policy keeps the session running after a panic in
+    /// `window` — decided before the call, so the panic hook knows whether
+    /// to hand the terminal back (L6-F1).
+    fn contains_panics_in(&self, window: WindowId) -> bool {
+        let report = PanicReport { message: String::new(), window };
+        self.app.handle_component_panic(&report) != PanicAction::Terminate
+    }
+
     fn panicked(&mut self, window: WindowId, message: String) {
         let report = PanicReport { message: message.clone(), window };
         match self.app.handle_component_panic(&report) {
             PanicAction::Terminate => self.fail(SessionError::ComponentPanicked(message)),
+            // The run goes on: the next frame is drawn whole, over anything
+            // the panic's report printed.
             PanicAction::CloseWindow(target) => {
                 self.app.close_window(target);
                 self.sync_windows();
+                self.encoder.invalidate();
+                self.full_redraw = true;
             }
-            _ => {}
+            _ => {
+                self.encoder.invalidate();
+                self.full_redraw = true;
+            }
         }
     }
 
     fn pump(&mut self) {
         for _ in 0..64 {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let window = self.shown_window().unwrap_or(WindowId::PRIMARY);
+            let contains = self.contains_panics_in(window);
+            let outcome = rustnative_core::panic::catch(contains, || {
                 let mut changed = self.app.pump_tasks();
                 if !changed {
                     changed = self.app.pump_deferred();
@@ -741,12 +758,11 @@ impl<T: Terminal> Session<T> {
                     self.app.poll_inspection(&backend)
                 };
                 changed || inspected
-            }));
+            });
             match outcome {
                 Ok(true) => self.dirty = true,
                 Ok(false) => break,
                 Err(payload) => {
-                    let window = self.shown_window().unwrap_or(WindowId::PRIMARY);
                     self.panicked(window, panic_message(payload.as_ref()));
                     break;
                 }

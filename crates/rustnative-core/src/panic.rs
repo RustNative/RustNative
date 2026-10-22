@@ -36,9 +36,52 @@
 //! failures are `Result`s — see [`crate::component::RenderError`] for where
 //! this crate draws that line.
 
+use std::cell::Cell;
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::identity::WindowId;
+
+thread_local! {
+    /// How many containing [`catch`]es this thread is inside.
+    static CONTAINING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Runs `f`, catching a panic it raises.
+///
+/// `contains` is the caller's promise about what it will do with a caught
+/// panic: handle it and carry on (an error boundary that shows its
+/// fallback, a backend whose [`PanicPolicy`] keeps the application
+/// running), or pass it on towards the end of the process. While `f` runs
+/// under a containing catch, [`is_contained`] is true for the panic hooks:
+/// crash capture writes a bounded, rate-limited non-fatal report rather
+/// than a fatal one, and a terminal backend leaves the terminal as the
+/// running application has it.
+///
+/// A catch that only cleans up and resumes the unwind uses
+/// `std::panic::catch_unwind` itself, not this.
+///
+/// # Errors
+///
+/// The panic's payload, when `f` panicked.
+pub fn catch<R>(contains: bool, f: impl FnOnce() -> R) -> std::thread::Result<R> {
+    if !contains {
+        return catch_unwind(AssertUnwindSafe(f));
+    }
+    CONTAINING.with(|depth| depth.set(depth.get() + 1));
+    let outcome = catch_unwind(AssertUnwindSafe(f));
+    CONTAINING.with(|depth| depth.set(depth.get() - 1));
+    outcome
+}
+
+/// Whether a panic raised on this thread now will be contained — for a
+/// panic hook, which runs before any `catch_unwind` returns. See [`catch`].
+///
+/// Always false when panics abort: nothing can catch one then.
+#[must_use]
+pub fn is_contained() -> bool {
+    !cfg!(panic = "abort") && CONTAINING.with(Cell::get) > 0
+}
 
 /// How an application responds to a component panic caught at a platform
 /// boundary.
