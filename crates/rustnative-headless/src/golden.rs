@@ -95,13 +95,16 @@ macro_rules! assert_golden {
 /// Makes every preview, in every configuration of its matrix, a golden
 /// test (`PLAN.md` Milestone 43, `C55-3`): each is launched on this backend
 /// inside a [`rustnative_core::preview::PreviewFrame`] and its realized
-/// model compared with `directory/<preview>-<configuration>.golden`. A
-/// golden that does not exist yet is written (a new preview has nothing to
-/// have changed from); `RUSTNATIVE_BLESS=1` rewrites existing ones.
+/// model compared with `directory/<preview>-<configuration>.golden`, by
+/// [`check_golden`]. A golden is written only when asked for, with
+/// `RUSTNATIVE_BLESS=1`, for a new preview as for a changed one: a golden
+/// written whenever one is missing would let a deleted or renamed golden
+/// pass with no comparison at all (L4-F7).
 ///
 /// # Panics
 ///
-/// When a golden differs or is missing — the preview changed, or rotted.
+/// When a golden differs or is missing — the preview changed, rotted, or
+/// is new and not yet blessed.
 pub fn preview_goldens(previews: &[rustnative_core::preview::Preview], directory: &Path) {
     use rustnative_core::preview::PreviewFrame;
     use rustnative_core::{Component as _, Size, Window};
@@ -111,17 +114,7 @@ pub fn preview_goldens(previews: &[rustnative_core::preview::Preview], directory
             let window = Window::new(name.clone(), Size::new(configuration.width, 720));
             let props = (preview.clone(), configuration);
             let app = crate::HeadlessApp::launch(window, move || PreviewFrame::new(props.clone()));
-            let path = directory.join(format!("{name}.golden"));
-            // A preview seen for the first time records its golden: there is
-            // nothing yet to have changed from. Review it, and commit it.
-            if !path.exists() {
-                let written = std::fs::create_dir_all(directory)
-                    .and_then(|()| std::fs::write(&path, app.golden()));
-                assert!(written.is_ok(), "cannot write golden {}: {written:?}", path.display());
-                eprintln!("new golden: {} (review it, and commit it)", path.display());
-                continue;
-            }
-            check_golden(&path, &app.golden());
+            check_golden(&directory.join(format!("{name}.golden")), &app.golden());
         }
     }
 }

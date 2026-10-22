@@ -16,7 +16,7 @@ use crate::layout::{MeasuredItem, Point, Rect};
 use crate::reconcile::TreeSnapshot;
 
 /// What one virtual list is, beyond its measured extents.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ListMeta {
     style: VirtualListStyle,
     /// The range last reported to the component.
@@ -27,7 +27,7 @@ struct ListMeta {
 }
 
 /// Every virtual list in one window.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct VirtualLists {
     /// Each list's extent cache, in the shape the layout engine takes.
     extents: HashMap<NodeId, ExtentCache>,

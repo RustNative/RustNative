@@ -21,6 +21,21 @@
 //! | [`assert_golden!`] | comparing realized output against a reviewed file |
 //! | [`MockHttp`] | scripted HTTP with expectations, checked by exhaustive mode (`C11`) |
 //! | [`HeadlessPlatform`] | running an [`rustnative_core::Application`] with no host at all |
+//!
+//! # Migration (layer-solidity U02)
+//!
+//! The driver no longer passes over what it could not do:
+//!
+//! - [`HeadlessApp::lifecycle`] and [`HeadlessApp::window_lifecycle`] return
+//!   the flush's `Result`; a caller that ignored it now handles it.
+//! - [`HeadlessApp::click`] toggles a check box, switch, or radio button,
+//!   activates a link, and refuses a control a click does not operate.
+//! - [`HeadlessApp::settle`] panics when the application does not settle,
+//!   and realizing a tree with a duplicate key panics.
+//! - [`preview_goldens`] no longer writes a missing golden: bless it with
+//!   `RUSTNATIVE_BLESS=1`.
+//! - The realized model is built from the diff's operations, and in debug
+//!   builds checked against the snapshot after every realization.
 #![deny(missing_docs)]
 
 mod app;

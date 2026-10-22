@@ -90,7 +90,6 @@ pub struct HeadlessApp {
     input_requests: Vec<(WindowId, InputRequest)>,
     animation_requests: Vec<(WindowId, AnimationRequest)>,
     flush_due: Option<Duration>,
-    reported_ranges: HashMap<(WindowId, NodeId), VirtualRange>,
     exhaustive: bool,
     window: WindowId,
 }
@@ -162,7 +161,6 @@ impl HeadlessApp {
             input_requests: Vec::new(),
             animation_requests: Vec::new(),
             flush_due: None,
-            reported_ranges: HashMap::new(),
             exhaustive: false,
             window: WindowId::PRIMARY,
         };
@@ -297,7 +295,6 @@ impl HeadlessApp {
         );
         self.app.set_environment(&rustnative_core::keys::CAPABILITIES, capabilities);
         self.trees.clear();
-        self.reported_ranges.clear();
         self.settle();
     }
 
@@ -457,9 +454,24 @@ impl HeadlessApp {
         if node.accessibility.is_focusable() {
             self.move_focus(Some(target));
         }
-        match node.kind {
-            NodeKind::Button => self.dispatch(Event::Click { target }),
-            NodeKind::TextInput => {}
+        // What a click does to each kind of control on a native host: a
+        // button or link activates, a toggle flips, a field takes focus. A
+        // control a click does not operate is refused (L4-F3), not ignored.
+        match (node.kind, &node.control) {
+            (NodeKind::Button, _) | (_, Some(rustnative_core::Control::Link { .. })) => {
+                self.dispatch(Event::Click { target });
+            }
+            (_, Some(control)) => match toggled(control) {
+                Some(on) => self.dispatch(Event::Toggled { target, on }),
+                None => {
+                    return Err(not_interactable(
+                        &node,
+                        "a click does not operate this control (use set_value, choose, \
+                         pick_date, or type_text)",
+                    ));
+                }
+            },
+            (NodeKind::TextInput, None) => {}
             _ if node.accessibility.is_focusable() => {}
             _ => {
                 return Err(not_interactable(&node, "it is not a clickable control"));
@@ -519,13 +531,9 @@ impl HeadlessApp {
     ///
     /// The query failed, or the node is not an enabled toggle.
     pub fn toggle(&mut self, query: &Query) -> Result<(), QueryError> {
-        use rustnative_core::Control;
         let (control, id) = self.control_node(query)?;
-        let on = match control {
-            Control::Checkbox { checked, .. } => !checked,
-            Control::Toggle { on, .. } => !on,
-            Control::Radio { .. } => true,
-            _ => return Err(not_interactable(self.find(query)?, "it is not a toggle")),
+        let Some(on) = toggled(&control) else {
+            return Err(not_interactable(self.find(query)?, "it is not a toggle"));
         };
         self.dispatch(Event::Toggled { target: id, on });
         Ok(())
@@ -719,38 +727,17 @@ impl HeadlessApp {
         self.realized().snapshot().get(id).and_then(|node| node.virtualization)
     }
 
-    /// Recomputes every virtual list's visible range from where it is
-    /// scrolled and how large it is, and returns the ones that differ from
-    /// what was last reported — the rule the Windows backend follows
-    /// (`rendering::virtual_list`): the first frame reports, scrolling
-    /// within a range reports nothing, moving past it reports once.
+    /// Every virtual list's visible range that differs from what was last
+    /// reported, from what each list measured and where it is scrolled —
+    /// the rule every backend follows through
+    /// [`rustnative_core::VirtualLists`]: the first frame reports,
+    /// scrolling within a range reports nothing, moving past it reports
+    /// once.
     fn range_changes(&mut self) -> Vec<(WindowId, NodeId, VirtualRange)> {
         let mut changes = Vec::new();
-        for (window, tree) in &self.trees {
-            for node in tree.nodes() {
-                let Some(style) =
-                    tree.snapshot().get(node.id).and_then(|snapshot| snapshot.virtualization)
-                else {
-                    continue;
-                };
-                let extents = rustnative_core::ExtentCache::new(style.item_count, style.extent);
-                let (offset, viewport) = match style.axis {
-                    rustnative_core::Axis::Vertical => (node.scroll.y, node.rect.height),
-                    rustnative_core::Axis::Horizontal => (node.scroll.x, node.rect.width),
-                };
-                let range = VirtualRange::compute(
-                    u32::try_from(offset.max(0)).unwrap_or(0),
-                    u32::try_from(viewport.max(0)).unwrap_or(0),
-                    &extents,
-                    style.overscan,
-                );
-                if self.reported_ranges.get(&(*window, node.id)) != Some(&range) {
-                    changes.push((*window, node.id, range));
-                }
-            }
-        }
-        for (window, id, range) in &changes {
-            self.reported_ranges.insert((*window, *id), *range);
+        for (window, tree) in &mut self.trees {
+            changes
+                .extend(tree.range_changes().into_iter().map(|(id, range)| (*window, id, range)));
         }
         changes
     }
@@ -783,21 +770,32 @@ impl HeadlessApp {
     }
 
     /// Reports a lifecycle transition, as a host does.
-    pub fn lifecycle(&mut self, lifecycle: Lifecycle) {
-        let _ = self.app.lifecycle(lifecycle);
+    ///
+    /// # Errors
+    ///
+    /// Persisting state on the transition failed (L4-F6); the application
+    /// has still seen it, and the model is settled.
+    pub fn lifecycle(&mut self, lifecycle: Lifecycle) -> Result<(), rustnative_core::ServiceError> {
+        let flushed = self.app.lifecycle(lifecycle);
         self.settle();
+        flushed
     }
 
     /// Reports one window's own transition — backgrounded, foregrounded,
     /// discarded, or restored — as a host with several window roots (an
     /// Android activity, an iPad scene) does.
+    ///
+    /// # Errors
+    ///
+    /// Persisting the window's state on the transition failed.
     pub fn window_lifecycle(
         &mut self,
         window: rustnative_core::WindowId,
         phase: rustnative_core::WindowLifecycle,
-    ) {
-        let _ = self.app.window_lifecycle(window, phase);
+    ) -> Result<(), rustnative_core::ServiceError> {
+        let flushed = self.app.window_lifecycle(window, phase);
         self.settle();
+        flushed
     }
 
     /// Dispatches `event` to the current window and settles. Prefer the
@@ -899,10 +897,17 @@ impl HeadlessApp {
     /// Runs every ready task and delivers every result until nothing more
     /// happens, then realizes the result — what a host's loop does between
     /// two inputs.
+    ///
+    /// # Panics
+    ///
+    /// When the application does not settle within the bound — a task that
+    /// wakes itself forever, a range or size that never stops moving. A
+    /// harness that stopped quietly would make it look settled (L4-F4).
     pub fn settle(&mut self) {
         // Requests from an attached inspector are answered between inputs,
         // as a native host answers them when its loop is woken.
         self.app.poll_inspection(&crate::HeadlessInspect::new(&self.trees));
+        let mut quiet = false;
         for _ in 0..1_000 {
             self.executor.run_until_stalled();
             let changed = self.app.pump_tasks();
@@ -910,17 +915,24 @@ impl HeadlessApp {
             // Deferrable work only once nothing more urgent is left, as a
             // native host runs it when no input is waiting.
             if !changed && !self.app.pump_tasks() && !self.app.pump_deferred() {
+                quiet = true;
                 break;
             }
         }
+        assert!(
+            quiet,
+            "the application did not settle: tasks were still delivering after 1000 rounds"
+        );
         self.collect_requests();
         self.realize_all();
         // A range change renders new items, which can move the range again
         // (newly measured extents); two passes settle it in practice, and
-        // the bound is a backstop against a list that never settles.
+        // a list still moving after the bound is a failure, not a result.
+        let mut ranged = false;
         for _ in 0..8 {
             let changes = self.range_changes();
             if changes.is_empty() {
+                ranged = true;
                 break;
             }
             for (window, target, range) in changes {
@@ -931,8 +943,13 @@ impl HeadlessApp {
             self.collect_requests();
             self.realize_all();
         }
+        assert!(
+            ranged,
+            "the application did not settle: a virtual list's range still moved after 8 rounds"
+        );
         // Container sizes a component decides by (`C22`): a class change
         // re-renders the reader, which can change layout again.
+        let mut resized = false;
         for _ in 0..4 {
             let mut changed = false;
             for id in self.app.window_ids() {
@@ -955,10 +972,15 @@ impl HeadlessApp {
                 changed |= self.app.report_sizes(id, sizes);
             }
             if !changed {
+                resized = true;
                 break;
             }
             self.realize_all();
         }
+        assert!(
+            resized,
+            "the application did not settle: container sizes still changed after 4 rounds"
+        );
         self.schedule_flush();
     }
 
@@ -973,12 +995,15 @@ impl HeadlessApp {
         }
     }
 
+    #[allow(clippy::panic, reason = "a lost flush must fail the test, as it loses state")]
     fn schedule_flush(&mut self) {
         let now = self.executor.now();
         if let Some(due) = self.flush_due {
             if now >= due {
-                let _ = self.app.flush_state();
                 self.flush_due = None;
+                if let Err(error) = self.app.flush_state() {
+                    panic!("persisting state after the debounce failed: {error}");
+                }
             }
         }
         if self.flush_due.is_none() && self.app.has_unsaved_state() {
@@ -1023,7 +1048,9 @@ impl HeadlessApp {
     /// reclaims a background process.
     #[must_use]
     pub fn kill_and_restore(mut self) -> Self {
-        self.exhaustive = false;
+        // The killed process's leftovers are not the test's; the new one's
+        // are, so exhaustive mode carries over (L4-F21).
+        let exhaustive = std::mem::take(&mut self.exhaustive);
         let factory =
             std::mem::replace(&mut self.factory, Box::new(|_, _, _| unreachable_factory()));
         let services = self.services.clone();
@@ -1035,14 +1062,23 @@ impl HeadlessApp {
         drop(self);
         let mut restored = Self::start(factory, services, theme, state);
         restored.http = http;
+        restored.exhaustive = exhaustive;
         restored.with_capabilities(capabilities)
     }
 
     /// Terminates politely — `Lifecycle::Terminating`, which flushes — then
     /// launches again against the same state store.
+    ///
+    /// # Panics
+    ///
+    /// When the flush on termination fails: the state it would have kept
+    /// is lost.
     #[must_use]
+    #[allow(clippy::panic, reason = "a lost flush must fail the test, as it loses state")]
     pub fn terminate_and_relaunch(mut self) -> Self {
-        self.lifecycle(Lifecycle::Terminating);
+        if let Err(error) = self.lifecycle(Lifecycle::Terminating) {
+            panic!("persisting state on termination failed: {error}");
+        }
         self.kill_and_restore()
     }
 
@@ -1051,7 +1087,8 @@ impl HeadlessApp {
     /// restoration, the collision the lifecycle suite exists to test.
     #[must_use]
     pub fn relaunch_with_deep_link(mut self, url: &str) -> Self {
-        self.exhaustive = false;
+        let exhaustive = std::mem::take(&mut self.exhaustive);
+        let http = self.http.take();
         let factory =
             std::mem::replace(&mut self.factory, Box::new(|_, _, _| unreachable_factory()));
         let services = self.services.clone();
@@ -1070,14 +1107,13 @@ impl HeadlessApp {
             services,
             theme,
             state,
-            http: None,
+            http,
             measurer: HeadlessMeasurer::new(),
             trees: HashMap::new(),
             input_requests: Vec::new(),
             animation_requests: Vec::new(),
             flush_due: None,
-            reported_ranges: HashMap::new(),
-            exhaustive: false,
+            exhaustive,
             window: WindowId::PRIMARY,
         };
         restored.settle();
@@ -1142,4 +1178,16 @@ fn is_text_field(node: &crate::tree::RealizedNode) -> bool {
 
 fn not_interactable(node: &crate::tree::RealizedNode, reason: &str) -> QueryError {
     QueryError::NotInteractable { node: describe(node), reason: reason.to_owned() }
+}
+
+/// The state a click or [`HeadlessApp::toggle`] gives a toggle: a check box
+/// and a switch flip, a radio button turns on; `None` for anything else.
+fn toggled(control: &rustnative_core::Control) -> Option<bool> {
+    use rustnative_core::Control;
+    match control {
+        Control::Checkbox { checked, .. } => Some(!checked),
+        Control::Toggle { on, .. } => Some(!on),
+        Control::Radio { .. } => Some(true),
+        _ => None,
+    }
 }

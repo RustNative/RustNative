@@ -12,6 +12,8 @@
 //!    flushed when it went to the background, while bringing it forward
 //!    flushes nothing (iPadOS Phase 0, per-window lifecycle).
 
+#![allow(clippy::expect_used, reason = "a failed expectation is the test failing")]
+
 use std::time::Duration;
 
 use rustnative_core::{
@@ -138,7 +140,8 @@ fn a_backgrounded_windows_state_survives_process_death() {
     let mut app = launch();
     increment(&mut app);
     increment(&mut app); // count 2, buffered
-    app.window_lifecycle(WindowId::PRIMARY, WindowLifecycle::Backgrounded);
+    app.window_lifecycle(WindowId::PRIMARY, WindowLifecycle::Backgrounded)
+        .expect("the transition is persisted");
     let mut app = app.kill_and_restore();
     assert!(
         app.find(&Query::text("Count 2")).is_ok(),
@@ -147,7 +150,8 @@ fn a_backgrounded_windows_state_survives_process_death() {
     );
 
     increment(&mut app); // count 3, buffered
-    app.window_lifecycle(WindowId::PRIMARY, WindowLifecycle::Foregrounded);
+    app.window_lifecycle(WindowId::PRIMARY, WindowLifecycle::Foregrounded)
+        .expect("the transition is persisted");
     let app = app.kill_and_restore();
     assert!(app.find(&Query::text("Count 2")).is_ok(), "foregrounding flushes nothing");
 }
@@ -165,7 +169,7 @@ fn a_polite_termination_flushes_everything() {
 fn a_deep_link_arriving_during_restoration_lands_on_the_restored_stack() {
     let mut app = launch();
     app.open_url("notes://app/items/7");
-    app.lifecycle(Lifecycle::Suspending); // flushed: [Home, Item(7)]
+    app.lifecycle(Lifecycle::Suspending).expect("flushed"); // flushed: [Home, Item(7)]
 
     let app = app.relaunch_with_deep_link("notes://app/items/9");
     assert!(app.find(&Query::text("Item(9)")).is_ok(), "{}", app.golden());
@@ -187,9 +191,9 @@ fn a_configuration_change_during_a_load_does_not_lose_the_load() {
 fn low_memory_while_suspended_drops_caches_but_not_state() {
     let mut app = launch();
     increment(&mut app);
-    app.lifecycle(Lifecycle::Suspending);
-    app.lifecycle(Lifecycle::LowMemory);
-    app.lifecycle(Lifecycle::Resuming);
+    app.lifecycle(Lifecycle::Suspending).expect("the transition is persisted");
+    app.lifecycle(Lifecycle::LowMemory).expect("the transition is persisted");
+    app.lifecycle(Lifecycle::Resuming).expect("the transition is persisted");
     assert!(app.find(&Query::text("Cache 0")).is_ok());
     assert!(app.find(&Query::text("Count 1")).is_ok());
     // And the low-memory flush made the state durable.

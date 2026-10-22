@@ -124,7 +124,8 @@ both contrasts. Widths can be added.
 - `rustnative preview --headless` runs `tests/previews.rs`. That test calls
   `rustnative_headless::preview_goldens`, which makes every preview in every
   configuration a golden test.
-  - A new preview's golden is written the first time.
+  - A new preview has no golden until it is blessed with
+    `RUSTNATIVE_BLESS=1`; a missing golden fails.
   - A changed preview fails until it is re-blessed with
     `RUSTNATIVE_BLESS=1`.
 

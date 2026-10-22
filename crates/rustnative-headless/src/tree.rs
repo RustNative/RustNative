@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, AccessibilityTree, ExtentCache, LayoutEngine, Node,
-    NodeId, NodeKind, Overflow, Point, Rect, ResolvedStyle, Size, Tabs, Theme, TreeDiff, TreeNode,
-    TreeOp, TreeSnapshot, VirtualRange,
+    AccessibilityInfo, AccessibilityRole, AccessibilityTree, LayoutEngine, Node, NodeId, NodeKind,
+    Overflow, Point, Rect, ResolvedStyle, Size, Tabs, Theme, TreeDiff, TreeNode, TreeOp,
+    TreeSnapshot, VirtualLists, VirtualRange,
 };
 
 use crate::measure::HeadlessMeasurer;
@@ -112,6 +112,7 @@ pub struct HeadlessTree {
     objects: HashMap<NodeId, TreeNode>,
     /// Each object's children, in the order the operations left them.
     children: HashMap<Option<NodeId>, Vec<NodeId>>,
+    lists: VirtualLists,
     nodes: HashMap<NodeId, RealizedNode>,
     order: Vec<NodeId>,
     snapshot: TreeSnapshot,
@@ -129,6 +130,7 @@ impl HeadlessTree {
     /// realized before: objects whose identity survives are updated in
     /// place, the rest are created or destroyed, exactly as a native
     /// backend applies a [`TreeDiff`].
+    #[allow(clippy::panic, reason = "an unrealizable tree must fail the test")]
     pub(crate) fn realize(
         &mut self,
         view: &Node,
@@ -138,10 +140,11 @@ impl HeadlessTree {
         direction: rustnative_core::LayoutDirection,
         safe_area: rustnative_core::EdgeInsets,
     ) {
-        let Ok(snapshot) = TreeSnapshot::from_node_with_theme(view, theme) else {
-            // A tree with a duplicate id never reaches a backend; the
-            // component tree has already reported it as a render error.
-            return;
+        // A tree no backend can realize fails the test, rather than leaving
+        // the previous realization on screen as if it were this one (L4-F6).
+        let snapshot = match TreeSnapshot::from_node_with_theme(view, theme) {
+            Ok(snapshot) => snapshot,
+            Err(error) => panic!("the rendered tree cannot be realized: {error}"),
         };
         let diff = TreeDiff::between(&self.snapshot, &snapshot);
         if self.apply(&diff, &snapshot) {
@@ -152,21 +155,24 @@ impl HeadlessTree {
         #[cfg(debug_assertions)]
         self.check_against(&snapshot);
 
-        let extents: HashMap<NodeId, ExtentCache> = snapshot
-            .nodes()
-            .filter_map(|node| {
-                node.virtualization
-                    .map(|style| (node.id, ExtentCache::new(style.item_count, style.extent)))
-            })
-            .collect();
+        // What each virtual list has measured is kept across realizations,
+        // as every backend keeps it (L4-F5), not rebuilt from the estimate.
+        self.lists.sync(&snapshot);
         // Content stays clear of the safe area (`keys::SAFE_AREA`): the
         // root is laid out in what remains, and placed inside the insets.
         let inner = Size::new(
             size.width.saturating_sub(u32::try_from(safe_area.horizontal().max(0)).unwrap_or(0)),
             size.height.saturating_sub(u32::try_from(safe_area.vertical().max(0)).unwrap_or(0)),
         );
+        let engine = LayoutEngine::new();
         let mut layout =
-            LayoutEngine::new().layout_result_with(&snapshot, inner, &measurer, &extents);
+            engine.layout_result_with(&snapshot, inner, &measurer, self.lists.extents());
+        // Measuring realized items can move offsets; one more pass places
+        // them where they now belong (a measurement does not depend on where
+        // the item was placed, so one is enough).
+        if self.lists.record(&layout.measured_items) {
+            layout = engine.layout_result_with(&snapshot, inner, &measurer, self.lists.extents());
+        }
         if let Some(root) = snapshot.ordered_nodes().first().map(|node| node.id) {
             if let Some(rect) = layout.rects.get_mut(&root) {
                 rect.x += safe_area.left(direction);
@@ -487,6 +493,17 @@ impl HeadlessTree {
             .filter(|node| !node.hidden && contains(node.visible_rect, point))
             .last()
             .map(|node| node.id)
+    }
+
+    /// Each virtual list's visible range that changed since it was last
+    /// reported, from where it is scrolled and how large it is.
+    pub(crate) fn range_changes(&mut self) -> Vec<(NodeId, VirtualRange)> {
+        let Self { lists, nodes, .. } = self;
+        lists.update_ranges(
+            |id| nodes.get(&id).map(|node| node.rect),
+            |id| nodes.get(&id).map_or(Point::new(0, 0), |node| node.scroll),
+        );
+        lists.take_changes()
     }
 
     /// The range of item indices a virtual list currently realizes.
