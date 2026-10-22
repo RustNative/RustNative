@@ -211,57 +211,38 @@ fn a_node_that_moves_gets_a_move() {
 fn every_field_has_a_case() {
     let tree = snapshot(&Node::label("n", "x"), None);
     let node: &TreeNode = tree.get(NodeId::from_key("n")).expect("node");
-    let TreeNode {
-        id: _,
-        parent: _,
-        index: _,
-        kind: _,
-        text: _,
-        layout: _,
-        column_style: _,
-        row_style: _,
-        accessibility: _,
-        style_override: _,
-        visual_style: _,
-        disabled: _,
-        input: _,
-        opacity: _,
-        transitions: _,
-        item_index: _,
-        virtualization: _,
-        draw_list: _,
-        tabs: _,
-        control: _,
-        grid: _,
-        hidden: _,
-        cursor: _,
-        shared_id: _,
-        foreign: _,
-    } = node;
-    let fields = [
-        "kind",
-        "text",
-        "layout",
-        "column_style",
-        "row_style",
-        "accessibility",
-        "style_override",
-        "visual_style",
-        "disabled",
-        "input",
-        "opacity",
-        "transitions",
-        "item_index",
-        "virtualization",
-        "draw_list",
-        "tabs",
-        "control",
-        "grid",
-        "hidden",
-        "cursor",
-        "shared_id",
-        "foreign",
-    ];
+    // One list: the destructuring that must name every field is also what
+    // the names to check come from, so the two cannot drift apart.
+    macro_rules! fields {
+        ($($field:ident),*) => {{
+            let TreeNode { id: _, parent: _, index: _, $($field: _),* } = node;
+            [$(stringify!($field)),*]
+        }};
+    }
+    let fields = fields!(
+        kind,
+        text,
+        layout,
+        column_style,
+        row_style,
+        accessibility,
+        style_override,
+        visual_style,
+        disabled,
+        input,
+        opacity,
+        transitions,
+        item_index,
+        virtualization,
+        draw_list,
+        tabs,
+        control,
+        grid,
+        hidden,
+        cursor,
+        shared_id,
+        foreign
+    );
     let covered: Vec<&str> = cases().iter().map(|case| case.field).collect();
     for field in fields {
         assert!(covered.contains(&field), "no case changes `{field}`");

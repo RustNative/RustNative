@@ -451,18 +451,19 @@ impl HeadlessApp {
         if !node.is_interactable() {
             return Err(not_interactable(&node, "it is disabled or hidden"));
         }
-        if node.accessibility.is_focusable() {
-            self.move_focus(Some(target));
-        }
         // What a click does to each kind of control on a native host: a
         // button or link activates, a toggle flips, a field takes focus. A
-        // control a click does not operate is refused (L4-F3), not ignored.
-        match (node.kind, &node.control) {
+        // control a click does not operate is refused (L4-F3), not ignored,
+        // and the refusal is decided before anything happens: a refused
+        // click moves no focus.
+        let event = match (node.kind, &node.control) {
             (NodeKind::Button, _) | (_, Some(rustnative_core::Control::Link { .. })) => {
-                self.dispatch(Event::Click { target });
+                Some(Event::Click { target })
             }
+            (_, Some(rustnative_core::Control::MultilineText { .. }))
+            | (NodeKind::TextInput, None) => None,
             (_, Some(control)) => match toggled(control) {
-                Some(on) => self.dispatch(Event::Toggled { target, on }),
+                Some(on) => Some(Event::Toggled { target, on }),
                 None => {
                     return Err(not_interactable(
                         &node,
@@ -471,11 +472,16 @@ impl HeadlessApp {
                     ));
                 }
             },
-            (NodeKind::TextInput, None) => {}
-            _ if node.accessibility.is_focusable() => {}
+            _ if node.accessibility.is_focusable() => None,
             _ => {
                 return Err(not_interactable(&node, "it is not a clickable control"));
             }
+        };
+        if node.accessibility.is_focusable() || is_text_field(&node) {
+            self.move_focus(Some(target));
+        }
+        if let Some(event) = event {
+            self.dispatch(event);
         }
         Ok(())
     }
@@ -928,11 +934,15 @@ impl HeadlessApp {
         // A range change renders new items, which can move the range again
         // (newly measured extents); two passes settle it in practice, and
         // a list still moving after the bound is a failure, not a result.
+        // Eight rounds of change, and a ninth look to see the eighth settled.
         let mut ranged = false;
-        for _ in 0..8 {
+        for round in 0..=8 {
             let changes = self.range_changes();
             if changes.is_empty() {
                 ranged = true;
+                break;
+            }
+            if round == 8 {
                 break;
             }
             for (window, target, range) in changes {
@@ -949,8 +959,9 @@ impl HeadlessApp {
         );
         // Container sizes a component decides by (`C22`): a class change
         // re-renders the reader, which can change layout again.
+        // Four rounds of change, and a fifth report to see the fourth settled.
         let mut resized = false;
-        for _ in 0..4 {
+        for round in 0..=4 {
             let mut changed = false;
             for id in self.app.window_ids() {
                 let Some(tree) = self.trees.get(&id) else { continue };
@@ -973,6 +984,9 @@ impl HeadlessApp {
             }
             if !changed {
                 resized = true;
+                break;
+            }
+            if round == 4 {
                 break;
             }
             self.realize_all();

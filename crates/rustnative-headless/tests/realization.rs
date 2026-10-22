@@ -75,4 +75,6 @@ fn a_change_only_a_control_carries_reaches_the_realized_model() {
     let snapshot = app.realized().snapshot();
     let hint = snapshot.get(NodeId::from_key("hint")).unwrap();
     assert_eq!(hint.cursor, Some(Cursor::Pointer));
+    let embed = snapshot.get(NodeId::from_key("embed")).unwrap();
+    assert_eq!(embed.foreign.as_deref(), Some("clock"));
 }

@@ -37,6 +37,7 @@ impl Component for Form {
             [
                 Node::checkbox("remember", "Remember me", self.remember),
                 Node::slider("volume", 5, 0, 10),
+                Node::multiline_text("notes", ""),
             ],
         )
     }
@@ -60,11 +61,23 @@ fn clicking_a_check_box_toggles_it() {
     assert!(matches!(remember.control, Some(Control::Checkbox { checked: true, .. })));
 }
 
-/// L4-F3: a control a click does not operate says so.
+/// L4-F3: a control a click does not operate says so, and the refused
+/// click changes nothing: focus stays where it was.
 #[test]
-fn clicking_a_slider_is_refused() {
+fn clicking_a_slider_is_refused_and_moves_no_focus() {
     let mut app = form();
+    app.click(&Query::key("remember")).unwrap();
+    let before = app.realized().focused();
     assert!(app.click(&Query::key("volume")).is_err(), "a click does not set a slider's value");
+    assert_eq!(app.realized().focused(), before);
+}
+
+/// L4-F3: a click on a text area focuses it, as on a native host.
+#[test]
+fn clicking_a_multi_line_field_focuses_it() {
+    let mut app = form();
+    app.click(&Query::key("notes")).unwrap();
+    assert_eq!(app.realized().focused(), Some(NodeId::from_key("notes")));
 }
 
 /// Every render starts a task that finishes at once and renders again.
