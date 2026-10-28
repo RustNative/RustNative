@@ -64,10 +64,22 @@ Firefox and Safari are not run.
 ## Panics
 
 A panic is a bug, and what the application does about one is its
-`PanicPolicy` (`rustnative_core::panic`). Whatever the policy, a panic that
-is contained — by an error boundary, or by a backend whose policy keeps the
-application running — changes nothing outside the failed component but one
-bounded diagnostic record (`docs/superpowers/plans/2026-10-15-layer-solidity.md`, U23).
+`PanicPolicy` (`rustnative_core::panic`). What holds today for a panic that
+is contained, so the application keeps running
+(`docs/superpowers/plans/2026-10-15-layer-solidity.md`, U23):
+
+- **Contained by an error boundary** (any backend): nothing changes outside
+  the failed subtree but one crash report marked `contained`, at most one a
+  minute, without a dump.
+- **Contained by the terminal backend's policy** (`ReportAndContinue`, or
+  `CloseWindow` with another window open): the same, and the terminal stays
+  as the session set it.
+- **Contained by the Windows, GTK or Android backend's policy:** the
+  backend's own state is put back only on `Terminate`, as before, but the
+  crash report is written as a crash — `contained: false`, with the
+  Windows minidump, not rate-limited (the directory still keeps only the
+  newest 32). Their boundaries do not yet tell crash capture they contain
+  the panic; that is owed (L3-F6, U07).
 
 | Guarantee | Test |
 |---|---|
@@ -77,8 +89,9 @@ bounded diagnostic record (`docs/superpowers/plans/2026-10-15-layer-solidity.md`
 | A store takes updates after one panicked | `…::a_store_keeps_changing_after_a_panic_inside_an_update` |
 | Panic hooks know whether a panic is contained | `…::the_panic_hook_sees_whether_a_panic_is_contained` |
 | The terminal stays as the session set it after a contained panic | `rustnative-tui/tests/real_terminal.rs::a_contained_panic_leaves_the_terminal_raw` |
-| Crash reports hold no typed text, mark contained panics, and are rate-limited and bounded | `rustnative-core/tests/crash_capture.rs`; `crash::tests::contained_panics_are_rate_limited_and_the_directory_is_bounded` |
-| No crash directory outside the user's own, and none from an id that is not a plain name | `crash::tests::with_no_home_there_is_no_crash_directory`, `crash::tests::an_id_that_could_leave_its_base_is_refused` |
+| Crash reports hold no text and no key of the tree, only its structure | `rustnative-core/tests/crash_capture.rs`; `crash::tests::a_recorded_view_keeps_its_structure_and_none_of_its_text` |
+| Contained panics are marked and rate-limited; a task's panic that ends the run is reported as a crash; the directory keeps the newest 32, whatever the names of older reports | `rustnative-core/tests/crash_capture.rs`; `crash::tests::contained_panics_are_rate_limited_and_the_directory_is_bounded`, `crash::tests::pruning_keeps_new_reports_beside_older_named_ones` |
+| No crash directory outside the user's own, and none from an id that is not a plain name or is a Windows device name | `crash::tests::with_no_home_there_is_no_crash_directory`, `crash::tests::an_id_that_could_leave_its_base_is_refused` |
 
 **Under `panic = "abort"`** nothing can be caught, so every panic ends the
 process and every policy behaves as `Terminate`: boundaries do not show

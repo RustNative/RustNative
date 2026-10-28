@@ -86,6 +86,7 @@ macro_rules! unit_component {
 
 thread_local! {
     static ARMED: Cell<bool> = const { Cell::new(false) };
+    static PROPS_ARMED: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Panel {
@@ -102,6 +103,7 @@ impl Component for Panel {
         &self.clicks
     }
     fn set_props(&mut self, clicks: u32) {
+        assert!(!PROPS_ARMED.with(Cell::take), "a props update failed on purpose");
         self.clicks = clicks;
     }
     fn view(&self) -> Node {
@@ -148,6 +150,84 @@ fn the_tree_renders_again_after_a_render_panic_it_did_not_contain() {
     assert!(click(&mut tree, "more"));
     tree.render().unwrap();
     assert_eq!(labels(&tree), ["2"], "both clicks reached the root and the panel re-rendered");
+}
+
+// L3-F2, L3-F3
+#[test]
+fn the_tree_renders_again_after_new_props_panicked() {
+    quiet();
+    let mut tree = ComponentTree::new(Clicker::default());
+    PROPS_ARMED.with(|armed| armed.set(true));
+    let outcome = catch_unwind(AssertUnwindSafe(|| click(&mut tree, "more")));
+    assert!(outcome.is_err(), "nothing contained the panic in `set_props`");
+    assert!(click(&mut tree, "more"));
+    tree.render().unwrap();
+    assert_eq!(labels(&tree), ["2"], "the panel took the props it was given next");
+    assert_eq!(seen(), [("a props update failed on purpose".to_owned(), false)]);
+}
+
+thread_local! {
+    static FRESH_ARMED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Creates a child, then — when armed — fails its render.
+#[derive(Default)]
+struct HalfBuilt;
+
+impl Component for HalfBuilt {
+    type Props = ();
+    type Message = ();
+    unit_component!(HalfBuilt);
+    fn view(&self) -> Node {
+        Node::column("half", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let leaf = context.child::<Leaf>("leaf");
+        assert!(!FRESH_ARMED.with(Cell::take), "a half-built render failed on purpose");
+        Node::column("half", [leaf])
+    }
+}
+
+#[derive(Default)]
+struct Shower {
+    shown: bool,
+}
+
+impl Component for Shower {
+    type Props = ();
+    type Message = ();
+    unit_component!(Shower);
+    fn view(&self) -> Node {
+        Node::column("root", [])
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.shown = true;
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let mut children = vec![Node::button("show", "Show")];
+        if self.shown {
+            children.push(context.child::<HalfBuilt>("half"));
+        }
+        Node::column("root", children)
+    }
+}
+
+// L3-F3: children a failed render created are not left behind.
+#[test]
+fn a_render_that_fails_after_creating_a_child_leaves_no_child_behind() {
+    quiet();
+    let mut tree = ComponentTree::new(Shower::default());
+    FRESH_ARMED.with(|armed| armed.set(true));
+    let outcome = catch_unwind(AssertUnwindSafe(|| click(&mut tree, "show")));
+    assert!(outcome.is_err());
+    let unmounted = UNMOUNTED.with(|unmounted| std::mem::take(&mut *unmounted.borrow_mut()));
+    assert_eq!(unmounted, ["leaf"], "the child the failed render created was unmounted");
+    tree.render().unwrap();
+    assert_eq!(labels(&tree), ["leaf"], "the next render builds it again");
+    let _ = seen();
 }
 
 // ---------------------------------------------------------------------
@@ -367,10 +447,10 @@ impl Component for FailingTask {
                 });
             } else {
                 context.spawn(async {
-                    assert!(
-                        Instant::now().elapsed() > Duration::from_secs(60),
-                        "a task failed on purpose"
-                    );
+                    // Always fails; written as an assertion only so the
+                    // future's output type stays `()`.
+                    let fail = true;
+                    assert!(!fail, "a task failed on purpose");
                 });
             }
         }

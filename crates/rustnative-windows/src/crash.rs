@@ -26,6 +26,7 @@ use windows_sys::Win32::System::Threading::{
 /// no crash directory for `id` ([`directory`]).
 pub fn install(id: &str, version: &str) {
     if !rustnative_core::crash::install(id, version) {
+        eprintln!("rustnative: crash capture is off: no private crash directory for {id:?}");
         return;
     }
     rustnative_core::crash::set_dump_writer(|path| write_dump(path, None));

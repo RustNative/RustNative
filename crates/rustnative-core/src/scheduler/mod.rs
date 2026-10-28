@@ -549,6 +549,15 @@ impl Scheduler {
         self.inner.executor.run_ready();
     }
 
+    /// Puts results back at the front of the queue, in order, for the next
+    /// [`Self::drain`].
+    pub(crate) fn requeue(&self, results: impl DoubleEndedIterator<Item = CompletedTask>) {
+        let mut completed = self.inner.completed.lock();
+        for result in results.rev() {
+            completed.push_front(result);
+        }
+    }
+
     pub(crate) fn drain(&self) -> Vec<CompletedTask> {
         self.inner
             .completed

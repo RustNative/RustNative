@@ -11,7 +11,9 @@
 use std::path::Path;
 
 use rustnative_core::crash;
-use rustnative_core::{Application, Component, Event, Node, NodeId, Size, Window};
+use rustnative_core::{
+    Application, Component, ComponentContext, ComponentTree, Event, Node, NodeId, Size, Window,
+};
 
 const MARKER: &str = "typed-secret-7f3a";
 
@@ -39,6 +41,37 @@ impl Component for Form {
         if let Event::TextInput { text, .. } = event {
             self.password.push_str(&text);
         }
+    }
+}
+
+/// Spawns, on its first render, a local task that panics.
+struct Doomed {
+    spawned: bool,
+}
+
+impl Component for Doomed {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { spawned: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("doomed", "doomed")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if !self.spawned {
+            self.spawned = true;
+            context.spawn_local(async {
+                let fail = true;
+                assert!(!fail, "a task ended the run on purpose");
+            });
+        }
+        self.view()
     }
 }
 
@@ -72,6 +105,13 @@ fn reports_keep_no_typed_text_and_say_whether_the_panic_was_contained() {
     let caught = std::panic::catch_unwind(|| -> () { panic!("uncontained on purpose") });
     assert!(caught.is_err());
 
+    // A task's panic that nothing contains — no boundary, and a caller
+    // that lets it end the run, as `PanicPolicy::Terminate` does — is a
+    // crash, even though it was raised inside the task's own catch.
+    let mut tree = ComponentTree::new(Doomed::new(()));
+    let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.pump_tasks()));
+    assert!(pumped.is_err(), "the task's panic reached the caller");
+
     let reports = crash::reports(&folder);
     let contained = reports.iter().filter(|report| report.contained).collect::<Vec<_>>();
     assert_eq!(contained.len(), 1, "{reports:#?}");
@@ -82,6 +122,11 @@ fn reports_keep_no_typed_text_and_say_whether_the_panic_was_contained() {
             .iter()
             .any(|report| !report.contained && report.message.contains("uncontained on purpose")),
         "{reports:#?}"
+    );
+    assert!(
+        reports.iter().any(|report| !report.contained
+            && report.message.contains("panicked in a task: a task ended the run on purpose")),
+        "a task's panic that ended the run is a crash, not rate-limited: {reports:#?}"
     );
     let _ = std::fs::remove_dir_all(folder.parent().unwrap());
 }

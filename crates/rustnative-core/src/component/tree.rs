@@ -1060,7 +1060,8 @@ impl ComponentTree {
             return false;
         }
         let mut changed = false;
-        for completed_task in completed {
+        let mut completed = completed.into_iter();
+        while let Some(completed_task) = completed.next() {
             let CompletedTask { target, message, .. } = completed_task;
             if !self.components.contains_key(&target) {
                 continue;
@@ -1070,18 +1071,42 @@ impl ComponentTree {
                 Err(payload) => {
                     // The task panicked (L3-F21): that is its component's
                     // failure, contained where the component's own would be.
+                    if self.containing_boundary(target).is_none() {
+                        // Going on to the panic policy: the other results
+                        // wait for the next pump, and if nothing contains
+                        // it there either, the crash is reported as one —
+                        // the hook saw it contained, in its task.
+                        self.scheduler.requeue(completed);
+                        if !crate::panic::is_contained() {
+                            crate::crash::report_uncontained(&crate::scheduler::panic_message(
+                                &*payload,
+                            ));
+                        }
+                        std::panic::resume_unwind(payload);
+                    }
                     self.fail(target, payload);
                     changed = true;
                     continue;
                 }
             };
-            let delivered = self.call(target, |_, entry| {
-                let delivered = entry.component.message_any(message);
-                if delivered {
-                    entry.component.updated();
+            let delivered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.call(target, |_, entry| {
+                    let delivered = entry.component.message_any(message);
+                    if delivered {
+                        entry.component.updated();
+                    }
+                    delivered
+                })
+            }));
+            let delivered = match delivered {
+                Ok(delivered) => delivered,
+                Err(payload) => {
+                    // Not contained: the other results wait for the next
+                    // pump rather than being lost.
+                    self.scheduler.requeue(completed);
+                    std::panic::resume_unwind(payload);
                 }
-                delivered
-            });
+            };
             let Called::Done(delivered) = delivered else {
                 changed = true;
                 continue;
@@ -1483,6 +1508,12 @@ impl ComponentTree {
     /// unwound (L3-F2): the entry goes back, unchanged, and stays dirty, so
     /// the next pass renders it again; children first created by the
     /// failed render are removed; the render's locale scope is closed.
+    ///
+    /// What the render cleared before it ran — the component's command
+    /// declarations, store selections, size reads and preference reads —
+    /// stays cleared until it renders successfully again: while it keeps
+    /// failing, its commands are not offered and a store change does not
+    /// mark it (it is dirty anyway, so the next pass renders it).
     fn abandon_render(&mut self, id: ComponentId, entry: ComponentEntry, depth: usize) {
         crate::i18n::truncate(depth);
         self.pending_effects.remove(&id);

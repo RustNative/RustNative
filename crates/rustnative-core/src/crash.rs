@@ -107,15 +107,26 @@ fn base_from(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 
 /// The folder reports go to for application `id` under `base`, or `None`
 /// when `id` is not a plain name — empty, starting with a dot, containing
-/// `..`, a separator, or anything but ASCII letters, digits, `.`, `-` and
-/// `_` — so an id can never point outside `base` (L6-F6).
+/// `..`, a separator, anything but ASCII letters, digits, `.`, `-` and
+/// `_`, or a Windows device name such as `con` — so an id can never point
+/// outside `base` (L6-F6).
 #[must_use]
 pub fn directory_in(base: &Path, id: &str) -> Option<PathBuf> {
     let plain = !id.is_empty()
         && !id.starts_with('.')
         && !id.contains("..")
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        && !is_device_name(id);
     plain.then(|| base.join(id).join("crashes"))
+}
+
+/// Whether `name` is one Windows reads as a device (`con`, `nul`,
+/// `com1`, …), with or without an extension.
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
+    let port = stem.strip_prefix("com").or_else(|| stem.strip_prefix("lpt"));
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || port.is_some_and(|n| n.len() == 1 && n != "0" && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Turns crash capture on for application `id` at `version`, reporting to
@@ -189,10 +200,13 @@ pub fn record_tree(tree: impl FnOnce() -> String) {
 
 /// Keeps `view` as the tree to report if this thread crashes, with every
 /// text in it replaced (L3-F5) — a text input's value, a label, an
-/// accessible name. What stays is the structure: each node's kind, key
-/// and role, and the numbers of its layout. Every string is replaced
-/// except those three, rather than the known text fields, so a node kind
-/// added later is private without anyone remembering to make it so.
+/// accessible name — and every key hashed, since applications key rows by
+/// their data (`contact-{email}`). What stays is the structure: each
+/// node's kind and role, its key as a stable hash (with the owning
+/// component's number, so siblings and owners still line up), and the
+/// numbers of its layout. Every string is replaced except the kind and
+/// role, rather than the known text fields, so a node kind added later is
+/// private without anyone remembering to make it so.
 pub fn record_view(view: &crate::Node) {
     record_tree(|| {
         let mut tree =
@@ -206,8 +220,10 @@ fn redact(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(fields) => {
             for (name, field) in fields {
-                if !(matches!(name.as_str(), "kind" | "key" | "role") && field.is_string()) {
-                    redact(field);
+                match (name.as_str(), field) {
+                    ("kind" | "role", serde_json::Value::String(_)) => {}
+                    ("key", serde_json::Value::String(key)) => *key = hashed_key(key),
+                    (_, field) => redact(field),
                 }
             }
         }
@@ -217,12 +233,35 @@ fn redact(value: &mut serde_json::Value) {
     }
 }
 
+/// A wire key (`owner~local`, or `local`) with its local part replaced by
+/// a stable hash (FNV-1a): equal keys stay equal, and nothing of the text
+/// is left.
+fn hashed_key(key: &str) -> String {
+    let (owner, local) = key.split_once('~').unwrap_or(("", key));
+    let hash = local.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    if owner.is_empty() { format!("#{hash:016x}") } else { format!("{owner}~#{hash:016x}") }
+}
+
 /// Writes a report of `message` now, as a failure that ends the
 /// application, with a dump from `dump` when given, returning the report's
 /// path — for a host's own failure path (an unhandled exception). `None`
 /// when capture is off or the report cannot be written.
 pub fn write_report(message: &str, dump: Option<impl FnOnce(&Path) -> bool>) -> Option<PathBuf> {
     SETTINGS.get()?.write(message, false, dump)
+}
+
+/// Reports a panic raised where it was contained — a task, whose panic is
+/// delivered to its component — that turned out to end the application
+/// after all: nothing contained it where it was delivered. The hook ran
+/// when it was raised and called it contained; this is the crash report,
+/// with the host's dump (L3-F6 review).
+pub(crate) fn report_uncontained(message: &str) {
+    if let Some(capture) = SETTINGS.get() {
+        let dump = DUMP_WRITER.get().copied();
+        let _ = capture.write(&format!("panicked in a task: {message}"), false, dump);
+    }
 }
 
 impl Capture {
@@ -259,7 +298,7 @@ impl Capture {
         // overwrite each other; the time first and padded, so names sort
         // by age.
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
-        let id = format!("{time:011}-{}-{sequence:04}", std::process::id());
+        let id = format!("{time:010}-{}-{sequence:010}", std::process::id());
         let dump = dump.and_then(|write| {
             let path = self.directory.join(format!("{id}.dmp"));
             write(&path).then(|| path.display().to_string())
@@ -293,7 +332,14 @@ fn prune(directory: &Path, keep: usize) {
     if reports.len() <= keep {
         return;
     }
-    reports.sort();
+    // By the time the name starts with, as a number: names from before
+    // the time was padded (`{time}-{pid}`) sort among the newer ones.
+    reports.sort_by_cached_key(|path| {
+        let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned());
+        let name = name.unwrap_or_default();
+        let time = name.split('-').next().and_then(|time| time.parse::<u64>().ok());
+        (time.unwrap_or(0), name)
+    });
     for report in &reports[..reports.len() - keep] {
         let _ = std::fs::remove_file(report);
         let _ = std::fs::remove_file(report.with_extension("dmp"));
@@ -358,10 +404,13 @@ mod tests {
         let base = Path::new("base");
         for id in
             ["", ".", "..", "../escape", "a/b", r"a\b", "dev..example", ".hidden", "C:x", "x y"]
+                .into_iter()
+                .chain(["con", "NUL", "aux.app", "com1", "LPT9"])
         {
             assert_eq!(directory_in(base, id), None, "{id:?}");
         }
         assert!(directory_in(base, "dev.example-app_2").is_some());
+        assert!(directory_in(base, "com0").is_some() && directory_in(base, "console").is_some());
     }
 
     // L6-F6
@@ -405,6 +454,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 
+    // L3-F6 review: reports from before the padded ids do not make every
+    // new report the "oldest".
+    #[test]
+    fn pruning_keeps_new_reports_beside_older_named_ones() {
+        let folder = scratch("old-names");
+        std::fs::create_dir_all(&folder).unwrap();
+        for time in 0..KEPT_REPORTS as u64 {
+            // The old `{time}-{pid}` name, unpadded and from 2025.
+            std::fs::write(folder.join(format!("{}-77.json", 1_740_000_000 + time)), "{}").unwrap();
+        }
+        let capture = Capture::new(folder.clone(), "1");
+        let written =
+            (0..3).map(|_| capture.write("fatal", false, no_dump()).unwrap()).collect::<Vec<_>>();
+        assert!(written.iter().all(|path| path.exists()), "the new reports were kept");
+        let names = std::fs::read_dir(&folder).unwrap().count();
+        assert_eq!(names, KEPT_REPORTS, "and the oldest old ones went");
+        assert!(!folder.join("1740000000-77.json").exists());
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
     // L3-F5
     #[test]
     fn a_recorded_view_keeps_its_structure_and_none_of_its_text() {
@@ -413,13 +482,17 @@ mod tests {
             [
                 crate::Node::label("prompt", "Your password, Alice"),
                 crate::Node::text_input("password", "hunter2-marker"),
+                // Rows keyed by their data, as applications do.
+                crate::Node::label("contact-alice@example.com", "Alice"),
             ],
         );
         let mut tree = serde_json::to_value(crate::wire::WireNode::from_node(&view)).unwrap();
         redact(&mut tree);
         let text = tree.to_string();
         assert!(!text.contains("hunter2") && !text.contains("Alice"), "{text}");
-        assert!(text.contains("text_input") && text.contains("password"), "{text}");
+        assert!(!text.contains("alice@example.com") && !text.contains("password"), "{text}");
+        assert!(text.contains("text_input") && text.contains("label"), "{text}");
+        assert_eq!(hashed_key("3~password"), format!("3~{}", hashed_key("password")));
     }
 
     #[test]

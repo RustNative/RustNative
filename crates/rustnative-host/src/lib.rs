@@ -351,7 +351,12 @@ mod host {
 
     pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) {
         // `$XDG_STATE_HOME/<id>/crashes`.
-        let _ = rustnative_core::crash::install(&app.id, version);
+        if !rustnative_core::crash::install(&app.id, version) {
+            eprintln!(
+                "rustnative: crash capture is off: no private crash directory for {:?}",
+                app.id
+            );
+        }
     }
 
     pub(super) fn run_catalogue(
@@ -442,7 +447,12 @@ mod host {
     }
 
     pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) {
-        let _ = rustnative_core::crash::install(&app.id, version);
+        if !rustnative_core::crash::install(&app.id, version) {
+            eprintln!(
+                "rustnative: crash capture is off: no private crash directory for {:?}",
+                app.id
+            );
+        }
     }
 
     pub(super) fn run_catalogue(

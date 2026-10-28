@@ -34,7 +34,7 @@ pub fn run(here: &Path, command: &CrashCommand) -> Result<()> {
     let id = &project.config.app.id;
     let directory = directory(id).ok_or_else(|| {
         Error::Usage(format!(
-            "crash: no crash directory for {id:?}: the id is not a plain name, or none of              LOCALAPPDATA, XDG_STATE_HOME, HOME is set"
+            "crash: no crash directory for {id:?}: the id is not a plain name, or none of LOCALAPPDATA, XDG_STATE_HOME, HOME is set"
         ))
     })?;
     let reports = reports(&directory);

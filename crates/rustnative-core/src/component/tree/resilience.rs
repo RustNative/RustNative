@@ -109,7 +109,7 @@ impl ComponentTree {
     }
 
     /// The nearest boundary above `id` that contains failures.
-    fn containing_boundary(&self, id: ComponentId) -> Option<ComponentId> {
+    pub(super) fn containing_boundary(&self, id: ComponentId) -> Option<ComponentId> {
         let mut current = self.parents.get(&id).copied();
         while let Some(ancestor) = current {
             let contains = self
