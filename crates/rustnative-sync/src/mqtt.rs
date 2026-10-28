@@ -1,29 +1,72 @@
 //! MQTT 3.1.1 (OASIS standard): the packet codec, a broker serving
-//! [`crate::bus::Broker`] over TCP, and a client. Enough of the protocol
-//! for devices: connect with a will and a persistent session, publish and
-//! subscribe at all three `QoS` levels (with acknowledgement and
-//! redelivery), retained messages, keep-alive, and disconnect.
+//! [`crate::bus::Broker`], and a client. Enough of the protocol for
+//! devices: connect with credentials, a will and a persistent session,
+//! publish and subscribe at all three `QoS` levels (with acknowledgement
+//! and redelivery), retained messages, keep-alive, and disconnect.
 //!
-//! The broker bounds what a client can make it hold ([`MqttLimits`]): a
-//! packet's declared length is checked against a maximum before anything
-//! is allocated, a new connection has a few seconds to send its `CONNECT`,
-//! and only so many connections are served at once.
+//! # Access
+//!
+//! An [`MqttServer`] is made with an [`Authority`], which decides who a
+//! connection is from the user name and password in its `CONNECT` and
+//! what that [`Principal`] may publish and subscribe to. [`Acl`] is a
+//! table of users with topic-filter rules; [`Anonymous`] lets anyone do
+//! anything and is meant for loopback. A client id belongs to the
+//! principal whose session it is: another principal's `CONNECT` with it is
+//! refused (return code 2), so a session and its queued messages cannot be
+//! taken over. A `PUBLISH` the authority refuses closes the connection
+//! (MQTT 3.1.1 has no other way to say no); a refused filter is granted
+//! `0x80` in `SUBACK`.
+//!
+//! # Transport
+//!
+//! The crate has no TLS stack. [`MqttServer::serve`] serves plain TCP and
+//! refuses a listener bound beyond loopback unless
+//! [`MqttServer::insecure_plaintext_beyond_loopback`] says so. To serve
+//! over TLS, accept and wrap each connection in the application's TLS
+//! acceptor and hand the stream to [`MqttServer::serve_stream`]; the client
+//! side is [`MqttClient::over`].
+//!
+//! # Bounds
+//!
+//! The broker bounds what a client can make it hold ([`MqttLimits`],
+//! [`crate::bus::BrokerLimits`]): a packet's declared length is checked
+//! against a maximum before anything is allocated, a new connection has a
+//! few seconds to send its `CONNECT`, only so many connections are served
+//! at once, a connection silent past its keep-alive (capped, so 0 does not
+//! mean forever) is closed, as is one that does not take what is written
+//! to it, and only so many deliveries wait for acknowledgement per
+//! connection.
+//!
+//! # Migration (layer solidity, U10)
+//!
+//! `serve` and `serve_with` are replaced by
+//! `MqttServer::new(broker, authority, limits).serve(listener)`;
+//! `MqttClient::connect` takes an optional [`Login`]; `Packet::Connect`
+//! carries `login`; `Packet::encode` returns a `Result` (a field longer
+//! than MQTT can carry is refused instead of truncated); errors are
+//! [`MqttError`] instead of `String`. `Broker::connect` is
+//! `Broker::attach(principal, connect)`, `LocalBus::connect` returns a
+//! `Result`, and `LocalBus::incoming` is a bounded receiver.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, mpsc};
 
-use crate::bus::{Broker, BusMessage, Connect, QoS};
+use crate::bus::{Broker, BusMessage, Connect, LocalBus, Principal, QoS, Refused, topic_matches};
 
 /// The largest packet [`Packet::read`] accepts unless told otherwise: its
 /// remaining length, in bytes (256 KiB).
 pub const DEFAULT_MAX_PACKET_SIZE: usize = 256 * 1024;
 
-/// What the broker allows its clients ([`serve_with`]).
+/// The largest remaining length MQTT can encode, in its four length bytes.
+pub const MAX_REMAINING_LENGTH: usize = 268_435_455;
+
+/// What the broker allows its clients ([`MqttServer::new`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MqttLimits {
     /// The largest packet a client may send, its remaining length in bytes
@@ -35,6 +78,16 @@ pub struct MqttLimits {
     pub max_connections: usize,
     /// How long a new connection has to send its `CONNECT` (default 10 s).
     pub connect_timeout: Duration,
+    /// The longest keep-alive the broker honours (default 5 minutes). A
+    /// connection silent for 1.5 times its keep-alive is closed; a
+    /// keep-alive of 0 ("none") or past this maximum counts as this
+    /// maximum, so an idle client cannot hold a connection slot for longer
+    /// (L9-F44). It also bounds how long one write to the client may take.
+    pub max_keep_alive: Duration,
+    /// Deliveries at `QoS` 1 and 2 waiting for the client's acknowledgement
+    /// on one connection (default 64). Past it, further deliveries wait in
+    /// the session's queue.
+    pub max_inflight: usize,
 }
 
 impl Default for MqttLimits {
@@ -43,7 +96,108 @@ impl Default for MqttLimits {
             max_packet_size: DEFAULT_MAX_PACKET_SIZE,
             max_connections: 1024,
             connect_timeout: Duration::from_secs(10),
+            max_keep_alive: Duration::from_secs(300),
+            max_inflight: 64,
         }
+    }
+}
+
+/// Why a packet could not be read, decoded, or encoded, or why the broker
+/// refused a client.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum MqttError {
+    /// The stream failed or ended.
+    Io(io::Error),
+    /// The remaining length took more than four bytes.
+    LengthTooLong,
+    /// A declared remaining length past the limit.
+    TooLarge {
+        /// The declared (or, encoding, the actual) length.
+        length: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// The body ended inside the field that starts at `offset`.
+    Truncated {
+        /// The field's offset in the body.
+        offset: usize,
+    },
+    /// The field at `offset` is not valid MQTT 3.1.1.
+    Malformed {
+        /// The field's offset in the body.
+        offset: usize,
+        /// What is wrong.
+        what: &'static str,
+    },
+    /// A packet type this implementation does not handle.
+    Unsupported {
+        /// The packet type (the fixed header's upper four bits).
+        kind: u8,
+    },
+    /// Encoding: a field longer than its 16-bit length can say.
+    FieldTooLong {
+        /// Which field.
+        what: &'static str,
+        /// Its length in bytes.
+        length: usize,
+    },
+    /// The broker refused the `CONNECT` with this return code.
+    Refused {
+        /// The `CONNACK` return code.
+        code: u8,
+    },
+}
+
+impl std::fmt::Display for MqttError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "{error}"),
+            Self::LengthTooLong => f.write_str("remaining length longer than four bytes"),
+            Self::TooLarge { length, limit } => {
+                write!(f, "a packet of {length} bytes, over the limit of {limit}")
+            }
+            Self::Truncated { offset } => write!(f, "truncated packet at byte {offset}"),
+            Self::Malformed { offset, what } => write!(f, "malformed {what} at byte {offset}"),
+            Self::Unsupported { kind } => write!(f, "unsupported packet type {kind}"),
+            Self::FieldTooLong { what, length } => {
+                write!(f, "a {what} of {length} bytes, longer than MQTT can carry (65 535)")
+            }
+            Self::Refused { code } => write!(f, "the broker refused the connection (code {code})"),
+        }
+    }
+}
+
+impl std::error::Error for MqttError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for MqttError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// The credentials in a `CONNECT`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Login {
+    /// The user name.
+    pub username: String,
+    /// The password, if one was sent.
+    pub password: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Login")
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
     }
 }
 
@@ -60,6 +214,8 @@ pub enum Packet {
         keep_alive: u16,
         /// The will.
         will: Option<BusMessage>,
+        /// The credentials.
+        login: Option<Login>,
     },
     /// CONNACK.
     ConnAck {
@@ -96,7 +252,7 @@ pub enum Packet {
     SubAck {
         /// The packet id.
         id: u16,
-        /// The granted `QoS` per filter.
+        /// The granted `QoS` per filter (`0x80`: refused).
         granted: Vec<u8>,
     },
     /// PINGREQ.
@@ -107,34 +263,59 @@ pub enum Packet {
     Disconnect,
 }
 
-fn string(out: &mut Vec<u8>, text: &str) {
-    let bytes = text.as_bytes();
-    out.extend_from_slice(&u16::try_from(bytes.len()).unwrap_or(u16::MAX).to_be_bytes());
-    out.extend_from_slice(&bytes[..bytes.len().min(usize::from(u16::MAX))]);
+/// Appends `bytes` with its 16-bit length, refusing what does not fit
+/// (never truncating, L9-F10, L9-F42).
+fn field(out: &mut Vec<u8>, bytes: &[u8], what: &'static str) -> Result<(), MqttError> {
+    let length = u16::try_from(bytes.len())
+        .map_err(|_| MqttError::FieldTooLong { what, length: bytes.len() })?;
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
 }
 
-fn remaining_length(out: &mut Vec<u8>, mut length: usize) {
+/// Whether `topic` may be published to: not empty, no wildcard.
+fn valid_topic(topic: &str) -> bool {
+    !topic.is_empty() && !topic.contains(['+', '#'])
+}
+
+/// Whether `filter` is a well-formed filter: `+` a whole level, `#` a
+/// whole last level.
+fn valid_filter(filter: &str) -> bool {
+    let levels = filter.split('/').count();
+    !filter.is_empty()
+        && filter.split('/').enumerate().all(|(index, level)| match level {
+            "#" => index + 1 == levels,
+            "+" => true,
+            level => !level.contains(['+', '#']),
+        })
+}
+
+/// Whether every topic `requested` matches is one `allowed` matches.
+fn filter_covers(allowed: &str, requested: &str) -> bool {
+    let mut allowed = allowed.split('/');
+    let mut requested = requested.split('/');
     loop {
-        let mut byte = u8::try_from(length % 128).unwrap_or(0);
-        length /= 128;
-        if length > 0 {
-            byte |= 0x80;
-        }
-        out.push(byte);
-        if length == 0 {
-            break;
+        match (allowed.next(), requested.next()) {
+            (Some("#"), _) | (None, None) => return true,
+            (Some("+"), Some(level)) if level != "#" => {}
+            (Some(expected), Some(level)) if expected == level => {}
+            _ => return false,
         }
     }
 }
 
 impl Packet {
     /// The packet's bytes.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    ///
+    /// # Errors
+    ///
+    /// A string, client id, will payload, or password longer than 65 535
+    /// bytes, or a packet longer than [`MAX_REMAINING_LENGTH`].
+    pub fn encode(&self) -> Result<Vec<u8>, MqttError> {
         let (header, body) = match self {
-            Self::Connect { client_id, clean_session, keep_alive, will } => {
+            Self::Connect { client_id, clean_session, keep_alive, will, login } => {
                 let mut body = Vec::new();
-                string(&mut body, "MQTT");
+                field(&mut body, b"MQTT", "protocol name")?;
                 body.push(4);
                 let mut flags = 0u8;
                 if *clean_session {
@@ -146,15 +327,24 @@ impl Packet {
                         flags |= 0x20;
                     }
                 }
+                if let Some(login) = login {
+                    flags |= 0x80;
+                    if login.password.is_some() {
+                        flags |= 0x40;
+                    }
+                }
                 body.push(flags);
                 body.extend_from_slice(&keep_alive.to_be_bytes());
-                string(&mut body, client_id);
+                field(&mut body, client_id.as_bytes(), "client id")?;
                 if let Some(will) = will {
-                    string(&mut body, &will.topic);
-                    body.extend_from_slice(
-                        &u16::try_from(will.payload.len()).unwrap_or(0).to_be_bytes(),
-                    );
-                    body.extend_from_slice(&will.payload);
+                    field(&mut body, will.topic.as_bytes(), "will topic")?;
+                    field(&mut body, &will.payload, "will payload")?;
+                }
+                if let Some(login) = login {
+                    field(&mut body, login.username.as_bytes(), "user name")?;
+                    if let Some(password) = &login.password {
+                        field(&mut body, password, "password")?;
+                    }
                 }
                 (0x10, body)
             }
@@ -170,7 +360,7 @@ impl Packet {
                     header |= 0x08;
                 }
                 let mut body = Vec::new();
-                string(&mut body, &message.topic);
+                field(&mut body, message.topic.as_bytes(), "topic")?;
                 if let Some(id) = id {
                     body.extend_from_slice(&id.to_be_bytes());
                 }
@@ -184,7 +374,7 @@ impl Packet {
             Self::Subscribe { id, filters } => {
                 let mut body = id.to_be_bytes().to_vec();
                 for (filter, qos) in filters {
-                    string(&mut body, filter);
+                    field(&mut body, filter.as_bytes(), "topic filter")?;
                     body.push(qos.level());
                 }
                 (0x82, body)
@@ -198,71 +388,146 @@ impl Packet {
             Self::PingResp => (0xD0, Vec::new()),
             Self::Disconnect => (0xE0, Vec::new()),
         };
-        let mut out = vec![header];
-        remaining_length(&mut out, body.len());
+        if body.len() > MAX_REMAINING_LENGTH {
+            return Err(MqttError::TooLarge { length: body.len(), limit: MAX_REMAINING_LENGTH });
+        }
+        let mut out = Vec::with_capacity(body.len() + 5);
+        out.push(header);
+        let mut length = body.len();
+        loop {
+            let mut byte = u8::try_from(length % 128).unwrap_or(0);
+            length /= 128;
+            if length > 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if length == 0 {
+                break;
+            }
+        }
         out.extend(body);
-        out
+        Ok(out)
     }
 
-    /// Decodes a packet from its fixed-header byte and body.
+    /// Decodes a packet from its fixed-header byte and body. Strings must
+    /// be UTF-8 without U+0000, a published topic has no wildcard, a
+    /// filter is well formed, and `CONNECT` must say MQTT 3.1.1.
     ///
     /// # Errors
     ///
-    /// A malformed packet.
-    pub fn decode(header: u8, body: &[u8]) -> Result<Self, String> {
+    /// A malformed packet, with the offset of the field at fault.
+    #[allow(clippy::too_many_lines, reason = "one arm per packet type")]
+    pub fn decode(header: u8, body: &[u8]) -> Result<Self, MqttError> {
         struct Cursor<'a> {
             body: &'a [u8],
             at: usize,
         }
         impl<'a> Cursor<'a> {
-            fn take(&mut self, count: usize) -> Result<&'a [u8], String> {
-                let slice = self.body.get(self.at..self.at + count).ok_or("truncated packet")?;
+            fn take(&mut self, count: usize) -> Result<&'a [u8], MqttError> {
+                let slice = self
+                    .at
+                    .checked_add(count)
+                    .and_then(|end| self.body.get(self.at..end))
+                    .ok_or(MqttError::Truncated { offset: self.at })?;
                 self.at += count;
                 Ok(slice)
+            }
+            fn byte(&mut self) -> Result<u8, MqttError> {
+                Ok(self.take(1)?[0])
+            }
+            fn u16(&mut self) -> Result<u16, MqttError> {
+                let bytes = self.take(2)?;
+                Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
+            }
+            fn bytes(&mut self) -> Result<&'a [u8], MqttError> {
+                let length = usize::from(self.u16()?);
+                self.take(length)
+            }
+            fn text(&mut self, what: &'static str) -> Result<String, MqttError> {
+                let offset = self.at;
+                let text = std::str::from_utf8(self.bytes()?)
+                    .map_err(|_| MqttError::Malformed { offset, what })?;
+                if text.contains('\0') {
+                    return Err(MqttError::Malformed { offset, what });
+                }
+                Ok(text.to_owned())
             }
             fn rest(&self) -> &'a [u8] {
                 &self.body[self.at.min(self.body.len())..]
             }
         }
-        fn u16_of(bytes: &[u8]) -> u16 {
-            u16::from_be_bytes([bytes[0], bytes[1]])
-        }
+        let malformed = |offset, what| MqttError::Malformed { offset, what };
         let mut cursor = Cursor { body, at: 0 };
-        let kind = header >> 4;
-        Ok(match kind {
+        Ok(match header >> 4 {
             1 => {
-                let name_length = usize::from(u16_of(cursor.take(2)?));
-                let _name = cursor.take(name_length)?;
-                let _level = cursor.take(1)?[0];
-                let flags = cursor.take(1)?[0];
-                let keep_alive = u16_of(cursor.take(2)?);
-                let id_length = usize::from(u16_of(cursor.take(2)?));
-                let client_id = String::from_utf8_lossy(cursor.take(id_length)?).into_owned();
+                let name = cursor.text("protocol name")?;
+                let level = cursor.byte()?;
+                if name != "MQTT" || level != 4 {
+                    return Err(malformed(0, "protocol (only MQTT 3.1.1, level 4)"));
+                }
+                let flags_at = cursor.at;
+                let flags = cursor.byte()?;
+                if flags & 0x01 != 0 {
+                    return Err(malformed(flags_at, "reserved connect flag"));
+                }
+                let keep_alive = cursor.u16()?;
+                let client_id = cursor.text("client id")?;
                 let will = if flags & 0x04 != 0 {
-                    let topic_length = usize::from(u16_of(cursor.take(2)?));
-                    let topic = String::from_utf8_lossy(cursor.take(topic_length)?).into_owned();
-                    let payload_length = usize::from(u16_of(cursor.take(2)?));
-                    let payload = cursor.take(payload_length)?.to_vec();
+                    let topic_at = cursor.at;
+                    let topic = cursor.text("will topic")?;
+                    if !valid_topic(&topic) {
+                        return Err(malformed(topic_at, "will topic"));
+                    }
+                    let payload = cursor.bytes()?.to_vec();
                     Some(BusMessage {
                         topic,
                         payload,
-                        qos: QoS::from_level((flags >> 3) & 0x03).ok_or("will QoS")?,
+                        qos: QoS::from_level((flags >> 3) & 0x03)
+                            .ok_or(malformed(flags_at, "will QoS"))?,
                         retain: flags & 0x20 != 0,
                     })
+                } else if flags & 0x38 != 0 {
+                    return Err(malformed(flags_at, "will flags without a will"));
                 } else {
                     None
                 };
-                Self::Connect { client_id, clean_session: flags & 0x02 != 0, keep_alive, will }
+                let login = if flags & 0x80 != 0 {
+                    let username = cursor.text("user name")?;
+                    let password =
+                        if flags & 0x40 != 0 { Some(cursor.bytes()?.to_vec()) } else { None };
+                    Some(Login { username, password })
+                } else if flags & 0x40 != 0 {
+                    return Err(malformed(flags_at, "password without a user name"));
+                } else {
+                    None
+                };
+                Self::Connect {
+                    client_id,
+                    clean_session: flags & 0x02 != 0,
+                    keep_alive,
+                    will,
+                    login,
+                }
             }
             2 => {
                 let bytes = cursor.take(2)?;
                 Self::ConnAck { session_present: bytes[0] & 1 != 0, code: bytes[1] }
             }
             3 => {
-                let qos = QoS::from_level((header >> 1) & 0x03).ok_or("QoS")?;
-                let topic_length = usize::from(u16_of(cursor.take(2)?));
-                let topic = String::from_utf8_lossy(cursor.take(topic_length)?).into_owned();
-                let id = if qos == QoS::AtMostOnce { None } else { Some(u16_of(cursor.take(2)?)) };
+                let qos = QoS::from_level((header >> 1) & 0x03).ok_or(malformed(0, "QoS"))?;
+                let topic = cursor.text("topic")?;
+                if !valid_topic(&topic) {
+                    return Err(malformed(0, "topic"));
+                }
+                let id = if qos == QoS::AtMostOnce {
+                    None
+                } else {
+                    let id_at = cursor.at;
+                    match cursor.u16()? {
+                        0 => return Err(malformed(id_at, "packet id 0")),
+                        id => Some(id),
+                    }
+                };
                 let payload = cursor.rest().to_vec();
                 Self::Publish {
                     message: BusMessage { topic, payload, qos, retain: header & 1 != 0 },
@@ -270,29 +535,36 @@ impl Packet {
                     duplicate: header & 0x08 != 0,
                 }
             }
-            4 => Self::PubAck(u16_of(cursor.take(2)?)),
-            5 => Self::PubRec(u16_of(cursor.take(2)?)),
-            6 => Self::PubRel(u16_of(cursor.take(2)?)),
-            7 => Self::PubComp(u16_of(cursor.take(2)?)),
+            4 => Self::PubAck(cursor.u16()?),
+            5 => Self::PubRec(cursor.u16()?),
+            6 => Self::PubRel(cursor.u16()?),
+            7 => Self::PubComp(cursor.u16()?),
             8 => {
-                let id = u16_of(cursor.take(2)?);
+                let id = cursor.u16()?;
                 let mut filters = Vec::new();
                 while cursor.at < body.len() {
-                    let length = usize::from(u16_of(cursor.take(2)?));
-                    let filter = String::from_utf8_lossy(cursor.take(length)?).into_owned();
-                    let qos = QoS::from_level(cursor.take(1)?[0] & 0x03).ok_or("QoS")?;
+                    let filter_at = cursor.at;
+                    let filter = cursor.text("topic filter")?;
+                    if !valid_filter(&filter) {
+                        return Err(malformed(filter_at, "topic filter"));
+                    }
+                    let qos_at = cursor.at;
+                    let qos = QoS::from_level(cursor.byte()?).ok_or(malformed(qos_at, "QoS"))?;
                     filters.push((filter, qos));
+                }
+                if filters.is_empty() {
+                    return Err(malformed(cursor.at, "SUBSCRIBE without a filter"));
                 }
                 Self::Subscribe { id, filters }
             }
             9 => {
-                let id = u16_of(cursor.take(2)?);
+                let id = cursor.u16()?;
                 Self::SubAck { id, granted: cursor.rest().to_vec() }
             }
             12 => Self::PingReq,
             13 => Self::PingResp,
             14 => Self::Disconnect,
-            other => return Err(format!("unsupported packet type {other}")),
+            kind => return Err(MqttError::Unsupported { kind }),
         })
     }
 
@@ -301,180 +573,469 @@ impl Packet {
     /// # Errors
     ///
     /// The stream ended, or the packet was malformed or too large.
-    pub async fn read(stream: &mut (impl AsyncReadExt + Unpin)) -> Result<Self, String> {
+    pub async fn read(stream: &mut (impl AsyncRead + Unpin)) -> Result<Self, MqttError> {
         Self::read_limited(stream, DEFAULT_MAX_PACKET_SIZE).await
     }
 
     /// Reads one packet whose remaining length is at most `max_size`
-    /// bytes; the length is checked before its body is allocated or read.
+    /// bytes; the length (at most four bytes) is checked before its body
+    /// is allocated or read.
     ///
     /// # Errors
     ///
     /// The stream ended, or the packet was malformed or too large.
     pub async fn read_limited(
-        stream: &mut (impl AsyncReadExt + Unpin),
+        stream: &mut (impl AsyncRead + Unpin),
         max_size: usize,
-    ) -> Result<Self, String> {
-        let header = stream.read_u8().await.map_err(|error| error.to_string())?;
+    ) -> Result<Self, MqttError> {
+        let header = stream.read_u8().await?;
         let mut length = 0usize;
         let mut shift = 0;
         loop {
-            let byte = stream.read_u8().await.map_err(|error| error.to_string())?;
+            let byte = stream.read_u8().await?;
             length |= usize::from(byte & 0x7F) << shift;
             if byte & 0x80 == 0 {
                 break;
             }
             shift += 7;
             if shift > 21 {
-                return Err("remaining length too long".into());
+                return Err(MqttError::LengthTooLong);
             }
         }
         if length > max_size {
-            return Err(format!("a packet of {length} bytes, over the limit of {max_size}"));
+            return Err(MqttError::TooLarge { length, limit: max_size });
         }
         let mut body = vec![0u8; length];
-        stream.read_exact(&mut body).await.map_err(|error| error.to_string())?;
+        stream.read_exact(&mut body).await?;
         Self::decode(header, &body)
     }
 }
 
-/// Serves `broker` over MQTT on `listener`, with the default
-/// [`MqttLimits`].
-pub async fn serve(broker: Broker, listener: tokio::net::TcpListener) {
-    serve_with(broker, listener, MqttLimits::default()).await;
+/// Who a connection is, and what it may do.
+pub trait Authority: Send + Sync + 'static {
+    /// The principal `login` proves for `client_id`, or `None` to refuse
+    /// the connection (return code 4 when credentials were sent, else 5).
+    fn authenticate(&self, client_id: &str, login: Option<&Login>) -> Option<Principal>;
+    /// Whether `principal` may publish to `topic` (its will included).
+    fn may_publish(&self, principal: &Principal, topic: &str) -> bool;
+    /// Whether `principal` may subscribe to `filter`.
+    fn may_subscribe(&self, principal: &Principal, filter: &str) -> bool;
 }
 
-/// Serves `broker` over MQTT on `listener` within `limits`, until the
-/// listener itself fails. An accept error a peer or a passing shortage of
-/// file descriptors caused is waited out.
-pub async fn serve_with(broker: Broker, listener: tokio::net::TcpListener, limits: MqttLimits) {
-    let slots = Arc::new(tokio::sync::Semaphore::new(limits.max_connections));
-    while let Ok((stream, _)) = crate::listen::accept(&listener).await {
-        // At the ceiling the connection is closed as it arrives.
-        let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else { continue };
-        let broker = broker.clone();
-        tokio::spawn(async move {
-            connection(broker, stream, limits).await;
-            drop(slot);
-        });
+/// Anyone may connect, as the one principal `anonymous`, and publish and
+/// subscribe to anything; any client may take over any client id. For a
+/// broker on loopback, or one whose application checks nothing else.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Anonymous;
+
+impl Authority for Anonymous {
+    fn authenticate(&self, _: &str, _: Option<&Login>) -> Option<Principal> {
+        Some(Principal("anonymous".into()))
+    }
+    fn may_publish(&self, _: &Principal, _: &str) -> bool {
+        true
+    }
+    fn may_subscribe(&self, _: &Principal, _: &str) -> bool {
+        true
     }
 }
 
-async fn connection(broker: Broker, stream: TcpStream, limits: MqttLimits) {
-    let (mut reader, mut writer) = stream.into_split();
-    let first = Packet::read_limited(&mut reader, limits.max_packet_size);
-    let Ok(Ok(Packet::Connect { client_id, clean_session, keep_alive, will })) =
-        tokio::time::timeout(limits.connect_timeout, first).await
-    else {
-        return;
-    };
-    let mut deliveries =
-        broker.connect(Connect { client_id: client_id.clone(), clean_session, will });
-    if writer
-        .write_all(&Packet::ConnAck { session_present: !clean_session, code: 0 }.encode())
-        .await
-        .is_err()
+/// A table of users: a user name and password authenticate as the
+/// principal of that name, which may publish to topics its publish
+/// filters match and subscribe to filters its subscribe filters cover
+/// (`devices/+/status` covers `devices/t-1/status`, not `devices/#`).
+#[derive(Default)]
+pub struct Acl {
+    users: BTreeMap<String, AclUser>,
+}
+
+struct AclUser {
+    // ponytail: the password is kept as given; an application with a
+    // credential store implements `Authority` over its own hashes.
+    password: Vec<u8>,
+    publish: Vec<String>,
+    subscribe: Vec<String>,
+}
+
+impl Acl {
+    /// An empty table: nobody may connect.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds (or replaces) `name`, with its password and topic filters.
+    #[must_use]
+    pub fn user(
+        mut self,
+        name: &str,
+        password: &[u8],
+        publish: &[&str],
+        subscribe: &[&str],
+    ) -> Self {
+        let owned = |filters: &[&str]| filters.iter().map(|&filter| filter.to_owned()).collect();
+        self.users.insert(
+            name.to_owned(),
+            AclUser {
+                password: password.to_vec(),
+                publish: owned(publish),
+                subscribe: owned(subscribe),
+            },
+        );
+        self
+    }
+}
+
+impl Authority for Acl {
+    fn authenticate(&self, _: &str, login: Option<&Login>) -> Option<Principal> {
+        let login = login?;
+        let user = self.users.get(&login.username)?;
+        let password = login.password.as_deref().unwrap_or_default();
+        rustnative_core::secret::constant_time_eq(password, &user.password)
+            .then(|| Principal(login.username.clone()))
+    }
+    fn may_publish(&self, principal: &Principal, topic: &str) -> bool {
+        self.users
+            .get(&principal.0)
+            .is_some_and(|user| user.publish.iter().any(|rule| topic_matches(rule, topic)))
+    }
+    fn may_subscribe(&self, principal: &Principal, filter: &str) -> bool {
+        self.users
+            .get(&principal.0)
+            .is_some_and(|user| user.subscribe.iter().any(|rule| filter_covers(rule, filter)))
+    }
+}
+
+/// A broker served over MQTT: a [`Broker`], the [`Authority`] its clients
+/// answer to, and the [`MqttLimits`] they are held to.
+#[derive(Clone)]
+pub struct MqttServer {
+    broker: Broker,
+    authority: Arc<dyn Authority>,
+    limits: MqttLimits,
+    slots: Arc<tokio::sync::Semaphore>,
+    plaintext_beyond_loopback: bool,
+}
+
+impl MqttServer {
+    /// Serves `broker` to clients `authority` admits, within `limits`.
+    #[must_use]
+    pub fn new(broker: Broker, authority: impl Authority, limits: MqttLimits) -> Self {
+        Self {
+            broker,
+            authority: Arc::new(authority),
+            limits,
+            slots: Arc::new(tokio::sync::Semaphore::new(limits.max_connections)),
+            plaintext_beyond_loopback: false,
+        }
+    }
+
+    /// Lets [`MqttServer::serve`] accept plain TCP on a listener bound
+    /// beyond loopback, where passwords and messages cross the network
+    /// unencrypted. Prefer TLS through [`MqttServer::serve_stream`].
+    #[must_use]
+    pub fn insecure_plaintext_beyond_loopback(mut self) -> Self {
+        self.plaintext_beyond_loopback = true;
+        self
+    }
+
+    /// Serves plain TCP on `listener` until the listener itself fails. An
+    /// accept error a peer or a passing shortage of file descriptors
+    /// caused is waited out.
+    ///
+    /// # Errors
+    ///
+    /// At once, `PermissionDenied` for a listener bound beyond loopback
+    /// without [`MqttServer::insecure_plaintext_beyond_loopback`]; later,
+    /// the error that made the listener unusable.
+    pub async fn serve(self, listener: TcpListener) -> io::Result<()> {
+        let address = listener.local_addr()?;
+        if !address.ip().is_loopback() && !self.plaintext_beyond_loopback {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing plain MQTT on {address}, beyond loopback: serve TLS streams with \
+                     `serve_stream`, or opt in with `insecure_plaintext_beyond_loopback`"
+                ),
+            ));
+        }
+        loop {
+            let (stream, _) = crate::listen::accept(&listener).await?;
+            let server = self.clone();
+            tokio::spawn(async move { server.serve_stream(stream).await });
+        }
+    }
+
+    /// Serves one connection the application accepted, for example after
+    /// its TLS handshake. Past [`MqttLimits::max_connections`] the stream
+    /// is closed at once.
+    pub async fn serve_stream<S>(&self, stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
-        broker.lost(&client_id);
-        return;
+        let Ok(_slot) = Arc::clone(&self.slots).try_acquire_owned() else { return };
+        self.connection(stream).await;
     }
-    let timeout = if keep_alive == 0 {
-        Duration::from_secs(86_400)
-    } else {
-        Duration::from_secs(u64::from(keep_alive)) * 3 / 2
-    };
-    let mut next_id: u16 = 0;
-    let mut inflight: BTreeMap<u16, BusMessage> = BTreeMap::new();
-    let mut graceful = false;
-    loop {
-        tokio::select! {
-            delivery = deliveries.recv() => {
-                let Some(message) = delivery else { break };
-                let id = if message.qos == QoS::AtMostOnce {
-                    None
-                } else {
-                    next_id = next_id.wrapping_add(1).max(1);
-                    inflight.insert(next_id, message.clone());
-                    Some(next_id)
-                };
-                if writer.write_all(&Packet::Publish { message, id, duplicate: false }.encode()).await.is_err() {
+
+    async fn connection<S>(&self, stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let limits = self.limits;
+        let (mut reader, mut writer) = tokio::io::split(stream);
+        let first = Packet::read_limited(&mut reader, limits.max_packet_size);
+        let Ok(Ok(Packet::Connect { client_id, clean_session, keep_alive, will, login })) =
+            tokio::time::timeout(limits.connect_timeout, first).await
+        else {
+            return;
+        };
+        let idle = idle_timeout(keep_alive, limits.max_keep_alive);
+        let refuse = |code| Packet::ConnAck { session_present: false, code };
+        let Some(principal) = self.authority.authenticate(&client_id, login.as_ref()) else {
+            send(&mut writer, &refuse(if login.is_some() { 4 } else { 5 }), idle).await;
+            return;
+        };
+        if will.as_ref().is_some_and(|will| !self.authority.may_publish(&principal, &will.topic)) {
+            send(&mut writer, &refuse(5), idle).await;
+            return;
+        }
+        let bus = match self.broker.attach(&principal, Connect { client_id, clean_session, will }) {
+            Ok(bus) => bus,
+            Err(refused) => {
+                let code = if refused == Refused::TooManySessions { 3 } else { 2 };
+                send(&mut writer, &refuse(code), idle).await;
+                return;
+            }
+        };
+        let accepted = Packet::ConnAck { session_present: bus.session_present(), code: 0 };
+        if !send(&mut writer, &accepted, idle).await {
+            bus.vanish();
+            return;
+        }
+        self.session(bus, &principal, reader, writer, idle).await;
+    }
+
+    async fn session<R, W>(
+        &self,
+        mut bus: LocalBus,
+        principal: &Principal,
+        mut reader: R,
+        mut writer: W,
+        idle: Duration,
+    ) where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Unpin,
+    {
+        // Packets are read on their own task: a read dropped half-way by
+        // `select!` would lose the bytes it had consumed.
+        let (packets_in, mut packets) = mpsc::channel(1);
+        let max_packet_size = self.limits.max_packet_size;
+        let reading = tokio::spawn(async move {
+            while let Ok(Ok(packet)) =
+                tokio::time::timeout(idle, Packet::read_limited(&mut reader, max_packet_size)).await
+            {
+                if packets_in.send(packet).await.is_err() {
                     break;
                 }
             }
-            packet = tokio::time::timeout(timeout, Packet::read_limited(&mut reader, limits.max_packet_size)) => {
-                let Ok(Ok(packet)) = packet else { break };
-                let reply = match packet {
-                    Packet::Publish { message, id, .. } => match (message.qos, id) {
-                        (QoS::AtMostOnce, _) => { broker.publish(&message, None); None }
-                        (QoS::AtLeastOnce, Some(id)) => { broker.publish(&message, None); Some(Packet::PubAck(id)) }
-                        (QoS::ExactlyOnce, Some(id)) => { broker.publish(&message, Some((&client_id, id))); Some(Packet::PubRec(id)) }
-                        _ => None,
-                    },
-                    Packet::PubRel(id) => Some(Packet::PubComp(id)),
-                    Packet::PubAck(id) | Packet::PubComp(id) => { inflight.remove(&id); None }
-                    Packet::PubRec(id) => Some(Packet::PubRel(id)),
-                    Packet::Subscribe { id, filters } => {
-                        let granted = filters.iter().map(|(_, qos)| qos.level()).collect();
-                        for (filter, qos) in filters {
-                            broker.subscribe(&client_id, &filter, qos);
+        });
+        let mut next_id: u16 = 0;
+        let mut inflight: BTreeMap<u16, BusMessage> = BTreeMap::new();
+        let mut graceful = false;
+        loop {
+            tokio::select! {
+                delivery = bus.incoming.recv(), if inflight.len() < self.limits.max_inflight => {
+                    // `None`: a newer connection took the session.
+                    let Some(message) = delivery else { break };
+                    let id = (message.qos != QoS::AtMostOnce).then(|| loop {
+                        next_id = next_id.wrapping_add(1).max(1);
+                        if !inflight.contains_key(&next_id) {
+                            break next_id;
                         }
-                        Some(Packet::SubAck { id, granted })
+                    });
+                    let packet = Packet::Publish { message, id, duplicate: false };
+                    // A message MQTT cannot carry (a topic past 65 535
+                    // bytes, published by the server) is not delivered.
+                    let Ok(bytes) = packet.encode() else { continue };
+                    if let (Some(id), Packet::Publish { message, .. }) = (id, packet) {
+                        inflight.insert(id, message);
                     }
-                    Packet::PingReq => Some(Packet::PingResp),
-                    Packet::Disconnect => { graceful = true; break }
-                    _ => None,
-                };
-                if let Some(reply) = reply {
-                    if writer.write_all(&reply.encode()).await.is_err() {
+                    if !write(&mut writer, &bytes, idle).await {
                         break;
+                    }
+                }
+                packet = packets.recv() => {
+                    let Some(packet) = packet else { break };
+                    let reply = match packet {
+                        Packet::Publish { message, id, .. } => {
+                            if !self.authority.may_publish(principal, &message.topic) {
+                                break;
+                            }
+                            match (message.qos, id) {
+                                (QoS::AtMostOnce, _) => { bus.publish(&message); None }
+                                (QoS::AtLeastOnce, Some(id)) => { bus.publish(&message); Some(Packet::PubAck(id)) }
+                                (QoS::ExactlyOnce, Some(id)) => { bus.publish_exactly_once(&message, id); Some(Packet::PubRec(id)) }
+                                _ => None,
+                            }
+                        }
+                        Packet::PubRel(id) => { bus.release(id); Some(Packet::PubComp(id)) }
+                        Packet::PubAck(id) | Packet::PubComp(id) => { inflight.remove(&id); None }
+                        Packet::PubRec(id) => Some(Packet::PubRel(id)),
+                        Packet::Subscribe { id, filters } => {
+                            let granted = filters
+                                .iter()
+                                .map(|(filter, qos)| {
+                                    let allowed = self.authority.may_subscribe(principal, filter)
+                                        && bus.subscribe(filter, *qos);
+                                    if allowed { qos.level() } else { 0x80 }
+                                })
+                                .collect();
+                            Some(Packet::SubAck { id, granted })
+                        }
+                        Packet::PingReq => Some(Packet::PingResp),
+                        Packet::Disconnect => { graceful = true; break }
+                        // A second CONNECT, or a packet only a server sends.
+                        _ => break,
+                    };
+                    if let Some(reply) = reply {
+                        let Ok(bytes) = reply.encode() else { break };
+                        if !write(&mut writer, &bytes, idle).await {
+                            break;
+                        }
                     }
                 }
             }
         }
+        reading.abort();
+        // Unacknowledged deliveries wait for a persistent session's return.
+        bus.requeue(inflight.into_values().collect());
+        if graceful {
+            bus.disconnect();
+        } else {
+            bus.vanish();
+        }
     }
-    // Unacknowledged deliveries wait for a persistent session's return.
-    broker.requeue(&client_id, inflight.into_values().collect());
-    if graceful {
-        broker.disconnect(&client_id);
-    } else {
-        broker.lost(&client_id);
+}
+
+/// How long a connection with `keep_alive` may stay silent (L9-F44).
+fn idle_timeout(keep_alive: u16, max: Duration) -> Duration {
+    let asked = Duration::from_secs(u64::from(keep_alive));
+    let honoured = if keep_alive == 0 { max } else { asked.min(max) };
+    honoured * 3 / 2
+}
+
+/// Writes `bytes` within `within`; `false` when the client failed or did
+/// not take them in time.
+async fn write(writer: &mut (impl AsyncWrite + Unpin), bytes: &[u8], within: Duration) -> bool {
+    matches!(tokio::time::timeout(within, writer.write_all(bytes)).await, Ok(Ok(())))
+}
+
+async fn send(writer: &mut (impl AsyncWrite + Unpin), packet: &Packet, within: Duration) -> bool {
+    match packet.encode() {
+        Ok(bytes) => write(writer, &bytes, within).await,
+        Err(_) => false,
+    }
+}
+
+/// The keep-alive [`MqttClient`] asks for, in seconds; it pings at half.
+const CLIENT_KEEP_ALIVE: u16 = 30;
+
+type Writer = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>>;
+
+/// The client's packet ids in use, so a wrapped id is never reused before
+/// its acknowledgement.
+#[derive(Default)]
+struct PacketIds {
+    used: Mutex<(u16, BTreeSet<u16>)>,
+    freed: Notify,
+}
+
+impl PacketIds {
+    async fn take(&self) -> u16 {
+        loop {
+            let freed = self.freed.notified();
+            {
+                let mut guard = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+                let (next, used) = &mut *guard;
+                if used.len() < usize::from(u16::MAX) {
+                    loop {
+                        *next = next.wrapping_add(1).max(1);
+                        if used.insert(*next) {
+                            return *next;
+                        }
+                    }
+                }
+            }
+            freed.await;
+        }
+    }
+
+    fn release(&self, id: u16) {
+        self.used.lock().unwrap_or_else(PoisonError::into_inner).1.remove(&id);
+        self.freed.notify_waiters();
     }
 }
 
 /// An MQTT client.
 pub struct MqttClient {
-    writer: std::sync::Arc<tokio::sync::Mutex<tokio::net::tcp::OwnedWriteHalf>>,
+    writer: Writer,
     /// What arrives (acknowledged for you).
     pub incoming: mpsc::UnboundedReceiver<BusMessage>,
-    next_id: u16,
+    ids: Arc<PacketIds>,
     reader: tokio::task::JoinHandle<()>,
+    pinger: tokio::task::JoinHandle<()>,
 }
 
 impl MqttClient {
-    /// Connects to the broker at `address`.
+    /// Connects to the broker at `address` over plain TCP.
     ///
     /// # Errors
     ///
-    /// The connection or handshake failed.
-    pub async fn connect(address: &str, connect: Connect) -> Result<Self, String> {
-        let stream = TcpStream::connect(address).await.map_err(|error| error.to_string())?;
-        let (mut reader, mut writer) = stream.into_split();
+    /// The connection or handshake failed, or the broker refused.
+    pub async fn connect(
+        address: &str,
+        connect: Connect,
+        login: Option<Login>,
+    ) -> Result<Self, MqttError> {
+        let stream = TcpStream::connect(address).await?;
+        Self::over(stream, connect, login).await
+    }
+
+    /// Connects over a stream the application opened, for example a TLS
+    /// stream to the broker.
+    ///
+    /// # Errors
+    ///
+    /// The handshake failed, or the broker refused.
+    pub async fn over<S>(
+        stream: S,
+        connect: Connect,
+        login: Option<Login>,
+    ) -> Result<Self, MqttError>
+    where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let (mut reader, mut writer) = tokio::io::split(stream);
         let packet = Packet::Connect {
             client_id: connect.client_id,
             clean_session: connect.clean_session,
-            keep_alive: 30,
+            keep_alive: CLIENT_KEEP_ALIVE,
             will: connect.will,
+            login,
         };
-        writer.write_all(&packet.encode()).await.map_err(|error| error.to_string())?;
+        writer.write_all(&packet.encode()?).await?;
         match Packet::read(&mut reader).await? {
             Packet::ConnAck { code: 0, .. } => {}
-            other => return Err(format!("refused: {other:?}")),
+            Packet::ConnAck { code, .. } => return Err(MqttError::Refused { code }),
+            _ => return Err(MqttError::Malformed { offset: 0, what: "reply to CONNECT" }),
         }
-        let writer = std::sync::Arc::new(tokio::sync::Mutex::new(writer));
+        let writer: Writer = Arc::new(tokio::sync::Mutex::new(Box::new(writer)));
+        let ids = Arc::new(PacketIds::default());
         let (deliver, incoming) = mpsc::unbounded_channel();
-        let responder = std::sync::Arc::clone(&writer);
+        let responder = Arc::clone(&writer);
+        let acknowledged = Arc::clone(&ids);
         let reader = tokio::spawn(async move {
-            let mut seen_exactly_once = std::collections::BTreeSet::new();
+            let mut seen_exactly_once = BTreeSet::new();
             while let Ok(packet) = Packet::read(&mut reader).await {
                 let reply = match packet {
                     Packet::Publish { message, id, .. } => match (message.qos, id) {
@@ -498,60 +1059,75 @@ impl MqttClient {
                         Some(Packet::PubComp(id))
                     }
                     Packet::PubRec(id) => Some(Packet::PubRel(id)),
+                    Packet::PubAck(id) | Packet::PubComp(id) | Packet::SubAck { id, .. } => {
+                        acknowledged.release(id);
+                        None
+                    }
                     _ => None,
                 };
                 if let Some(reply) = reply {
-                    if responder.lock().await.write_all(&reply.encode()).await.is_err() {
+                    let Ok(bytes) = reply.encode() else { break };
+                    if responder.lock().await.write_all(&bytes).await.is_err() {
                         break;
                     }
                 }
             }
         });
-        Ok(Self { writer, incoming, next_id: 0, reader })
+        let pinging = Arc::clone(&writer);
+        let pinger = tokio::spawn(async move {
+            let every = Duration::from_secs(u64::from(CLIENT_KEEP_ALIVE / 2));
+            loop {
+                tokio::time::sleep(every).await;
+                let Ok(bytes) = Packet::PingReq.encode() else { break };
+                if pinging.lock().await.write_all(&bytes).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self { writer, incoming, ids, reader, pinger })
     }
 
-    fn id(&mut self) -> u16 {
-        self.next_id = self.next_id.wrapping_add(1).max(1);
-        self.next_id
-    }
-
-    async fn write(&self, packet: &Packet) -> Result<(), String> {
-        self.writer
-            .lock()
-            .await
-            .write_all(&packet.encode())
-            .await
-            .map_err(|error| error.to_string())
+    async fn write(&self, packet: &Packet) -> Result<(), MqttError> {
+        let bytes = packet.encode()?;
+        self.writer.lock().await.write_all(&bytes).await?;
+        Ok(())
     }
 
     /// Subscribes.
     ///
     /// # Errors
     ///
-    /// The connection failed.
-    pub async fn subscribe(&mut self, filter: &str, qos: QoS) -> Result<(), String> {
-        let id = self.id();
+    /// The connection failed, or the filter is longer than MQTT can carry.
+    pub async fn subscribe(&mut self, filter: &str, qos: QoS) -> Result<(), MqttError> {
+        let id = self.ids.take().await;
         self.write(&Packet::Subscribe { id, filters: vec![(filter.to_owned(), qos)] }).await
     }
 
-    /// Publishes.
+    /// Publishes. At `QoS` 1 and 2 it takes a packet id no unacknowledged
+    /// message holds, waiting if all 65 535 are in flight.
     ///
     /// # Errors
     ///
-    /// The connection failed.
-    pub async fn publish(&mut self, message: BusMessage) -> Result<(), String> {
-        let id = (message.qos != QoS::AtMostOnce).then(|| self.id());
+    /// The connection failed, or the message is longer than MQTT can carry.
+    pub async fn publish(&mut self, message: BusMessage) -> Result<(), MqttError> {
+        let id = if message.qos == QoS::AtMostOnce { None } else { Some(self.ids.take().await) };
         self.write(&Packet::Publish { message, id, duplicate: false }).await
     }
 
     /// Says goodbye (no will).
     pub async fn disconnect(self) {
         let _ = self.write(&Packet::Disconnect).await;
-        self.reader.abort();
     }
 
     /// Drops the connection without a word (the will is published).
     pub fn vanish(self) {
+        drop(self);
+    }
+}
+
+impl Drop for MqttClient {
+    fn drop(&mut self) {
         self.reader.abort();
+        self.pinger.abort();
     }
 }

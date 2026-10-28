@@ -16,7 +16,7 @@ use rustnative_sync::bus::{Broker, BusMessage, Connect, LocalBus, QoS, topic_mat
 use rustnative_sync::device::{
     Actuate, DeviceAgent, DeviceModel, DevicePolicy, Twin, decode, encode,
 };
-use rustnative_sync::mqtt::{MqttClient, MqttLimits, Packet, serve, serve_with};
+use rustnative_sync::mqtt::{Anonymous, Login, MqttClient, MqttLimits, MqttServer, Packet};
 use rustnative_sync::{Hlc, HlcClock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -77,20 +77,18 @@ fn a_device_converges_after_a_period_offline() {
                     retain: true,
                 }),
             },
-        );
-        bus.subscribe(&topic("desired"), QoS::AtLeastOnce);
+        )
+        .unwrap();
+        assert!(bus.subscribe(&topic("desired"), QoS::AtLeastOnce));
         bus
     };
     let publish_desire = |twin: &Twin<Thermostat>| {
-        broker.publish(
-            &BusMessage {
-                topic: topic("desired"),
-                payload: encode(&twin.desired).unwrap(),
-                qos: QoS::AtLeastOnce,
-                retain: true,
-            },
-            None,
-        );
+        broker.publish(&BusMessage {
+            topic: topic("desired"),
+            payload: encode(&twin.desired).unwrap(),
+            qos: QoS::AtLeastOnce,
+            retain: true,
+        });
     };
     let bus = session(&broker);
     publish_desire(&twin);
@@ -118,9 +116,10 @@ fn a_device_converges_after_a_period_offline() {
     let observer = LocalBus::connect(
         &broker,
         Connect { client_id: "dashboard".into(), clean_session: true, will: None },
-    );
+    )
+    .unwrap();
     bus.vanish();
-    observer.subscribe(&topic("status"), QoS::AtLeastOnce);
+    assert!(observer.subscribe(&topic("status"), QoS::AtLeastOnce));
     let mut observer = observer;
     assert_eq!(observer.incoming.try_recv().unwrap().payload, b"offline", "the retained will");
 
@@ -185,6 +184,8 @@ fn packets_round_trip() {
             clean_session: false,
             keep_alive: 30,
             will: Some(will),
+
+            login: Some(Login { username: "u".into(), password: Some(b"p".to_vec()) }),
         },
         Packet::ConnAck { session_present: true, code: 0 },
         Packet::Publish {
@@ -203,7 +204,7 @@ fn packets_round_trip() {
         Packet::PingReq,
         Packet::Disconnect,
     ] {
-        let bytes = packet.encode();
+        let bytes = packet.encode().unwrap();
         let body_start = 1 + bytes[1..].iter().position(|byte| byte & 0x80 == 0).unwrap() + 1;
         assert_eq!(Packet::decode(bytes[0], &bytes[body_start..]).unwrap(), packet);
     }
@@ -214,7 +215,7 @@ async fn mqtt_keeps_its_guarantees_over_tcp() {
     let broker = Broker::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
-    tokio::spawn(serve(broker, listener));
+    tokio::spawn(MqttServer::new(broker, Anonymous, MqttLimits::default()).serve(listener));
     let connect = |id: &str, clean: bool, will: Option<BusMessage>| Connect {
         client_id: id.into(),
         clean_session: clean,
@@ -222,14 +223,16 @@ async fn mqtt_keeps_its_guarantees_over_tcp() {
     };
 
     // A persistent subscriber.
-    let mut device = MqttClient::connect(&address, connect("device", false, None)).await.unwrap();
+    let mut device =
+        MqttClient::connect(&address, connect("device", false, None), None).await.unwrap();
     device.subscribe("config/#", QoS::AtLeastOnce).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     device.disconnect().await;
 
     // While it is away: an at-least-once message is queued for it, an
     // at-most-once one is not; a retained value is kept.
-    let mut cloud = MqttClient::connect(&address, connect("cloud", true, None)).await.unwrap();
+    let mut cloud =
+        MqttClient::connect(&address, connect("cloud", true, None), None).await.unwrap();
     cloud
         .publish(BusMessage {
             topic: "config/rate".into(),
@@ -271,7 +274,8 @@ async fn mqtt_keeps_its_guarantees_over_tcp() {
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    let mut device = MqttClient::connect(&address, connect("device", false, None)).await.unwrap();
+    let mut device =
+        MqttClient::connect(&address, connect("device", false, None), None).await.unwrap();
     let mut received = Vec::new();
     while let Ok(Some(message)) =
         tokio::time::timeout(Duration::from_millis(200), device.incoming.recv()).await
@@ -285,7 +289,8 @@ async fn mqtt_keeps_its_guarantees_over_tcp() {
     );
 
     // The last will, when a client vanishes.
-    let mut watcher = MqttClient::connect(&address, connect("watcher", true, None)).await.unwrap();
+    let mut watcher =
+        MqttClient::connect(&address, connect("watcher", true, None), None).await.unwrap();
     watcher.subscribe("status/#", QoS::AtLeastOnce).await.unwrap();
     let retained = tokio::time::timeout(Duration::from_secs(1), watcher.incoming.recv())
         .await
@@ -298,7 +303,8 @@ async fn mqtt_keeps_its_guarantees_over_tcp() {
         qos: QoS::AtLeastOnce,
         retain: false,
     };
-    let sensor = MqttClient::connect(&address, connect("sensor", true, Some(will))).await.unwrap();
+    let sensor =
+        MqttClient::connect(&address, connect("sensor", true, Some(will)), None).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     sensor.vanish();
     let message = tokio::time::timeout(Duration::from_secs(2), watcher.incoming.recv())
@@ -329,6 +335,7 @@ async fn round_trip(address: &str, id: &str) {
     let mut client = MqttClient::connect(
         address,
         Connect { client_id: id.into(), clean_session: true, will: None },
+        None,
     )
     .await
     .unwrap();
@@ -356,12 +363,12 @@ async fn a_packet_over_the_size_limit_is_refused_before_it_is_allocated() {
     // The codec: a declared length over the limit is an error, with no body.
     let mut declared: &[u8] = &[0x10, 0xFF, 0xFF, 0xFF, 0x7F];
     let refused = Packet::read_limited(&mut declared, 1024).await.unwrap_err();
-    assert!(refused.contains("over the limit"), "{refused}");
+    assert!(refused.to_string().contains("over the limit"), "{refused}");
 
     let broker = Broker::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
-    tokio::spawn(serve(broker, listener));
+    tokio::spawn(MqttServer::new(broker, Anonymous, MqttLimits::default()).serve(listener));
 
     // The largest remaining length MQTT can declare (268 435 455 bytes),
     // from sixteen clients at once: each is closed, nothing is held for it.
@@ -385,8 +392,9 @@ async fn a_packet_over_the_size_limit_is_refused_before_it_is_allocated() {
             clean_session: true,
             keep_alive: 30,
             will: None,
+            login: None,
         };
-        stream.write_all(&connect.encode()).await.unwrap();
+        stream.write_all(&connect.encode().unwrap()).await.unwrap();
         let mut ack = [0u8; 4];
         tokio::io::AsyncReadExt::read_exact(&mut stream, &mut ack).await.unwrap();
         stream.write_all(&[0x30, 0xFF, 0xFF, 0xFF, 0x7F]).await.unwrap();
@@ -405,7 +413,7 @@ async fn a_connection_that_never_sends_connect_is_closed() {
     let address = listener.local_addr().unwrap().to_string();
     let limits =
         MqttLimits { connect_timeout: Duration::from_millis(200), ..MqttLimits::default() };
-    tokio::spawn(serve_with(Broker::new(), listener, limits));
+    tokio::spawn(MqttServer::new(Broker::new(), Anonymous, limits).serve(listener));
 
     let mut silent = tokio::net::TcpStream::connect(&address).await.unwrap();
     assert!(
@@ -420,7 +428,7 @@ async fn connections_past_the_broker_s_ceiling_are_closed_and_it_keeps_serving()
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let limits = MqttLimits { max_connections: 2, ..MqttLimits::default() };
-    tokio::spawn(serve_with(Broker::new(), listener, limits));
+    tokio::spawn(MqttServer::new(Broker::new(), Anonymous, limits).serve(listener));
 
     let held = [
         tokio::net::TcpStream::connect(&address).await.unwrap(),

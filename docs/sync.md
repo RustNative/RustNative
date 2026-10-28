@@ -149,10 +149,29 @@ process. A member whose heartbeats stop is dropped after the timeout.
   the device is away.
   - `Broker` holds these semantics.
   - `LocalBus` is an in-process client.
-  - `mqtt` carries the same broker over MQTT 3.1.1: a packet codec, a TCP
-    broker, and a client with acknowledgement and redelivery. The broker
-    holds each client to `mqtt::MqttLimits`: a largest packet (refused before
-    its body is allocated), a connection cap, and a deadline for CONNECT.
+  - `mqtt` carries the same broker over MQTT 3.1.1: a packet codec, a
+    broker (`MqttServer`), and a client with acknowledgement and
+    redelivery.
+  - **Access.** An `MqttServer` is made with an `mqtt::Authority`: it
+    turns the user name and password in `CONNECT` into a `Principal` and
+    decides what that principal may publish and subscribe to. `mqtt::Acl` is
+    a table of users with topic-filter rules; `mqtt::Anonymous` admits
+    anyone and is for loopback. A client id belongs to the principal whose
+    session it is, so another principal cannot resume or wipe it. A
+    reconnect under the same client id closes the older connection, which
+    can no longer change the session or publish its will.
+  - **Transport.** There is no TLS stack in the crate. `MqttServer::serve`
+    serves plain TCP and refuses a listener beyond loopback unless
+    `insecure_plaintext_beyond_loopback` is set; for TLS, the application
+    wraps each accepted connection and hands it to `serve_stream`
+    (`MqttClient::over` on the device side).
+  - **Bounds.** `mqtt::MqttLimits`: a largest packet (refused before its
+    body is allocated), a connection cap, a deadline for CONNECT, a capped
+    keep-alive (0 means the cap, not forever), a write deadline, and a
+    bound on unacknowledged deliveries per connection. `bus::BrokerLimits`:
+    sessions, messages queued per session (the rest are dropped and
+    counted by `Broker::dropped`), retained topics, and filters per
+    session.
 - **Data models.** `DeviceModel` maps typed state to a standard data
   model's resource paths (LwM2M/IPSO `object/instance/resource`).
 - **Commissioning.** Joining a network and provisioning credentials are

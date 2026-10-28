@@ -13,6 +13,7 @@ use device_desired::{Cloud, Config, Hardware, device_session};
 use rustnative_sync::HlcClock;
 use rustnative_sync::bus::Broker;
 use rustnative_sync::device::DeviceAgent;
+use rustnative_sync::mqtt::{Anonymous, MqttLimits, MqttServer};
 
 fn config(interval: u32, channel: &str) -> Config {
     Config { interval, channel: channel.into() }
@@ -22,7 +23,7 @@ fn config(interval: u32, channel: &str) -> Config {
 async fn the_device_converges_after_being_offline() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
-    tokio::spawn(rustnative_sync::mqtt::serve(Broker::new(), listener));
+    tokio::spawn(MqttServer::new(Broker::new(), Anonymous, MqttLimits::default()).serve(listener));
 
     let clock = HlcClock::new(1);
     let mut agent = DeviceAgent::new(config(60, "stable"), clock.now());

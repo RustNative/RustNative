@@ -69,9 +69,14 @@ pub async fn device_session(
     let mut client = MqttClient::connect(
         address,
         Connect { client_id: id.into(), clean_session: false, will: Some(will) },
+        None,
     )
-    .await?;
-    client.subscribe(&topic(id, "desired"), QoS::AtLeastOnce).await?;
+    .await
+    .map_err(|error| error.to_string())?;
+    client
+        .subscribe(&topic(id, "desired"), QoS::AtLeastOnce)
+        .await
+        .map_err(|error| error.to_string())?;
     client
         .publish(BusMessage {
             topic: topic(id, "status"),
@@ -79,7 +84,8 @@ pub async fn device_session(
             qos: QoS::AtLeastOnce,
             retain: true,
         })
-        .await?;
+        .await
+        .map_err(|error| error.to_string())?;
     let deadline = tokio::time::Instant::now() + stay;
     let mut newest: Option<Versioned<Config>> = None;
     while let Ok(Some(message)) = tokio::time::timeout_at(deadline, client.incoming.recv()).await {
@@ -107,7 +113,8 @@ pub async fn device_session(
                         qos: QoS::AtLeastOnce,
                         retain: true,
                     })
-                    .await?;
+                    .await
+                    .map_err(|error| error.to_string())?;
             }
         }
     }
@@ -134,9 +141,14 @@ impl Cloud {
         let mut client = MqttClient::connect(
             address,
             Connect { client_id: "cloud".into(), clean_session: true, will: None },
+            None,
         )
-        .await?;
-        client.subscribe(&topic(device, "reported"), QoS::AtLeastOnce).await?;
+        .await
+        .map_err(|error| error.to_string())?;
+        client
+            .subscribe(&topic(device, "reported"), QoS::AtLeastOnce)
+            .await
+            .map_err(|error| error.to_string())?;
         let clock = HlcClock::new(100);
         let twin = Twin::new(initial, clock.now());
         let mut cloud = Self { client, clock, device: device.into(), twin };
@@ -151,7 +163,7 @@ impl Cloud {
             qos: QoS::AtLeastOnce,
             retain: true,
         };
-        self.client.publish(message).await
+        self.client.publish(message).await.map_err(|error| error.to_string())
     }
 
     /// Declares a new desired configuration.

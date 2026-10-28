@@ -1,7 +1,8 @@
 //! The MQTT broker's limits on what a client can make it do: a declared
 //! packet length past the maximum is refused before anything is allocated
 //! for it, a connection that never says CONNECT is closed, and one past
-//! the connection cap is closed on accept.
+//! the connection cap is closed on accept, a silent client is closed
+//! within the capped keep-alive, and a session's queue is bounded.
 
 #![allow(
     clippy::unwrap_used,
@@ -13,8 +14,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rustnative_sync::bus::{Broker, Connect};
-use rustnative_sync::mqtt::{DEFAULT_MAX_PACKET_SIZE, MqttClient, MqttLimits, Packet, serve_with};
+use rustnative_sync::bus::{Broker, BrokerLimits, BusMessage, Connect, QoS};
+use rustnative_sync::mqtt::{
+    Anonymous, DEFAULT_MAX_PACKET_SIZE, MqttClient, MqttError, MqttLimits, MqttServer, Packet,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -67,7 +70,10 @@ async fn an_oversized_length_is_refused_without_allocating() {
     LARGEST.store(0, Ordering::Relaxed);
     let error = Packet::read(&mut { declared }).await.unwrap_err();
     assert!(
-        error.contains("over the limit"),
+        matches!(
+            error,
+            MqttError::TooLarge { length: 268_435_455, limit: DEFAULT_MAX_PACKET_SIZE }
+        ),
         "refused for its size, not the missing body: {error}"
     );
     assert!(
@@ -77,7 +83,7 @@ async fn an_oversized_length_is_refused_without_allocating() {
 
     let small: &[u8] = &[0x30, 0x81, 0x01];
     let error = Packet::read_limited(&mut { small }, 128).await.unwrap_err();
-    assert!(error.contains("129 bytes, over the limit of 128"), "{error}");
+    assert_eq!(error.to_string(), "a packet of 129 bytes, over the limit of 128");
 }
 
 #[tokio::test]
@@ -86,7 +92,7 @@ async fn a_connection_that_never_connects_is_closed() {
     let address = listener.local_addr().unwrap();
     let limits =
         MqttLimits { connect_timeout: Duration::from_millis(100), ..MqttLimits::default() };
-    tokio::spawn(serve_with(Broker::new(), listener, limits));
+    tokio::spawn(MqttServer::new(Broker::new(), Anonymous, limits).serve(listener));
     closed(TcpStream::connect(address).await.unwrap()).await;
 }
 
@@ -94,7 +100,7 @@ async fn a_connection_that_never_connects_is_closed() {
 async fn an_oversized_connect_closes_the_connection() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(serve_with(Broker::new(), listener, MqttLimits::default()));
+    tokio::spawn(MqttServer::new(Broker::new(), Anonymous, MqttLimits::default()).serve(listener));
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream.write_all(&[0x10, 0xFF, 0xFF, 0xFF, 0x7F]).await.unwrap();
     closed(stream).await;
@@ -105,13 +111,141 @@ async fn a_connection_past_the_cap_is_closed() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let limits = MqttLimits { max_connections: 1, ..MqttLimits::default() };
-    tokio::spawn(serve_with(Broker::new(), listener, limits));
+    tokio::spawn(MqttServer::new(Broker::new(), Anonymous, limits).serve(listener));
     let first = MqttClient::connect(
         &address.to_string(),
         Connect { client_id: "first".into(), clean_session: true, will: None },
+        None,
     )
     .await
     .unwrap();
     closed(TcpStream::connect(address).await.unwrap()).await;
     first.disconnect().await;
+}
+
+/// A raw client: CONNECT with `keep_alive`, CONNACK read.
+async fn raw(address: std::net::SocketAddr, id: &str, keep_alive: u16) -> TcpStream {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let connect = Packet::Connect {
+        client_id: id.into(),
+        clean_session: true,
+        keep_alive,
+        will: None,
+        login: None,
+    };
+    stream.write_all(&connect.encode().unwrap()).await.unwrap();
+    let mut ack = [0u8; 4];
+    stream.read_exact(&mut ack).await.unwrap();
+    assert_eq!(ack, [0x20, 2, 0, 0], "accepted");
+    stream
+}
+
+// L9-F44, U34
+#[tokio::test]
+async fn a_client_asking_for_no_keep_alive_is_closed_at_the_cap_and_its_slot_reclaimed() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let limits = MqttLimits {
+        max_connections: 1,
+        max_keep_alive: Duration::from_millis(200),
+        ..MqttLimits::default()
+    };
+    tokio::spawn(MqttServer::new(Broker::new(), Anonymous, limits).serve(listener));
+
+    // Keep-alive 0 ("none"), then silence: held for 1.5 x the cap, no more.
+    closed(raw(address, "silent", 0).await).await;
+    // Asking for more than the cap gets the cap.
+    closed(raw(address, "sleepy", u16::MAX).await).await;
+    // The slot is free again.
+    let next = MqttClient::connect(
+        &address.to_string(),
+        Connect { client_id: "next".into(), clean_session: true, will: None },
+        None,
+    )
+    .await
+    .unwrap();
+    next.disconnect().await;
+}
+
+// L9-F10
+#[tokio::test]
+async fn an_offline_session_keeps_at_most_its_queue_and_counts_the_rest() {
+    let broker = Broker::with_limits(BrokerLimits { max_queued: 3, ..BrokerLimits::default() });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(MqttServer::new(broker.clone(), Anonymous, MqttLimits::default()).serve(listener));
+    let persistent = || Connect { client_id: "away".into(), clean_session: false, will: None };
+
+    let mut away = MqttClient::connect(&address, persistent(), None).await.unwrap();
+    away.subscribe("t", QoS::AtLeastOnce).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    away.disconnect().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    for index in 0..10u8 {
+        broker.publish(&BusMessage {
+            topic: "t".into(),
+            payload: vec![index],
+            qos: QoS::AtLeastOnce,
+            retain: false,
+        });
+    }
+    assert_eq!(broker.dropped("away"), 7, "past the queue, dropped and counted");
+
+    let mut back = MqttClient::connect(&address, persistent(), None).await.unwrap();
+    let mut received = Vec::new();
+    while let Ok(Some(message)) =
+        tokio::time::timeout(Duration::from_millis(300), back.incoming.recv()).await
+    {
+        received.extend(message.payload);
+    }
+    assert_eq!(received, [0, 1, 2], "the oldest three, in order");
+    back.disconnect().await;
+}
+
+// L9-F42: the broker's in-flight deliveries are bounded and never share an id.
+#[tokio::test]
+async fn unacknowledged_deliveries_stop_at_the_in_flight_bound() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let broker = Broker::new();
+    let limits = MqttLimits { max_inflight: 4, ..MqttLimits::default() };
+    tokio::spawn(MqttServer::new(broker.clone(), Anonymous, limits).serve(listener));
+
+    let mut stream = raw(address, "slow", 30).await;
+    let subscribe = Packet::Subscribe { id: 1, filters: vec![("t".into(), QoS::AtLeastOnce)] };
+    stream.write_all(&subscribe.encode().unwrap()).await.unwrap();
+    let mut suback = [0u8; 5];
+    stream.read_exact(&mut suback).await.unwrap();
+    for index in 0..10u8 {
+        broker.publish(&BusMessage {
+            topic: "t".into(),
+            payload: vec![index],
+            qos: QoS::AtLeastOnce,
+            retain: false,
+        });
+    }
+    // Never acknowledging: four deliveries arrive, then nothing.
+    let mut ids = Vec::new();
+    while let Ok(Ok(Packet::Publish { id: Some(id), .. })) =
+        tokio::time::timeout(Duration::from_millis(300), Packet::read(&mut stream)).await
+    {
+        ids.push(id);
+    }
+    assert_eq!(ids, [1, 2, 3, 4]);
+    // One acknowledgement lets exactly one more through.
+    stream.write_all(&Packet::PubAck(2).encode().unwrap()).await.unwrap();
+    let next = tokio::time::timeout(Duration::from_secs(1), Packet::read(&mut stream))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(next, Packet::Publish { id: Some(5), .. }), "{next:?}");
+}
+
+// Task 8.4: the remaining length is at most four bytes.
+#[tokio::test]
+async fn a_remaining_length_of_five_bytes_is_refused() {
+    let declared: &[u8] = &[0x30, 0x80, 0x80, 0x80, 0x80, 0x01];
+    let error = Packet::read(&mut { declared }).await.unwrap_err();
+    assert!(matches!(error, MqttError::LengthTooLong), "{error}");
 }
