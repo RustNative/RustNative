@@ -79,6 +79,10 @@ impl StateStore for FileStateStore {
     fn remove(&self, key: &str) -> Result<(), ServiceError> {
         self.0.remove(key)
     }
+
+    fn quarantine(&self, key: &str) -> Result<(), ServiceError> {
+        self.0.quarantine(key)
+    }
 }
 
 #[cfg(test)]

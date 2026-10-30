@@ -35,6 +35,22 @@ pub trait StateStore: Send + Sync {
     ///
     /// The medium could not be written.
     fn remove(&self, key: &str) -> Result<(), ServiceError>;
+
+    /// Sets the value under `key` aside, where nothing reads it but nothing
+    /// deletes it either, so `key` then reads as nothing stored: what
+    /// happens to a value its component can no longer read (its type
+    /// changed shape), so that the next write does not destroy it.
+    ///
+    /// The default refuses, which keeps the value where it is and every
+    /// write to `key` refused: a store that cannot set a value aside never
+    /// loses it either.
+    ///
+    /// # Errors
+    ///
+    /// The value could not be moved, or this store cannot set values aside.
+    fn quarantine(&self, key: &str) -> Result<(), ServiceError> {
+        Err(ServiceError::new(format!("this state store cannot set `{key}` aside")))
+    }
 }
 
 /// A [`StateStore`] in memory, shared by its clones.
@@ -58,6 +74,7 @@ pub trait StateStore: Send + Sync {
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStateStore {
     values: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    quarantined: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
 impl MemoryStateStore {
@@ -80,6 +97,12 @@ impl MemoryStateStore {
         keys.sort();
         keys
     }
+
+    /// The value last set aside under `key` ([`StateStore::quarantine`]).
+    #[must_use]
+    pub fn quarantined(&self, key: &str) -> Option<Vec<u8>> {
+        self.quarantined.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned()
+    }
 }
 
 impl StateStore for MemoryStateStore {
@@ -97,6 +120,17 @@ impl StateStore for MemoryStateStore {
 
     fn remove(&self, key: &str) -> Result<(), ServiceError> {
         self.values.lock().unwrap_or_else(PoisonError::into_inner).remove(key);
+        Ok(())
+    }
+
+    fn quarantine(&self, key: &str) -> Result<(), ServiceError> {
+        let value = self.values.lock().unwrap_or_else(PoisonError::into_inner).remove(key);
+        if let Some(value) = value {
+            self.quarantined
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.to_owned(), value);
+        }
         Ok(())
     }
 }

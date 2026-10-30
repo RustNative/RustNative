@@ -89,9 +89,37 @@ pub enum NavigationCommand<R> {
 /// assert_eq!(stack.len(), 1, "the root is never popped");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SavedStack<R>")]
 pub struct NavigationStack<R> {
     entries: Vec<NavigationEntry<R>>,
     next: u64,
+}
+
+/// A stack as stored, before its invariants are checked (L3-F38).
+#[derive(Deserialize)]
+struct SavedStack<R> {
+    entries: Vec<NavigationEntry<R>>,
+    next: u64,
+}
+
+impl<R> TryFrom<SavedStack<R>> for NavigationStack<R> {
+    type Error = &'static str;
+
+    /// Refuses a stack with no entries or two entries with one id; moves a
+    /// counter that is behind past every id, so a new entry never takes an
+    /// existing one's key. A refused stack is a value that no longer
+    /// deserializes: [`crate::Persisted`] sets it aside and the default
+    /// applies.
+    fn try_from(saved: SavedStack<R>) -> Result<Self, Self::Error> {
+        let mut ids = saved.entries.iter().map(|entry| entry.id).collect::<Vec<_>>();
+        ids.sort_unstable();
+        let Some(last) = ids.last() else { return Err("a navigation stack has no entries") };
+        if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err("two navigation entries share an id");
+        }
+        let next = saved.next.max(last.0.saturating_add(1));
+        Ok(Self { entries: saved.entries, next })
+    }
 }
 
 impl<R> NavigationStack<R> {
@@ -388,5 +416,25 @@ mod tests {
         assert_eq!(restored, stack);
         let mut restored = restored;
         assert_ne!(restored.push("more".to_owned()), stack.top().id(), "ids continue, not restart");
+    }
+
+    // L3-F38: a damaged saved stack is refused, never restored into a
+    // stack that panics or reuses an id.
+    #[test]
+    fn a_saved_stack_that_breaks_its_invariants_is_refused() {
+        let empty = serde_json::from_str::<NavigationStack<String>>(r#"{"entries":[],"next":0}"#);
+        assert!(empty.is_err(), "no entries");
+        let duplicate = serde_json::from_str::<NavigationStack<String>>(
+            r#"{"entries":[{"id":3,"route":"a"},{"id":3,"route":"b"}],"next":4}"#,
+        );
+        assert!(duplicate.is_err(), "two entries with one id");
+        let mut behind = serde_json::from_str::<NavigationStack<String>>(
+            r#"{"entries":[{"id":5,"route":"a"}],"next":2}"#,
+        )
+        .unwrap();
+        let root = behind.top().id();
+        let pushed = behind.push("b".to_owned());
+        assert_ne!(pushed, root, "a stale counter is moved past every saved id");
+        assert!(behind.push("c".to_owned()) > pushed, "ids keep increasing");
     }
 }

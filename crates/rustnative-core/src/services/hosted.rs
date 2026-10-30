@@ -119,6 +119,12 @@ pub trait DocumentService: Send + Sync {
 /// Documents as files: for every host whose dialogs answer with paths
 /// (Windows, Linux, macOS).
 ///
+/// A write replaces the document atomically ([`crate::fs::write_atomic`]):
+/// a crash or power loss in the middle leaves the old document or the new
+/// one, never an empty or partial one. With the `threads` feature the file
+/// is read and written on a thread of its own, so awaiting either never
+/// blocks the executor (or the UI thread a local task runs on).
+///
 /// ```
 /// # use rustnative_core::services::{DocumentService, FileDocuments};
 /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
@@ -136,11 +142,67 @@ pub struct FileDocuments;
 #[async_trait::async_trait]
 impl DocumentService for FileDocuments {
     async fn read(&self, location: String) -> Result<Vec<u8>, ServiceError> {
-        std::fs::read(&location).map_err(|error| ServiceError::new(format!("{location}: {error}")))
+        off_thread(move || {
+            std::fs::read(&location)
+                .map_err(|error| ServiceError::new(format!("{location}: {error}")))
+        })
+        .await
     }
 
     async fn write(&self, location: String, bytes: Vec<u8>) -> Result<(), ServiceError> {
-        std::fs::write(&location, bytes)
-            .map_err(|error| ServiceError::new(format!("{location}: {error}")))
+        off_thread(move || {
+            crate::fs::write_atomic(&location, &bytes)
+                .map_err(|error| ServiceError::new(format!("{location}: {error}")))
+        })
+        .await
+    }
+}
+
+/// Runs blocking file work on a thread of its own and awaits it.
+#[cfg(feature = "threads")]
+async fn off_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, ServiceError> + Send + 'static,
+) -> Result<T, ServiceError> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("rustnative-documents".to_owned())
+        .spawn(move || {
+            let _ = sender.send(work());
+        })
+        .map_err(|error| ServiceError::new(format!("could not start a file thread: {error}")))?;
+    receiver.await.map_err(|_| ServiceError::new("the file thread stopped without answering"))?
+}
+
+/// Without threads there is nowhere else to run it.
+#[cfg(not(feature = "threads"))]
+async fn off_thread<T>(work: impl FnOnce() -> Result<T, ServiceError>) -> Result<T, ServiceError> {
+    work()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a failed expectation in a test is the test failing")]
+mod tests {
+    use std::io::Read as _;
+
+    use super::*;
+
+    // L3-F37: a write replaces the document whole rather than truncating
+    // and rewriting it in place, which is what lets a crash in the middle
+    // leave an empty or partial document. A reader that opened the old
+    // document still reads all of it.
+    #[test]
+    fn writing_a_document_replaces_it_instead_of_rewriting_it_in_place() {
+        let path = std::env::temp_dir()
+            .join(format!("rustnative-documents-replace-{}.txt", std::process::id()));
+        std::fs::write(&path, b"the old document").unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(FileDocuments.write(path.display().to_string(), b"new".to_vec())).unwrap();
+        let mut old = Vec::new();
+        reader.read_to_end(&mut old).unwrap();
+        assert_eq!(old, b"the old document", "the old file was never cut short");
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        drop(reader);
+        let _ = std::fs::remove_file(path);
     }
 }

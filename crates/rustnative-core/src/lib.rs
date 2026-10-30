@@ -116,6 +116,7 @@
 //! | [`navigation`] | Routes, navigation stacks, and tabs over the managed component tree |
 //! | [`lifecycle`] | Suspend, resume, and terminate, as the platform reports them |
 //! | [`persistence`] | Component state kept across runs, buffered and flushed at lifecycle points |
+//! | [`fs`] | Writing a file atomically, the one way the framework replaces a file |
 //! | [`window`]/[`menu`] | Window-domain state and native menu definitions |
 //! | [`mod@panic`] | What an application does when a component panics |
 //! | [`clock`] | The host clock every timestamp is read from |
@@ -326,6 +327,7 @@ pub mod crash;
 pub mod dev;
 pub mod environment;
 pub mod event;
+pub mod fs;
 pub mod grant;
 pub mod graphics;
 pub mod handle;

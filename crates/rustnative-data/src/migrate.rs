@@ -206,8 +206,12 @@ impl StateStore for VersionedStore {
         let latest = self.migrations.latest();
         if version > latest {
             // Written by a newer version of the application: not ours to
-            // read. Starting from the default is safer than guessing.
-            return Ok(None);
+            // read, and not ours to overwrite. A failed load keeps the
+            // component on its default and refuses its writes, so going
+            // back to the newer version finds the value intact (L3-F17).
+            return Err(ServiceError::new(format!(
+                "`{key}` was written by a newer version (schema {version}, this one knows {latest})"
+            )));
         }
         let value = self
             .migrations
@@ -226,5 +230,9 @@ impl StateStore for VersionedStore {
 
     fn remove(&self, key: &str) -> Result<(), ServiceError> {
         self.inner.remove(key)
+    }
+
+    fn quarantine(&self, key: &str) -> Result<(), ServiceError> {
+        self.inner.quarantine(key)
     }
 }
