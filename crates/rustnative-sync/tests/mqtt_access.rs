@@ -11,7 +11,9 @@
 
 use std::time::Duration;
 
-use rustnative_sync::bus::{Broker, BusMessage, Connect, QoS};
+use rustnative_sync::bus::{
+    Broker, BrokerLimits, BusMessage, Connect, Principal, QoS, Refused, topic_matches,
+};
 use rustnative_sync::mqtt::{
     Acl, Anonymous, Authority, Login, MqttClient, MqttError, MqttLimits, MqttServer,
 };
@@ -25,6 +27,7 @@ fn acl() -> Acl {
             &["devices/+/desired"],
             &["devices/+/reported", "devices/+/status"],
         )
+        .user("observer", b"0bs", &[], &["devices/#"])
 }
 
 async fn broker(authority: impl Authority) -> String {
@@ -80,7 +83,8 @@ async fn only_known_credentials_connect() {
     assert_eq!(refused(wrong), 4, "a wrong password: bad user name or password");
     let unknown = MqttClient::connect(&address, connect("c"), login("nobody", b"s3cret")).await;
     assert_eq!(refused(unknown), 4);
-    let right = MqttClient::connect(&address, connect("d"), login("sensor-7", b"s3cret")).await;
+    let right =
+        MqttClient::connect(&address, connect("sensor-7"), login("sensor-7", b"s3cret")).await;
     right.unwrap().disconnect().await;
 }
 
@@ -91,12 +95,14 @@ async fn a_principal_reads_and_writes_only_the_topics_its_rules_allow() {
     let mut cloud =
         MqttClient::connect(&address, connect("cloud"), login("cloud", b"cl0ud")).await.unwrap();
     // `#` is wider than the cloud's rules: refused, so nothing leaks to it.
-    cloud.subscribe("#", QoS::AtLeastOnce).await.unwrap();
+    let wide = cloud.subscribe("#", QoS::AtLeastOnce).await;
+    assert!(matches!(wide, Err(MqttError::SubscriptionRefused)), "{wide:?}");
     cloud.subscribe("devices/+/reported", QoS::AtLeastOnce).await.unwrap();
     let mut sensor =
-        MqttClient::connect(&address, connect("s"), login("sensor-7", b"s3cret")).await.unwrap();
+        MqttClient::connect(&address, connect("sensor-7"), login("sensor-7", b"s3cret"))
+            .await
+            .unwrap();
     sensor.subscribe("devices/sensor-7/desired", QoS::AtLeastOnce).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     sensor.publish(message("devices/sensor-7/reported", b"21")).await.unwrap();
     sensor.publish(message("devices/sensor-7/log", b"private")).await.unwrap();
@@ -108,8 +114,9 @@ async fn a_principal_reads_and_writes_only_the_topics_its_rules_allow() {
     // message goes nowhere.
     sensor.publish(message("devices/sensor-8/desired", b"forged")).await.unwrap();
     assert_eq!(received(&mut sensor).await, Vec::<Vec<u8>>::new());
-    let mut other =
-        MqttClient::connect(&address, connect("s8"), login("cloud", b"cl0ud")).await.unwrap();
+    let mut other = MqttClient::connect(&address, connect("observer"), login("observer", b"0bs"))
+        .await
+        .unwrap();
     other.subscribe("devices/+/desired", QoS::AtLeastOnce).await.unwrap();
     assert_eq!(received(&mut other).await, Vec::<Vec<u8>>::new(), "the forged desire is gone");
 }
@@ -119,7 +126,7 @@ async fn a_principal_reads_and_writes_only_the_topics_its_rules_allow() {
 async fn a_will_outside_the_rules_is_refused_at_connect() {
     let address = broker(acl()).await;
     let will = Connect {
-        client_id: "s".into(),
+        client_id: "sensor-7".into(),
         clean_session: true,
         will: Some(message("devices/sensor-8/status", b"offline")),
     };
@@ -143,12 +150,15 @@ async fn a_client_id_can_be_taken_over_only_by_its_owner() {
     publisher.publish(message("devices/sensor-7/desired", b"queued")).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // Another principal cannot resume the session, nor wipe it with a
-    // clean one: identifier rejected.
+    // Another user cannot use the sensor's client id at all (review 4),
+    // to resume the session or to wipe it with a clean one.
     let thief = MqttClient::connect(&address, persistent(), cloud()).await;
-    assert_eq!(refused(thief), 2);
+    assert_eq!(refused(thief), 4);
     let wiper = Connect { clean_session: true, ..persistent() };
-    assert_eq!(refused(MqttClient::connect(&address, wiper, cloud()).await), 2);
+    assert_eq!(refused(MqttClient::connect(&address, wiper, cloud()).await), 4);
+    // `cloud/…` ids are the cloud's own.
+    let worker = MqttClient::connect(&address, connect("cloud/worker-2"), cloud()).await;
+    worker.unwrap().disconnect().await;
 
     let mut back =
         MqttClient::connect(&address, persistent(), login("sensor-7", b"s3cret")).await.unwrap();
@@ -207,7 +217,9 @@ async fn the_broker_serves_a_stream_the_application_wrapped() {
     let serving = server.clone();
     tokio::spawn(async move { serving.serve_stream(server_side).await });
     let mut sensor =
-        MqttClient::over(client_side, connect("s"), login("sensor-7", b"s3cret")).await.unwrap();
+        MqttClient::over(client_side, connect("sensor-7"), login("sensor-7", b"s3cret"))
+            .await
+            .unwrap();
     sensor.subscribe("devices/sensor-7/desired", QoS::AtLeastOnce).await.unwrap();
 
     let (client_side, server_side) = tokio::io::duplex(64 * 1024);
@@ -224,4 +236,63 @@ async fn the_broker_serves_a_stream_the_application_wrapped() {
 fn a_login_prints_without_its_password() {
     let printed = format!("{:?}", login("sensor-7", b"s3cret").unwrap());
     assert!(printed.contains("sensor-7") && !printed.contains("s3cret"), "{printed}");
+}
+
+// L9-F7, U24 extension: under any authority, the broker refuses a client
+// id another principal holds, and the built-in principals are not names.
+#[test]
+fn the_broker_gives_a_client_id_only_to_its_owner() {
+    let broker = Broker::new();
+    let persistent = || Connect { client_id: "shared".into(), clean_session: false, will: None };
+    let first = broker.attach(&Principal::named("a"), persistent()).unwrap();
+    first.disconnect();
+    let other = broker.attach(&Principal::named("b"), persistent());
+    assert_eq!(other.err(), Some(Refused::TakenByAnother));
+    let wipe =
+        broker.attach(&Principal::named("b"), Connect { clean_session: true, ..persistent() });
+    assert_eq!(wipe.err(), Some(Refused::TakenByAnother));
+    assert_ne!(Principal::named("local"), Principal::local());
+    assert_ne!(Principal::named("anonymous"), Principal::anonymous());
+}
+
+// Review 4: one principal cannot fill every session slot, and an unused
+// persistent session expires.
+#[test]
+fn a_principal_holds_a_bounded_number_of_sessions_that_expire() {
+    let broker = Broker::with_limits(BrokerLimits {
+        max_sessions_per_principal: 1,
+        session_expiry: Duration::from_millis(100),
+        ..BrokerLimits::default()
+    });
+    let user = Principal::named("user");
+    let persistent = |id: &str| Connect { client_id: id.into(), clean_session: false, will: None };
+    broker.attach(&user, persistent("user/1")).unwrap().disconnect();
+    assert_eq!(
+        broker.attach(&user, persistent("user/2")).err(),
+        Some(Refused::TooManySessionsForPrincipal)
+    );
+    // Another principal is not affected.
+    broker.attach(&Principal::named("other"), persistent("other/1")).unwrap().disconnect();
+    std::thread::sleep(Duration::from_millis(150));
+    broker.attach(&user, persistent("user/2")).unwrap().disconnect();
+}
+
+// Review 3, MQTT 3.1.1 §4.7.2: wildcards at the first level do not reach
+// `$` topics, in delivery or in `Acl` rules.
+#[tokio::test]
+async fn first_level_wildcards_do_not_reach_dollar_topics() {
+    assert!(!topic_matches("#", "$sys/broker/load"));
+    assert!(!topic_matches("+/broker/load", "$sys/broker/load"));
+    assert!(topic_matches("$sys/#", "$sys/broker/load"));
+    assert!(topic_matches("a/#", "a/$b"), "only the first level is special");
+
+    let acl = Acl::new().user("all", b"pw", &["#"], &["#"]);
+    let address = broker(acl).await;
+    let mut all = MqttClient::connect(&address, connect("all"), login("all", b"pw")).await.unwrap();
+    let dollar = all.subscribe("$sys/#", QoS::AtLeastOnce).await;
+    assert!(matches!(dollar, Err(MqttError::SubscriptionRefused)), "`#` does not cover `$sys/#`");
+    all.subscribe("#", QoS::AtLeastOnce).await.unwrap();
+    // Publishing to `$sys/…` is outside `#`: the connection is closed.
+    all.publish(message("$sys/x", b"forged")).await.unwrap();
+    assert!(all.incoming.recv().await.is_none(), "closed for publishing to a `$` topic");
 }

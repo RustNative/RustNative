@@ -9,11 +9,26 @@
 //! newest attachment: an older connection under the same client id is
 //! ended by the newer one and can no longer change the session. What the
 //! broker holds is bounded ([`BrokerLimits`]).
+//!
+//! # A subscriber that falls behind
+//!
+//! Each session's connection has a bounded buffer. A publisher whose
+//! message finds it full at `QoS` 1 or 2 waits for room
+//! ([`LocalBus::publish_waiting`], which the MQTT broker uses before it
+//! acknowledges), so a slow subscriber slows its publishers instead of
+//! losing what they were told was delivered. A subscriber that takes
+//! nothing for [`BrokerLimits::max_delivery_wait`] is disconnected: a
+//! persistent session keeps the message in its queue for its return. The
+//! queue itself is bounded; past it a message is dropped for that session
+//! and counted ([`Broker::dropped`]), as is a message for a clean session
+//! that was disconnected for falling behind and an at-most-once message
+//! that finds the buffer full.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 /// How hard a message is delivered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -73,9 +88,14 @@ pub struct Connect {
     pub will: Option<BusMessage>,
 }
 
-/// Whether `filter` (with `+` and `#` wildcards) matches `topic`.
+/// Whether `filter` (with `+` and `#` wildcards) matches `topic`. A
+/// filter whose first level is a wildcard does not match a topic that
+/// starts with `$` (MQTT 3.1.1 §4.7.2).
 #[must_use]
 pub fn topic_matches(filter: &str, topic: &str) -> bool {
+    if topic.starts_with('$') && (filter.starts_with('+') || filter.starts_with('#')) {
+        return false;
+    }
     let mut filter = filter.split('/');
     let mut topic = topic.split('/');
     loop {
@@ -88,18 +108,47 @@ pub fn topic_matches(filter: &str, topic: &str) -> bool {
 }
 
 /// Who a client is, as the server established it (for MQTT, the
-/// [`crate::mqtt::Authority`] decides it from the credentials in
-/// `CONNECT`). A session belongs to the principal that created it: a
-/// client id one principal holds cannot be attached, or its session taken
-/// over, by another.
+/// [`crate::mqtt::Authority`] decides it from `CONNECT`). A session
+/// belongs to the principal that created it: a client id one principal
+/// holds cannot be attached, or its session taken over, by another. The
+/// built-in principals ([`Principal::local`], [`Principal::anonymous`])
+/// are never equal to a named one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Principal(pub String);
+pub struct Principal(Kind);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Kind {
+    Local,
+    Anonymous,
+    Named(String),
+}
 
 impl Principal {
+    /// A principal an authority named, such as a user.
+    #[must_use]
+    pub fn named(name: impl Into<String>) -> Self {
+        Self(Kind::Named(name.into()))
+    }
+
     /// The principal of every [`LocalBus::connect`]: code in this process.
     #[must_use]
     pub fn local() -> Self {
-        Self("local".into())
+        Self(Kind::Local)
+    }
+
+    /// The principal of a client nobody authenticated.
+    #[must_use]
+    pub fn anonymous() -> Self {
+        Self(Kind::Anonymous)
+    }
+
+    /// The name of a [`Principal::named`] principal.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        match &self.0 {
+            Kind::Named(name) => Some(name),
+            Kind::Local | Kind::Anonymous => None,
+        }
     }
 }
 
@@ -112,6 +161,9 @@ pub enum Refused {
     TakenByAnother,
     /// The broker holds [`BrokerLimits::max_sessions`] sessions already.
     TooManySessions,
+    /// The principal holds [`BrokerLimits::max_sessions_per_principal`]
+    /// sessions already.
+    TooManySessionsForPrincipal,
 }
 
 impl std::fmt::Display for Refused {
@@ -120,6 +172,7 @@ impl std::fmt::Display for Refused {
             Self::EmptyClientId => "the client id is empty",
             Self::TakenByAnother => "another principal holds this client id",
             Self::TooManySessions => "the broker holds as many sessions as it allows",
+            Self::TooManySessionsForPrincipal => "the principal holds as many sessions as it may",
         })
     }
 }
@@ -134,10 +187,20 @@ pub struct BrokerLimits {
     /// Sessions, online or persistent (default 10 000); a new client id
     /// past it is refused ([`Refused::TooManySessions`]).
     pub max_sessions: usize,
-    /// Messages waiting for one session, while it is away or while its
-    /// connection is not keeping up (default 1 000). A message past it is
-    /// dropped for that session and counted ([`Broker::dropped`]).
+    /// Sessions one principal may hold (default 100); one more is refused
+    /// ([`Refused::TooManySessionsForPrincipal`]), so one user cannot fill
+    /// every slot.
+    pub max_sessions_per_principal: usize,
+    /// How long a persistent session is kept while nobody is attached
+    /// (default 7 days); then it is forgotten with its queue.
+    pub session_expiry: Duration,
+    /// Messages buffered for one session: its connection's buffer, and
+    /// separately its queue while it is away (default 1 000 each). See
+    /// the module docs for what happens past it.
     pub max_queued: usize,
+    /// How long a publisher waits for room in a subscriber's buffer
+    /// before that subscriber is disconnected (default 5 s).
+    pub max_delivery_wait: Duration,
     /// Topics with a retained value (default 10 000). A retained message
     /// for a new topic past it is delivered but not retained.
     pub max_retained: usize,
@@ -150,7 +213,10 @@ impl Default for BrokerLimits {
     fn default() -> Self {
         Self {
             max_sessions: 10_000,
+            max_sessions_per_principal: 100,
+            session_expiry: Duration::from_secs(7 * 24 * 60 * 60),
             max_queued: 1_000,
+            max_delivery_wait: Duration::from_secs(5),
             max_retained: 10_000,
             max_subscriptions: 1_000,
         }
@@ -165,13 +231,28 @@ struct Session {
     /// teardown cannot touch a newer one (L9-F47).
     generation: u64,
     subscriptions: BTreeMap<String, QoS>,
-    queued: Vec<BusMessage>,
+    queued: VecDeque<BusMessage>,
     online: Option<mpsc::Sender<BusMessage>>,
+    /// Ends the current attachment's connection (it was taken over, or
+    /// fell behind) even while it waits for acknowledgements.
+    kick: Arc<Notify>,
+    /// When the last attachment left (for [`BrokerLimits::session_expiry`]).
+    away_since: Option<Instant>,
     will: Option<BusMessage>,
     clean: bool,
     /// Exactly-once packet ids received and not yet released (`PUBREL`).
     awaiting_release: BTreeSet<u16>,
     dropped: u64,
+}
+
+/// A delivery that found its session's buffer full: the publisher waits
+/// for room ([`LocalBus::publish_waiting`]) or the session is
+/// disconnected.
+struct Blocked {
+    client_id: String,
+    generation: u64,
+    sender: mpsc::Sender<BusMessage>,
+    message: BusMessage,
 }
 
 impl Session {
@@ -180,8 +261,10 @@ impl Session {
             owner,
             generation: 0,
             subscriptions: BTreeMap::new(),
-            queued: Vec::new(),
+            queued: VecDeque::new(),
             online: None,
+            kick: Arc::new(Notify::new()),
+            away_since: None,
             will: None,
             clean: true,
             awaiting_release: BTreeSet::new(),
@@ -190,14 +273,28 @@ impl Session {
     }
 
     /// Sends `message` to the connection, or keeps it for a persistent
-    /// session's return; past the bound it is dropped and counted.
-    fn deliver(&mut self, mut message: BusMessage, max_queued: usize) {
+    /// session's return. A full buffer at `QoS` 1 or 2 hands the delivery
+    /// back to wait for room.
+    fn deliver(
+        &mut self,
+        client_id: &str,
+        mut message: BusMessage,
+        max_queued: usize,
+    ) -> Option<Blocked> {
         if let Some(online) = &self.online {
             match online.try_send(message) {
-                Ok(()) => return,
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    self.dropped += 1;
-                    return;
+                Ok(()) => return None,
+                Err(mpsc::error::TrySendError::Full(returned)) => {
+                    if returned.qos == QoS::AtMostOnce {
+                        self.dropped += 1;
+                        return None;
+                    }
+                    return Some(Blocked {
+                        client_id: client_id.to_owned(),
+                        generation: self.generation,
+                        sender: online.clone(),
+                        message: returned,
+                    });
                 }
                 Err(mpsc::error::TrySendError::Closed(returned)) => {
                     self.online = None;
@@ -205,12 +302,21 @@ impl Session {
                 }
             }
         }
+        self.keep(message, max_queued);
+        None
+    }
+
+    /// Queues `message` for a persistent session's return, within bound.
+    fn keep(&mut self, message: BusMessage, max_queued: usize) {
         if !self.clean && message.qos != QoS::AtMostOnce {
             if self.queued.len() < max_queued {
-                self.queued.push(message);
-            } else {
-                self.dropped += 1;
+                self.queued.push_back(message);
+                return;
             }
+            self.dropped += 1;
+        } else if message.qos != QoS::AtMostOnce {
+            // A clean session that is not attached gets nothing more.
+            self.dropped += 1;
         }
     }
 }
@@ -230,7 +336,7 @@ struct BrokerState {
 }
 
 impl BrokerState {
-    fn route(&mut self, message: &BusMessage) {
+    fn route(&mut self, message: &BusMessage) -> Vec<Blocked> {
         if message.retain {
             if message.payload.is_empty() {
                 self.retained.remove(&message.topic);
@@ -241,7 +347,8 @@ impl BrokerState {
             }
         }
         let max_queued = self.limits.max_queued;
-        for session in self.sessions.values_mut() {
+        let mut blocked = Vec::new();
+        for (client_id, session) in &mut self.sessions {
             let Some(qos) = session
                 .subscriptions
                 .iter()
@@ -253,13 +360,42 @@ impl BrokerState {
             };
             let delivered =
                 BusMessage { qos: message.qos.min(qos), retain: false, ..message.clone() };
-            session.deliver(delivered, max_queued);
+            blocked.extend(session.deliver(client_id, delivered, max_queued));
         }
+        blocked
     }
 
     /// The session `client_id`, if `generation` still owns it.
     fn owned(&mut self, client_id: &str, generation: u64) -> Option<&mut Session> {
         self.sessions.get_mut(client_id).filter(|session| session.generation == generation)
+    }
+
+    /// `blocked` could not be delivered in time: its session is
+    /// disconnected (its connection ends once it has taken what it was
+    /// sent), and a persistent one keeps the message.
+    fn give_up(&mut self, blocked: Blocked) {
+        let max_queued = self.limits.max_queued;
+        let Some(session) = self.sessions.get_mut(&blocked.client_id) else { return };
+        if session.generation == blocked.generation {
+            session.online = None;
+            session.kick.notify_one();
+            session.keep(blocked.message, max_queued);
+        } else if let Some(again) = session.deliver(&blocked.client_id, blocked.message, max_queued)
+        {
+            // A newer attachment took the session meanwhile, and its
+            // buffer is full too: keep it for later.
+            session.keep(again.message, max_queued);
+        }
+    }
+
+    /// Forgets persistent sessions nobody has attached to for longer than
+    /// the expiry.
+    fn expire(&mut self) {
+        // ponytail: a scan per attach, O(sessions); a timer wheel if
+        // `max_sessions` grows past tens of thousands.
+        let expiry = self.limits.session_expiry;
+        self.sessions
+            .retain(|_, session| session.away_since.is_none_or(|since| since.elapsed() < expiry));
     }
 }
 
@@ -285,24 +421,34 @@ impl Broker {
     /// Attaches a client as `principal`; its deliveries arrive on the
     /// returned bus. A persistent session gets what was queued while it
     /// was away. A client id already attached is taken over (the older
-    /// attachment's deliveries end, and nothing it does afterwards changes
-    /// the session), but only by the principal that owns it.
+    /// attachment's deliveries end, its will is not published, and nothing
+    /// it does afterwards changes the session), but only by the principal
+    /// that owns it.
     ///
     /// # Errors
     ///
     /// An empty client id, a client id another principal holds, or a new
-    /// session past [`BrokerLimits::max_sessions`].
+    /// session past [`BrokerLimits::max_sessions`] or
+    /// [`BrokerLimits::max_sessions_per_principal`].
     pub fn attach(&self, principal: &Principal, connect: Connect) -> Result<LocalBus, Refused> {
         if connect.client_id.is_empty() {
             return Err(Refused::EmptyClientId);
         }
         let mut state = self.state();
+        state.expire();
         match state.sessions.get(&connect.client_id) {
             Some(session) if session.owner != *principal => return Err(Refused::TakenByAnother),
-            None if state.sessions.len() >= state.limits.max_sessions => {
-                return Err(Refused::TooManySessions);
+            Some(_) => {}
+            None => {
+                if state.sessions.len() >= state.limits.max_sessions {
+                    return Err(Refused::TooManySessions);
+                }
+                let held =
+                    state.sessions.values().filter(|session| session.owner == *principal).count();
+                if held >= state.limits.max_sessions_per_principal {
+                    return Err(Refused::TooManySessionsForPrincipal);
+                }
             }
-            _ => {}
         }
         state.next_generation += 1;
         let generation = state.next_generation;
@@ -316,14 +462,21 @@ impl Broker {
             .entry(connect.client_id.clone())
             .or_insert_with(|| Session::new(principal.clone()));
         session.generation = generation;
+        session.kick.notify_one();
+        session.kick = Arc::new(Notify::new());
+        let kick = Arc::clone(&session.kick);
         session.clean = connect.clean_session;
         session.will = connect.will;
+        session.away_since = None;
         let (sender, receiver) = mpsc::channel(capacity);
-        for message in session.queued.drain(..) {
-            let _ = sender.try_send(message);
+        while let Some(message) = session.queued.pop_front() {
+            if let Err(mpsc::error::TrySendError::Full(message)) = sender.try_send(message) {
+                session.queued.push_front(message);
+                break;
+            }
         }
         // Dropping the older attachment's sender ends its deliveries, so
-        // its connection closes.
+        // its connection closes and hands back what it had not delivered.
         session.online = Some(sender);
         drop(state);
         Ok(LocalBus {
@@ -331,17 +484,36 @@ impl Broker {
             client_id: connect.client_id,
             generation,
             session_present,
+            kick,
             incoming: receiver,
         })
     }
 
     /// Publishes from the server itself (no client, no exactly-once id).
+    /// It does not wait: a subscriber whose buffer is full is disconnected
+    /// (see the module docs).
     pub fn publish(&self, message: &BusMessage) {
-        self.state().route(message);
+        let mut state = self.state();
+        for blocked in state.route(message) {
+            state.give_up(blocked);
+        }
     }
 
-    /// How many messages were dropped for `client_id`'s session because its
-    /// queue was full ([`BrokerLimits::max_queued`]).
+    /// Waits for room for each blocked delivery, up to the limit, and
+    /// gives up on the subscribers that take nothing.
+    async fn wait_for(&self, blocked: Vec<Blocked>) {
+        let wait = self.state().limits.max_delivery_wait;
+        for blocked in blocked {
+            let sent =
+                tokio::time::timeout(wait, blocked.sender.send(blocked.message.clone())).await;
+            if !matches!(sent, Ok(Ok(()))) {
+                self.state().give_up(blocked);
+            }
+        }
+    }
+
+    /// How many messages were dropped for `client_id`'s session (see the
+    /// module docs).
     #[must_use]
     pub fn dropped(&self, client_id: &str) -> u64 {
         self.state().sessions.get(client_id).map_or(0, |session| session.dropped)
@@ -357,7 +529,9 @@ pub struct LocalBus {
     client_id: String,
     generation: u64,
     session_present: bool,
-    /// What arrives; it ends when a newer attachment takes the session.
+    kick: Arc<Notify>,
+    /// What arrives; it ends when a newer attachment takes the session or
+    /// the session is disconnected for falling behind.
     pub incoming: mpsc::Receiver<BusMessage>,
 }
 
@@ -375,6 +549,12 @@ impl LocalBus {
     #[must_use]
     pub fn session_present(&self) -> bool {
         self.session_present
+    }
+
+    /// Notified when this attachment must end: a newer one took the
+    /// session, or it fell behind ([`BrokerLimits::max_delivery_wait`]).
+    pub(crate) fn kicked(&self) -> Arc<Notify> {
+        Arc::clone(&self.kick)
     }
 
     /// Subscribes; the topic's retained values are delivered at once.
@@ -397,25 +577,44 @@ impl LocalBus {
             return false;
         }
         session.subscriptions.insert(filter.to_owned(), qos);
+        let mut blocked = Vec::new();
         for message in retained {
-            session.deliver(BusMessage { qos: message.qos.min(qos), ..message }, limits.max_queued);
+            let message = BusMessage { qos: message.qos.min(qos), ..message };
+            blocked.extend(session.deliver(&self.client_id, message, limits.max_queued));
+        }
+        for blocked in blocked {
+            state.give_up(blocked);
         }
         true
     }
 
-    /// Publishes.
+    /// Publishes without waiting (see [`Broker::publish`]).
     pub fn publish(&self, message: &BusMessage) {
         self.broker.publish(message);
     }
 
-    /// Publishes an exactly-once message the client sent with `packet_id`:
-    /// a retransmission while the id is unreleased is not delivered again.
-    pub(crate) fn publish_exactly_once(&self, message: &BusMessage, packet_id: u16) {
-        let mut state = self.broker.state();
-        let Some(session) = state.owned(&self.client_id, self.generation) else { return };
-        if session.awaiting_release.insert(packet_id) {
-            state.route(message);
-        }
+    /// Publishes, waiting while a subscriber's buffer is full (up to
+    /// [`BrokerLimits::max_delivery_wait`] per subscriber): when it
+    /// returns, every subscriber has the message or has been disconnected
+    /// with its persistent session keeping it.
+    pub async fn publish_waiting(&self, message: &BusMessage) {
+        let blocked = self.broker.state().route(message);
+        self.broker.wait_for(blocked).await;
+    }
+
+    /// Publishes an exactly-once message the client sent with `packet_id`,
+    /// as [`LocalBus::publish_waiting`]: a retransmission while the id is
+    /// unreleased is not delivered again.
+    pub(crate) async fn publish_exactly_once(&self, message: &BusMessage, packet_id: u16) {
+        let blocked = {
+            let mut state = self.broker.state();
+            let Some(session) = state.owned(&self.client_id, self.generation) else { return };
+            if !session.awaiting_release.insert(packet_id) {
+                return;
+            }
+            state.route(message)
+        };
+        self.broker.wait_for(blocked).await;
     }
 
     /// The client released `packet_id` (`PUBREL`): the id may carry a new
@@ -426,17 +625,41 @@ impl LocalBus {
         }
     }
 
-    /// Puts deliveries a connection did not get acknowledged back into a
-    /// persistent session: to its newest connection, or its queue.
-    pub(crate) fn requeue(&self, messages: Vec<BusMessage>) {
+    /// Ends this attachment's deliveries and puts back what it had not
+    /// delivered: `unacknowledged` (oldest first), then what was still
+    /// buffered. A persistent session gets them back, ahead of anything
+    /// queued since (or redelivered to its newer attachment); a clean
+    /// session gets nothing back.
+    pub(crate) fn hand_back(&mut self, unacknowledged: Vec<BusMessage>) {
+        self.incoming.close();
+        let mut messages = unacknowledged;
+        while let Ok(message) = self.incoming.try_recv() {
+            messages.push(message);
+        }
         let mut state = self.broker.state();
         let max_queued = state.limits.max_queued;
-        if let Some(session) = state.sessions.get_mut(&self.client_id) {
-            if !session.clean {
-                for message in messages {
-                    session.deliver(message, max_queued);
+        let Some(session) = state.sessions.get_mut(&self.client_id) else { return };
+        if session.clean {
+            return;
+        }
+        if session.generation != self.generation && session.online.is_some() {
+            // A newer attachment holds the session: redeliver to it.
+            for message in messages {
+                if let Some(blocked) = session.deliver(&self.client_id, message, max_queued) {
+                    session.keep(blocked.message, max_queued);
                 }
             }
+            return;
+        }
+        session.online = None;
+        // Older than anything queued since, so they go in front; past the
+        // bound the newest are dropped, as for any full queue.
+        for message in messages.into_iter().rev() {
+            session.queued.push_front(message);
+        }
+        while session.queued.len() > max_queued {
+            session.queued.pop_back();
+            session.dropped += 1;
         }
     }
 
@@ -454,12 +677,15 @@ impl LocalBus {
         let mut state = self.broker.state();
         let Some(session) = state.owned(&self.client_id, self.generation) else { return };
         session.online = None;
+        session.away_since = Some(Instant::now());
         let will = session.will.take();
         if session.clean {
             state.sessions.remove(&self.client_id);
         }
         if let (true, Some(will)) = (publish_will, will) {
-            state.route(&will);
+            for blocked in state.route(&will) {
+                state.give_up(blocked);
+            }
         }
     }
 }

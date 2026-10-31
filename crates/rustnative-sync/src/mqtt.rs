@@ -13,7 +13,10 @@
 //! anything and is meant for loopback. A client id belongs to the
 //! principal whose session it is: another principal's `CONNECT` with it is
 //! refused (return code 2), so a session and its queued messages cannot be
-//! taken over. A `PUBLISH` the authority refuses closes the connection
+//! taken over; an `Acl` user may only use client ids under its own name,
+//! and each principal holds a bounded number of sessions, which expire
+//! while unused ([`crate::bus::BrokerLimits`]). Wildcards at a filter's
+//! first level never reach `$` topics, in delivery or in `Acl` rules. A `PUBLISH` the authority refuses closes the connection
 //! (MQTT 3.1.1 has no other way to say no); a refused filter is granted
 //! `0x80` in `SUBACK`.
 //!
@@ -47,6 +50,10 @@
 //! [`MqttError`] instead of `String`. `Broker::connect` is
 //! `Broker::attach(principal, connect)`, `LocalBus::connect` returns a
 //! `Result`, and `LocalBus::incoming` is a bounded receiver.
+//! `Principal` is opaque (`Principal::named`), `MqttClient::incoming` is a
+//! bounded receiver, `MqttClient::subscribe` waits for its SUBACK and
+//! fails on a refused filter, and an `Acl` user connects only with its own
+//! client ids.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -147,6 +154,8 @@ pub enum MqttError {
         /// The `CONNACK` return code.
         code: u8,
     },
+    /// The broker refused a subscription (`SUBACK` 0x80).
+    SubscriptionRefused,
 }
 
 impl std::fmt::Display for MqttError {
@@ -164,6 +173,7 @@ impl std::fmt::Display for MqttError {
                 write!(f, "a {what} of {length} bytes, longer than MQTT can carry (65 535)")
             }
             Self::Refused { code } => write!(f, "the broker refused the connection (code {code})"),
+            Self::SubscriptionRefused => f.write_str("the broker refused the subscription"),
         }
     }
 }
@@ -290,8 +300,12 @@ fn valid_filter(filter: &str) -> bool {
         })
 }
 
-/// Whether every topic `requested` matches is one `allowed` matches.
+/// Whether every topic `requested` matches is one `allowed` matches. A
+/// rule whose first level is a wildcard covers no `$` topic (§4.7.2).
 fn filter_covers(allowed: &str, requested: &str) -> bool {
+    if requested.starts_with('$') && (allowed.starts_with('+') || allowed.starts_with('#')) {
+        return false;
+    }
     let mut allowed = allowed.split('/');
     let mut requested = requested.split('/');
     loop {
@@ -458,6 +472,18 @@ impl Packet {
         }
         let malformed = |offset, what| MqttError::Malformed { offset, what };
         let mut cursor = Cursor { body, at: 0 };
+        // The fixed header's low bits: fixed per type, except PUBLISH's.
+        let reserved = match header >> 4 {
+            3 => None,
+            6 | 8 => Some(0x02),
+            _ => Some(0x00),
+        };
+        if reserved.is_some_and(|bits| header & 0x0F != bits) {
+            return Err(malformed(0, "fixed header flags"));
+        }
+        if header >> 4 == 3 && header & 0x06 == 0 && header & 0x08 != 0 {
+            return Err(malformed(0, "DUP on an at-most-once PUBLISH"));
+        }
         Ok(match header >> 4 {
             1 => {
                 let name = cursor.text("protocol name")?;
@@ -630,7 +656,7 @@ pub struct Anonymous;
 
 impl Authority for Anonymous {
     fn authenticate(&self, _: &str, _: Option<&Login>) -> Option<Principal> {
-        Some(Principal("anonymous".into()))
+        Some(Principal::anonymous())
     }
     fn may_publish(&self, _: &Principal, _: &str) -> bool {
         true
@@ -644,6 +670,9 @@ impl Authority for Anonymous {
 /// principal of that name, which may publish to topics its publish
 /// filters match and subscribe to filters its subscribe filters cover
 /// (`devices/+/status` covers `devices/t-1/status`, not `devices/#`).
+/// A user connects only with its own client ids: its name, or its name
+/// followed by `/` (`cloud`, `cloud/worker-2`), so no user can hold
+/// another's id.
 #[derive(Default)]
 pub struct Acl {
     users: BTreeMap<String, AclUser>,
@@ -687,21 +716,25 @@ impl Acl {
 }
 
 impl Authority for Acl {
-    fn authenticate(&self, _: &str, login: Option<&Login>) -> Option<Principal> {
+    fn authenticate(&self, client_id: &str, login: Option<&Login>) -> Option<Principal> {
         let login = login?;
         let user = self.users.get(&login.username)?;
         let password = login.password.as_deref().unwrap_or_default();
-        rustnative_core::secret::constant_time_eq(password, &user.password)
-            .then(|| Principal(login.username.clone()))
+        let name = login.username.as_str();
+        let own_id = client_id
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        (rustnative_core::secret::constant_time_eq(password, &user.password) && own_id)
+            .then(|| Principal::named(name))
     }
     fn may_publish(&self, principal: &Principal, topic: &str) -> bool {
         self.users
-            .get(&principal.0)
+            .get(principal.name().unwrap_or_default())
             .is_some_and(|user| user.publish.iter().any(|rule| topic_matches(rule, topic)))
     }
     fn may_subscribe(&self, principal: &Principal, filter: &str) -> bool {
         self.users
-            .get(&principal.0)
+            .get(principal.name().unwrap_or_default())
             .is_some_and(|user| user.subscribe.iter().any(|rule| filter_covers(rule, filter)))
     }
 }
@@ -720,7 +753,9 @@ pub struct MqttServer {
 impl MqttServer {
     /// Serves `broker` to clients `authority` admits, within `limits`.
     #[must_use]
-    pub fn new(broker: Broker, authority: impl Authority, limits: MqttLimits) -> Self {
+    pub fn new(broker: Broker, authority: impl Authority, mut limits: MqttLimits) -> Self {
+        // Below the 65 535 packet ids, so a free one always exists.
+        limits.max_inflight = limits.max_inflight.clamp(1, usize::from(u16::MAX) - 1);
         Self {
             broker,
             authority: Arc::new(authority),
@@ -802,7 +837,10 @@ impl MqttServer {
         let bus = match self.broker.attach(&principal, Connect { client_id, clean_session, will }) {
             Ok(bus) => bus,
             Err(refused) => {
-                let code = if refused == Refused::TooManySessions { 3 } else { 2 };
+                let code = match refused {
+                    Refused::TooManySessions | Refused::TooManySessionsForPrincipal => 3,
+                    Refused::EmptyClientId | Refused::TakenByAnother => 2,
+                };
                 send(&mut writer, &refuse(code), idle).await;
                 return;
             }
@@ -840,12 +878,18 @@ impl MqttServer {
             }
         });
         let mut next_id: u16 = 0;
-        let mut inflight: BTreeMap<u16, BusMessage> = BTreeMap::new();
+        // Unacknowledged deliveries by packet id, with their send order.
+        let mut inflight: BTreeMap<u16, (u64, BusMessage)> = BTreeMap::new();
+        let mut sent: u64 = 0;
         let mut graceful = false;
+        let kicked = bus.kicked();
         loop {
             tokio::select! {
+                // Taken over, or fallen behind: end even while waiting
+                // for acknowledgements.
+                () = kicked.notified() => break,
                 delivery = bus.incoming.recv(), if inflight.len() < self.limits.max_inflight => {
-                    // `None`: a newer connection took the session.
+                    // `None`: the session dropped this connection.
                     let Some(message) = delivery else { break };
                     let id = (message.qos != QoS::AtMostOnce).then(|| loop {
                         next_id = next_id.wrapping_add(1).max(1);
@@ -858,7 +902,8 @@ impl MqttServer {
                     // bytes, published by the server) is not delivered.
                     let Ok(bytes) = packet.encode() else { continue };
                     if let (Some(id), Packet::Publish { message, .. }) = (id, packet) {
-                        inflight.insert(id, message);
+                        sent += 1;
+                        inflight.insert(id, (sent, message));
                     }
                     if !write(&mut writer, &bytes, idle).await {
                         break;
@@ -873,8 +918,10 @@ impl MqttServer {
                             }
                             match (message.qos, id) {
                                 (QoS::AtMostOnce, _) => { bus.publish(&message); None }
-                                (QoS::AtLeastOnce, Some(id)) => { bus.publish(&message); Some(Packet::PubAck(id)) }
-                                (QoS::ExactlyOnce, Some(id)) => { bus.publish_exactly_once(&message, id); Some(Packet::PubRec(id)) }
+                                // Acknowledged only once every subscriber has
+                                // it or its persistent session keeps it.
+                                (QoS::AtLeastOnce, Some(id)) => { bus.publish_waiting(&message).await; Some(Packet::PubAck(id)) }
+                                (QoS::ExactlyOnce, Some(id)) => { bus.publish_exactly_once(&message, id).await; Some(Packet::PubRec(id)) }
                                 _ => None,
                             }
                         }
@@ -907,8 +954,11 @@ impl MqttServer {
             }
         }
         reading.abort();
-        // Unacknowledged deliveries wait for a persistent session's return.
-        bus.requeue(inflight.into_values().collect());
+        // Unacknowledged and still-buffered deliveries go back to a
+        // persistent session, oldest first.
+        let mut unacknowledged: Vec<(u64, BusMessage)> = inflight.into_values().collect();
+        unacknowledged.sort_by_key(|(order, _)| *order);
+        bus.hand_back(unacknowledged.into_iter().map(|(_, message)| message).collect());
         if graceful {
             bus.disconnect();
         } else {
@@ -947,6 +997,8 @@ type Writer = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>>;
 #[derive(Default)]
 struct PacketIds {
     used: Mutex<(u16, BTreeSet<u16>)>,
+    /// SUBSCRIBE ids whose SUBACK refused a filter, until read.
+    refused: Mutex<BTreeSet<u16>>,
     freed: Notify,
 }
 
@@ -974,13 +1026,33 @@ impl PacketIds {
         self.used.lock().unwrap_or_else(PoisonError::into_inner).1.remove(&id);
         self.freed.notify_waiters();
     }
+
+    /// Waits until `id` is acknowledged; `false` if its SUBACK refused.
+    async fn acknowledged(&self, id: u16) -> bool {
+        loop {
+            let freed = self.freed.notified();
+            if !self.used.lock().unwrap_or_else(PoisonError::into_inner).1.contains(&id) {
+                return !self.refused.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+            }
+            freed.await;
+        }
+    }
 }
+
+/// How many received messages [`MqttClient::incoming`] holds before the
+/// client stops reading from the broker (which then slows or disconnects
+/// it, as for any subscriber that falls behind).
+const CLIENT_INCOMING: usize = 1024;
+
+/// How long [`MqttClient::subscribe`] waits for its SUBACK.
+const SUBACK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// An MQTT client.
 pub struct MqttClient {
     writer: Writer,
-    /// What arrives (acknowledged for you).
-    pub incoming: mpsc::UnboundedReceiver<BusMessage>,
+    /// What arrives (acknowledged once it is in this buffer of
+    /// 1 024 messages; when full, the client stops reading).
+    pub incoming: mpsc::Receiver<BusMessage>,
     ids: Arc<PacketIds>,
     reader: tokio::task::JoinHandle<()>,
     pinger: tokio::task::JoinHandle<()>,
@@ -1031,7 +1103,7 @@ impl MqttClient {
         }
         let writer: Writer = Arc::new(tokio::sync::Mutex::new(Box::new(writer)));
         let ids = Arc::new(PacketIds::default());
-        let (deliver, incoming) = mpsc::unbounded_channel();
+        let (deliver, incoming) = mpsc::channel(CLIENT_INCOMING);
         let responder = Arc::clone(&writer);
         let acknowledged = Arc::clone(&ids);
         let reader = tokio::spawn(async move {
@@ -1040,17 +1112,17 @@ impl MqttClient {
                 let reply = match packet {
                     Packet::Publish { message, id, .. } => match (message.qos, id) {
                         (QoS::AtLeastOnce, Some(id)) => {
-                            let _ = deliver.send(message);
+                            let _ = deliver.send(message).await;
                             Some(Packet::PubAck(id))
                         }
                         (QoS::ExactlyOnce, Some(id)) => {
                             if seen_exactly_once.insert(id) {
-                                let _ = deliver.send(message);
+                                let _ = deliver.send(message).await;
                             }
                             Some(Packet::PubRec(id))
                         }
                         _ => {
-                            let _ = deliver.send(message);
+                            let _ = deliver.send(message).await;
                             None
                         }
                     },
@@ -1059,7 +1131,18 @@ impl MqttClient {
                         Some(Packet::PubComp(id))
                     }
                     Packet::PubRec(id) => Some(Packet::PubRel(id)),
-                    Packet::PubAck(id) | Packet::PubComp(id) | Packet::SubAck { id, .. } => {
+                    Packet::SubAck { id, granted } => {
+                        if granted.contains(&0x80) {
+                            acknowledged
+                                .refused
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .insert(id);
+                        }
+                        acknowledged.release(id);
+                        None
+                    }
+                    Packet::PubAck(id) | Packet::PubComp(id) => {
                         acknowledged.release(id);
                         None
                     }
@@ -1093,14 +1176,22 @@ impl MqttClient {
         Ok(())
     }
 
-    /// Subscribes.
+    /// Subscribes, and waits for the broker's SUBACK, so a message
+    /// published after it returns is delivered.
     ///
     /// # Errors
     ///
-    /// The connection failed, or the filter is longer than MQTT can carry.
+    /// The connection failed, no SUBACK came within 10 s, the filter is
+    /// longer than MQTT can carry, or the broker refused the filter
+    /// ([`MqttError::SubscriptionRefused`]).
     pub async fn subscribe(&mut self, filter: &str, qos: QoS) -> Result<(), MqttError> {
         let id = self.ids.take().await;
-        self.write(&Packet::Subscribe { id, filters: vec![(filter.to_owned(), qos)] }).await
+        self.write(&Packet::Subscribe { id, filters: vec![(filter.to_owned(), qos)] }).await?;
+        match tokio::time::timeout(SUBACK_TIMEOUT, self.ids.acknowledged(id)).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(MqttError::SubscriptionRefused),
+            Err(_) => Err(MqttError::Io(io::Error::new(io::ErrorKind::TimedOut, "no SUBACK"))),
+        }
     }
 
     /// Publishes. At `QoS` 1 and 2 it takes a packet id no unacknowledged
@@ -1114,9 +1205,11 @@ impl MqttClient {
         self.write(&Packet::Publish { message, id, duplicate: false }).await
     }
 
-    /// Says goodbye (no will).
+    /// Says goodbye (no will), and shuts the stream down (for TLS, its
+    /// `close_notify`).
     pub async fn disconnect(self) {
         let _ = self.write(&Packet::Disconnect).await;
+        let _ = self.writer.lock().await.shutdown().await;
     }
 
     /// Drops the connection without a word (the will is published).

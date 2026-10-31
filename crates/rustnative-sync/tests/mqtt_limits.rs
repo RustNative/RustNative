@@ -249,3 +249,116 @@ async fn a_remaining_length_of_five_bytes_is_refused() {
     let error = Packet::read(&mut { declared }).await.unwrap_err();
     assert!(matches!(error, MqttError::LengthTooLong), "{error}");
 }
+
+/// A raw persistent client that subscribes to `t` at `QoS` 1 and never
+/// acknowledges anything.
+async fn raw_persistent_subscriber(address: std::net::SocketAddr, id: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let connect = Packet::Connect {
+        client_id: id.into(),
+        clean_session: false,
+        keep_alive: 30,
+        will: None,
+        login: None,
+    };
+    stream.write_all(&connect.encode().unwrap()).await.unwrap();
+    let mut ack = [0u8; 4];
+    stream.read_exact(&mut ack).await.unwrap();
+    let subscribe = Packet::Subscribe { id: 1, filters: vec![("t".into(), QoS::AtLeastOnce)] };
+    stream.write_all(&subscribe.encode().unwrap()).await.unwrap();
+    let mut suback = [0u8; 5];
+    stream.read_exact(&mut suback).await.unwrap();
+    stream
+}
+
+fn numbered(index: u8) -> BusMessage {
+    BusMessage { topic: "t".into(), payload: vec![index], qos: QoS::AtLeastOnce, retain: false }
+}
+
+async fn payloads(client: &mut MqttClient) -> Vec<u8> {
+    let mut received = Vec::new();
+    while let Ok(Some(message)) =
+        tokio::time::timeout(Duration::from_millis(300), client.incoming.recv()).await
+    {
+        received.extend(message.payload);
+    }
+    received
+}
+
+// Review 1: what a dropped connection had not delivered (unacknowledged,
+// and still buffered behind the in-flight bound) returns to its session.
+#[tokio::test]
+async fn unacknowledged_and_buffered_deliveries_return_to_a_persistent_session() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let broker = Broker::new();
+    let limits = MqttLimits { max_inflight: 1, ..MqttLimits::default() };
+    tokio::spawn(MqttServer::new(broker.clone(), Anonymous, limits).serve(listener));
+
+    let stream = raw_persistent_subscriber(address, "device").await;
+    for index in 0..5 {
+        broker.publish(&numbered(index));
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(stream);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let persistent = Connect { client_id: "device".into(), clean_session: false, will: None };
+    let mut back = MqttClient::connect(&address.to_string(), persistent, None).await.unwrap();
+    assert_eq!(payloads(&mut back).await, [0, 1, 2, 3, 4], "all five, in order");
+    assert_eq!(broker.dropped("device"), 0);
+}
+
+// Review 2: a subscriber that takes nothing slows its publisher for at
+// most `max_delivery_wait`, is then disconnected, and its persistent
+// session keeps what it was not sent; nothing acknowledged is lost.
+#[tokio::test]
+async fn a_subscriber_that_takes_nothing_is_disconnected_and_keeps_its_messages() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let broker = Broker::with_limits(BrokerLimits {
+        max_queued: 2,
+        max_delivery_wait: Duration::from_millis(200),
+        ..BrokerLimits::default()
+    });
+    let limits = MqttLimits { max_inflight: 1, ..MqttLimits::default() };
+    tokio::spawn(MqttServer::new(broker.clone(), Anonymous, limits).serve(listener));
+
+    let stream = raw_persistent_subscriber(address, "slow").await;
+    let mut publisher = MqttClient::connect(
+        &address.to_string(),
+        Connect { client_id: "publisher".into(), clean_session: true, will: None },
+        None,
+    )
+    .await
+    .unwrap();
+    // One in flight, two buffered; the fourth waits, then the subscriber
+    // is disconnected and its session keeps what it had not delivered.
+    for index in 0..4 {
+        publisher.publish(numbered(index)).await.unwrap();
+    }
+    until_closed(stream).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let persistent = Connect { client_id: "slow".into(), clean_session: false, will: None };
+    let mut back = MqttClient::connect(&address.to_string(), persistent, None).await.unwrap();
+    // The queue keeps the oldest two; the other two are counted, not lost
+    // silently.
+    assert_eq!(payloads(&mut back).await, [0, 1]);
+    assert_eq!(broker.dropped("slow"), 2);
+}
+
+/// Reads whatever the broker sends until it closes `stream`, failing
+/// after three seconds.
+async fn until_closed(mut stream: TcpStream) {
+    let mut buffer = [0u8; 256];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let read = tokio::time::timeout_at(deadline, stream.read(&mut buffer))
+            .await
+            .expect("the broker closes the connection");
+        if matches!(read, Ok(0) | Err(_)) {
+            return;
+        }
+    }
+}

@@ -169,9 +169,17 @@ process. A member whose heartbeats stop is dropped after the timeout.
     body is allocated), a connection cap, a deadline for CONNECT, a capped
     keep-alive (0 means the cap, not forever), a write deadline, and a
     bound on unacknowledged deliveries per connection. `bus::BrokerLimits`:
-    sessions, messages queued per session (the rest are dropped and
-    counted by `Broker::dropped`), retained topics, and filters per
-    session.
+    sessions (overall and per principal, with persistent sessions expiring
+    while unused), messages buffered per session, retained topics, and
+    filters per session. A publisher at `QoS` 1 or 2 is acknowledged only
+    once every subscriber has the message: it waits for a slow
+    subscriber's room, and a subscriber that takes nothing for
+    `max_delivery_wait` is disconnected, its persistent session keeping
+    what it had not delivered. A full persistent queue keeps its oldest
+    messages; the rest are counted by `Broker::dropped`.
+  - **`$` topics.** A filter whose first level is `#` or `+` matches no
+    topic starting with `$`, and an `Acl` rule like that grants none.
+    An `Acl` user connects only with client ids under its own name.
 - **Data models.** `DeviceModel` maps typed state to a standard data
   model's resource paths (LwM2M/IPSO `object/instance/resource`).
 - **Commissioning.** Joining a network and provisioning credentials are

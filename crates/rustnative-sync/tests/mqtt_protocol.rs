@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use rustnative_sync::bus::{Broker, BrokerLimits, BusMessage, Connect, QoS};
+use rustnative_sync::bus::{Broker, BusMessage, Connect, QoS};
 use rustnative_sync::mqtt::{Anonymous, MqttClient, MqttError, MqttLimits, MqttServer, Packet};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -88,8 +88,11 @@ async fn an_exactly_once_id_reused_after_its_release_carries_a_new_message() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sixty_five_thousand_five_hundred_and_thirty_seven_exactly_once_publishes_all_arrive() {
     const COUNT: u32 = 65_537;
-    let limits = BrokerLimits { max_queued: 70_000, ..BrokerLimits::default() };
-    let address = broker(Broker::with_limits(limits)).await;
+    // Default limits: the subscriber's buffer (1 000) is far smaller than
+    // the burst, so the publisher is slowed, never told "delivered" for a
+    // message that is then dropped (review 2).
+    let broker_state = Broker::new();
+    let address = broker(broker_state.clone()).await;
     let mut subscriber = MqttClient::connect(&address, connect("sub"), None).await.unwrap();
     subscriber.subscribe("t", QoS::ExactlyOnce).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -109,6 +112,7 @@ async fn sixty_five_thousand_five_hundred_and_thirty_seven_exactly_once_publishe
         publisher.publish(message("t", &payload, QoS::ExactlyOnce)).await.unwrap();
     }
     assert_eq!(counting.await.unwrap(), COUNT, "no exactly-once message was lost to id reuse");
+    assert_eq!(broker_state.dropped("sub"), 0);
 }
 
 // L9-F42, L9-F10
@@ -166,7 +170,17 @@ fn malformed_packets_are_refused_with_the_offset_at_fault() {
         // CONNECT whose client id length runs past the body.
         (0x10, b"\x00\x04MQTT\x04\x02\x00\x1e\x00\x09c", "truncated packet at byte 12"),
     ];
-    for (header, body, expected) in cases {
+    let header_cases: [(u8, &[u8], &str); 4] = [
+        // SUBSCRIBE without its fixed 0b0010 flags.
+        (0x80, b"\x00\x01\x00\x01t\x00", "malformed fixed header flags at byte 0"),
+        // PUBREL without its fixed flags.
+        (0x60, b"\x00\x01", "malformed fixed header flags at byte 0"),
+        // PINGREQ with a flag set.
+        (0xC1, b"", "malformed fixed header flags at byte 0"),
+        // DUP on QoS 0.
+        (0x38, b"\x00\x01t", "malformed DUP on an at-most-once PUBLISH at byte 0"),
+    ];
+    for (header, body, expected) in cases.into_iter().chain(header_cases) {
         let error = Packet::decode(header, body).unwrap_err();
         assert_eq!(error.to_string(), expected, "{body:?}");
     }
