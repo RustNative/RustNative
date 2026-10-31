@@ -86,6 +86,7 @@ pub mod wasm;
 pub use answers::capabilities;
 pub use client::{Client, ClientLogic, ClientModule, Effects};
 pub use head::Head;
+pub use html::SafeUrl;
 pub use page::{Page, PageContext, Strategy};
 pub use pending::pending;
 pub use request::{HostLimits, RequestInfo, request};

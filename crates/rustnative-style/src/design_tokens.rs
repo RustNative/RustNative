@@ -148,22 +148,23 @@ fn css_value(value: &Value, names: &BTreeMap<String, String>) -> Result<String, 
                     .map(|variable| format!("var(--{variable})"))
                     .ok_or_else(|| format!("the alias {text} names no token"))
             }
-            None => Ok(text.clone()),
+            None if crate::web::is_inert_value(text) => Ok(text.clone()),
+            None => Err(format!("{text:?} could end its declaration (L1-F16)")),
         },
         Value::Number(number) => Ok(number.to_string()),
         Value::Array(families) => Ok(families
             .iter()
             .filter_map(Value::as_str)
-            .map(
-                |family| {
-                    if family.contains(' ') { format!("\"{family}\"") } else { family.to_owned() }
-                },
-            )
+            .map(|family| crate::web::font_families(&family.replace(',', " ")))
             .collect::<Vec<_>>()
             .join(", ")),
         // A dimension written as `{ "value": 4, "unit": "px" }`.
         Value::Object(map) => match (map.get("value"), map.get("unit").and_then(Value::as_str)) {
-            (Some(Value::Number(number)), Some(unit)) => Ok(format!("{number}{unit}")),
+            (Some(Value::Number(number)), Some(unit))
+                if unit.chars().all(|c| c.is_ascii_alphabetic() || c == '%') =>
+            {
+                Ok(format!("{number}{unit}"))
+            }
             _ => Err("an object value that is not a dimension".to_owned()),
         },
         _ => Err("a value of an unsupported shape".to_owned()),

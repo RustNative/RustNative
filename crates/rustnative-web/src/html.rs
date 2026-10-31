@@ -3,9 +3,22 @@
 //! One escaper serves every text node and every attribute value, and
 //! [`Element`] has no way to carry unescaped markup, so there is no path by
 //! which application text becomes markup (`W-SF-5`: escaping that cannot
-//! be accidentally bypassed). Whitespace is never added between elements:
-//! the parsed document has exactly the element and text nodes the tree
-//! has, which is what lets the runtime attach to it by walking both.
+//! be accidentally bypassed). The server writes its own documents with the
+//! same [`escape_into`]. Whitespace is never added between elements: the
+//! parsed document has exactly the element and text nodes the tree has,
+//! which is what lets the runtime attach to it by walking both.
+//!
+//! Escaping keeps text from becoming markup, but some attributes are other
+//! languages (`U26`). [`render_into`] is the one place an [`Element`]
+//! becomes HTML, so it is where each attribute's context is enforced, for
+//! every element whatever built it (the realizer, a mapper, a WebAssembly
+//! subtree): a tag or attribute name that is not a plain name is not
+//! written; an event-handler attribute (`on…`) or `srcdoc` is not written;
+//! and an address attribute (`href`, `src`, `action`, …) is written only
+//! when it is a [`SafeUrl`] (or, on an image, a `data:image/` address),
+//! otherwise `href` becomes `#` and the others are left out. The browser
+//! runtime (`rn.js`) applies the same rules where it creates and patches
+//! elements.
 
 use std::fmt::Write as _;
 
@@ -39,22 +52,130 @@ pub fn escape(text: &str) -> String {
     out
 }
 
-/// Appends `element` as HTML.
-pub fn render_into(out: &mut String, element: &Element) {
-    out.push('<');
-    out.push_str(&element.tag);
-    for (name, value) in &element.attrs {
-        out.push(' ');
-        out.push_str(name);
-        if !value.is_empty() {
-            out.push_str("=\"");
-            escape_into(out, value);
-            out.push('"');
+/// An address a page may link to, post to, or load (`L7-F1`): an `http`,
+/// `https`, `mailto`, or `tel` URL, or a relative one (a path, a query, a
+/// fragment, or `//host/…`), with no control character anywhere and no
+/// space at either end — a browser strips those before reading the scheme,
+/// so `" javascript:…"`, or `java` and `script:…` with a tab between, is
+/// `javascript:` to it.
+/// Anything else, `javascript:`, `data:`, and `vbscript:` included, is
+/// refused.
+///
+/// [`form::link`](crate::form::link) and [`form::form`](crate::form::form)
+/// keep their addresses as `SafeUrl`s, and [`render_into`] writes no
+/// address attribute that is not one; `rn.js`'s `safeUrl` is the same
+/// check in the browser.
+///
+/// ```
+/// use rustnative_web::SafeUrl;
+///
+/// assert!(SafeUrl::parse("https://example.com/a?b=1").is_some());
+/// assert!(SafeUrl::parse("/notes/7").is_some());
+/// assert!(SafeUrl::parse("mailto:someone@example.com").is_some());
+/// assert!(SafeUrl::parse("javascript:alert(1)").is_none());
+/// assert!(SafeUrl::parse(" javascript:alert(1)").is_none());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SafeUrl(String);
+
+impl SafeUrl {
+    /// The schemes an address may name.
+    pub const SCHEMES: [&'static str; 4] = ["http", "https", "mailto", "tel"];
+
+    /// `text` as an address, if it is a safe one.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.chars().any(char::is_control) || text.starts_with(' ') || text.ends_with(' ') {
+            return None;
+        }
+        // RFC 3986 / WHATWG: a scheme is what comes before the first `:`
+        // when no `/`, `?`, or `#` comes first; otherwise it is relative.
+        let scheme = text
+            .split_once([':', '/', '?', '#'])
+            .filter(|(before, _)| text.as_bytes().get(before.len()) == Some(&b':'))
+            .map(|(before, _)| before);
+        match scheme {
+            None => Some(Self(text.to_owned())),
+            Some(scheme)
+                if Self::SCHEMES.iter().any(|allowed| allowed.eq_ignore_ascii_case(scheme)) =>
+            {
+                Some(Self(text.to_owned()))
+            }
+            Some(_) => None,
         }
     }
-    out.push('>');
-    if is_void(&element.tag) {
-        return;
+
+    /// The address.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A tag or attribute name written as is: ASCII letters, digits, `-`,
+/// `_`, `:`, and `.`, starting with a letter (`L7-F3`).
+fn is_name(name: &str) -> bool {
+    name.chars().next().is_some_and(|first| first.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+}
+
+/// Attributes whose value is a URL.
+const ADDRESS_ATTRIBUTES: [&str; 12] = [
+    "href",
+    "src",
+    "action",
+    "formaction",
+    "xlink:href",
+    "poster",
+    "cite",
+    "background",
+    "ping",
+    "manifest",
+    "data",
+    "codebase",
+];
+
+/// What `element`'s attribute `name` may be written as: `None` leaves it
+/// out. Mirrored by `rn.js` `attrValue`.
+fn attribute<'a>(tag: &str, name: &str, value: &'a str) -> Option<&'a str> {
+    let lower = name.to_ascii_lowercase();
+    if !is_name(name) || lower.starts_with("on") || lower == "srcdoc" {
+        return None;
+    }
+    if !ADDRESS_ATTRIBUTES.contains(&lower.as_str()) {
+        return Some(value);
+    }
+    let image = matches!(tag, "img" | "image") && matches!(lower.as_str(), "src" | "href");
+    if SafeUrl::parse(value).is_some() || (image && value.starts_with("data:image/")) {
+        Some(value)
+    } else if lower == "href" {
+        Some("#")
+    } else {
+        None
+    }
+}
+
+/// Appends `element` as HTML. A tag that is not a plain name writes only
+/// the element's children.
+pub fn render_into(out: &mut String, element: &Element) {
+    let tag = is_name(&element.tag).then_some(element.tag.as_str());
+    if let Some(tag) = tag {
+        out.push('<');
+        out.push_str(tag);
+        for (name, value) in &element.attrs {
+            let Some(value) = attribute(tag, name, value) else { continue };
+            out.push(' ');
+            out.push_str(name);
+            if !value.is_empty() {
+                out.push_str("=\"");
+                escape_into(out, value);
+                out.push('"');
+            }
+        }
+        out.push('>');
+        if is_void(tag) {
+            return;
+        }
     }
     for child in &element.children {
         match child {
@@ -62,7 +183,9 @@ pub fn render_into(out: &mut String, element: &Element) {
             Child::Element(child) => render_into(out, child),
         }
     }
-    let _ = write!(out, "</{}>", element.tag);
+    if let Some(tag) = tag {
+        let _ = write!(out, "</{tag}>");
+    }
 }
 
 /// `element` as HTML.

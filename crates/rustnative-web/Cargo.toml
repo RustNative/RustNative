@@ -40,3 +40,5 @@ async-trait.workspace = true
 [dev-dependencies]
 rustnative-core.workspace = true
 rustnative-web-testing.workspace = true
+# The output-context oracle (`tests/contexts.rs`).
+proptest = "1"

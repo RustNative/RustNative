@@ -639,9 +639,9 @@ struct RenderMarks {
     /// Streamed boundaries, and whether each has its content.
     boundaries: Vec<(NodeId, bool)>,
     /// Forms, and where each posts.
-    forms: HashMap<NodeId, String>,
+    forms: HashMap<NodeId, crate::html::SafeUrl>,
     /// Links, and where each goes.
-    links: HashMap<NodeId, String>,
+    links: HashMap<NodeId, crate::html::SafeUrl>,
     /// Components that read the request.
     dynamic: HashSet<ComponentId>,
     /// Bumped whenever a boundary's content arrives.
@@ -742,19 +742,27 @@ impl ServerRender {
         }
     }
 
-    /// Records a form that posts to `action`.
+    /// Records a form that posts to `action`. An `action` that is not a
+    /// [`SafeUrl`](crate::html::SafeUrl) records nothing: the node stays a
+    /// column that posts nowhere (`L7-F1`).
     pub fn note_form(&self, id: NodeId, action: &str) {
-        self.marks().forms.insert(id, action.to_owned());
+        if let Some(action) = crate::html::SafeUrl::parse(action) {
+            self.marks().forms.insert(id, action);
+        }
     }
 
-    /// Records a link to `href`.
+    /// Records a link to `href`. An `href` that is not a
+    /// [`SafeUrl`](crate::html::SafeUrl) records nothing: the link goes to
+    /// `#` (`L7-F1`).
     pub fn note_link(&self, id: NodeId, href: &str) {
-        self.marks().links.insert(id, href.to_owned());
+        if let Some(href) = crate::html::SafeUrl::parse(href) {
+            self.marks().links.insert(id, href);
+        }
     }
 
     /// The links, with where each goes.
     #[must_use]
-    pub fn links(&self) -> HashMap<NodeId, String> {
+    pub fn links(&self) -> HashMap<NodeId, crate::html::SafeUrl> {
         self.marks().links.clone()
     }
 
@@ -783,7 +791,7 @@ impl ServerRender {
 
     /// The forms, with where each posts.
     #[must_use]
-    pub fn forms(&self) -> HashMap<NodeId, String> {
+    pub fn forms(&self) -> HashMap<NodeId, crate::html::SafeUrl> {
         self.marks().forms.clone()
     }
 

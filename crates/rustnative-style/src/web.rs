@@ -60,11 +60,91 @@ pub fn class_name(prefix: &str, text: &str) -> String {
     name.extend(digits.into_iter().map(char::from));
     name
 }
+/// `text` as a quoted CSS string (`U26`): `"` and `\` are escaped, and so
+/// are control characters, `<`, `>`, and `&` (as `\hex `), so the string
+/// cannot end, cannot carry a line break, cannot close a `<style>`
+/// element, and holds no `&` for a rule template to substitute.
+#[must_use]
+pub fn css_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if c.is_control() || matches!(c, '<' | '>' | '&') => {
+                let _ = write!(out, "\\{:x} ", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The generic font families, written as keywords.
+const GENERIC_FAMILIES: [&str; 10] = [
+    "system-ui",
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+];
+
+/// A `font-family` value from a comma-separated list of names (`L7-F2`):
+/// each generic family as its keyword, every other name as a
+/// [`css_string`], so no name can end the declaration or the rule. The
+/// browser runtime's `family` is the same function.
+///
+/// ```
+/// use rustnative_style::web::font_families;
+///
+/// assert_eq!(font_families("Inter, Segoe UI, sans-serif"), "\"Inter\",\"Segoe UI\",sans-serif");
+/// assert_eq!(font_families("a; } * {"), "\"a; } * {\"");
+/// ```
+#[must_use]
+pub fn font_families(list: &str) -> String {
+    list.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(
+            |name| {
+                if GENERIC_FAMILIES.contains(&name) { name.to_owned() } else { css_string(name) }
+            },
+        )
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Whether `value` can be written as a declaration's value as it is
+/// (`L1-F16`): no control character, none of `;`, `{`, `}`, `<`, `>`, or
+/// `\`, no comment, and balanced quotes and parentheses — so it cannot end
+/// its declaration or rule, or hide in a comment.
+#[must_use]
+pub fn is_inert_value(value: &str) -> bool {
+    let even = |quote: char| value.chars().filter(|&c| c == quote).count() % 2 == 0;
+    !value.chars().any(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '<' | '>' | '\\'))
+        && !value.contains("/*")
+        && !value.contains("*/")
+        && even('"')
+        && even('\'')
+        && value.matches('(').count() == value.matches(')').count()
+}
+
 /// A value as CSS text: tokens stay `var(--…)` references for the
 /// browser to resolve, so a theme change is one re-resolution here too.
+/// A font family is written by [`font_families`] (`L1-F17`).
 #[must_use]
 pub fn value_css(property: StyleProperty, value: &StyleValue) -> String {
     match (property, value) {
+        (_, StyleValue::Family(family)) => font_families(family),
         // The vocabulary's `overflow-scroll` and `overflow-auto` both mean
         // "reachable by scrolling"; the typed mapping writes `auto`.
         (StyleProperty::Overflow, StyleValue::Keyword(Keyword::Scroll)) => "auto".to_owned(),

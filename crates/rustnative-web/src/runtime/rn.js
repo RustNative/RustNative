@@ -674,9 +674,22 @@ export function layoutCss(layout, flow, container) {
 
 const GENERIC_FAMILIES = new Set(["system-ui", "serif", "sans-serif", "monospace", "cursive", "fantasy", "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded"]);
 
-function family(name) {
-  if (GENERIC_FAMILIES.has(name) || name.includes(",")) return name;
-  return `"${name.replace(/["\\\n]/g, "")}"`;
+/// A CSS quoted string — `rustnative_style::web::css_string`.
+function cssString(text) {
+  let out = "\"";
+  for (const c of text) {
+    const code = c.codePointAt(0);
+    if (c === "\"" || c === "\\") out += "\\" + c;
+    else if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || c === "<" || c === ">" || c === "&") out += `\\${code.toString(16)} `;
+    else out += c;
+  }
+  return out + "\"";
+}
+
+/// A `font-family` value — `rustnative_style::web::font_families` (L7-F2).
+function family(list) {
+  return list.split(",").map((name) => name.trim()).filter((name) => name !== "")
+    .map((name) => (GENERIC_FAMILIES.has(name) ? name : cssString(name))).join(",");
 }
 
 function visualDeclarations(style) {
@@ -826,6 +839,33 @@ export class Sheet {
 // ------------------------------------------ realizer (mirror of dom.rs) ----
 
 function el(tag) { return { t: tag, a: [], c: [] }; }
+
+// ------------------------------------- output contexts (mirror of html.rs) ----
+
+const URL_SCHEMES = ["http", "https", "mailto", "tel"];
+
+/// `text` if it is an address a page may link, post, or navigate to —
+/// `html::SafeUrl`'s check: `http`, `https`, `mailto`, `tel`, or relative,
+/// with no control character and no space at either end. Otherwise null.
+export function safeUrl(text) {
+  if (typeof text !== "string" || /[\u0000-\u001f\u007f-\u009f]/.test(text) || text.startsWith(" ") || text.endsWith(" ")) return null;
+  const at = text.search(/[:/?#]/);
+  if (at < 0 || text[at] !== ":") return text;
+  return URL_SCHEMES.includes(text.slice(0, at).toLowerCase()) ? text : null;
+}
+
+const ADDRESS_ATTRIBUTES = new Set(["href", "src", "action", "formaction", "xlink:href", "poster", "cite", "background", "ping", "manifest", "data", "codebase"]);
+
+/// What attribute `name` of a `tag` element may be set to, or null to
+/// leave it out — `html::attribute`.
+function attrValue(tag, name, value) {
+  const lower = name.toLowerCase();
+  if (!/^[A-Za-z][A-Za-z0-9_:.-]*$/.test(name) || lower.startsWith("on") || lower === "srcdoc") return null;
+  if (!ADDRESS_ATTRIBUTES.has(lower)) return value;
+  const image = (tag === "img" || tag === "image") && (lower === "src" || lower === "href");
+  if (safeUrl(value) !== null || (image && value.startsWith("data:image/"))) return value;
+  return lower === "href" ? "#" : null;
+}
 function setAttr(element, name, value) {
   const existing = element.a.find((pair) => pair[0] === name);
   if (existing) existing[1] = value; else element.a.push([name, value]);
@@ -1053,7 +1093,7 @@ export class Realizer {
       case "Separator": return decorate(el("hr"), "Separator");
       case "Link": {
         const element = el("a");
-        setAttr(element, "href", data.href ?? "#");
+        setAttr(element, "href", safeUrl(data.href) ?? "#");
         element.c.push(data.text);
         return this.decorate(element, node, flow, "rn-control", { t: "none" }, "Link", data.text);
       }
@@ -1329,9 +1369,9 @@ export function create(element, svg = false) {
   if ((element.a || []).some(([name]) => name === "id")) census.created++;
   const inSvg = svg || element.t === "svg";
   const node = inSvg ? document.createElementNS(SVG, element.t) : document.createElement(element.t);
-  for (const [name, value] of element.a || []) {
-    if (name === "xmlns") continue;
-    node.setAttribute(name, value);
+  for (const [name, given] of element.a || []) {
+    const value = name === "xmlns" ? null : attrValue(element.t, name, given);
+    if (value !== null) node.setAttribute(name, value);
   }
   for (const child of element.c || []) node.appendChild(create(child, inSvg));
   if (element.t === "input" && getAttrOf(element, "value") !== null) node.value = getAttrOf(element, "value");
@@ -1369,7 +1409,9 @@ export function patch(dom, old, next, svg = false) {
   }
   for (const [name, value] of nextAttrs) {
     if (name === "xmlns") continue;
-    if (oldAttrs.get(name) !== value) dom.setAttribute(name, value);
+    const allowed = attrValue(next.t, name, value);
+    if (allowed === null) { dom.removeAttribute(name); continue; }
+    if (oldAttrs.get(name) !== value) dom.setAttribute(name, allowed);
     if (name === "value" && dom.value !== value) setValueKeepingSelection(dom, value);
     if (name === "checked" && !dom.checked) dom.checked = true;
     if (name === "selected" && !dom.selected) dom.selected = true;
@@ -2134,7 +2176,7 @@ const capabilityEffects = {
 export const extraEffects = {};
 
 /// Navigation (Web milestone G adds the in-page swap; this is the fallback).
-export let navigate = (url) => { location.assign(url); };
+export let navigate = (url) => { if (safeUrl(url) !== null) location.assign(url); };
 export function setNavigate(handler) { navigate = handler; }
 
 // ------------------------------------------------------ live islands ----
@@ -2714,6 +2756,9 @@ const HEAD_KEYED = ['meta[name="description"]', 'meta[property^="og:"]', 'meta[n
 /// its modules stay loaded. Anything else — another origin, a download, a
 /// failure — is an ordinary navigation.
 export async function go(url, push = true) {
+  // `fx.navigate` carries application data: a `javascript:` address must
+  // not reach `location.assign` (L7-F1).
+  if (safeUrl(url) === null) return;
   const target = new URL(url, location.href);
   if (target.origin !== location.origin) { location.assign(target.href); return; }
   let response;

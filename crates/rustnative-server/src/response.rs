@@ -140,19 +140,9 @@ impl Html {
     }
 }
 
-/// Escapes `&`, `<`, `>`, `"`, and `'`.
-pub(crate) fn escape_into(out: &mut String, text: &str) {
-    for character in text.chars() {
-        match character {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            other => out.push(other),
-        }
-    }
-}
+/// Escapes `&`, `<`, `>`, `"`, and `'`: the web backend's one escaper
+/// (Appendix-1 D5), so the server and the page renderer cannot diverge.
+pub(crate) use rustnative_web::html::escape_into;
 
 impl IntoResponse for Html {
     fn into_response(self) -> Response {

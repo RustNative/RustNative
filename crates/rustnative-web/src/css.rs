@@ -312,25 +312,10 @@ fn color(value: rustnative_core::Color) -> String {
     rustnative_style::model::hex(value)
 }
 
+/// A family list as CSS: `rustnative_style::web::font_families`, so no
+/// name can end its declaration (`L7-F2`).
 fn family(name: &str) -> String {
-    let generic = matches!(
-        name,
-        "system-ui"
-            | "serif"
-            | "sans-serif"
-            | "monospace"
-            | "cursive"
-            | "fantasy"
-            | "ui-serif"
-            | "ui-sans-serif"
-            | "ui-monospace"
-            | "ui-rounded"
-    );
-    if generic || name.contains(',') {
-        name.to_owned()
-    } else {
-        format!("\"{}\"", name.replace(['"', '\\', '\n'], ""))
-    }
+    rustnative_style::web::font_families(name)
 }
 
 fn typography_css(out: &mut String, typography: &Typography) {

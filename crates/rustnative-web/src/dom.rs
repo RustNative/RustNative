@@ -250,9 +250,9 @@ pub struct Marks {
     /// Island owners, with each island's index.
     pub islands: HashMap<ComponentId, usize>,
     /// Form nodes, with the path each posts to.
-    pub forms: HashMap<NodeId, String>,
+    pub forms: HashMap<NodeId, crate::html::SafeUrl>,
     /// Link nodes, with where each goes.
-    pub links: HashMap<NodeId, String>,
+    pub links: HashMap<NodeId, crate::html::SafeUrl>,
     /// The request-forgery token.
     pub csrf: String,
     /// Islands are rendered by the browser (a client-only page): their
@@ -394,7 +394,7 @@ impl<'a> Realizer<'a> {
             // token rides along as a field.
             element.tag = "form".into();
             element.set("method", "post");
-            element.set("action", action);
+            element.set("action", action.as_str());
             let token = Element::new("input")
                 .attr("type", "hidden")
                 .attr("name", "_csrf")
@@ -772,7 +772,7 @@ impl<'a> Realizer<'a> {
                 // A real address where the page gave one: it works with no
                 // JavaScript, opens in a new tab, and can be bookmarked.
                 let href =
-                    self.marks.links.get(&node.id()).cloned().unwrap_or_else(|| "#".to_owned());
+                    self.marks.links.get(&node.id()).map_or("#", crate::html::SafeUrl::as_str);
                 let element = Element::new("a").attr("href", href).text(text.clone());
                 self.decorate(
                     element,

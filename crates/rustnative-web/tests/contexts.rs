@@ -1,0 +1,422 @@
+//! Output contexts (`U26`): every place application text reaches a page
+//! other than as text — a link's or a form's address, an attribute's name,
+//! a font family in the stylesheet — goes through one validator for that
+//! context, on the server and in the browser runtime alike.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::needless_pass_by_value,
+    clippy::match_same_arms,
+    clippy::must_use_candidate,
+    clippy::string_slice,
+    missing_docs,
+    reason = "tests; the oracle slices at indices `find` returned"
+)]
+
+use std::process::Command;
+
+use rustnative_core::{Component, ComponentContext, Event, Node, Typography, VisualStyle};
+use rustnative_web::css::StyleSheet;
+use rustnative_web::dom::{Element, Realizer};
+use rustnative_web::form::{form, link};
+use rustnative_web::page::{Page, PageContext, render};
+use rustnative_web::{Head, RequestInfo};
+
+/// Addresses that run script, or that a browser would read as one after
+/// stripping what it strips (leading controls and spaces, tabs and line
+/// breaks anywhere).
+const HOSTILE: [&str; 9] = [
+    "javascript:alert(1)",
+    "JaVaScRiPt:alert(1)",
+    " javascript:alert(1)",
+    "\u{1}javascript:alert(1)",
+    "java\tscript:alert(1)",
+    "java\nscript:alert(1)",
+    "vbscript:msgbox(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "\u{0}javascript:alert(1)",
+];
+
+/// Addresses that stay as they are.
+const SAFE: [&str; 9] = [
+    "https://example.com/a?b=1&c=2#top",
+    "http://example.com",
+    "/notes/7",
+    "notes/7",
+    "?q=1",
+    "#top",
+    "//cdn.example.com/x.css",
+    "mailto:someone@example.com",
+    "tel:+1-555-0100",
+];
+
+/// A page with one form posting to `.0` holding one link to `.1`.
+struct Addresses((String, String));
+impl Component for Addresses {
+    type Props = (String, String);
+    type Message = ();
+    fn new(props: (String, String)) -> Self {
+        Self(props)
+    }
+    fn props(&self) -> &(String, String) {
+        &self.0
+    }
+    fn set_props(&mut self, props: (String, String)) {
+        self.0 = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (action, href) = self.0.clone();
+        form(context, "f", &action, [link(context, "l", "Go", &href)])
+    }
+}
+
+fn page(action: &str, href: &str) -> String {
+    let mut request = RequestInfo::get("/");
+    request.nonce = "n0nce".into();
+    request.csrf = "t0ken".into();
+    let head = Head::new("Contexts", "A page for the output-context tests.");
+    render(
+        Page::new::<Addresses>(head, (action.to_owned(), href.to_owned())),
+        &PageContext::new(Some(request)),
+    )
+    .html
+}
+
+/// The `href` and `action` values in `html`.
+fn addresses(html: &str) -> Vec<String> {
+    ["href=\"", "action=\""]
+        .iter()
+        .flat_map(|attribute| html.split(attribute).skip(1))
+        .filter_map(|rest| rest.split('"').next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_javascript_address_never_becomes_a_link() {
+    // L7-F1
+    for hostile in HOSTILE {
+        let html = page("/notes", hostile);
+        let lowered = html.to_lowercase();
+        assert!(
+            !lowered.contains("script:") && !lowered.contains("data:text"),
+            "{hostile:?}: {html}"
+        );
+        assert!(html.contains("<a href=\"#\" id=\"l\""), "{hostile:?}: {html}");
+    }
+}
+
+#[test]
+fn a_javascript_action_never_becomes_a_form_target() {
+    // L7-F1
+    for hostile in HOSTILE {
+        let html = page(hostile, "/x");
+        let lowered = html.to_lowercase();
+        assert!(
+            !lowered.contains("script:") && !lowered.contains("data:text"),
+            "{hostile:?}: {html}"
+        );
+    }
+}
+
+#[test]
+fn ordinary_addresses_stay_as_given() {
+    for safe in SAFE {
+        let html = page(safe, safe);
+        let escaped = rustnative_web::html::escape(safe);
+        let found = addresses(&html);
+        assert!(
+            found.iter().filter(|value| **value == escaped).count() >= 2,
+            "{safe:?}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn an_element_built_by_hand_cannot_carry_a_script_address_or_handler() {
+    // L7-F1, L7-F3: a mapper's element goes through the same sink.
+    let element = Element::new("a")
+        .attr("href", "javascript:alert(1)")
+        .attr("x onmouseover", "alert(1)")
+        .attr("onclick", "alert(1)")
+        .attr("data-ok", "kept")
+        .text("x");
+    let html = rustnative_web::html::render(&element);
+    assert_eq!(html, "<a href=\"#\" data-ok=\"kept\">x</a>");
+    let mut image = Element::new("img src=x onerror=alert(1)");
+    image.set("src", "javascript:alert(1)");
+    let html = rustnative_web::html::render(&image);
+    assert!(!html.contains("onerror") && !html.contains("javascript"), "{html}");
+}
+
+#[test]
+fn an_inline_image_keeps_its_data_address() {
+    let element = Element::new("img").attr("src", "data:image/png;base64,iVBORw0KGgo=");
+    assert_eq!(
+        rustnative_web::html::render(&element),
+        "<img src=\"data:image/png;base64,iVBORw0KGgo=\">"
+    );
+}
+
+/// The number of rules (`{` outside strings and escapes) in `css`.
+fn rule_count(css: &str) -> usize {
+    let mut count = 0;
+    let mut quote = None;
+    let mut chars = css.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (_, '\\') => {
+                chars.next();
+            }
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '{') => count += 1,
+            (None, _) => {}
+        }
+    }
+    count
+}
+
+fn sheet_for(family: &str) -> String {
+    let node =
+        Node::label("styled", "Styled").with_style(VisualStyle::new().typography(Typography {
+            family: family.into(),
+            size: 14,
+            weight: 400,
+        }));
+    let mut sheet = StyleSheet::new();
+    let _ = Realizer::new(&mut sheet, "", &node).root(&node);
+    sheet.rules_css()
+}
+
+#[test]
+fn a_font_family_cannot_add_rules_to_the_stylesheet() {
+    // L7-F2
+    let benign = rule_count(&sheet_for("Inter"));
+    for hostile in [
+        "a, b; } * { background: url(//evil/?leak) } x {",
+        "Inter\"; } * { color: red } x { a:\"",
+        "Inter\\\"; } body { x:",
+        "a, b</style><script>",
+        "x\n} * {",
+    ] {
+        let css = sheet_for(hostile);
+        assert_eq!(rule_count(&css), benign, "{hostile:?}: {css}");
+        assert!(!css.contains("</"), "{hostile:?}: {css}");
+    }
+    // A list of families stays a list, generic names unquoted.
+    let css = sheet_for("Inter, Segoe UI, sans-serif");
+    assert!(css.contains("font-family:\"Inter\",\"Segoe UI\",sans-serif;"), "{css}");
+}
+
+fn node() -> Option<std::path::PathBuf> {
+    rustnative_web_testing::find_node()
+}
+
+fn run_node(script: &str, input: &serde_json::Value) -> serde_json::Value {
+    let directory = std::env::temp_dir().join(format!("rn-contexts-test-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("rn.mjs"), rustnative_web::runtime::RUNTIME_JS).unwrap();
+    let name = rustnative_web::hash::cyrb53(&format!("{script}{input}"));
+    let script_path = directory.join(format!("script-{name}.mjs"));
+    std::fs::write(&script_path, script).unwrap();
+    let input_path = directory.join(format!("input-{name}.json"));
+    std::fs::write(&input_path, input.to_string()).unwrap();
+    let output = Command::new(node().unwrap()).arg(&script_path).arg(&input_path).output().unwrap();
+    assert!(output.status.success(), "node failed:\n{}", String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn the_runtime_judges_addresses_as_the_server_does() {
+    // L7-F1: `rn.js` realizes a link, and navigates, through the same
+    // allow-list as `SafeUrl`.
+    if node().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let cases: Vec<&str> = HOSTILE.iter().chain(SAFE.iter()).copied().collect();
+    let link = rustnative_web::jsnode::from_node(&Node::link("l", "Go"));
+    let script = r#"
+import * as rn from "./rn.mjs";
+import { readFileSync } from "node:fs";
+const { cases, link } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const out = cases.map((text) => {
+  const node = structuredClone(link);
+  node.control.Link.href = text;
+  const { element } = rn.realize(node, "");
+  return { safe: rn.safeUrl(text), href: element.a.find(([name]) => name === "href")[1] };
+});
+process.stdout.write(JSON.stringify(out));
+"#;
+    let results = run_node(script, &serde_json::json!({ "cases": cases, "link": link }));
+    for (text, result) in cases.iter().zip(results.as_array().unwrap()) {
+        let rust = rustnative_web::SafeUrl::parse(text).map(|url| url.as_str().to_owned());
+        assert_eq!(result["safe"].as_str().map(str::to_owned), rust, "{text:?}");
+        assert_eq!(result["href"].as_str(), Some(rust.as_deref().unwrap_or("#")), "{text:?}");
+    }
+}
+
+#[rustnative_web::client]
+pub mod counter {
+    use rustnative_core::{Event, Node, NodeId};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Counter {
+        pub count: i32,
+    }
+
+    impl Counter {
+        pub fn update(&mut self, event: Event, fx: &mut Effects<()>) {
+            if let Event::Click { target } = event {
+                if target == NodeId::from_key("add") {
+                    self.count += 1;
+                    fx.navigate("/counted");
+                }
+            }
+        }
+
+        pub fn view(&self) -> Node {
+            Node::row(
+                "counter",
+                [Node::label("count", format!("{}", self.count)), Node::button("add", "Add")],
+            )
+        }
+    }
+}
+
+#[test]
+fn no_script_is_evaluated_from_text() {
+    // Task 5.1: the runtime, the service worker, and generated client
+    // modules turn no string into code, so the policy never needs
+    // `'unsafe-eval'`.
+    let module = <counter::Counter as rustnative_web::ClientLogic>::MODULE.js;
+    let worker = rustnative_web::runtime::worker_js();
+    for (name, source) in [
+        ("rn.js", rustnative_web::runtime::RUNTIME_JS),
+        ("sw.js", rustnative_web::runtime::SW_JS),
+        ("worker", worker.as_str()),
+        ("client module", module),
+    ] {
+        for sink in [
+            "eval(",
+            "new Function(",
+            "setTimeout(\"",
+            "setInterval(\"",
+            ".innerHTML",
+            ".outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+        ] {
+            assert!(!source.contains(sink), "{name} contains `{sink}`");
+        }
+    }
+}
+
+/// The tags, each with its attribute names, in `html`, read the way an
+/// HTML tokenizer reads a document with no raw-text elements: `<` opens a
+/// tag, a quoted value runs to its quote. Everything else is text.
+fn structure(html: &str) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open + 1..];
+        let end = rest.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(rest.len());
+        let tag = rest[..end].to_owned();
+        rest = &rest[end..];
+        let mut names = Vec::new();
+        loop {
+            rest = rest.trim_start();
+            if rest.starts_with('>') || rest.is_empty() {
+                rest = rest.get(1..).unwrap_or("");
+                break;
+            }
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == '=' || c == '>')
+                .unwrap_or(rest.len());
+            names.push(rest[..end].to_owned());
+            rest = &rest[end..];
+            if let Some(value) = rest.strip_prefix("=\"") {
+                let close = value.find('"').unwrap_or(value.len());
+                rest = value.get(close + 1..).unwrap_or("");
+            }
+        }
+        out.push((tag, names));
+    }
+    out
+}
+
+/// One element of each attribute-bearing kind, with `text` everywhere
+/// application text goes: text, attribute values, an address, a class,
+/// an id, and (through a mapper) an attribute name and a tag, both as
+/// `zz{text}` so they cannot coincide with the tree's own names.
+fn hostile_tree(text: &str) -> Element {
+    let named = format!("zz{text}");
+    Element::new("div")
+        .attr("id", text)
+        .attr("class", text)
+        .attr("title", text)
+        .attr("aria-label", text)
+        .attr("data-x", text)
+        .text(text)
+        .child(Element::new("a").attr("href", text).text(text))
+        .child(Element::new("input").attr("value", text).attr("placeholder", text))
+        .child(Element::new("img").attr("src", text).attr("alt", text))
+        .child(Element::new("textarea").text(text))
+        .child(Element::new("span").attr(&named, "x"))
+        .child(Element::new(&named).text("inside"))
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn application_text_never_adds_an_element_or_attribute(
+        text in "(\\PC|[<>\"'`&=/ \u{0}\u{2028}\t\n]|</script>|]]>|javascript:|on[a-z]+=|-->){0,24}"
+    ) {
+        // L7-F1, L7-F3, task 5.1: the rendered structure is the one a
+        // placeholder renders, apart from the parts named by the text (an
+        // attribute name, a tag), which are written only when they are
+        // plain names, and an image address that is not a `SafeUrl`.
+        let html = rustnative_web::html::render(&hostile_tree(&text));
+        let placeholder = rustnative_web::html::render(&hostile_tree("p"));
+        let (mut found, mut expected) = (structure(&html), structure(&placeholder));
+        let named = format!("zz{text}");
+        let plain =
+            named.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'));
+        for (tag, names) in &mut found {
+            if *tag == named {
+                "zzp".clone_into(tag);
+            } else if *tag == format!("/{named}") {
+                "/zzp".clone_into(tag);
+            }
+            for name in names.iter_mut() {
+                if *name == named {
+                    "zzp".clone_into(name);
+                }
+            }
+        }
+        if rustnative_web::SafeUrl::parse(&text).is_none() && !text.starts_with("data:image/") {
+            for (tag, names) in &mut expected {
+                if tag == "img" {
+                    names.retain(|name| name != "src");
+                }
+            }
+        }
+        if !plain {
+            expected.retain(|(tag, _)| tag != "zzp" && tag != "/zzp");
+            for (_, names) in &mut expected {
+                names.retain(|name| name != "zzp");
+            }
+        }
+        proptest::prop_assert_eq!(found, expected, "{}", html);
+    }
+}
