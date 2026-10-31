@@ -296,3 +296,18 @@ async fn first_level_wildcards_do_not_reach_dollar_topics() {
     all.publish(message("$sys/x", b"forged")).await.unwrap();
     assert!(all.incoming.recv().await.is_none(), "closed for publishing to a `$` topic");
 }
+
+// Re-review: with users `a` and `a/b`, an id under `a/b/` is `a/b`'s
+// alone, and `a` keeps its other ids.
+#[tokio::test]
+async fn a_client_id_belongs_to_the_longest_user_name_that_claims_it() {
+    let acl = Acl::new().user("a", b"pa", &[], &[]).user("a/b", b"pb", &[], &[]);
+    let address = broker(acl).await;
+    let as_a = || login("a", b"pa");
+    let as_ab = || login("a/b", b"pb");
+    assert_eq!(refused(MqttClient::connect(&address, connect("a/b"), as_a()).await), 4);
+    assert_eq!(refused(MqttClient::connect(&address, connect("a/b/c"), as_a()).await), 4);
+    MqttClient::connect(&address, connect("a/b/c"), as_ab()).await.unwrap().disconnect().await;
+    MqttClient::connect(&address, connect("a/c"), as_a()).await.unwrap().disconnect().await;
+    assert_eq!(refused(MqttClient::connect(&address, connect("a/c"), as_ab()).await), 4);
+}

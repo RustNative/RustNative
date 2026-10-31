@@ -362,3 +362,44 @@ async fn until_closed(mut stream: TcpStream) {
         }
     }
 }
+
+// Re-review New-1: one publish waits at most one `max_delivery_wait` in
+// all, however many of its subscribers are stuck.
+#[tokio::test]
+async fn a_publish_waits_one_delivery_wait_for_all_its_stuck_subscribers() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let wait = Duration::from_millis(400);
+    let broker = Broker::with_limits(BrokerLimits {
+        max_queued: 1,
+        max_delivery_wait: wait,
+        ..BrokerLimits::default()
+    });
+    let limits = MqttLimits { max_inflight: 1, ..MqttLimits::default() };
+    tokio::spawn(MqttServer::new(broker, Anonymous, limits).serve(listener));
+    let mut stuck = Vec::new();
+    for index in 0..3 {
+        stuck.push(raw_persistent_subscriber(address, &format!("stuck-{index}")).await);
+    }
+
+    let mut publisher = raw(address, "publisher", 30).await;
+    // The first fills each subscriber's in-flight window, the second its
+    // buffer; neither waits.
+    assert!(acknowledged(&mut publisher, 1).await < wait / 2);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(acknowledged(&mut publisher, 2).await < wait / 2);
+    // The third finds all three full.
+    let waited = acknowledged(&mut publisher, 3).await;
+    assert!(waited >= wait * 3 / 4, "it did wait: {waited:?}");
+    assert!(waited < wait * 2, "one wait for all three, not three: {waited:?}");
+    drop(stuck);
+}
+
+/// Publishes at `QoS` 1 with `id` on `stream`, and how long its PUBACK took.
+async fn acknowledged(stream: &mut TcpStream, id: u16) -> Duration {
+    let publish = Packet::Publish { message: numbered(0), id: Some(id), duplicate: false };
+    stream.write_all(&publish.encode().unwrap()).await.unwrap();
+    let started = tokio::time::Instant::now();
+    assert_eq!(Packet::read(stream).await.unwrap(), Packet::PubAck(id));
+    started.elapsed()
+}

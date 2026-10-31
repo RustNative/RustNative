@@ -198,8 +198,9 @@ pub struct BrokerLimits {
     /// separately its queue while it is away (default 1 000 each). See
     /// the module docs for what happens past it.
     pub max_queued: usize,
-    /// How long a publisher waits for room in a subscriber's buffer
-    /// before that subscriber is disconnected (default 5 s).
+    /// How long one publish waits for room in its subscribers' buffers,
+    /// all of them together, before those still full are disconnected
+    /// (default 5 s).
     pub max_delivery_wait: Duration,
     /// Topics with a retained value (default 10 000). A retained message
     /// for a new topic past it is delivered but not retained.
@@ -501,11 +502,14 @@ impl Broker {
 
     /// Waits for room for each blocked delivery, up to the limit, and
     /// gives up on the subscribers that take nothing.
+    /// One deadline for the whole publish, so N stuck subscribers cost
+    /// the publisher one wait, not N.
     async fn wait_for(&self, blocked: Vec<Blocked>) {
-        let wait = self.state().limits.max_delivery_wait;
+        let deadline = tokio::time::Instant::now() + self.state().limits.max_delivery_wait;
         for blocked in blocked {
             let sent =
-                tokio::time::timeout(wait, blocked.sender.send(blocked.message.clone())).await;
+                tokio::time::timeout_at(deadline, blocked.sender.send(blocked.message.clone()))
+                    .await;
             if !matches!(sent, Ok(Ok(()))) {
                 self.state().give_up(blocked);
             }

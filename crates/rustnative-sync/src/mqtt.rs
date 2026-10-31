@@ -672,7 +672,8 @@ impl Authority for Anonymous {
 /// (`devices/+/status` covers `devices/t-1/status`, not `devices/#`).
 /// A user connects only with its own client ids: its name, or its name
 /// followed by `/` (`cloud`, `cloud/worker-2`), so no user can hold
-/// another's id.
+/// another's id. Where two names could claim an id (`a` and `a/b` for
+/// `a/b/c`), the longer name owns it.
 #[derive(Default)]
 pub struct Acl {
     users: BTreeMap<String, AclUser>,
@@ -721,9 +722,15 @@ impl Authority for Acl {
         let user = self.users.get(&login.username)?;
         let password = login.password.as_deref().unwrap_or_default();
         let name = login.username.as_str();
-        let own_id = client_id
-            .strip_prefix(name)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        // The id belongs to the longest user name it is, or starts with
+        // followed by `/`: with users `a` and `a/b`, `a/b/c` is `a/b`'s.
+        let claims = |user: &str| {
+            client_id
+                .strip_prefix(user)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        let owner = self.users.keys().filter(|user| claims(user)).max_by_key(|user| user.len());
+        let own_id = owner.is_some_and(|owner| owner == name);
         (rustnative_core::secret::constant_time_eq(password, &user.password) && own_id)
             .then(|| Principal::named(name))
     }
