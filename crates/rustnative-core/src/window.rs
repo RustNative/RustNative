@@ -135,6 +135,10 @@ pub(crate) fn apply_window_event(state: &mut WindowState, event: &Event) {
     }
 }
 
+/// The state key of a primary window not given one
+/// ([`Window::with_state_key`]).
+pub const MAIN: &str = "main";
+
 /// A window's static definition: title, initial size, and (optionally) a
 /// native menu bar. Like a window's title/size, its menu is fixed at
 /// creation time — see [`Self::with_menu`].
@@ -143,12 +147,13 @@ pub struct Window {
     title: String,
     size: Size,
     menu: Option<MenuBar>,
+    state_key: Option<String>,
 }
 
 impl Window {
     /// Creates a window definition with `title` and `size` and no menu.
     pub fn new(title: impl Into<String>, size: Size) -> Self {
-        Self { title: title.into(), size, menu: None }
+        Self { title: title.into(), size, menu: None, state_key: None }
     }
 
     /// Returns the window's title.
@@ -177,6 +182,30 @@ impl Window {
     #[must_use]
     pub fn menu(&self) -> Option<&MenuBar> {
         self.menu.as_ref()
+    }
+
+    /// Names the window for persisted state: every key its components
+    /// persist starts with `key` (see [`crate::persistence`]), so the same
+    /// window finds its state again on the next run, and two windows of one
+    /// root component type keep their own.
+    ///
+    /// Choose a name that stays the same across runs and versions — `main`,
+    /// `inspector`, or a document's own id — never the title, which is
+    /// translated and changes. The primary window is `main` unless it is
+    /// given another. A secondary window persists only with a key, and only
+    /// while no other open window has the same one: otherwise its values
+    /// last as long as the window and are never written.
+    #[must_use]
+    pub fn with_state_key(mut self, key: impl Into<String>) -> Self {
+        self.state_key = Some(key.into());
+        self
+    }
+
+    /// The name the window's persisted state is kept under, if it was given
+    /// one ([`Self::with_state_key`]).
+    #[must_use]
+    pub fn state_key(&self) -> Option<&str> {
+        self.state_key.as_deref()
     }
 }
 

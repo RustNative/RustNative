@@ -27,6 +27,8 @@ struct WindowEntry {
     window: Window,
     state: WindowState,
     components: ComponentTree,
+    /// The key path root its persisted state is under, if it persists.
+    state_root: Option<String>,
 }
 
 /// Owns every open window's component tree and routes events, task
@@ -167,15 +169,18 @@ impl Application {
         executor: Option<std::sync::Arc<dyn crate::Executor>>,
     ) -> Self {
         let primary_window = WindowId::PRIMARY;
+        let state_root = window.state_key().unwrap_or(crate::window::MAIN).to_owned();
         let entry = WindowEntry {
             state: WindowState::new(window.size()),
-            window,
-            components: ComponentTree::with_scheduler(
+            components: ComponentTree::with_state_root(
                 component,
                 services.clone(),
                 theme.clone(),
                 Self::scheduler_for_new_window(executor.as_ref()),
+                Some(state_root.clone()),
             ),
+            window,
+            state_root: Some(state_root),
         };
         let mut windows = HashMap::new();
         windows.insert(primary_window, entry);
@@ -407,18 +412,21 @@ impl Application {
 
     /// Tells the application it is being suspended, resumed, or terminated.
     ///
-    /// Persisted state is flushed *first* for
-    /// [`Lifecycle::Suspending`](crate::lifecycle::Lifecycle::Suspending),
-    /// [`Lifecycle::Terminating`](crate::lifecycle::Lifecycle::Terminating), and
-    /// [`Lifecycle::LowMemory`](crate::lifecycle::Lifecycle::LowMemory) — a
-    /// platform may not wait for anything after this returns — and then
     /// [`Event::Lifecycle`] is delivered to every open window's root,
     /// primary first, so a component in any window can do what is specific
-    /// to it (on Android each window is an activity of its own).
+    /// to it (on Android each window is an activity of its own). For
+    /// [`Lifecycle::Suspending`](crate::lifecycle::Lifecycle::Suspending),
+    /// [`Lifecycle::Terminating`](crate::lifecycle::Lifecycle::Terminating), and
+    /// [`Lifecycle::LowMemory`](crate::lifecycle::Lifecycle::LowMemory),
+    /// persisted state is flushed before the event — so a platform that
+    /// does not wait for the components still has what was written before —
+    /// and again after it, so what the components write in answer ("save
+    /// the draft on exit") is in the store when this returns (L3-F4).
     ///
     /// # Errors
     ///
-    /// The flush's error; the event is delivered either way.
+    /// The first flush's error, else the second's; the event is delivered
+    /// either way.
     ///
     /// [`Lifecycle::Suspending`]: crate::Lifecycle::Suspending
     /// [`Lifecycle::Terminating`]: crate::Lifecycle::Terminating
@@ -427,41 +435,44 @@ impl Application {
         lifecycle: crate::lifecycle::Lifecycle,
     ) -> Result<(), crate::services::ServiceError> {
         use crate::lifecycle::Lifecycle;
-        let flushed = match lifecycle {
-            Lifecycle::Suspending | Lifecycle::Terminating | Lifecycle::LowMemory => {
-                self.flush_state()
-            }
-            _ => Ok(()),
-        };
+        let flushes = matches!(
+            lifecycle,
+            Lifecycle::Suspending | Lifecycle::Terminating | Lifecycle::LowMemory
+        );
+        let before = if flushes { self.flush_state() } else { Ok(()) };
         let mut ids = self.window_ids();
         ids.sort_by_key(|id| *id != self.primary_window);
         for id in ids {
             self.dispatch_to_window(id, Event::Lifecycle(lifecycle));
         }
-        flushed
+        let after = if flushes { self.flush_state() } else { Ok(()) };
+        before.and(after)
     }
 
     /// Tells window `id` it was backgrounded, foregrounded, discarded, or
     /// restored while the process runs (an Android activity, an iPad
-    /// scene). That window's persisted state is flushed first when it may
-    /// not be seen again ([`crate::WindowLifecycle::flushes`]), then
-    /// [`Event::WindowLifecycle`] is delivered to its root — only that
-    /// window's; the others are not told.
+    /// scene). [`Event::WindowLifecycle`] is delivered to its root — only
+    /// that window's; the others are not told. When the window may not be
+    /// seen again ([`crate::WindowLifecycle::flushes`]) its persisted state
+    /// is flushed before the event and again after it, as
+    /// [`Self::lifecycle`] does.
     ///
     /// # Errors
     ///
-    /// The flush's error; the event is delivered either way.
+    /// The first flush's error, else the second's; the event is delivered
+    /// either way.
     pub fn window_lifecycle(
         &mut self,
         id: WindowId,
         phase: crate::lifecycle::WindowLifecycle,
     ) -> Result<(), crate::services::ServiceError> {
-        let flushed = match self.windows.get(&id) {
+        let flush = |application: &Self| match application.windows.get(&id) {
             Some(entry) if phase.flushes() => entry.components.flush_state(),
             _ => Ok(()),
         };
+        let before = flush(self);
         self.dispatch_to_window(id, Event::WindowLifecycle(phase));
-        flushed
+        before.and(flush(self))
     }
 
     /// Asks the application to open `url`, delivering [`Event::DeepLink`]
@@ -638,17 +649,24 @@ impl Application {
         modal_parent: Option<WindowId>,
     ) -> WindowId {
         let id = self.allocate_window_id();
+        // A window persists under its own key, and only while no other open
+        // window has the same one (see `Window::with_state_key`).
+        let state_root = window.state_key().map(str::to_owned).filter(|key| {
+            !self.windows.values().any(|entry| entry.state_root.as_ref() == Some(key))
+        });
         self.windows.insert(
             id,
             WindowEntry {
                 state: WindowState::new(window.size()).with_modal_parent(modal_parent),
-                window,
-                components: ComponentTree::with_scheduler(
+                components: ComponentTree::with_state_root(
                     component,
                     self.services.clone(),
                     self.theme.clone(),
                     Self::scheduler_for_new_window(self.executor.as_ref()),
+                    state_root.clone(),
                 ),
+                window,
+                state_root,
             },
         );
         if let Some(entry) = self.windows.get_mut(&id) {

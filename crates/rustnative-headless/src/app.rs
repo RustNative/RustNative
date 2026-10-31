@@ -1056,10 +1056,12 @@ impl HeadlessApp {
     // Process lifecycle
     // ------------------------------------------------------------------
 
-    /// Kills the process without warning — no flush, no lifecycle event —
-    /// and launches it again against the same durable state store. Only
-    /// what was flushed before the kill survives, exactly as on a host that
-    /// reclaims a background process.
+    /// Kills the process without warning — no flush, no lifecycle event, no
+    /// destructor — and launches it again against the same durable state
+    /// store. Only what was flushed before the kill survives, exactly as on
+    /// a host that reclaims a background process: the killed application is
+    /// leaked rather than dropped, so nothing a component does on unmount or
+    /// in `Drop` can save state a real kill would lose (L4-F2).
     #[must_use]
     pub fn kill_and_restore(mut self) -> Self {
         // The killed process's leftovers are not the test's; the new one's
@@ -1073,7 +1075,7 @@ impl HeadlessApp {
         let http = self.http.take();
         let capabilities =
             self.app.environment_for(WindowId::PRIMARY, &rustnative_core::keys::CAPABILITIES);
-        drop(self);
+        std::mem::forget(self);
         let mut restored = Self::start(factory, services, theme, state);
         restored.http = http;
         restored.exhaustive = exhaustive;

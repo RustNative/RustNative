@@ -311,3 +311,45 @@ fn exhaustive_mode_survives_a_relaunch_with_a_deep_link() {
     let app = app.relaunch_with_deep_link("app://z");
     drop(app);
 }
+
+/// Counts the drops of components that saw a kill.
+static DROPPED_AT_KILL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Records being dropped, as a component that saves in `Drop` would.
+struct SavesOnDrop;
+
+impl Component for SavesOnDrop {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("d", "d")
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+impl Drop for SavesOnDrop {
+    fn drop(&mut self) {
+        DROPPED_AT_KILL.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// L4-F2: a kill runs no destructor, so nothing that only `Drop` saves
+/// survives it.
+#[test]
+fn a_kill_runs_no_destructor() {
+    let app = HeadlessApp::launch(Window::new("d", Size::new(100, 100)), || SavesOnDrop);
+    let restored = app.kill_and_restore();
+    assert_eq!(
+        DROPPED_AT_KILL.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the killed root was dropped"
+    );
+    drop(restored);
+}

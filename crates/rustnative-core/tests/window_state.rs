@@ -53,7 +53,13 @@ impl Component for Saver {
                     value.update(|value| *value += 1);
                 }
             }
-            Event::Lifecycle(lifecycle) => self.seen.borrow_mut().push(lifecycle),
+            Event::Lifecycle(lifecycle) => {
+                // "Save the draft on exit": the most common reaction.
+                if let (Lifecycle::Terminating, Some(value)) = (lifecycle, &self.value) {
+                    value.set(&99);
+                }
+                self.seen.borrow_mut().push(lifecycle);
+            }
             _ => {}
         }
     }
@@ -96,8 +102,11 @@ fn closing_a_window_flushes_what_it_saved() {
         Window::new("primary", Size::new(100, 100)),
         services,
     );
-    let second =
-        application.open_window(Saver::new(seen), Window::new("second", Size::new(100, 100)), None);
+    let second = application.open_window(
+        Saver::new(seen),
+        Window::new("second", Size::new(100, 100)).with_state_key("second"),
+        None,
+    );
     let button = save_button(&application, second);
     application.dispatch_to_window(second, Event::Click { target: button });
     assert!(application.has_unsaved_state());
@@ -118,8 +127,11 @@ fn a_refused_write_from_a_closed_window_is_retried() {
         Window::new("primary", Size::new(100, 100)),
         services,
     );
-    let second =
-        application.open_window(Saver::new(seen), Window::new("second", Size::new(100, 100)), None);
+    let second = application.open_window(
+        Saver::new(seen),
+        Window::new("second", Size::new(100, 100)).with_state_key("second"),
+        None,
+    );
     let button = save_button(&application, second);
     application.dispatch_to_window(second, Event::Click { target: button });
     application.close_window(second);
@@ -194,4 +206,121 @@ fn capabilities_reach_components_through_the_environment() {
     application
         .set_environment(&keys::CAPABILITIES, PlatformCapabilities::new([Capability::Clipboard]));
     assert!(read(&application).ends_with("true"));
+}
+
+// L3-F4
+#[test]
+fn state_written_in_answer_to_terminating_is_saved() {
+    let store = MemoryStateStore::new();
+    let services = Services::default().with_state_store(Arc::new(store.clone()));
+    let mut application = Application::with_services(
+        Saver::new(Rc::default()),
+        Window::new("primary", Size::new(100, 100)),
+        services,
+    );
+    application.lifecycle(Lifecycle::Terminating).expect("the store accepts writes");
+    let saved = store.keys().iter().map(|key| store.load(key).unwrap()).collect::<Vec<_>>();
+    assert_eq!(saved, [Some(b"99".to_vec())], "the reaction reached the store");
+}
+
+/// The value window `window` shows.
+fn shown(application: &Application, window: WindowId) -> String {
+    let Some(Node::Button(button)) = application.view_for(window) else { panic!("a button") };
+    button.text().to_owned()
+}
+
+// L3-RP4
+#[test]
+fn two_windows_of_one_root_type_keep_their_own_state() {
+    let store = MemoryStateStore::new();
+    let run = |store: &MemoryStateStore| {
+        let services = Services::default().with_state_store(Arc::new(store.clone()));
+        let mut application = Application::with_services(
+            Saver::new(Rc::default()),
+            Window::new("primary", Size::new(100, 100)),
+            services,
+        );
+        let second = application.open_window(
+            Saver::new(Rc::default()),
+            Window::new("second", Size::new(100, 100)).with_state_key("second"),
+            None,
+        );
+        (application, second)
+    };
+    let (mut first, second) = run(&store);
+    for _ in 0..5 {
+        let button = save_button(&first, second);
+        first.dispatch_to_window(second, Event::Click { target: button });
+    }
+    let button = save_button(&first, WindowId::PRIMARY);
+    first.dispatch_to_window(WindowId::PRIMARY, Event::Click { target: button });
+    first.flush_state().unwrap();
+    drop(first);
+    let (again, second) = run(&store);
+    assert_eq!(shown(&again, WindowId::PRIMARY), "1");
+    assert_eq!(shown(&again, second), "5");
+}
+
+/// [`Saver`] under another name, as after a rename or a move to another
+/// module.
+struct Renamed(Saver);
+
+impl Component for Renamed {
+    type Props = Rc<RefCell<Vec<Lifecycle>>>;
+    type Message = ();
+    fn new(seen: Self::Props) -> Self {
+        Self(Saver::new(seen))
+    }
+    fn props(&self) -> &Self::Props {
+        self.0.props()
+    }
+    fn set_props(&mut self, seen: Self::Props) {
+        self.0.set_props(seen);
+    }
+    fn view(&self) -> Node {
+        self.0.view()
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.0.render(context)
+    }
+    fn update(&mut self, event: Event) {
+        self.0.update(event);
+    }
+}
+
+// L3-F10
+#[test]
+fn renaming_the_root_type_keeps_its_state() {
+    let store = MemoryStateStore::new();
+    let services = || Services::default().with_state_store(Arc::new(store.clone()));
+    let window = || Window::new("primary", Size::new(100, 100));
+    let mut first = Application::with_services(Saver::new(Rc::default()), window(), services());
+    let button = save_button(&first, WindowId::PRIMARY);
+    first.dispatch_to_window(WindowId::PRIMARY, Event::Click { target: button });
+    first.flush_state().unwrap();
+    drop(first);
+    let renamed = Application::with_services(Renamed::new(Rc::default()), window(), services());
+    assert_eq!(shown(&renamed, WindowId::PRIMARY), "1");
+    assert_eq!(store.keys(), ["main#value"], "no type name in the key");
+}
+
+// L3-RP4: a second window under a key already open does not share it.
+#[test]
+fn a_window_whose_key_is_taken_does_not_persist() {
+    let store = MemoryStateStore::new();
+    let services = Services::default().with_state_store(Arc::new(store.clone()));
+    let mut application = Application::with_services(
+        Saver::new(Rc::default()),
+        Window::new("primary", Size::new(100, 100)),
+        services,
+    );
+    let twin = application.open_window(
+        Saver::new(Rc::default()),
+        Window::new("twin", Size::new(100, 100)).with_state_key("main"),
+        None,
+    );
+    let button = save_button(&application, twin);
+    application.dispatch_to_window(twin, Event::Click { target: button });
+    application.flush_state().unwrap();
+    assert!(store.keys().is_empty(), "the twin's value never reached the primary's key");
 }

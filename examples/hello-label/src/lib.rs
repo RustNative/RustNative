@@ -943,7 +943,8 @@ impl Component for AppShell {
             self.preferences_requested = false;
             context.windows().open(
                 Preferences::new(()),
-                Window::new("Rust Native UI — Preferences", Size::new(420, 320)),
+                Window::new("Rust Native UI — Preferences", Size::new(420, 320))
+                    .with_state_key("preferences"),
                 None,
             );
         }

@@ -60,14 +60,19 @@ pub(crate) fn idle_flush(runtime: &Runtime) {
     best_effort(flushed.is_ok(), "flush_state(idle)", "the writes stay buffered and are retried");
 }
 
-/// Reports a lifecycle step to the application, which flushes first.
+/// Reports a lifecycle step to the application, flushing persisted state
+/// before it and again after the components answered it, as
+/// `Application::lifecycle` does (L3-F4): the system may not wait for the
+/// idle flush after a suspend or a session end.
 pub(crate) fn notify(runtime: &mut Runtime, lifecycle: Lifecycle) {
     let flushed = runtime.with_application(rustnative_core::Application::flush_state);
     best_effort(flushed.is_ok(), "flush_state(lifecycle)", "the writes stay buffered");
-    // The flush is done above rather than by `Application::lifecycle` so the
-    // event goes through `Runtime::dispatch`, which re-renders and applies
-    // what the component did in answer.
+    // The flushes are done here rather than by `Application::lifecycle` so
+    // the event goes through `Runtime::dispatch`, which re-renders and
+    // applies what the component did in answer.
     runtime.dispatch_or_quit(rustnative_core::Event::Lifecycle(lifecycle));
+    let flushed = runtime.with_application(rustnative_core::Application::flush_state);
+    best_effort(flushed.is_ok(), "flush_state(lifecycle answer)", "the writes stay buffered");
 }
 
 /// `WM_POWERBROADCAST`: the machine is going to sleep or waking up.
