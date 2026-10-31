@@ -124,14 +124,22 @@ impl HttpService for HttpClient {
     }
 }
 
-fn with_header(request: &HttpRequest, name: &str, value: &str) -> HttpRequest {
-    let mut copy = HttpRequest::new(request.method().clone(), request.url());
+/// `request` with header `name` set to `value`, its limits kept.
+fn with_header(
+    request: &HttpRequest,
+    name: &str,
+    value: &str,
+) -> Result<HttpRequest, ServiceError> {
+    let mut copy = HttpRequest::new(request.method().clone(), request.url())
+        .timeout(request.time_limit())
+        .max_response_bytes(request.response_limit())
+        .redirects(request.redirect_policy());
     for (header, existing) in request.headers() {
         if !header.eq_ignore_ascii_case(name) {
-            copy = copy.header(header.clone(), existing.clone());
+            copy = copy.header(header.clone(), existing.clone())?;
         }
     }
-    copy.header(name, value).body(request.body_bytes().to_vec())
+    Ok(copy.header(name, value)?.body(request.body_bytes().to_vec()))
 }
 
 /// Adds a bearer token, and refreshes it once when the server answers 401.
@@ -165,13 +173,13 @@ impl Interceptor for BearerAuth {
     ) -> Result<HttpResponse, ServiceError> {
         let token = self.token.lock().clone();
         let response =
-            next.run(with_header(&request, "Authorization", &format!("Bearer {token}"))).await?;
+            next.run(with_header(&request, "Authorization", &format!("Bearer {token}"))?).await?;
         if response.status() != 401 {
             return Ok(response);
         }
         let fresh = (self.refresh)().await?;
         self.token.lock().clone_from(&fresh);
-        next.run(with_header(&request, "Authorization", &format!("Bearer {fresh}"))).await
+        next.run(with_header(&request, "Authorization", &format!("Bearer {fresh}"))?).await
     }
 }
 
@@ -272,7 +280,7 @@ impl Interceptor for ResponseCache {
         let url = request.url().to_owned();
         let cached = self.entries.lock().get(&url).cloned();
         let request = match &cached {
-            Some((etag, _)) => with_header(&request, "If-None-Match", etag),
+            Some((etag, _)) => with_header(&request, "If-None-Match", etag)?,
             None => request,
         };
         let response = next.run(request).await?;
@@ -366,11 +374,11 @@ impl<Req: Serialize, Res: DeserializeOwned> Endpoint<Req, Res> {
         body: Option<&Req>,
     ) -> Result<Res, ServiceError> {
         let mut request = HttpRequest::new((self.method)(), client.url(&self.path(parameters)))
-            .header("Accept", "application/json");
+            .header("Accept", "application/json")?;
         if let Some(body) = body {
             let bytes =
                 serde_json::to_vec(body).map_err(|error| ServiceError::new(error.to_string()))?;
-            request = request.header("Content-Type", "application/json").body(bytes);
+            request = request.header("Content-Type", "application/json")?.body(bytes);
         }
         let response = client.execute(request).await?;
         if !(200..300).contains(&response.status()) {

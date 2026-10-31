@@ -100,12 +100,14 @@ pub async fn call<F: ServerFn>(
 ) -> Result<F::Output, ServerFnError> {
     let body =
         serde_json::to_vec(input).map_err(|error| ServerFnError::Decode(error.to_string()))?;
+    let transport = |error: crate::ServiceError| ServerFnError::Transport(error.to_string());
     let mut request = HttpRequest::new(Method::Post, F::url(base))
         .header("content-type", "application/json")
-        .header("accept", "application/json")
+        .and_then(|request| request.header("accept", "application/json"))
+        .map_err(transport)?
         .body(body);
     for (name, value) in headers {
-        request = request.header(*name, *value);
+        request = request.header(*name, *value).map_err(transport)?;
     }
     let response =
         http.execute(request).await.map_err(|error| ServerFnError::Transport(error.to_string()))?;
@@ -153,12 +155,14 @@ pub async fn fetch_component<C: ServerComponentDef>(
 ) -> Result<crate::Node, ServerFnError> {
     let body =
         serde_json::to_vec(props).map_err(|error| ServerFnError::Decode(error.to_string()))?;
+    let transport = |error: crate::ServiceError| ServerFnError::Transport(error.to_string());
     let mut request = HttpRequest::new(Method::Post, C::url(base))
         .header("content-type", "application/json")
-        .header("accept", "application/json")
+        .and_then(|request| request.header("accept", "application/json"))
+        .map_err(transport)?
         .body(body);
     for (name, value) in headers {
-        request = request.header(*name, *value);
+        request = request.header(*name, *value).map_err(transport)?;
     }
     let response =
         http.execute(request).await.map_err(|error| ServerFnError::Transport(error.to_string()))?;

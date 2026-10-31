@@ -64,7 +64,8 @@ async fn summary(
     let body = serde_json::to_vec(&name).map_err(|error| error.to_string())?;
     let request = HttpRequest::new(Method::Post, NoteSummary::url(&base))
         .header("content-type", "application/json")
-        .header("authorization", bearer)
+        .and_then(|request| request.header("authorization", bearer))
+        .map_err(|error| error.to_string())?
         .body(body);
     let response = http.execute(request).await.map_err(|error| error.to_string())?;
     serde_json::from_slice(response.body_bytes()).map(Box::new).map_err(|error| error.to_string())

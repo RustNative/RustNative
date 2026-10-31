@@ -861,11 +861,12 @@ impl HeadlessApp {
         if !recording.http.is_empty() {
             let http = MockHttp::new();
             for exchange in &recording.http {
+                let method = exchange.method().map_err(|error| {
+                    rustnative_core::inspect::ReplayError::Malformed(error.to_string())
+                })?;
                 match exchange.response() {
-                    Ok(response) => http.expect(exchange.method(), exchange.url.clone(), response),
-                    Err(error) => {
-                        http.expect_failure(exchange.method(), exchange.url.clone(), error);
-                    }
+                    Ok(response) => http.expect(method, exchange.url.clone(), response),
+                    Err(error) => http.expect_failure(method, exchange.url.clone(), error),
                 }
             }
             self.services = self.services.clone().with_http(Arc::new(http.clone()));

@@ -209,11 +209,11 @@ impl Operations {
     }
 }
 
-fn with_headers(mut request: HttpRequest, headers: &[(&str, &str)]) -> HttpRequest {
+fn with_headers(mut request: HttpRequest, headers: &[(&str, &str)]) -> Result<HttpRequest, String> {
     for (name, value) in headers {
-        request = request.header(*name, *value);
+        request = request.header(*name, *value).map_err(|error| error.to_string())?;
     }
-    request
+    Ok(request)
 }
 
 async fn state_of(
@@ -225,7 +225,7 @@ async fn state_of(
     let request = with_headers(
         HttpRequest::get(format!("{}/_ops/{id}", base.trim_end_matches('/'))),
         headers,
-    );
+    )?;
     let response = http.execute(request).await.map_err(|error| error.to_string())?;
     serde_json::from_slice(response.body_bytes()).map_err(|error| error.to_string())
 }
@@ -272,7 +272,7 @@ pub async fn cancel(
     let request = with_headers(
         HttpRequest::new(Method::Post, format!("{}/_ops/{id}/cancel", base.trim_end_matches('/'))),
         headers,
-    );
+    )?;
     http.execute(request).await.map(|_| ()).map_err(|error| error.to_string())
 }
 

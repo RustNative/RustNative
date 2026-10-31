@@ -21,6 +21,7 @@ pub use url_policy::UrlPolicy;
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::WindowId;
 
@@ -46,8 +47,9 @@ impl fmt::Display for ServiceError {
 impl Error for ServiceError {}
 
 /// A validated HTTP method. `Other` covers verbs this enum doesn't name yet
-/// (e.g. `WebDAV` extensions) without falling back to an unvalidated `String`
-/// for the common cases.
+/// (e.g. `WebDAV` extensions); it is built only by [`Method::parse`], so it
+/// is always an RFC 9110 token and cannot carry a space or a line break
+/// into a request line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Method {
@@ -65,11 +67,44 @@ pub enum Method {
     Head,
     /// `OPTIONS`.
     Options,
-    /// A verb this enum does not name explicitly, carried verbatim.
-    Other(String),
+    /// A verb this enum does not name explicitly.
+    Other(ExtensionMethod),
+}
+
+/// A verb [`Method`] does not name, checked to be an RFC 9110 token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionMethod(String);
+
+impl ExtensionMethod {
+    /// The verb.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl Method {
+    /// The method `verb` names: one of the named variants when it is one
+    /// (exact, uppercase), otherwise [`Method::Other`].
+    ///
+    /// # Errors
+    ///
+    /// `verb` is not an RFC 9110 token (empty, or a space, control
+    /// character, or separator in it).
+    pub fn parse(verb: &str) -> Result<Self, ServiceError> {
+        Ok(match verb {
+            "GET" => Self::Get,
+            "POST" => Self::Post,
+            "PUT" => Self::Put,
+            "DELETE" => Self::Delete,
+            "PATCH" => Self::Patch,
+            "HEAD" => Self::Head,
+            "OPTIONS" => Self::Options,
+            other if is_token(other) => Self::Other(ExtensionMethod(other.to_owned())),
+            other => return Err(ServiceError::new(format!("{other:?} is not an HTTP method"))),
+        })
+    }
+
     /// Returns the method's canonical uppercase HTTP verb string.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -81,7 +116,7 @@ impl Method {
             Self::Patch => "PATCH",
             Self::Head => "HEAD",
             Self::Options => "OPTIONS",
-            Self::Other(value) => value,
+            Self::Other(verb) => verb.as_str(),
         }
     }
 }
@@ -90,6 +125,53 @@ impl fmt::Display for Method {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// RFC 9110 `token`: what a method and a header name must be.
+fn is_token(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
+/// Checks one header of an outgoing request (`L6-F5`, `L3-F36`): the name
+/// is an RFC 9110 token, and the value has no control character but tab —
+/// in particular no CR or LF, which a transport that writes headers as
+/// text (`WinHttpAddRequestHeaders`, an HTTP/1 request head) would read as
+/// the start of another header. [`HttpRequest::header`] applies it, and so
+/// does any transport that takes headers from elsewhere.
+///
+/// # Errors
+///
+/// Which of the two is wrong.
+pub fn check_header(name: &str, value: &str) -> Result<(), ServiceError> {
+    if !is_token(name) {
+        return Err(ServiceError::new(format!("{name:?} is not an HTTP header name")));
+    }
+    if value.chars().any(|c| c.is_control() && c != '\t') {
+        return Err(ServiceError::new(format!(
+            "the value of header `{name}` has a control character (a line break would start another header)"
+        )));
+    }
+    Ok(())
+}
+
+/// What a request does when the server answers with a redirect
+/// (`L3-F36`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Redirects {
+    /// Follow at most [`HttpRequest::MAX_REDIRECTS`] redirects, never from
+    /// `https` to `http`; a request that would need more fails, and a
+    /// downgrade is not followed (the backend fails, or answers with the
+    /// redirect itself). The default. Two platforms differ: a browser's
+    /// `fetch` follows up to its own limit of 20, and Android's connection
+    /// does not follow `http` to `https` either.
+    #[default]
+    Follow,
+    /// Follow none: the redirect response itself is the answer.
+    Stop,
 }
 
 /// An outgoing HTTP request.
@@ -102,36 +184,102 @@ impl fmt::Display for Method {
 /// destructure/pattern-match field-by-field (contrast with
 /// `crate::reconcile::TreeNode`, which every backend does need to
 /// destructure).
+///
+/// Every request carries the limits each backend enforces (`L3-F36`): a
+/// total [`timeout`](Self::timeout) (default [`Self::DEFAULT_TIMEOUT`]), a
+/// cap on the response body it buffers
+/// ([`max_response_bytes`](Self::max_response_bytes), default
+/// [`Self::DEFAULT_MAX_RESPONSE_BYTES`]), and a [`Redirects`] policy. Its
+/// headers are checked as they are added ([`check_header`]), so no request
+/// can carry a line break into a transport.
+///
+/// Migration (2026-10, `U05`): [`header`](Self::header) returns a
+/// `Result` (add `?`), an extension verb is made with [`Method::parse`]
+/// instead of `Method::Other(String)`, and requests that never set the
+/// new limits get the defaults above where they had none before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     method: Method,
     url: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    timeout: Duration,
+    max_response_bytes: usize,
+    redirects: Redirects,
 }
 
 impl HttpRequest {
+    /// How long a request may take in all unless it says otherwise: 30
+    /// seconds.
+    pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+    /// The largest response body a request buffers unless it says
+    /// otherwise: 16 MiB.
+    pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 16 << 20;
+    /// The most redirects [`Redirects::Follow`] follows.
+    pub const MAX_REDIRECTS: u32 = 5;
+
     /// Creates a `GET` request to `url` with no headers or body.
     pub fn get(url: impl Into<String>) -> Self {
-        Self { method: Method::Get, url: url.into(), headers: Vec::new(), body: Vec::new() }
+        Self::new(Method::Get, url)
     }
 
     /// Creates a request using `method` to `url` with no headers or body.
     pub fn new(method: Method, url: impl Into<String>) -> Self {
-        Self { method, url: url.into(), headers: Vec::new(), body: Vec::new() }
+        Self {
+            method,
+            url: url.into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            timeout: Self::DEFAULT_TIMEOUT,
+            max_response_bytes: Self::DEFAULT_MAX_RESPONSE_BYTES,
+            redirects: Redirects::Follow,
+        }
     }
 
     /// Appends one header.
-    #[must_use]
-    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers.push((name.into(), value.into()));
-        self
+    ///
+    /// # Errors
+    ///
+    /// The header fails [`check_header`]: a name that is not a token, or a
+    /// value with a line break or another control character.
+    pub fn header(
+        mut self,
+        name: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Result<Self, ServiceError> {
+        let (name, value) = (name.into(), value.into());
+        check_header(&name, &value)?;
+        self.headers.push((name, value));
+        Ok(self)
     }
 
     /// Sets the request body.
     #[must_use]
     pub fn body(mut self, body: impl Into<Vec<u8>>) -> Self {
         self.body = body.into();
+        self
+    }
+
+    /// Sets how long the whole request may take, from connecting to the
+    /// last byte of the response; past it the request fails.
+    #[must_use]
+    pub const fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Sets the largest response body to accept; a longer one fails the
+    /// request instead of being buffered.
+    #[must_use]
+    pub const fn max_response_bytes(mut self, limit: usize) -> Self {
+        self.max_response_bytes = limit;
+        self
+    }
+
+    /// Sets what a redirect does.
+    #[must_use]
+    pub const fn redirects(mut self, redirects: Redirects) -> Self {
+        self.redirects = redirects;
         self
     }
 
@@ -157,6 +305,24 @@ impl HttpRequest {
     #[must_use]
     pub fn body_bytes(&self) -> &[u8] {
         &self.body
+    }
+
+    /// How long the request may take in all.
+    #[must_use]
+    pub const fn time_limit(&self) -> Duration {
+        self.timeout
+    }
+
+    /// The largest response body the request accepts.
+    #[must_use]
+    pub const fn response_limit(&self) -> usize {
+        self.max_response_bytes
+    }
+
+    /// What a redirect does.
+    #[must_use]
+    pub const fn redirect_policy(&self) -> Redirects {
+        self.redirects
     }
 }
 
@@ -796,10 +962,46 @@ mod tests {
     fn http_request_builder_round_trips() {
         let request = HttpRequest::get("https://example.test")
             .header("accept", "text/plain")
+            .unwrap()
             .body(b"hi".to_vec());
         assert_eq!(request.method(), &Method::Get);
         assert_eq!(request.url(), "https://example.test");
         assert_eq!(request.headers(), &[("accept".to_owned(), "text/plain".to_owned())]);
         assert_eq!(request.body_bytes(), b"hi");
+        assert_eq!(request.time_limit(), HttpRequest::DEFAULT_TIMEOUT);
+        assert_eq!(request.redirect_policy(), Redirects::Follow);
+    }
+
+    #[test]
+    fn a_header_with_a_line_break_is_refused() {
+        // L6-F5, L3-F36
+        for (name, value) in [
+            ("x-a", "1\r\nX-Injected: yes"),
+            ("x-a", "1\nX"),
+            ("x-a", "1\rX"),
+            ("x-a", "\0"),
+            ("x a", "1"),
+            ("x:a", "1"),
+            ("", "1"),
+            ("x\r\ny", "1"),
+        ] {
+            assert!(
+                HttpRequest::get("https://example.test").header(name, value).is_err(),
+                "{name:?}: {value:?}"
+            );
+        }
+        assert!(HttpRequest::get("https://example.test").header("x-a", "a\tb ü").is_ok());
+    }
+
+    #[test]
+    fn an_extension_method_is_a_token() {
+        assert_eq!(
+            Method::parse("PROPFIND").map(|m| m.as_str().to_owned()),
+            Ok("PROPFIND".to_owned())
+        );
+        assert_eq!(Method::parse("GET"), Ok(Method::Get));
+        for bad in ["", "GET / HTTP/1.1\r\nX: y", "A B", "A\n"] {
+            assert!(Method::parse(bad).is_err(), "{bad:?}");
+        }
     }
 }

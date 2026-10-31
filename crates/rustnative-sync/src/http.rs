@@ -37,9 +37,12 @@ impl HttpSync {
             serde_json::to_vec(body).map_err(|error| SyncError::Decode(error.to_string()))?;
         let mut request = HttpRequest::new(Method::Post, format!("{}{path}", self.base))
             .header("content-type", "application/json")
+            .map_err(|error| SyncError::Unreachable(error.to_string()))?
             .body(body);
         for (name, value) in &self.headers {
-            request = request.header(name.clone(), value.clone());
+            request = request
+                .header(name.clone(), value.clone())
+                .map_err(|error| SyncError::Unreachable(error.to_string()))?;
         }
         let response = self
             .http
@@ -65,7 +68,9 @@ impl HttpSync {
     pub async fn wait(&self, since: u64) -> Result<u64, SyncError> {
         let mut request = HttpRequest::get(format!("{}/_sync/wait?since={since}", self.base));
         for (name, value) in &self.headers {
-            request = request.header(name.clone(), value.clone());
+            request = request
+                .header(name.clone(), value.clone())
+                .map_err(|error| SyncError::Unreachable(error.to_string()))?;
         }
         let response = self
             .http

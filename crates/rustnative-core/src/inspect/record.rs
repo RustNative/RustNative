@@ -150,18 +150,12 @@ pub struct RecordedHttp {
 
 impl RecordedHttp {
     /// The request's method.
-    #[must_use]
-    pub fn method(&self) -> Method {
-        match self.method.as_str() {
-            "GET" => Method::Get,
-            "POST" => Method::Post,
-            "PUT" => Method::Put,
-            "DELETE" => Method::Delete,
-            "PATCH" => Method::Patch,
-            "HEAD" => Method::Head,
-            "OPTIONS" => Method::Options,
-            other => Method::Other(other.to_owned()),
-        }
+    ///
+    /// # Errors
+    ///
+    /// The recording names something that is not an HTTP method.
+    pub fn method(&self) -> Result<Method, ServiceError> {
+        Method::parse(&self.method)
     }
 
     /// The response, or the failure, as the service returned it.
@@ -207,6 +201,9 @@ pub enum ReplayError {
     /// A recorded value was redacted, so replaying it would not reproduce
     /// the session.
     Redacted(NodeRef),
+    /// A recorded value is not one the request could have carried (an
+    /// HTTP method that is not a token).
+    Malformed(String),
 }
 
 impl fmt::Display for ReplayError {
@@ -223,6 +220,7 @@ impl fmt::Display for ReplayError {
                 "the text entered into `{}` was redacted when recorded, so it cannot be replayed",
                 node.key
             ),
+            Self::Malformed(why) => write!(f, "the recording is malformed: {why}"),
         }
     }
 }

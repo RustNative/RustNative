@@ -256,16 +256,17 @@ fn web_push_encrypts_for_the_subscriber_and_signs_with_vapid() {
 #[test]
 fn native_push_services_get_their_documented_requests() {
     let token = Secret::new("t0k".to_owned());
-    let wns = wns_request("https://wns2-par02p.notify.windows.com/w/?token=x", &token, b"raw");
+    let wns =
+        wns_request("https://wns2-par02p.notify.windows.com/w/?token=x", &token, b"raw").unwrap();
     assert!(wns.headers().iter().any(|(name, value)| name == "x-wns-type" && value == "wns/raw"));
-    let apns = apns_request("abc123", "com.example.notes", &token, "Hi");
+    let apns = apns_request("abc123", "com.example.notes", &token, "Hi").unwrap();
     assert_eq!(apns.url(), "https://api.push.apple.com/3/device/abc123");
     assert!(
         apns.headers()
             .iter()
             .any(|(name, value)| name == "apns-topic" && value == "com.example.notes")
     );
-    let fcm = fcm_request("notes-app", "device", &token, "Title", "Body");
+    let fcm = fcm_request("notes-app", "device", &token, "Title", "Body").unwrap();
     assert_eq!(fcm.url(), "https://fcm.googleapis.com/v1/projects/notes-app/messages:send");
     let message: serde_json::Value = serde_json::from_slice(fcm.body_bytes()).unwrap();
     assert_eq!(message["message"]["token"], "device");

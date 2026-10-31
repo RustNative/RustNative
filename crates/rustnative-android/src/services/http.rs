@@ -4,9 +4,17 @@
 //! made first, the SHA-256 of its leaf certificate checked against the pins
 //! — the same digest the Linux and Windows backends check — and only then
 //! is the request written; redirects are not followed for a pinned host.
+//!
+//! The request's limits (`L3-F36`): its time limit is each phase's timeout
+//! and a deadline for reading the body; a body past its response limit
+//! fails the request; [`Redirects::Follow`] is the platform's own
+//! following (at most five, never across schemes), and
+//! [`Redirects::Stop`] turns it off. Headers arrive checked by
+//! [`HttpRequest::header`] (`L6-F5`).
 
 use std::sync::Arc;
 
+use rustnative_core::services::Redirects;
 use rustnative_core::{CertificatePins, HttpRequest, HttpResponse, HttpService, ServiceError};
 
 use super::{java, off_thread};
@@ -16,7 +24,6 @@ use crate::jni_host::{Arg, Class, JavaRef, Ret};
 #[derive(Debug, Clone)]
 pub struct AndroidHttp {
     pins: Arc<CertificatePins>,
-    timeout_millis: i32,
 }
 
 impl Default for AndroidHttp {
@@ -26,10 +33,10 @@ impl Default for AndroidHttp {
 }
 
 impl AndroidHttp {
-    /// A service with no pins and a 30-second timeout.
+    /// A service with no pins.
     #[must_use]
     pub fn new() -> Self {
-        Self { pins: Arc::new(CertificatePins::new()), timeout_millis: 30_000 }
+        Self { pins: Arc::new(CertificatePins::new()) }
     }
 
     /// The service, refusing a pinned host whose certificate matches none
@@ -44,8 +51,8 @@ impl AndroidHttp {
 #[async_trait::async_trait]
 impl HttpService for AndroidHttp {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
-        let (pins, timeout) = (Arc::clone(&self.pins), self.timeout_millis);
-        off_thread(move || send(&pins, &request, timeout)).await?
+        let pins = Arc::clone(&self.pins);
+        off_thread(move || send(&pins, &request)).await?
     }
 }
 
@@ -67,11 +74,10 @@ fn field(response: &JavaRef, name: &str, signature: &str) -> Result<Ret, Service
 
 const RESPONSE: &str = "Ldev/rustnative/android/RnServices$Response;";
 
-fn send(
-    pins: &CertificatePins,
-    request: &HttpRequest,
-    timeout: i32,
-) -> Result<HttpResponse, ServiceError> {
+fn send(pins: &CertificatePins, request: &HttpRequest) -> Result<HttpResponse, ServiceError> {
+    let timeout = i32::try_from(request.time_limit().as_millis()).unwrap_or(i32::MAX).max(1);
+    let limit = i32::try_from(request.response_limit()).unwrap_or(i32::MAX);
+    let follow = request.redirect_policy() == Redirects::Follow;
     let host = host(request.url()).to_owned();
     let pinned = pins.is_pinned(&host);
     let headers: Vec<String> =
@@ -79,13 +85,15 @@ fn send(
     let response = java(
         Class::Services,
         "open",
-        &format!("(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;ZI){RESPONSE}"),
+        &format!("(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;ZIZI){RESPONSE}"),
         &[
             Arg::Str(request.method().as_str()),
             Arg::Str(request.url()),
             Arg::Strs(&headers),
             Arg::Bool(pinned),
             Arg::Int(timeout),
+            Arg::Bool(follow),
+            Arg::Int(limit),
         ],
     )?
     .obj()

@@ -304,8 +304,10 @@ impl<S: HttpService> HttpService for TracedHttp<S> {
                 format!("{:?}", request.method()).to_uppercase(),
             )
             .attribute(crate::conventions::URL_FULL, request.url().to_owned());
-        let request = request.header("traceparent", span.context().traceparent());
-        let result = self.inner.execute(request).await;
+        let result = match request.header("traceparent", span.context().traceparent()) {
+            Ok(request) => self.inner.execute(request).await,
+            Err(error) => Err(error),
+        };
         match &result {
             Ok(response) => span.set(crate::conventions::HTTP_STATUS, response.status()),
             Err(error) => span.fail(error.to_string()),

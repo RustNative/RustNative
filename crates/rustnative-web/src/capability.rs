@@ -121,8 +121,11 @@ impl<M: Send + 'static> Effects<M> {
         };
         let request = rustnative_core::HttpRequest::new(rustnative_core::Method::Post, url.clone())
             .header("content-type", kind)
-            .body(body.clone().into_bytes());
-        self.push("httpPost", json!([url, body]), move |services| http(services, request, reply));
+            .map(|request| request.body(body.clone().into_bytes()));
+        self.push("httpPost", json!([url, body]), move |services| match request {
+            Ok(request) => http(services, request, reply),
+            Err(error) => Some(Box::pin(async move { Some(reply(Err(error.to_string()))) })),
+        });
     }
     /// Shares `text` (and `url`) through the platform's share sheet.
     pub fn share(

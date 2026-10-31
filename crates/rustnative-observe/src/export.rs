@@ -156,6 +156,7 @@ impl OtlpExporter {
         let body = otlp_traces(service, &spans).to_string();
         let request = HttpRequest::new(Method::Post, format!("{}/v1/traces", self.endpoint))
             .header("content-type", "application/json")
+            .map_err(|error| error.to_string())?
             .body(body.into_bytes());
         self.http.execute(request).await.map(|_| ()).map_err(|error| error.to_string())
     }

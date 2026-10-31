@@ -681,6 +681,8 @@ final class RnServices {
         String[] headers;
         byte[] body;
         String error;
+        int limit;
+        long deadline;
     }
 
     /**
@@ -689,14 +691,18 @@ final class RnServices {
      * leaf certificate ({@link #digest}) for Rust to check before a byte of
      * the request is written, and follows no redirects.
      */
-    static Response open(String method, String url, String[] headers, boolean pinned, int timeoutMillis) {
+    static Response open(String method, String url, String[] headers, boolean pinned, int timeoutMillis, boolean follow, int limit) {
         Response response = new Response();
+        response.limit = limit;
+        response.deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
         try {
             HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
             response.connection = connection;
             connection.setRequestMethod(method);
             connection.setConnectTimeout(timeoutMillis);
             connection.setReadTimeout(timeoutMillis);
+            // The platform follows at most five, never across schemes.
+            connection.setInstanceFollowRedirects(follow);
             connection.setRequestProperty("User-Agent", "RustNative");
             for (int i = 0; i + 1 < headers.length; i += 2) {
                 connection.addRequestProperty(headers[i], headers[i + 1]);
@@ -742,7 +748,7 @@ final class RnServices {
             }
             response.headers = pairs.toArray(new String[0]);
             InputStream in = response.status >= 400 ? connection.getErrorStream() : connection.getInputStream();
-            response.body = in == null ? new byte[0] : drain(in);
+            response.body = in == null ? new byte[0] : drainWithin(in, response.limit, response.deadline);
         } catch (Exception e) {
             response.error = "the request to " + connection.getURL() + " failed: " + e;
         } finally {
@@ -988,6 +994,22 @@ final class RnServices {
         } catch (ClassNotFoundException e) {
             return false;
         }
+    }
+
+    /** {@link #drain}, failing past {@code limit} bytes or the deadline (L3-F36). */
+    private static byte[] drainWithin(InputStream in, int limit, long deadline) throws java.io.IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        for (int read; (read = in.read(buffer)) > 0; ) {
+            if (out.size() + read > limit) {
+                throw new java.io.IOException("the response is larger than the request's limit of " + limit + " bytes");
+            }
+            if (System.nanoTime() > deadline) {
+                throw new java.io.IOException("the request timed out");
+            }
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
     }
 
     private static byte[] drain(InputStream in) throws java.io.IOException {

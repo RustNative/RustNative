@@ -10,11 +10,19 @@
 //! checked against the pins, and a mismatch cancels the request before a
 //! byte of it is written. Redirects are not followed for a pinned host, so a
 //! redirect cannot lead the request somewhere the pins do not cover.
+//!
+//! The request's limits (`L3-F36`) are enforced here: its time limit is a
+//! timer on the HTTP thread that cancels the request; the body is read in
+//! chunks and a body past the response limit fails the request; and
+//! [`Redirects::Follow`] lets libsoup follow at most `MAX_REDIRECTS`,
+//! never from `https` to `http` (a further redirect cancels the request).
+//! Headers arrive checked by [`HttpRequest::header`] (`L6-F5`).
 
 use std::sync::{Arc, OnceLock};
 
 use gio::prelude::*;
 use glib::translate::IntoGlib as _;
+use rustnative_core::services::Redirects;
 use rustnative_core::{CertificatePins, HttpRequest, HttpResponse, HttpService, ServiceError};
 use soup::prelude::*;
 
@@ -130,10 +138,69 @@ async fn send(
     }
     let cancellable = gio::Cancellable::new();
     let refused = Arc::new(std::sync::Mutex::new(None::<String>));
+    let refuse = {
+        let (cancel, verdict) = (cancellable.clone(), Arc::clone(&refused));
+        move |reason: String| {
+            let mut verdict = verdict.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            verdict.get_or_insert(reason);
+            cancel.cancel();
+        }
+    };
+    if request.redirect_policy() == Redirects::Stop {
+        message.add_flags(soup::MessageFlags::NO_REDIRECT);
+    } else {
+        // `restarted` runs before each redirect is sent.
+        let (refuse, secure) = (refuse.clone(), uri.scheme() == "https");
+        let followed = std::cell::Cell::new(0_u32);
+        message.connect_restarted(move |message| {
+            followed.set(followed.get() + 1);
+            let downgrade = secure && message.uri().is_some_and(|uri| uri.scheme() == "http");
+            if downgrade {
+                refuse("a redirect from https to http is not followed".to_owned());
+            } else if followed.get() > HttpRequest::MAX_REDIRECTS {
+                refuse(format!("more than {} redirects", HttpRequest::MAX_REDIRECTS));
+            }
+        });
+    }
+    let timer = {
+        let (refuse, limit) = (refuse.clone(), request.time_limit());
+        glib::MainContext::ref_thread_default().spawn_local(async move {
+            glib::timeout_future(limit).await;
+            refuse("the request timed out".to_owned());
+        })
+    };
+    let outcome =
+        exchange(&message, &cancellable, pinned, pins, &host, &refused, request.response_limit())
+            .await;
+    timer.abort();
+    if let Some(reason) = refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        return Err(ServiceError::new(reason));
+    }
+    let body = outcome
+        .map_err(|error| ServiceError::new(format!("the request to {host} failed: {error}")))?;
+    let mut response_headers = Vec::new();
+    if let Some(received) = message.response_headers() {
+        received.foreach(|name, value| response_headers.push((name.to_owned(), value.to_owned())));
+    }
+    let status = u16::try_from(message.status().into_glib()).unwrap_or(0);
+    Ok(HttpResponse::new(status, response_headers, body))
+}
+
+/// Sends `message` and reads its body, at most `limit` bytes (a longer one
+/// is refused through `refused`).
+async fn exchange(
+    message: &soup::Message,
+    cancellable: &gio::Cancellable,
+    pinned: bool,
+    pins: &CertificatePins,
+    host: &str,
+    refused: &Arc<std::sync::Mutex<Option<String>>>,
+    limit: usize,
+) -> Result<Vec<u8>, glib::Error> {
     if pinned {
         message.add_flags(soup::MessageFlags::NEW_CONNECTION | soup::MessageFlags::NO_REDIRECT);
         let (pins, host, cancel, verdict) =
-            (pins.clone(), host.clone(), cancellable.clone(), Arc::clone(&refused));
+            (pins.clone(), host.to_owned(), cancellable.clone(), Arc::clone(refused));
         // Runs on the HTTP thread as the handshake completes, before the
         // request is written.
         // Connected by name: the binding's typed handler assumes a stream
@@ -161,27 +228,40 @@ async fn send(
             None
         });
     }
+    let dropped = || glib::Error::new(gio::IOErrorEnum::Cancelled, "libsoup dropped the request");
     let (done, result) = tokio::sync::oneshot::channel();
-    SESSION.with(soup::Session::clone).send_and_read_async(
-        &message,
+    SESSION.with(soup::Session::clone).send_async(
+        message,
         glib::Priority::DEFAULT,
-        Some(&cancellable),
+        Some(cancellable),
         move |outcome| {
             let _ = done.send(outcome);
         },
     );
-    let outcome = result.await.map_err(|_| ServiceError::new("libsoup dropped the request"))?;
-    if let Some(reason) = refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
-        return Err(ServiceError::new(reason));
+    let stream = result.await.map_err(|_| dropped())??;
+    let mut body = Vec::new();
+    loop {
+        let (done, result) = tokio::sync::oneshot::channel();
+        stream.read_bytes_async(
+            64 * 1024,
+            glib::Priority::DEFAULT,
+            Some(cancellable),
+            move |outcome| {
+                let _ = done.send(outcome);
+            },
+        );
+        let chunk = result.await.map_err(|_| dropped())??;
+        if chunk.is_empty() {
+            return Ok(body);
+        }
+        if body.len() + chunk.len() > limit {
+            *refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(format!("the response is larger than the request's limit of {limit} bytes"));
+            cancellable.cancel();
+            return Ok(body);
+        }
+        body.extend_from_slice(&chunk);
     }
-    let body = outcome
-        .map_err(|error| ServiceError::new(format!("the request to {host} failed: {error}")))?;
-    let mut response_headers = Vec::new();
-    if let Some(received) = message.response_headers() {
-        received.foreach(|name, value| response_headers.push((name.to_owned(), value.to_owned())));
-    }
-    let status = u16::try_from(message.status().into_glib()).unwrap_or(0);
-    Ok(HttpResponse::new(status, response_headers, body.to_vec()))
 }
 
 #[cfg(test)]
@@ -227,6 +307,7 @@ mod tests {
             format!("http://127.0.0.1:{port}/echo"),
         )
         .header("X-Client", "rustnative")
+        .unwrap()
         .body(b"hello".to_vec());
         let response = run(SoupHttp::new().execute(request)).expect("a response");
         assert_eq!(response.status(), 201);
@@ -234,6 +315,87 @@ mod tests {
         assert!(response.headers().iter().any(|(name, value)| name == "X-Test" && value == "yes"));
         let seen = server.join().unwrap_or_default();
         assert!(seen.starts_with("POST /echo") && seen.contains("X-Client: rustnative"), "{seen}");
+    }
+
+    /// A server answering `count` connections with `answer(port)`, which
+    /// returns how many requests it read once `count` have connected.
+    fn serve(
+        count: usize,
+        answer: impl Fn(u16) -> Vec<u8> + Send + 'static,
+    ) -> (u16, std::thread::JoinHandle<usize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().map_or(0, |address| address.port());
+        let server = std::thread::spawn(move || {
+            let mut seen = 0;
+            for _ in 0..count {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                if !request.is_empty() {
+                    seen += 1;
+                }
+                let _ = stream.write_all(&answer(port));
+            }
+            seen
+        });
+        (port, server)
+    }
+
+    fn finish(port: u16, count: usize, server: std::thread::JoinHandle<usize>) -> usize {
+        for _ in 0..count {
+            drop(std::net::TcpStream::connect(("127.0.0.1", port)));
+        }
+        server.join().unwrap_or_default()
+    }
+
+    #[test]
+    fn redirects_stop_at_the_limit() {
+        // L3-F36
+        let (port, server) = serve(8, |port| {
+            format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+        });
+        let outcome =
+            run(SoupHttp::new().execute(HttpRequest::get(format!("http://127.0.0.1:{port}/"))));
+        let seen = finish(port, 8, server);
+        assert!(seen <= 6 && outcome.is_err(), "{seen} requests: {outcome:?}");
+    }
+
+    #[test]
+    fn a_response_past_the_limit_fails() {
+        // L3-F36
+        let (port, server) = serve(1, |_| {
+            let mut answer =
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n".to_vec();
+            answer.extend(std::iter::repeat_n(b'x', 4096));
+            answer
+        });
+        let request =
+            HttpRequest::get(format!("http://127.0.0.1:{port}/")).max_response_bytes(1000);
+        let outcome = run(SoupHttp::new().execute(request));
+        let _ = finish(port, 1, server);
+        assert!(outcome.is_err_and(|error| error.to_string().contains("limit")));
+    }
+
+    #[test]
+    fn a_silent_server_times_out() {
+        // L3-F36
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().map_or(0, |address| address.port());
+        let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"))
+            .timeout(std::time::Duration::from_millis(500));
+        let started = std::time::Instant::now();
+        let outcome = run(SoupHttp::new().execute(request));
+        assert!(outcome.is_err_and(|error| error.to_string().contains("timed out")));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        drop(listener);
     }
 
     #[test]

@@ -9,19 +9,32 @@
 //! ends the request with an error before a byte of the body leaves the
 //! machine. Redirects are not followed for a pinned host, so a redirect
 //! cannot lead the request somewhere the pins do not cover.
+//!
+//! The request's limits (`L3-F36`) are enforced here: its time limit is
+//! one deadline, from which each phase's `WinHTTP` timeout is the time
+//! left; its response limit ends the read with an error; and
+//! [`Redirects::Follow`] follows at most `MAX_REDIRECTS`, never from
+//! `https` to `http`. Headers reach `WinHttpAddRequestHeaders` already
+//! checked by [`HttpRequest::header`], so none carries a line break
+//! (`L6-F5`).
 
 use std::ffi::c_void;
 use std::sync::Arc;
+use std::time::Instant;
 
+use rustnative_core::services::Redirects;
 use rustnative_core::{CertificatePins, HttpRequest, HttpResponse, HttpService, ServiceError};
 use windows_sys::Win32::Networking::WinHttp::{
     URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
     WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTPS,
-    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_SERVER_CERT_CONTEXT, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders,
-    WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpQueryOption, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpWriteData,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
+    WINHTTP_OPTION_RECEIVE_TIMEOUT, WINHTTP_OPTION_REDIRECT_POLICY,
+    WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_OPTION_SERVER_CERT_CONTEXT,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen,
+    WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpQueryOption,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+    WinHttpSetTimeouts, WinHttpWriteData,
 };
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_SHA256_ALG_HANDLE, BCryptHash, CERT_CONTEXT, CertFreeCertificateContext,
@@ -234,9 +247,26 @@ fn query_headers(request: &Handle) -> Vec<(String, String)> {
         .collect()
 }
 
-fn read_body(request: &Handle) -> Result<Vec<u8>, ServiceError> {
+/// Sets one `u32` option on `handle`.
+fn set_option(handle: &Handle, option: u32, value: u32) {
+    // SAFETY: each option used here takes one `u32`, whose size is passed.
+    unsafe { WinHttpSetOption(handle.0, option, (&raw const value).cast(), 4) };
+}
+
+/// The milliseconds left before `deadline`, at least 1 (0 would mean "no
+/// timeout" to `WinHTTP`), or an error once it has passed.
+fn remaining(deadline: Instant) -> Result<u32, ServiceError> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(ServiceError::new("the request timed out"));
+    }
+    Ok(u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1))
+}
+
+fn read_body(request: &Handle, limit: usize, deadline: Instant) -> Result<Vec<u8>, ServiceError> {
     let mut body = Vec::new();
     loop {
+        set_option(request, WINHTTP_OPTION_RECEIVE_TIMEOUT, remaining(deadline)?);
         let mut available = 0_u32;
         // SAFETY: WinHTTP writes the count into `available`.
         if unsafe { WinHttpQueryDataAvailable(request.0, &raw mut available) } == 0 {
@@ -244,6 +274,11 @@ fn read_body(request: &Handle) -> Result<Vec<u8>, ServiceError> {
         }
         if available == 0 {
             return Ok(body);
+        }
+        if body.len().saturating_add(usize::try_from(available).unwrap_or(usize::MAX)) > limit {
+            return Err(ServiceError::new(format!(
+                "the response is larger than the request's limit of {limit} bytes"
+            )));
         }
         let start = body.len();
         body.resize(start + usize::try_from(available).unwrap_or(0), 0);
@@ -267,6 +302,7 @@ fn send(
     pins: &CertificatePins,
     request: &HttpRequest,
 ) -> Result<HttpResponse, ServiceError> {
+    let deadline = Instant::now() + request.time_limit();
     let target = crack(request.url())?;
     let pinned = pins.is_pinned(&target.host);
     if pinned && !target.secure {
@@ -312,17 +348,24 @@ fn send(
         },
         "WinHttpOpenRequest",
     )?;
-    if pinned {
-        let disable = WINHTTP_DISABLE_REDIRECTS;
-        // SAFETY: the option takes one `u32`, whose size is passed.
-        unsafe {
-            WinHttpSetOption(
-                handle.0,
-                WINHTTP_OPTION_DISABLE_FEATURE,
-                (&raw const disable).cast(),
-                4,
-            )
-        };
+    if pinned || request.redirect_policy() == Redirects::Stop {
+        set_option(&handle, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_REDIRECTS);
+    } else {
+        set_option(
+            &handle,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
+        );
+        set_option(
+            &handle,
+            WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
+            HttpRequest::MAX_REDIRECTS,
+        );
+    }
+    let left = i32::try_from(remaining(deadline)?).unwrap_or(i32::MAX);
+    // SAFETY: a live request handle; the timeouts are in milliseconds.
+    if unsafe { WinHttpSetTimeouts(handle.0, left, left, left, left) } == 0 {
+        return Err(last_error("WinHttpSetTimeouts"));
     }
     if !request.headers().is_empty() {
         let headers = request.headers().iter().fold(String::new(), |mut all, (name, value)| {
@@ -368,13 +411,14 @@ fn send(
             return Err(last_error("WinHttpWriteData"));
         }
     }
+    set_option(&handle, WINHTTP_OPTION_RECEIVE_TIMEOUT, remaining(deadline)?);
     // SAFETY: a live request whose body has been written.
     if unsafe { WinHttpReceiveResponse(handle.0, std::ptr::null_mut()) } == 0 {
         return Err(last_error("WinHttpReceiveResponse"));
     }
     let status = query_status(&handle)?;
     let headers = query_headers(&handle);
-    let body = read_body(&handle)?;
+    let body = read_body(&handle, request.response_limit(), deadline)?;
     drop(handle);
     drop(connection);
     drop(session);
@@ -434,6 +478,7 @@ ok",
             format!("http://127.0.0.1:{port}/echo"),
         )
         .header("X-Client", "rustnative")
+        .unwrap()
         .body(b"hello".to_vec());
         let response = send("test", &CertificatePins::new(), &request)
             .unwrap_or_else(|error| panic!("{error}"));
@@ -442,6 +487,110 @@ ok",
         assert!(response.headers().iter().any(|(name, value)| name == "X-Test" && value == "yes"));
         let seen = server.join().unwrap_or_default();
         assert!(seen.starts_with("POST /echo") && seen.contains("X-Client: rustnative"), "{seen}");
+    }
+
+    /// A server that answers `count` connections, the `n`th with
+    /// `answer(port, n)`, and returns every request head it read. A test
+    /// that stops early connects the rest itself (`finish`).
+    fn serve(
+        count: usize,
+        answer: impl Fn(u16, usize) -> Vec<u8> + Send + 'static,
+    ) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|error| panic!("{error}"));
+        let port = listener.local_addr().map_or(0, |address| address.port());
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for n in 0..count {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                if !request.is_empty() {
+                    seen.push(String::from_utf8_lossy(&request).into_owned());
+                }
+                let _ = stream.write_all(&answer(port, n));
+            }
+            seen
+        });
+        (port, server)
+    }
+
+    /// Unblocks `serve`'s remaining accepts and returns what it saw.
+    fn finish(
+        port: u16,
+        count: usize,
+        server: std::thread::JoinHandle<Vec<String>>,
+    ) -> Vec<String> {
+        for _ in 0..count {
+            drop(std::net::TcpStream::connect(("127.0.0.1", port)));
+        }
+        server.join().unwrap_or_default()
+    }
+
+    const EMPTY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    #[test]
+    fn a_header_value_cannot_add_a_header() {
+        // L6-F5
+        let (port, server) = serve(1, |_, _| EMPTY.to_vec());
+        let refused = HttpRequest::get(format!("http://127.0.0.1:{port}/"))
+            .header("X-Name", "a\r\nX-Injected: yes");
+        assert!(refused.is_err());
+        let seen = finish(port, 1, server).join("");
+        assert!(!seen.contains("X-Injected"), "{seen}");
+    }
+
+    #[test]
+    fn a_response_past_the_limit_fails() {
+        // L3-F36
+        let (port, server) = serve(1, |_, _| {
+            let mut answer =
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n".to_vec();
+            answer.extend(std::iter::repeat_n(b'x', 4096));
+            answer
+        });
+        let request =
+            HttpRequest::get(format!("http://127.0.0.1:{port}/")).max_response_bytes(1000);
+        let outcome = send("test", &CertificatePins::new(), &request);
+        let _ = finish(port, 1, server);
+        assert!(outcome.is_err_and(|error| error.to_string().contains("limit")));
+    }
+
+    #[test]
+    fn a_silent_server_times_out() {
+        // L3-F36
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"))
+            .timeout(std::time::Duration::from_millis(500));
+        let started = Instant::now();
+        let outcome = send("test", &CertificatePins::new(), &request);
+        assert!(outcome.is_err(), "{outcome:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        drop(listener);
+    }
+
+    #[test]
+    fn redirects_stop_at_the_limit() {
+        // L3-F36: at most `MAX_REDIRECTS` (5) are followed.
+        let (port, server) = serve(8, |port, _| {
+            format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+        });
+        let outcome = send(
+            "test",
+            &CertificatePins::new(),
+            &HttpRequest::get(format!("http://127.0.0.1:{port}/")),
+        );
+        let seen = finish(port, 8, server);
+        assert!(seen.len() <= 6, "{} requests: {outcome:?}", seen.len());
     }
 
     #[test]

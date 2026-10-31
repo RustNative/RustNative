@@ -183,11 +183,13 @@ impl Vapid {
         let ephemeral =
             SecretKey::from_slice(&random::<32>()?).map_err(|_| error("an ephemeral key"))?;
         let body = encrypt_with(payload, &ua_public, &auth, &ephemeral, random::<16>()?)?;
+        let header = |failure: ServiceError| error(failure.to_string());
         Ok(HttpRequest::new(Method::Post, subscription.endpoint.clone())
             .header("authorization", self.authorization(&subscription.endpoint)?)
-            .header("content-encoding", "aes128gcm")
-            .header("content-type", "application/octet-stream")
-            .header("ttl", ttl.to_string())
+            .and_then(|request| request.header("content-encoding", "aes128gcm"))
+            .and_then(|request| request.header("content-type", "application/octet-stream"))
+            .and_then(|request| request.header("ttl", ttl.to_string()))
+            .map_err(header)?
             .body(body))
     }
 
@@ -210,53 +212,65 @@ impl Vapid {
 
 /// A Windows Push Notification Services request: a raw notification to
 /// `channel_uri`, authorized by the access token WNS issued the app.
-#[must_use]
+///
+/// # Errors
+///
+/// The access token holds a line break or another control character.
 pub fn wns_request(
     channel_uri: &str,
     access_token: &Secret<String>,
     payload: &[u8],
-) -> HttpRequest {
-    HttpRequest::new(Method::Post, channel_uri)
-        .header("authorization", format!("Bearer {}", access_token.expose()))
-        .header("x-wns-type", "wns/raw")
-        .header("content-type", "application/octet-stream")
-        .body(payload.to_vec())
+) -> Result<HttpRequest, ServiceError> {
+    Ok(HttpRequest::new(Method::Post, channel_uri)
+        .header("authorization", format!("Bearer {}", access_token.expose()))?
+        .header("x-wns-type", "wns/raw")?
+        .header("content-type", "application/octet-stream")?
+        .body(payload.to_vec()))
 }
 
 /// An Apple Push Notification service request (HTTP/2) to `device_token`
 /// for the app `topic`, authorized by a provider token (ES256 JWT).
-#[must_use]
+///
+/// # Errors
+///
+/// The token or the topic holds a line break or another control character.
 pub fn apns_request(
     device_token: &str,
     topic: &str,
     provider_token: &Secret<String>,
     alert: &str,
-) -> HttpRequest {
+) -> Result<HttpRequest, ServiceError> {
     let body = serde_json::json!({ "aps": { "alert": alert } }).to_string();
-    HttpRequest::new(Method::Post, format!("https://api.push.apple.com/3/device/{device_token}"))
-        .header("authorization", format!("bearer {}", provider_token.expose()))
-        .header("apns-topic", topic)
-        .header("apns-push-type", "alert")
-        .header("content-type", "application/json")
-        .body(body.into_bytes())
+    Ok(HttpRequest::new(
+        Method::Post,
+        format!("https://api.push.apple.com/3/device/{device_token}"),
+    )
+    .header("authorization", format!("bearer {}", provider_token.expose()))?
+    .header("apns-topic", topic)?
+    .header("apns-push-type", "alert")?
+    .header("content-type", "application/json")?
+    .body(body.into_bytes()))
 }
 
 /// A Firebase Cloud Messaging (HTTP v1) request for `project` to a
 /// registration `token`.
-#[must_use]
+///
+/// # Errors
+///
+/// The access token holds a line break or another control character.
 pub fn fcm_request(
     project: &str,
     token: &str,
     access_token: &Secret<String>,
     title: &str,
     body: &str,
-) -> HttpRequest {
+) -> Result<HttpRequest, ServiceError> {
     let message = serde_json::json!({ "message": { "token": token, "notification": { "title": title, "body": body } } });
-    HttpRequest::new(
+    Ok(HttpRequest::new(
         Method::Post,
         format!("https://fcm.googleapis.com/v1/projects/{project}/messages:send"),
     )
-    .header("authorization", format!("Bearer {}", access_token.expose()))
-    .header("content-type", "application/json")
-    .body(message.to_string().into_bytes())
+    .header("authorization", format!("Bearer {}", access_token.expose()))?
+    .header("content-type", "application/json")?
+    .body(message.to_string().into_bytes()))
 }

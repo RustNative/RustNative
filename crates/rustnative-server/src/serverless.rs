@@ -440,13 +440,24 @@ pub mod outbound {
     ///
     /// # Errors
     ///
-    /// It could not be sent, or no answer came.
+    /// It could not be sent, or no answer came; or the method, the URL, or
+    /// a header could break the request head (a line break, a space, or a
+    /// control character: `L9-F23`, `U26`), checked as `HttpRequest` checks
+    /// them.
     pub fn send(
         method: &str,
         url: &str,
         headers: &[(&str, &str)],
         body: &str,
     ) -> Result<Reply, String> {
+        rustnative_core::Method::parse(method).map_err(|error| error.to_string())?;
+        if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(format!("{url:?} cannot be a request target"));
+        }
+        for (name, value) in headers {
+            rustnative_core::services::check_header(name, value)
+                .map_err(|error| error.to_string())?;
+        }
         let request = json!({
             "method": method,
             "url": url,
@@ -564,6 +575,27 @@ pub mod outbound {
             body = &body[(start + size + 2).min(body.len())..];
         }
         out
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn a_request_head_cannot_be_split() {
+            // L9-F23: refused before anything is sent (no listener here).
+            let url = "http://127.0.0.1:9/";
+            assert!(
+                super::send("GET", url, &[("x-a", "1\r\nX-Injected: yes")], "")
+                    .is_err_and(|e| e.contains("control"))
+            );
+            assert!(
+                super::send("GET / HTTP/1.1\r\nX:", url, &[], "")
+                    .is_err_and(|e| e.contains("method"))
+            );
+            assert!(
+                super::send("GET", "http://127.0.0.1:9/ HTTP/1.1\r\nX: y", &[], "")
+                    .is_err_and(|e| e.contains("target"))
+            );
+        }
     }
 }
 

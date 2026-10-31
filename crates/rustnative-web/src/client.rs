@@ -356,15 +356,18 @@ impl<M: Send + 'static> Effects<M> {
             Some(Box::pin(async move {
                 let result = match (http, body) {
                     (Some(http), Ok(body)) => {
-                        let mut request = HttpRequest::new(Method::Post, F::url(&config.server))
-                            .header("content-type", "application/json")
-                            .header("accept", "application/json")
-                            .body(body);
-                        for (name, value) in &config.headers {
-                            request = request.header(name.clone(), value.clone());
-                        }
-                        match http.execute(request).await {
-                            Ok(response) => decode::<F::Output>(&response),
+                        let request = config.headers.iter().try_fold(
+                            HttpRequest::new(Method::Post, F::url(&config.server)).body(body),
+                            |request, (name, value)| request.header(name.clone(), value.clone()),
+                        );
+                        let request = request
+                            .and_then(|request| request.header("content-type", "application/json"))
+                            .and_then(|request| request.header("accept", "application/json"));
+                        match request {
+                            Ok(request) => match http.execute(request).await {
+                                Ok(response) => decode::<F::Output>(&response),
+                                Err(error) => Err(ServerFnError::Transport(error.to_string())),
+                            },
                             Err(error) => Err(ServerFnError::Transport(error.to_string())),
                         }
                     }

@@ -2432,8 +2432,13 @@ async function serviceRequest(request) {
           if (token) headers["x-csrf-token"] = token;
         }
         const body = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
-        const response = await fetch(target, { method: request.method, headers, body, credentials: "same-origin" });
-        return { status: response.status, headers: [...response.headers], body: await response.text() };
+        // The request's limits (L3-F36): one deadline, a body cap, and
+        // whether redirects are followed (the browser's own limit is 20).
+        const signal = request.timeout ? AbortSignal.timeout(Math.min(request.timeout, 2147483647)) : undefined;
+        const response = await fetch(target, { method: request.method, headers, body, credentials: "same-origin", signal, redirect: request.redirect || "follow" });
+        const bytes = await response.arrayBuffer();
+        if (request.limit !== undefined && bytes.byteLength > request.limit) return { error: `the response is larger than the request's limit of ${request.limit} bytes` };
+        return { status: response.status, headers: [...response.headers], body: utf8.decoder.decode(bytes) };
       }
       case "storage_get": return { value: localStorage.getItem(`rn:w:${request.key}`) };
       case "storage_set": localStorage.setItem(`rn:w:${request.key}`, request.value); return {};

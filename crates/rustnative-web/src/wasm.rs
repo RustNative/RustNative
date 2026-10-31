@@ -428,9 +428,13 @@ pub mod host {
             let answer = self::request(&json!({
                 "kind": "fetch",
                 "url": request.url(),
-                "method": format!("{:?}", request.method()).to_uppercase(),
+                "method": request.method().as_str(),
                 "headers": headers,
                 "body": String::from_utf8_lossy(request.body_bytes()),
+                // The request's limits (L3-F36), which `rn.js` applies.
+                "timeout": u64::try_from(request.time_limit().as_millis()).unwrap_or(u64::MAX),
+                "limit": request.response_limit(),
+                "redirect": if request.redirect_policy() == rustnative_core::Redirects::Stop { "manual" } else { "follow" },
             }))
             .await;
             if let Some(error) = error(&answer) {

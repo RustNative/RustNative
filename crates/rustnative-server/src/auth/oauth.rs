@@ -110,7 +110,8 @@ impl OAuthClient {
         );
         let request = HttpRequest::new(Method::Post, self.token_url.clone())
             .header("content-type", "application/x-www-form-urlencoded")
-            .header("accept", "application/json")
+            .and_then(|request| request.header("accept", "application/json"))
+            .map_err(|error| error.to_string())?
             .body(body.into_bytes());
         let response = http.execute(request).await.map_err(|error| error.to_string())?;
         if !(200..300).contains(&response.status()) {
