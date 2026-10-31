@@ -153,6 +153,11 @@
 //! and the lint is now `deny` rather than `warn` so it cannot silently
 //! regress).
 #![deny(missing_docs)]
+// Every `thread_local!` in this crate already uses a `const { .. }`
+// initializer; on Android clippy still reports them, because the macro
+// expands to the OS-key fallback there. `allow`, not `expect`, so the line
+// stays quiet once clippy stops misfiring.
+#![cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local))]
 
 /// The markup syntax: elements with typed attributes, nested children, and
 /// Rust in braces, evaluating to a [`Node`] (`PLAN.md` 2.9).
