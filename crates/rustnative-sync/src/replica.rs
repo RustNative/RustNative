@@ -422,6 +422,13 @@ impl<T: Record> SyncedCollection<T> {
         }
     }
 
+    /// Moves this replica's clock past a stamp from the server. A stamp
+    /// beyond the clock's drift bound is not adopted: the record is still
+    /// applied, but the clock does not jump with it.
+    fn adopt(&self, stamp: Hlc) {
+        let _ = self.clock.observe(stamp);
+    }
+
     fn decode(change: &Change) -> Option<T> {
         let value = change.value.clone()?;
         let value = if change.version < T::VERSION {
@@ -501,13 +508,13 @@ impl<T: Record> SyncedCollection<T> {
             let versions = BTreeMap::from([(T::COLLECTION.to_owned(), T::VERSION)]);
             let reply = transport.push(Push { changes, versions }).await?;
             for accepted in reply.accepted {
-                self.clock.observe(accepted.stamp);
+                self.adopt(accepted.stamp);
                 self.local.pending.remove(&accepted.id);
                 self.local.records.insert(accepted.id.clone(), accepted);
                 report.sent += 1;
             }
             for refused in reply.refused {
-                self.clock.observe(refused.stamp);
+                self.adopt(refused.stamp);
                 self.local.pending.remove(&refused.id);
                 self.local.records.insert(refused.id.clone(), refused);
                 report.refused += 1;
@@ -523,7 +530,7 @@ impl<T: Record> SyncedCollection<T> {
             PullReply::NeedsUpgrade { minimum } => Err(SyncError::NeedsUpgrade(minimum)),
             PullReply::Changes { changes, cursor } => {
                 for change in changes {
-                    self.clock.observe(change.stamp);
+                    self.adopt(change.stamp);
                     // A local write not yet sent is settled at its push.
                     if !self.local.pending.contains_key(&change.id) {
                         self.local.records.insert(change.id.clone(), change);

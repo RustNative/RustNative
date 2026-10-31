@@ -6,9 +6,19 @@
 //! from a `rustnative_core::Clock` instead (`Services::clock`, or a
 //! `ManualClock` in a test), so a replica's stamps are as controllable as
 //! every other time the framework reads.
+//!
+//! A remote stamp is adopted only within [`HlcClock::max_drift`] of this
+//! replica's own wall time (the bound ε of the HLC paper), so one peer with
+//! a broken or forged clock cannot drag every replica's stamps into the
+//! future: last-writer-wins would otherwise become "the poisoner always
+//! wins".
+//!
+//! Migrating: [`HlcClock::observe`] now returns a `Result` (the stamp was
+//! too far ahead), and `HlcClock::skew` is gone: a test that needs one
+//! device's clock to run ahead gives it [`HlcClock::with_clock`] and a
+//! `ManualClock`.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -30,12 +40,39 @@ pub struct Hlc {
     pub replica: ReplicaId,
 }
 
+/// How far ahead of this replica's wall time a remote stamp may be, by
+/// default: one minute, generous for devices whose clocks are set by NTP.
+pub const DEFAULT_MAX_DRIFT: Duration = Duration::from_secs(60);
+
+/// A remote stamp further ahead of this replica's wall time than its
+/// clock's bound; the clock did not move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockDrift {
+    /// The stamp refused.
+    pub remote: Hlc,
+    /// This replica's wall time when it arrived, in Unix milliseconds.
+    pub physical: u64,
+}
+
+impl std::fmt::Display for ClockDrift {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "a stamp from replica {} is {} ms ahead of this clock",
+            self.remote.replica,
+            self.remote.wall.saturating_sub(self.physical)
+        )
+    }
+}
+
+impl std::error::Error for ClockDrift {}
+
 /// A replica's hybrid logical clock (named apart from
 /// `rustnative_core::Clock`, the monotonic source it can read from).
 pub struct HlcClock {
     replica: ReplicaId,
     last: std::sync::Mutex<Hlc>,
-    offset: AtomicU64,
+    max_drift: u64,
     /// A core clock and the Unix time its zero stands for; `None` reads the
     /// system's wall clock.
     source: Option<(Arc<dyn rustnative_core::Clock>, Duration)>,
@@ -47,6 +84,7 @@ impl std::fmt::Debug for HlcClock {
             .debug_struct("HlcClock")
             .field("replica", &self.replica)
             .field("last", &self.last)
+            .field("max_drift_ms", &self.max_drift)
             .field("from_core_clock", &self.source.is_some())
             .finish_non_exhaustive()
     }
@@ -59,7 +97,7 @@ impl HlcClock {
         Self {
             replica,
             last: std::sync::Mutex::new(Hlc { wall: 0, counter: 0, replica }),
-            offset: AtomicU64::new(0),
+            max_drift: millis(DEFAULT_MAX_DRIFT),
             source: None,
         }
     }
@@ -82,10 +120,18 @@ impl HlcClock {
         self.replica
     }
 
-    /// Skews this clock's wall time by `ms` (a test's way to make one
-    /// device's clock run ahead).
-    pub fn skew(&self, ms: u64) {
-        self.offset.store(ms, Ordering::SeqCst);
+    /// This clock, adopting remote stamps at most `drift` ahead of its own
+    /// wall time ([`DEFAULT_MAX_DRIFT`] otherwise).
+    #[must_use]
+    pub fn with_max_drift(mut self, drift: Duration) -> Self {
+        self.max_drift = millis(drift);
+        self
+    }
+
+    /// How far ahead of this replica's wall time a remote stamp may be.
+    #[must_use]
+    pub fn max_drift(&self) -> Duration {
+        Duration::from_millis(self.max_drift)
     }
 
     fn physical(&self) -> u64 {
@@ -93,30 +139,47 @@ impl HlcClock {
             Some((clock, epoch)) => epoch.saturating_add(clock.now()),
             None => SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default(),
         };
-        let now = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
-        now.saturating_add(self.offset.load(Ordering::SeqCst))
+        millis(since)
     }
 
-    /// A stamp for a local event.
+    /// A stamp for a local event: later than every stamp this clock made
+    /// or adopted. When the counter is full, the stamp moves to the next
+    /// millisecond rather than repeat one.
     pub fn now(&self) -> Hlc {
         let physical = self.physical();
         let mut last = self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *last = if physical > last.wall {
             Hlc { wall: physical, counter: 0, replica: self.replica }
+        } else if let Some(counter) = last.counter.checked_add(1) {
+            Hlc { wall: last.wall, counter, replica: self.replica }
         } else {
-            Hlc { wall: last.wall, counter: last.counter.saturating_add(1), replica: self.replica }
+            Hlc { wall: last.wall.saturating_add(1), counter: 0, replica: self.replica }
         };
         *last
     }
 
     /// Advances past a stamp received from another replica, so the next
     /// local stamp orders after it.
-    pub fn observe(&self, remote: Hlc) {
+    ///
+    /// # Errors
+    ///
+    /// The stamp is more than [`Self::max_drift`] ahead of this replica's
+    /// wall time; the clock is left as it was.
+    pub fn observe(&self, remote: Hlc) -> Result<(), ClockDrift> {
+        let physical = self.physical();
+        if remote.wall > physical.saturating_add(self.max_drift) {
+            return Err(ClockDrift { remote, physical });
+        }
         let mut last = self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if remote.wall > last.wall || (remote.wall == last.wall && remote.counter > last.counter) {
             *last = Hlc { wall: remote.wall, counter: remote.counter, replica: self.replica };
         }
+        Ok(())
     }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
