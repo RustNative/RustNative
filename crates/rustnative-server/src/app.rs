@@ -533,8 +533,10 @@ impl AppService {
         let wasm = response.extensions().get::<crate::security::WasmPage>().is_some();
         secure_headers(response.headers_mut(), &app.security, &nonce, wasm);
         if issued {
-            let cookie = Cookie::new(CSRF_COOKIE, csrf).readable_by_script().strict();
-            if let Ok(value) = HeaderValue::from_str(&cookie.to_string()) {
+            let cookie = Cookie::new(CSRF_COOKIE, csrf).map(|c| c.readable_by_script().strict());
+            if let Some(value) =
+                cookie.ok().and_then(|cookie| HeaderValue::from_str(&cookie.to_string()).ok())
+            {
                 response.headers_mut().append(header::SET_COOKIE, value);
             }
         }

@@ -191,12 +191,14 @@ pub(crate) fn check_csrf(request: &RequestContext) -> Result<(), ServerError> {
 pub use rustnative_core::secret::constant_time_eq;
 
 /// A `Set-Cookie` value with secure defaults: `Secure`, `HttpOnly`,
-/// `SameSite=Lax`, `Path=/`.
+/// `SameSite=Lax`, `Path=/`. Its name and value are checked when it is
+/// made, so neither can add an attribute (`L9-F5`; migration, 2026-10:
+/// [`Cookie::new`] and [`Cookie::removal`] return a `Result`).
 ///
 /// ```
 /// use rustnative_server::Cookie;
 ///
-/// let cookie = Cookie::new("theme", "dark").to_string();
+/// let cookie = Cookie::new("theme", "dark").unwrap().to_string();
 /// assert_eq!(cookie, "theme=dark; Path=/; Secure; HttpOnly; SameSite=Lax");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,15 +212,32 @@ pub struct Cookie {
 
 impl Cookie {
     /// A cookie with the secure defaults.
-    #[must_use]
-    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            value: value.into(),
-            http_only: true,
-            same_site: "Lax",
-            max_age: None,
+    ///
+    /// # Errors
+    ///
+    /// `name` is not an RFC 6265 token, or `value` holds a character a
+    /// cookie value cannot (`;`, `,`, a space, `"`, `\`, or a control
+    /// character), which could add attributes such as `Domain` (`L9-F5`).
+    /// A value that may hold them is encoded first (base64, as the session
+    /// seal is).
+    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Result<Self, ServerError> {
+        let (name, value) = (name.into(), value.into());
+        // RFC 6265 `cookie-name` is an RFC 2616 token: printable ASCII
+        // but separators.
+        let token = !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={}".contains(&byte));
+        if !token {
+            return Err(ServerError::internal(format!("{name:?} is not a cookie name")));
         }
+        // `cookie-octet`: printable ASCII but `"`, `,`, `;`, and `\`.
+        if !value.bytes().all(|byte| byte.is_ascii_graphic() && !b"\",;\\".contains(&byte)) {
+            return Err(ServerError::internal(format!(
+                "the value of cookie `{name}` has a character a cookie value cannot hold"
+            )));
+        }
+        Ok(Self { name, value, http_only: true, same_site: "Lax", max_age: None })
     }
 
     /// Readable by the page's script (only for values a script must send
@@ -244,9 +263,12 @@ impl Cookie {
     }
 
     /// A cookie that removes `name`.
-    #[must_use]
-    pub fn removal(name: impl Into<String>) -> Self {
-        Self::new(name, "").max_age(Duration::ZERO)
+    ///
+    /// # Errors
+    ///
+    /// `name` is not a cookie name.
+    pub fn removal(name: impl Into<String>) -> Result<Self, ServerError> {
+        Ok(Self::new(name, "")?.max_age(Duration::ZERO))
     }
 }
 
@@ -389,6 +411,27 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", HeaderValue::from_static(value));
         headers
+    }
+
+    #[test]
+    fn a_cookie_cannot_add_attributes() {
+        // L9-F5
+        for (name, value) in [
+            ("a", "b; Domain=evil.example"),
+            ("a", "b,c"),
+            ("a", "b c"),
+            ("a", "\"b"),
+            ("a", "b\\c"),
+            ("a", "b\r\nSet-Cookie: x=y"),
+            ("a=b", "c"),
+            ("a;b", "c"),
+            ("", "c"),
+        ] {
+            let cookie = Cookie::new(name, value).map(|cookie| cookie.to_string());
+            assert!(cookie.is_err(), "{name:?}={value:?} became {cookie:?}");
+        }
+        let cookie = Cookie::new("__Host-csrf", "aZ09-_.~+/=").unwrap().to_string();
+        assert_eq!(cookie, "__Host-csrf=aZ09-_.~+/=; Path=/; Secure; HttpOnly; SameSite=Lax");
     }
 
     #[test]

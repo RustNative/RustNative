@@ -291,9 +291,13 @@ impl Sessions {
                         data.issued = now;
                     }
                     let Some(sealed) = self.seal(&data) else { return };
-                    Cookie::new(COOKIE, sealed).max_age(self.lifetime)
+                    Cookie::new(COOKIE, sealed).map(|cookie| cookie.max_age(self.lifetime))
                 };
-                if let Ok(value) = HeaderValue::from_str(&cookie.to_string()) {
+                // Both are the framework's own name and a base64 seal, so
+                // a refusal here is a bug, not input; it sends no cookie.
+                if let Some(value) =
+                    cookie.ok().and_then(|cookie| HeaderValue::from_str(&cookie.to_string()).ok())
+                {
                     response.headers_mut().append(header::SET_COOKIE, value);
                 }
             });

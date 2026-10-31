@@ -151,6 +151,34 @@ async fn a_whole_page_is_rendered_with_its_data_and_is_never_cached() {
 }
 
 #[tokio::test]
+async fn every_page_carries_the_strict_nonce_policy() {
+    // U26 / task 5.1: the policy that keeps an injected script or handler
+    // from running, on every rendered page.
+    let service = app().into_service();
+    for path in ["/whole", "/stream"] {
+        let response =
+            service.handle(http::Request::get(path).body(Bytes::new()).unwrap(), None).await;
+        let policy = response.headers()["content-security-policy"].to_str().unwrap().to_owned();
+        let html = String::from_utf8(response.body().to_vec()).unwrap();
+        let script = policy.split(';').find(|part| part.trim().starts_with("script-src")).unwrap();
+        let nonce =
+            script.split("'nonce-").nth(1).and_then(|rest| rest.split('\'').next()).unwrap();
+        // A streamed body arrives through the stream, not `body()`.
+        assert!(
+            !nonce.is_empty()
+                && (path == "/stream" || html.contains(&format!("nonce=\"{nonce}\""))),
+            "{path}: {policy}"
+        );
+        for weak in ["'unsafe-inline'", "'unsafe-eval'", "'unsafe-hashes'", " *", "data:"] {
+            assert!(!script.contains(weak), "{path}: {policy}");
+        }
+        for part in ["object-src 'none'", "base-uri 'none'"] {
+            assert!(policy.contains(part), "{path}: {policy}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_runtime_is_served_immutable() {
     let service = app().into_service();
     let url = rustnative_web::runtime::runtime_url("/_rn/");
