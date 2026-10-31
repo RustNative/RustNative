@@ -42,6 +42,6 @@ pub use clock::{ClockDrift, Hlc, HlcClock, ReplicaId};
 pub use crdt::{Crdt, GCounter, LwwMap, LwwRegister, OrSet, PnCounter, Rga};
 #[cfg(feature = "net")]
 pub use replica::{
-    Change, ConflictPolicy, Filter, InMemory, Pull, PullReply, Push, PushReply, Record, SyncError,
-    SyncReport, SyncServer, SyncTransport, SyncedCollection,
+    Access, Change, ConflictPolicy, Filter, InMemory, Operation, Pull, PullReply, Push, PushReply,
+    Record, SyncError, SyncReport, SyncServer, SyncTransport, SyncedCollection,
 };

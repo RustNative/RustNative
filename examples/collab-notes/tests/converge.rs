@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use collab_notes::{Doc, Editor, EditorProps, merge_policy};
 use rustnative_core::{Component, Services, Size, Theme, Window};
 use rustnative_headless::{HeadlessApp, Query};
-use rustnative_sync::{InMemory, SyncServer};
+use rustnative_sync::{Access, InMemory, SyncServer};
 
 fn device(replica: u64, transport: &InMemory) -> HeadlessApp {
     let props =
@@ -38,9 +38,10 @@ fn sync(app: &mut HeadlessApp) {
 
 #[test]
 fn offline_edits_on_two_devices_converge() {
-    let server = Arc::new(Mutex::new(SyncServer::new().collection::<Doc>(merge_policy(), 1)));
+    let server =
+        Arc::new(Mutex::new(SyncServer::new().collection::<Doc>(merge_policy(), 1, Access::Owner)));
     let (laptop_link, phone_link) =
-        (InMemory::new(Arc::clone(&server)), InMemory::new(Arc::clone(&server)));
+        (InMemory::new(Arc::clone(&server), "ada"), InMemory::new(Arc::clone(&server), "ada"));
     let mut laptop = device(1, &laptop_link);
     let mut phone = device(2, &phone_link);
 

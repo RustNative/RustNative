@@ -7,8 +7,31 @@
 //! [`Filter`] selects (partial replication). Records carry their schema
 //! version: a newer server upgrades an older client's writes, and sends an
 //! older client records it can read or tells it to upgrade.
+//!
+//! The server trusts nothing a client says about a write but its value:
+//!
+//! - Every push and pull names the principal making it, and each
+//!   collection's [`Access`] decides, per record, whether that principal may
+//!   read or write it. A record's owner is the principal that created it.
+//! - The server stamps every write it accepts with its own clock, so last
+//!   writer wins means the write the server accepted last; a client's stamp
+//!   orders only its own pending writes.
+//! - A write's `base` must be the sequence the server gave the record the
+//!   writer last saw; any other value is outdated.
+//! - The server has an epoch, chosen when it starts. A replica that finds a
+//!   new epoch (the server restarted, or was restored) reads everything
+//!   again, and sends back what the server no longer holds.
+//!
+//! Migrating from the earlier protocol: [`SyncServer::collection`] takes an
+//! [`Access`]; [`SyncServer::push`] and [`SyncServer::pull`] take the
+//! principal; [`InMemory::new`] takes the principal it acts as; `Push` and
+//! `Pull` carry the epoch, and `PullReply::Changes` the epoch, `reset`, and
+//! `more`. A snapshot from before epochs restores with epoch 0: its first
+//! sync reads everything again, and its pending writes to records the
+//! server holds are refused under server authority (their base predates
+//! the epoch).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::de::DeserializeOwned;
@@ -50,7 +73,8 @@ pub enum ConflictPolicy {
     /// The server's copy wins: a write based on an outdated copy is refused
     /// and the writer gets the server's.
     ServerAuthority,
-    /// The later write (by hybrid logical clock) wins.
+    /// The write the server accepts last wins (the server stamps each
+    /// write it accepts; a client's own stamp decides nothing).
     LastWriterWins,
     /// Both are combined by a function of the two values (server's first).
     Merge(MergeFn),
@@ -66,6 +90,55 @@ impl std::fmt::Debug for ConflictPolicy {
     }
 }
 
+/// What a principal asks to do with a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    /// Receive it in a pull (or a refusal's copy of it).
+    Read,
+    /// Create, change, or delete it.
+    Write,
+}
+
+/// A rule deciding `(principal, owner, operation)`: whether the principal
+/// may do the operation on a record the owner created.
+pub type AccessRule = Arc<dyn Fn(&str, &str, Operation) -> bool + Send + Sync>;
+
+/// Who may read and write each record of a collection. A record's owner is
+/// the principal that created it; it never changes.
+#[derive(Clone)]
+pub enum Access {
+    /// Only a record's owner reads and writes it.
+    Owner,
+    /// Every principal the route lets in reads and writes every record.
+    Everyone,
+    /// The rule decides, record by record.
+    Rule(AccessRule),
+}
+
+impl Access {
+    fn allows(&self, principal: &str, owner: &str, operation: Operation) -> bool {
+        match self {
+            Self::Owner => principal == owner,
+            Self::Everyone => true,
+            Self::Rule(rule) => rule(principal, owner, operation),
+        }
+    }
+}
+
+impl std::fmt::Debug for Access {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Owner => "Owner",
+            Self::Everyone => "Everyone",
+            Self::Rule(_) => "Rule",
+        })
+    }
+}
+
+/// The most changes one pull answers with; the replica pulls again for the
+/// rest ([`PullReply::Changes::more`]).
+pub const PAGE: usize = 1_000;
+
 /// One write, as it travels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {
@@ -75,19 +148,40 @@ pub struct Change {
     pub id: String,
     /// Its new value, or `None` for a deletion.
     pub value: Option<Value>,
-    /// When it was written.
+    /// When it was written: the writer's clock while the write is pending,
+    /// the server's once the server accepted it (the server ignores the
+    /// writer's).
     pub stamp: Hlc,
     /// The schema version it was written at.
     pub version: u32,
-    /// The server sequence the writer's copy was based on (for server
-    /// authority).
+    /// The server sequence of the copy the write was based on (server
+    /// authority accepts the write only if that is still the record's
+    /// sequence, in the server's current epoch).
     pub base: u64,
     /// The server's sequence number, once accepted.
     #[serde(default)]
     pub sequence: u64,
 }
 
-/// Which records a replica wants: those whose `field` equals `value`.
+impl Change {
+    /// What a refused writer is told when it may not see the server's copy,
+    /// or there is none: the record does not exist for it.
+    fn absent(&self) -> Self {
+        Self {
+            collection: self.collection.clone(),
+            id: self.id.clone(),
+            value: None,
+            stamp: Hlc::default(),
+            version: self.version,
+            base: 0,
+            sequence: 0,
+        }
+    }
+}
+
+/// Which records a replica wants: those whose `field` equals `value`. A
+/// preference, not access control: [`Access`] decides what a replica may
+/// receive at all.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Filter {
     /// The field.
@@ -110,6 +204,9 @@ pub struct Push {
     pub changes: Vec<Change>,
     /// The writer's schema version for each collection.
     pub versions: BTreeMap<String, u32>,
+    /// The server epoch the writes' bases come from (0: none yet).
+    #[serde(default)]
+    pub epoch: u64,
 }
 
 /// A pull.
@@ -123,14 +220,20 @@ pub struct Pull {
     pub filter: Option<Filter>,
     /// Its schema version.
     pub version: u32,
+    /// The server epoch `since` comes from (0: none yet).
+    #[serde(default)]
+    pub epoch: u64,
 }
 
-/// The server's answer to a push.
+/// The server's answer to a push: every write is either accepted or
+/// refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PushReply {
-    /// Writes accepted, with their sequence numbers.
+    /// Writes accepted, with the server's sequence numbers and stamps.
     pub accepted: Vec<Change>,
-    /// Writes refused (server authority), with the server's copy instead.
+    /// Writes refused, each answered by the server's copy, or by a deletion
+    /// when the writer may not see the copy or there is none (an unknown
+    /// collection, a write it may not make, a schema with no upgrade).
     pub refused: Vec<Change>,
 }
 
@@ -139,10 +242,17 @@ pub struct PushReply {
 pub enum PullReply {
     /// The changes since, and the new cursor.
     Changes {
-        /// The changes.
+        /// The changes, at most [`PAGE`].
         changes: Vec<Change>,
-        /// The latest sequence.
+        /// The sequence to pull from next.
         cursor: u64,
+        /// The server's epoch.
+        epoch: u64,
+        /// The pull named another epoch, so these are the changes since
+        /// the start: the replica's copy is to be rebuilt from them.
+        reset: bool,
+        /// More changes are waiting: pull again from `cursor`.
+        more: bool,
     },
     /// The replica's schema is too old to read what the server holds.
     NeedsUpgrade {
@@ -158,7 +268,7 @@ pub enum SyncError {
     Unreachable(String),
     /// The server needs a newer application.
     NeedsUpgrade(u32),
-    /// A record could not be read.
+    /// A record or snapshot could not be read or written.
     Decode(String),
 }
 
@@ -185,19 +295,32 @@ pub trait SyncTransport: Send + Sync {
     async fn pull(&self, pull: Pull) -> Result<PullReply, SyncError>;
 }
 
+/// A record as the server holds it: its latest change and its owner.
+#[derive(Clone)]
+struct Stored {
+    change: Change,
+    owner: String,
+}
+
 struct CollectionState {
     policy: ConflictPolicy,
+    access: Access,
     version: u32,
     minimum_readable: u32,
     upgrade: Arc<dyn Fn(u32, Value) -> Result<Value, String> + Send + Sync>,
-    records: BTreeMap<String, Change>,
+    records: BTreeMap<String, Stored>,
+    /// Record ids by their current sequence, so a pull reads only what is
+    /// newer than its cursor.
+    by_sequence: BTreeMap<u64, String>,
 }
 
 /// The server side of sync: every collection's current records, in
-/// sequence order.
+/// sequence order, with who owns each.
 pub struct SyncServer {
     collections: BTreeMap<String, CollectionState>,
     sequence: u64,
+    epoch: u64,
+    clock: HlcClock,
     notify: tokio::sync::broadcast::Sender<u64>,
 }
 
@@ -207,29 +330,51 @@ impl Default for SyncServer {
     }
 }
 
+/// A fresh, nonzero epoch: random, or the time if the random source fails
+/// (two servers starting in the same nanosecond is the lesser risk).
+fn fresh_epoch() -> u64 {
+    let mut bytes = [0u8; 8];
+    let random = getrandom::fill(&mut bytes).map_or(0, |()| u64::from_le_bytes(bytes));
+    if random != 0 {
+        return random;
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |since| u64::try_from(since.as_nanos()).unwrap_or(u64::MAX).max(1))
+}
+
 impl SyncServer {
-    /// A server with no collections.
+    /// A server with no collections, in a new epoch.
     #[must_use]
     pub fn new() -> Self {
         Self {
             collections: BTreeMap::new(),
             sequence: 0,
+            epoch: fresh_epoch(),
+            clock: HlcClock::new(0),
             notify: tokio::sync::broadcast::channel(64).0,
         }
     }
 
-    /// Serves collection `T` with `policy`; replicas older than
-    /// `minimum_readable` are told to upgrade.
+    /// Serves collection `T` with `policy` and `access`; replicas older
+    /// than `minimum_readable` are told to upgrade.
     #[must_use]
-    pub fn collection<T: Record>(mut self, policy: ConflictPolicy, minimum_readable: u32) -> Self {
+    pub fn collection<T: Record>(
+        mut self,
+        policy: ConflictPolicy,
+        minimum_readable: u32,
+        access: Access,
+    ) -> Self {
         self.collections.insert(
             T::COLLECTION.to_owned(),
             CollectionState {
                 policy,
+                access,
                 version: T::VERSION,
                 minimum_readable,
                 upgrade: Arc::new(T::upgrade),
                 records: BTreeMap::new(),
+                by_sequence: BTreeMap::new(),
             },
         );
         self
@@ -241,6 +386,13 @@ impl SyncServer {
         self.sequence
     }
 
+    /// This server's epoch: chosen when it was made, so a replica can tell
+    /// a restarted server from the one its cursor came from.
+    #[must_use]
+    pub const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// A receiver told the sequence after every accepted write (server
     /// push: a replica waiting on it syncs when something changed).
     #[must_use]
@@ -248,54 +400,68 @@ impl SyncServer {
         self.notify.subscribe()
     }
 
-    /// Applies a push.
-    pub fn push(&mut self, push: Push) -> PushReply {
+    /// Applies a push from `principal` (the application's stable id for
+    /// the signed-in user). Every write is accepted or refused.
+    pub fn push(&mut self, principal: &str, push: Push) -> PushReply {
         let mut reply = PushReply { accepted: Vec::new(), refused: Vec::new() };
+        let bases_trusted = push.epoch == self.epoch;
         for mut change in push.changes {
-            let Some(state) = self.collections.get_mut(&change.collection) else { continue };
+            let Some(state) = self.collections.get_mut(&change.collection) else {
+                reply.refused.push(change.absent());
+                continue;
+            };
+            let existing = state.records.get(&change.id).cloned();
+            let owner =
+                existing.as_ref().map_or(principal, |stored| stored.owner.as_str()).to_owned();
+            let refusal = existing
+                .as_ref()
+                .filter(|stored| state.access.allows(principal, &stored.owner, Operation::Read))
+                .map_or_else(|| change.absent(), |stored| stored.change.clone());
+            if !state.access.allows(principal, &owner, Operation::Write) {
+                reply.refused.push(refusal);
+                continue;
+            }
             // A write from an older schema is brought up to date first.
             if change.version < state.version {
                 if let Some(value) = change.value.take() {
-                    match (state.upgrade)(change.version, value) {
-                        Ok(upgraded) => change.value = Some(upgraded),
-                        Err(_) => continue,
-                    }
+                    let Ok(upgraded) = (state.upgrade)(change.version, value) else {
+                        reply.refused.push(refusal);
+                        continue;
+                    };
+                    change.value = Some(upgraded);
                 }
                 change.version = state.version;
             }
-            let existing = state.records.get(&change.id).cloned();
-            let winner = match (&state.policy, &existing) {
-                (_, None) => Some(change),
+            let value = match (&state.policy, &existing) {
+                (_, None) | (ConflictPolicy::LastWriterWins, Some(_)) => change.value,
                 (ConflictPolicy::ServerAuthority, Some(current)) => {
-                    if change.base >= current.sequence {
-                        Some(change)
+                    if bases_trusted && change.base == current.change.sequence {
+                        change.value
                     } else {
-                        reply.refused.push(current.clone());
-                        None
-                    }
-                }
-                (ConflictPolicy::LastWriterWins, Some(current)) => {
-                    if change.stamp > current.stamp {
-                        Some(change)
-                    } else {
-                        reply.refused.push(current.clone());
-                        None
+                        reply.refused.push(refusal);
+                        continue;
                     }
                 }
                 (ConflictPolicy::Merge(merge), Some(current)) => {
-                    let value = match (&current.value, &change.value) {
+                    match (&current.change.value, &change.value) {
                         (Some(server), Some(client)) => Some(merge(server, client)),
                         (_, client) => client.clone(),
-                    };
-                    Some(Change { value, stamp: change.stamp.max(current.stamp), ..change })
+                    }
                 }
             };
-            if let Some(mut winner) = winner {
-                self.sequence += 1;
-                winner.sequence = self.sequence;
-                state.records.insert(winner.id.clone(), winner.clone());
-                reply.accepted.push(winner);
-            }
+            self.sequence += 1;
+            let based_on = existing.as_ref().map_or(0, |stored| stored.change.sequence);
+            let accepted = Change {
+                value,
+                stamp: self.clock.now(),
+                base: based_on,
+                sequence: self.sequence,
+                ..change
+            };
+            state.by_sequence.remove(&based_on);
+            state.by_sequence.insert(accepted.sequence, accepted.id.clone());
+            state.records.insert(accepted.id.clone(), Stored { change: accepted.clone(), owner });
+            reply.accepted.push(accepted);
         }
         if !reply.accepted.is_empty() {
             let _ = self.notify.send(self.sequence);
@@ -303,40 +469,58 @@ impl SyncServer {
         reply
     }
 
-    /// Answers a pull.
+    /// Answers a pull from `principal`: the records it may read, newer than
+    /// its cursor, at most [`PAGE`] at a time.
     #[must_use]
-    pub fn pull(&self, pull: &Pull) -> PullReply {
+    pub fn pull(&self, principal: &str, pull: &Pull) -> PullReply {
+        let reset = pull.epoch != self.epoch;
         let Some(state) = self.collections.get(&pull.collection) else {
-            return PullReply::Changes { changes: Vec::new(), cursor: self.sequence };
+            let (cursor, epoch) = (self.sequence, self.epoch);
+            return PullReply::Changes { changes: Vec::new(), cursor, epoch, reset, more: false };
         };
         if pull.version < state.minimum_readable {
             return PullReply::NeedsUpgrade { minimum: state.minimum_readable };
         }
-        let mut changes: Vec<Change> = state
-            .records
-            .values()
-            .filter(|change| change.sequence > pull.since)
-            .filter(|change| pull.filter.as_ref().is_none_or(|filter| filter.matches(change)))
-            .cloned()
-            .collect();
-        changes.sort_by_key(|change| change.sequence);
-        PullReply::Changes { changes, cursor: self.sequence }
+        let since = if reset { 0 } else { pull.since };
+        let mut changes = Vec::new();
+        let mut scanned = since;
+        let mut more = false;
+        for (&sequence, id) in state.by_sequence.range(since.saturating_add(1)..) {
+            if changes.len() == PAGE {
+                more = true;
+                break;
+            }
+            scanned = sequence;
+            let Some(stored) = state.records.get(id) else { continue };
+            if state.access.allows(principal, &stored.owner, Operation::Read)
+                && pull.filter.as_ref().is_none_or(|filter| filter.matches(&stored.change))
+            {
+                changes.push(stored.change.clone());
+            }
+        }
+        let cursor = if more { scanned } else { self.sequence };
+        PullReply::Changes { changes, cursor, epoch: self.epoch, reset, more }
     }
 }
 
-/// A transport to a server in the same process, which can be taken
-/// offline (for tests and examples).
+/// A transport to a server in the same process, acting as one principal,
+/// which can be taken offline (for tests and examples).
 #[derive(Clone)]
 pub struct InMemory {
     server: Arc<Mutex<SyncServer>>,
+    principal: String,
     online: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl InMemory {
-    /// A transport to `server`.
+    /// A transport to `server`, signed in as `principal`.
     #[must_use]
-    pub fn new(server: Arc<Mutex<SyncServer>>) -> Self {
-        Self { server, online: Arc::new(std::sync::atomic::AtomicBool::new(true)) }
+    pub fn new(server: Arc<Mutex<SyncServer>>, principal: impl Into<String>) -> Self {
+        Self {
+            server,
+            principal: principal.into(),
+            online: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        }
     }
 
     /// Goes offline or back online.
@@ -357,12 +541,12 @@ impl InMemory {
 impl SyncTransport for InMemory {
     async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
         self.check()?;
-        Ok(self.server.lock().unwrap_or_else(PoisonError::into_inner).push(push))
+        Ok(self.server.lock().unwrap_or_else(PoisonError::into_inner).push(&self.principal, push))
     }
 
     async fn pull(&self, pull: Pull) -> Result<PullReply, SyncError> {
         self.check()?;
-        Ok(self.server.lock().unwrap_or_else(PoisonError::into_inner).pull(&pull))
+        Ok(self.server.lock().unwrap_or_else(PoisonError::into_inner).pull(&self.principal, &pull))
     }
 }
 
@@ -372,6 +556,9 @@ struct Local {
     records: BTreeMap<String, Change>,
     pending: BTreeMap<String, Change>,
     cursor: u64,
+    /// The server epoch `cursor` and the records' sequences come from.
+    #[serde(default)]
+    epoch: u64,
 }
 
 /// A local-first replicated collection of `T`.
@@ -387,7 +574,8 @@ pub struct SyncedCollection<T: Record> {
 pub struct SyncReport {
     /// Local writes the server accepted.
     pub sent: usize,
-    /// Local writes the server refused (its copy is now local).
+    /// Local writes the server refused (its copy, or the record's absence,
+    /// is now local).
     pub refused: usize,
     /// Remote changes applied.
     pub received: usize,
@@ -410,16 +598,23 @@ impl<T: Record> SyncedCollection<T> {
     }
 
     /// The local copy, serialized, to persist (offline survives a restart).
-    #[must_use]
-    pub fn snapshot(&self) -> Value {
-        serde_json::to_value(&self.local).unwrap_or(Value::Null)
+    ///
+    /// # Errors
+    ///
+    /// The copy does not serialize.
+    pub fn snapshot(&self) -> Result<Value, SyncError> {
+        serde_json::to_value(&self.local).map_err(|error| SyncError::Decode(error.to_string()))
     }
 
     /// Restores a [`Self::snapshot`].
-    pub fn restore(&mut self, snapshot: Value) {
-        if let Ok(local) = serde_json::from_value(snapshot) {
-            self.local = local;
-        }
+    ///
+    /// # Errors
+    ///
+    /// `snapshot` is not one; the local copy is left as it was.
+    pub fn restore(&mut self, snapshot: Value) -> Result<(), SyncError> {
+        self.local = serde_json::from_value(snapshot)
+            .map_err(|error| SyncError::Decode(error.to_string()))?;
+        Ok(())
     }
 
     /// Moves this replica's clock past a stamp from the server. A stamp
@@ -495,7 +690,11 @@ impl<T: Record> SyncedCollection<T> {
         self.local.pending.len()
     }
 
-    /// Pushes local writes and pulls remote ones.
+    /// Pushes local writes and pulls remote ones, every page of them.
+    ///
+    /// When the server is in a new epoch (it restarted), the replica reads
+    /// everything again and sends back what it holds that the server no
+    /// longer does.
     ///
     /// # Errors
     ///
@@ -506,7 +705,7 @@ impl<T: Record> SyncedCollection<T> {
         if !self.local.pending.is_empty() {
             let changes: Vec<Change> = self.local.pending.values().cloned().collect();
             let versions = BTreeMap::from([(T::COLLECTION.to_owned(), T::VERSION)]);
-            let reply = transport.push(Push { changes, versions }).await?;
+            let reply = transport.push(Push { changes, versions, epoch: self.local.epoch }).await?;
             for accepted in reply.accepted {
                 self.adopt(accepted.stamp);
                 self.local.pending.remove(&accepted.id);
@@ -520,26 +719,62 @@ impl<T: Record> SyncedCollection<T> {
                 report.refused += 1;
             }
         }
-        let pull = Pull {
-            collection: T::COLLECTION.into(),
-            since: self.local.cursor,
-            filter: self.filter.clone(),
-            version: T::VERSION,
-        };
-        match transport.pull(pull).await? {
-            PullReply::NeedsUpgrade { minimum } => Err(SyncError::NeedsUpgrade(minimum)),
-            PullReply::Changes { changes, cursor } => {
-                for change in changes {
-                    self.adopt(change.stamp);
-                    // A local write not yet sent is settled at its push.
-                    if !self.local.pending.contains_key(&change.id) {
-                        self.local.records.insert(change.id.clone(), change);
-                        report.received += 1;
+        // The ids the server delivered since a reset: the rest it lacks.
+        let mut rebuilt: Option<BTreeSet<String>> = None;
+        loop {
+            let pull = Pull {
+                collection: T::COLLECTION.into(),
+                since: self.local.cursor,
+                filter: self.filter.clone(),
+                version: T::VERSION,
+                epoch: self.local.epoch,
+            };
+            match transport.pull(pull).await? {
+                PullReply::NeedsUpgrade { minimum } => {
+                    return Err(SyncError::NeedsUpgrade(minimum));
+                }
+                PullReply::Changes { changes, cursor, epoch, reset, more } => {
+                    if reset {
+                        rebuilt = Some(BTreeSet::new());
+                    }
+                    for change in changes {
+                        self.adopt(change.stamp);
+                        if let Some(held) = rebuilt.as_mut() {
+                            held.insert(change.id.clone());
+                        }
+                        // A local write not yet sent is settled at its push.
+                        if !self.local.pending.contains_key(&change.id) {
+                            self.local.records.insert(change.id.clone(), change);
+                            report.received += 1;
+                        }
+                    }
+                    self.local.cursor = cursor;
+                    self.local.epoch = epoch;
+                    if !more {
+                        break;
                     }
                 }
-                self.local.cursor = cursor;
-                Ok(report)
             }
         }
+        if let Some(held) = rebuilt {
+            // A record the new server did not send: an unfiltered replica
+            // sends it back as a new write (the server lost it); a filtered
+            // one cannot tell lost from filtered out, so it drops its copy.
+            let resend = self.filter.is_none();
+            let pending = &mut self.local.pending;
+            self.local.records.retain(|id, record| {
+                if held.contains(id) || pending.contains_key(id) {
+                    return true;
+                }
+                if resend && record.value.is_some() {
+                    record.sequence = 0;
+                    record.base = 0;
+                    pending.insert(id.clone(), record.clone());
+                    return true;
+                }
+                false
+            });
+        }
+        Ok(report)
     }
 }

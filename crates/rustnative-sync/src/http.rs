@@ -99,6 +99,7 @@ pub mod server {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
 
+    use rustnative_server::auth::Principal;
     use rustnative_server::handler::{Guarded, MethodRouter};
     use rustnative_server::{Json, Query, ServerApp, get, post};
     use serde::Deserialize;
@@ -111,26 +112,37 @@ pub mod server {
     }
 
     /// Adds the sync endpoints to `app`, each guarded by `guard`
-    /// (`|router| router.signed_in::<User>()`).
+    /// (`|router| router.signed_in::<User>()`). Each push and pull is made
+    /// as the request's `Principal<P>` (`401` without one), named by
+    /// `identify` (the user's stable id), and the collection's
+    /// [`Access`](crate::replica::Access) decides what it may read and
+    /// write.
     #[must_use]
-    pub fn mount(
+    pub fn mount<P: Clone + Send + Sync + 'static>(
         app: ServerApp,
         sync: &Arc<Mutex<SyncServer>>,
         guard: impl Fn(MethodRouter) -> MethodRouter<Guarded>,
+        identify: impl Fn(&P) -> String + Send + Sync + 'static,
     ) -> ServerApp {
+        let identify: Arc<dyn Fn(&P) -> String + Send + Sync> = Arc::new(identify);
         let (pushing, pulling, waiting) = (Arc::clone(sync), Arc::clone(sync), Arc::clone(sync));
+        let (pusher, puller) = (Arc::clone(&identify), identify);
         app.route(
             "/_sync/push",
-            guard(post(move |Json(push): Json<Push>| {
-                let sync = Arc::clone(&pushing);
-                async move { Json(sync.lock().unwrap_or_else(PoisonError::into_inner).push(push)) }
+            guard(post(move |Principal(principal): Principal<P>, Json(push): Json<Push>| {
+                let (sync, who) = (Arc::clone(&pushing), pusher(&principal));
+                async move {
+                    Json(sync.lock().unwrap_or_else(PoisonError::into_inner).push(&who, push))
+                }
             })),
         )
         .route(
             "/_sync/pull",
-            guard(post(move |Json(pull): Json<Pull>| {
-                let sync = Arc::clone(&pulling);
-                async move { Json(sync.lock().unwrap_or_else(PoisonError::into_inner).pull(&pull)) }
+            guard(post(move |Principal(principal): Principal<P>, Json(pull): Json<Pull>| {
+                let (sync, who) = (Arc::clone(&pulling), puller(&principal));
+                async move {
+                    Json(sync.lock().unwrap_or_else(PoisonError::into_inner).pull(&who, &pull))
+                }
             })),
         )
         .route(

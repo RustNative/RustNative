@@ -12,7 +12,7 @@ in three places:
 
 ```rust
 let server = Arc::new(Mutex::new(
-    SyncServer::new().collection::<Note>(ConflictPolicy::LastWriterWins, 1),
+    SyncServer::new().collection::<Note>(ConflictPolicy::LastWriterWins, 1, Access::Owner),
 ));
 let mut notes = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(replica)));
 notes.put(&note);              // local first; works offline
@@ -21,18 +21,40 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
 
 - **Local first.** Reads and writes use the local copy. Writes made
   offline stay pending until a sync succeeds. `snapshot` and `restore`
-  persist the copy across restarts.
-- **Conflict policy.** The server declares one per collection:
-  - `ServerAuthority`: a write based on an outdated copy is refused, and
-    the writer receives the server's copy.
-  - `LastWriterWins`: every write carries a hybrid logical clock stamp, and
-    the later stamp wins. `HlcClock::new` reads the system's wall time;
+  persist the copy across restarts (`restore` refuses what is not a
+  snapshot).
+- **Access.** Every push and pull is made as a principal (over HTTP, the
+  request's `Principal<P>`; `InMemory::new(server, principal)` in
+  process). The collection's `Access` decides, record by record: `Owner`
+  (only the principal that created a record), `Everyone`, or a
+  `Rule(principal, owner, operation)`. A `Filter` is a preference, not
+  access control.
+- **Conflict policy.** The server declares one per collection, and
+  assigns the conflict metadata itself: a client's stamp and base decide
+  nothing it could forge.
+  - `ServerAuthority`: a write is accepted only if its base is the
+    sequence the server gave the record; otherwise it is refused, and the
+    writer receives the server's copy (or the record's absence, if it may
+    not read it).
+  - `LastWriterWins`: the server stamps every write it accepts with its
+    own hybrid logical clock, so the write it accepts last wins.
+    `HlcClock::new` reads the system's wall time;
     `HlcClock::with_clock(replica, clock, epoch)` reads a core `Clock`
-    instead (`Services::clock`, or a `ManualClock` a test advances).
+    instead (`Services::clock`, or a `ManualClock` a test advances). A
+    clock refuses a remote stamp more than `max_drift` (60 s) ahead.
   - `Merge(fn)`: the two values are combined. For collaborative text,
     merge the CRDTs inside them, as `examples/collab-notes` does.
+- **Every write is settled.** A write to an unknown collection, one the
+  writer may not make, or one with no schema upgrade is refused, never
+  left pending to be resent forever.
 - **Partial replication.** A `Filter` (a field equal to a value) limits
   what a replica pulls.
+- **Paged pulls.** A pull returns at most `PAGE` (1000) changes; `sync`
+  pulls until nothing more is waiting.
+- **Restarts.** The server has an epoch, chosen when it starts. A replica
+  whose cursor is from another epoch reads everything again, and an
+  unfiltered replica sends back what the new server no longer holds. The
+  server itself keeps its records in memory.
 - **Server push.** `SyncServer::subscribe` signals every accepted write.
   Over HTTP, `GET /_sync/wait?since=N` long-polls for it.
 - **Schema versions.**
