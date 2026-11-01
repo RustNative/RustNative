@@ -43,8 +43,9 @@ fn counters(replica: u64, ops: &[(u8, u8)]) -> (GCounter, PnCounter) {
 
 fn set(replica: u64, ops: &[(u8, u8)]) -> OrSet<u8> {
     let mut set = OrSet::default();
-    for (kind, value) in ops {
-        if *kind == 0 { set.remove(value) } else { set.add(replica, *value) }
+    for (index, (kind, value)) in ops.iter().enumerate() {
+        let at = stamp(u64::try_from(index).unwrap() + 1, replica);
+        if *kind == 0 { set.remove(value) } else { set.add(*value, at) }
     }
     set
 }
@@ -100,6 +101,9 @@ proptest! {
         let mut ba = b.clone();
         ba.merge(&a);
         prop_assert_eq!(ab.text(), ba.text());
+        // The order kept as elements arrive is the order rebuilt from them.
+        let rebuilt: Rga<char> = serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
+        prop_assert_eq!(rebuilt.text(), a.text());
     }
 
     #[test]
@@ -129,10 +133,10 @@ fn concurrent_edits_to_text_interleave_the_same_everywhere() {
 #[test]
 fn an_add_survives_a_concurrent_remove() {
     let mut ada = OrSet::default();
-    ada.add(1, "milk");
+    ada.add("milk", stamp(1, 1));
     let mut grace = ada.clone();
     grace.remove(&"milk");
-    ada.add(1, "milk"); // Ada added it again, concurrently.
+    ada.add("milk", stamp(2, 1)); // Ada added it again, concurrently.
     grace.merge(&ada);
     assert!(grace.contains(&"milk"));
 }
@@ -144,7 +148,55 @@ fn every_type_travels_as_json() {
     let back: Rga<char> = serde_json::from_value(serde_json::to_value(&text).unwrap()).unwrap();
     assert_eq!(back, text);
     let mut set = OrSet::default();
-    set.add(1, 'x');
+    set.add('x', stamp(1, 1));
     let back: OrSet<char> = serde_json::from_value(serde_json::to_value(&set).unwrap()).unwrap();
     assert_eq!(back, set);
+}
+
+// L9-F50: a replica restarted empty, with the same id, must not reuse a dot
+// its earlier life added and removed.
+#[test]
+fn a_restarted_replica_does_not_reissue_a_removed_dot() {
+    let mut before = OrSet::default();
+    before.add("x", stamp(10, 1));
+    before.remove(&"x");
+    let mut restarted = OrSet::default();
+    restarted.add("y", stamp(20, 1));
+    before.merge(&restarted);
+    assert!(before.contains(&"y"));
+}
+
+// L9-F42: equal stamps with different values settle the same everywhere.
+#[test]
+fn registers_with_equal_stamps_converge() {
+    let mut left = LwwRegister::new("left", stamp(5, 1));
+    let mut right = LwwRegister::new("right", stamp(5, 1));
+    let (before_left, before_right) = (left.clone(), right.clone());
+    left.merge(&before_right);
+    right.merge(&before_left);
+    assert_eq!(left, right);
+}
+
+// L9-F42: an element that arrives before the one it follows is placed
+// once that one arrives.
+#[test]
+fn an_element_arriving_before_its_predecessor_is_placed_when_it_arrives() {
+    let mut text = Rga::default();
+    text.insert_after(Some(stamp(1, 1)), 'b', stamp(2, 1));
+    assert_eq!(text.text(), "", "held until its predecessor arrives");
+    text.insert_after(None, 'a', stamp(1, 1));
+    assert_eq!(text.text(), "ab");
+}
+
+// L9-F42: typing a long text stays fast (no full re-ordering per key).
+#[test]
+fn typing_ten_thousand_characters_is_linear_enough() {
+    let started = std::time::Instant::now();
+    let mut text = Rga::default();
+    for index in 0..10_000u64 {
+        let at = usize::try_from(index).unwrap();
+        text.insert(at, 'x', stamp(index + 1, 1));
+    }
+    assert_eq!(text.to_vec().len(), 10_000);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
 }

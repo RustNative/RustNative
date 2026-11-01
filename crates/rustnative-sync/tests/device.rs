@@ -105,7 +105,7 @@ fn a_device_converges_after_a_period_offline() {
             agent.reconcile(&desired, DevicePolicy::DesiredWins, heater, device.now()).unwrap();
         }
         if let Some(report) = agent.take_reports() {
-            twin.report(report);
+            twin.report(report).unwrap();
         }
     };
     let mut bus = bus;

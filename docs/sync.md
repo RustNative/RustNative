@@ -73,7 +73,20 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
 `GCounter`, `PnCounter`, `LwwRegister`, `OrSet` (an add wins over a
 concurrent remove), `LwwMap`, and `Rga` (a sequence, for lists and
 collaborative text). Property tests (`tests/crdt.rs`) check that every
-merge is commutative, associative, and idempotent.
+merge is commutative, associative, and idempotent; `tests/convergence.rs`
+runs three to five replicas through random edits and a random delivery
+schedule (reordered, duplicated, delayed) and checks they end equal, for
+the replicated types and for synced collections.
+
+- `OrSet::add(value, stamp)` takes the replica's `HlcClock::now()`, so a
+  replica restarted with an empty set never reuses a dot it already
+  issued.
+- `LwwRegister` and `LwwMap` settle equal stamps by the values' JSON, the
+  same way everywhere.
+- `Rga` keeps its document order as elements arrive (a local edit scans
+  the sequence once; it does not re-order it). An element that arrives
+  before its predecessor is held until that one arrives. Deleted elements
+  stay as tombstones: a concurrent insert may name one as its place.
 
 ## Server-interactive mode
 

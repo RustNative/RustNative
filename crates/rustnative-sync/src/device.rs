@@ -23,6 +23,38 @@ use serde_json::Value;
 
 use crate::clock::Hlc;
 
+/// Why a device payload or report was not taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceError {
+    /// A state did not serialize.
+    Encode(String),
+    /// A payload is not a versioned state.
+    Decode(String),
+    /// A report claims a desired version the cloud never declared (a
+    /// forged or confused report must not read as converged).
+    AheadOfDesired {
+        /// The version the report claims.
+        reported: u64,
+        /// The newest version the cloud declared.
+        desired: u64,
+    },
+}
+
+impl std::fmt::Display for DeviceError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Encode(error) => write!(formatter, "the state does not serialize: {error}"),
+            Self::Decode(error) => write!(formatter, "the payload is not a device state: {error}"),
+            Self::AheadOfDesired { reported, desired } => write!(
+                formatter,
+                "a report for desired version {reported}, but only {desired} was declared"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DeviceError {}
+
 /// A versioned state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Versioned<T> {
@@ -55,11 +87,24 @@ impl<T: Clone + PartialEq> Twin<T> {
         self.desired = Versioned { value, version: self.desired.version + 1, stamp };
     }
 
-    /// Records a report.
-    pub fn report(&mut self, reported: Versioned<T>) {
+    /// Records a report, unless it is stamped no later than the one held
+    /// (a late duplicate, which is ignored).
+    ///
+    /// # Errors
+    ///
+    /// The report claims a desired version newer than this twin's; it is
+    /// not recorded.
+    pub fn report(&mut self, reported: Versioned<T>) -> Result<(), DeviceError> {
+        if reported.version > self.desired.version {
+            return Err(DeviceError::AheadOfDesired {
+                reported: reported.version,
+                desired: self.desired.version,
+            });
+        }
         if self.reported.as_ref().is_none_or(|current| reported.stamp > current.stamp) {
             self.reported = Some(reported);
         }
+        Ok(())
     }
 
     /// Whether the device has converged on the newest desire.
@@ -181,11 +226,15 @@ pub trait DeviceModel: Sized {
 
 /// Serializes a twin's desired state for a topic (`devices/<id>/desired`).
 ///
+/// The payload is JSON: `{"value":…,"version":…,"stamp":{"wall":…,
+/// "counter":…,"replica":…}}`. `tests/fixtures/device/` freezes each
+/// version of it; a change must still read the older ones.
+///
 /// # Errors
 ///
 /// The state does not serialize.
-pub fn encode<T: Serialize>(state: &Versioned<T>) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(state).map_err(|error| error.to_string())
+pub fn encode<T: Serialize>(state: &Versioned<T>) -> Result<Vec<u8>, DeviceError> {
+    serde_json::to_vec(state).map_err(|error| DeviceError::Encode(error.to_string()))
 }
 
 /// Reads a versioned state from a topic's payload.
@@ -193,6 +242,6 @@ pub fn encode<T: Serialize>(state: &Versioned<T>) -> Result<Vec<u8>, String> {
 /// # Errors
 ///
 /// The payload is not one.
-pub fn decode<T: DeserializeOwned>(payload: &[u8]) -> Result<Versioned<T>, String> {
-    serde_json::from_slice(payload).map_err(|error| error.to_string())
+pub fn decode<T: DeserializeOwned>(payload: &[u8]) -> Result<Versioned<T>, DeviceError> {
+    serde_json::from_slice(payload).map_err(|error| DeviceError::Decode(error.to_string()))
 }

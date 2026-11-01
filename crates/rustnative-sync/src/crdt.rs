@@ -9,6 +9,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::{Hlc, ReplicaId};
 
+/// Whether a write of `value` at `stamp` replaces one of `current` at
+/// `current_stamp`: the later stamp wins, and equal stamps (one replica
+/// reusing a stamp, as after a restart with its clock set back) are settled
+/// by the values' serialized bytes, the same way on every replica.
+fn replaces<T: Serialize>(stamp: Hlc, value: &T, current_stamp: Hlc, current: &T) -> bool {
+    stamp > current_stamp
+        || (stamp == current_stamp
+            && serde_json::to_vec(value).unwrap_or_default()
+                > serde_json::to_vec(current).unwrap_or_default())
+}
+
 /// A replicated value.
 pub trait Crdt: Clone {
     /// Folds `other`'s state into this one.
@@ -88,14 +99,6 @@ impl<T> LwwRegister<T> {
         Self { value, stamp }
     }
 
-    /// Writes `value` at `stamp`, if that is later than the current write.
-    pub fn set(&mut self, value: T, stamp: Hlc) {
-        if stamp > self.stamp {
-            self.value = value;
-            self.stamp = stamp;
-        }
-    }
-
     /// The value.
     pub const fn get(&self) -> &T {
         &self.value
@@ -107,16 +110,30 @@ impl<T> LwwRegister<T> {
     }
 }
 
-impl<T: Clone> Crdt for LwwRegister<T> {
+impl<T: Serialize> LwwRegister<T> {
+    /// Writes `value` at `stamp`, if that is later than the current write
+    /// (equal stamps: see [`Crdt::merge`] for this type).
+    pub fn set(&mut self, value: T, stamp: Hlc) {
+        if replaces(stamp, &value, self.stamp, &self.value) {
+            self.value = value;
+            self.stamp = stamp;
+        }
+    }
+}
+
+impl<T: Clone + Serialize> Crdt for LwwRegister<T> {
+    /// The later stamp wins; on equal stamps, the value whose JSON is
+    /// greater, so replicas never keep two values for one stamp.
     fn merge(&mut self, other: &Self) {
-        if other.stamp > self.stamp {
+        if replaces(other.stamp, &other.value, self.stamp, &self.value) {
             self.value = other.value.clone();
             self.stamp = other.stamp;
         }
     }
 }
 
-/// A unique tag for one add.
+/// A unique tag for one add: the replica, and a number that grows with
+/// its clock.
 pub type Dot = (ReplicaId, u64);
 
 /// A set where an add wins over a concurrent remove (observed-remove).
@@ -134,11 +151,17 @@ impl<T: Ord> Default for OrSet<T> {
 }
 
 impl<T: Ord + Clone> OrSet<T> {
-    /// Adds `value` on `replica`.
-    pub fn add(&mut self, replica: ReplicaId, value: T) {
-        let counter = self.counters.entry(replica).or_default();
-        *counter += 1;
-        self.adds.entry(value).or_default().insert((replica, *counter));
+    /// Adds `value`, as the replica that made `stamp` (its
+    /// [`HlcClock::now`](crate::HlcClock::now)).
+    ///
+    /// The add's dot follows the clock as well as this set's own count, so
+    /// a replica restarted with an empty set and the same id never reuses
+    /// a dot its earlier life added and removed (which every peer holds as
+    /// removed, so the new add would be invisible).
+    pub fn add(&mut self, value: T, stamp: Hlc) {
+        let counter = self.counters.entry(stamp.replica).or_default();
+        *counter = counter.saturating_add(1).max(dot_number(stamp));
+        self.adds.entry(value).or_default().insert((stamp.replica, *counter));
     }
 
     /// Removes `value` as this replica sees it: adds made concurrently
@@ -177,6 +200,14 @@ impl<T: Ord + Clone> Crdt for OrSet<T> {
     }
 }
 
+/// A stamp as a dot number: wall milliseconds above 20 bits of counter.
+/// Wall time in milliseconds fits in the rest until the year 2500.
+fn dot_number(stamp: Hlc) -> u64 {
+    const COUNTER_BITS: u32 = 20;
+    let counter = u64::from(stamp.counter).min((1 << COUNTER_BITS) - 1);
+    stamp.wall.saturating_mul(1 << COUNTER_BITS).saturating_add(counter)
+}
+
 /// A map whose entries are last-writer-wins registers; a removal is a
 /// write of nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,7 +221,7 @@ impl<K: Ord, V> Default for LwwMap<K, V> {
     }
 }
 
-impl<K: Ord + Clone, V: Clone> LwwMap<K, V> {
+impl<K: Ord + Clone, V: Clone + Serialize> LwwMap<K, V> {
     /// Sets `key` to `value` at `stamp`.
     pub fn insert(&mut self, key: K, value: V, stamp: Hlc) {
         self.write(key, Some(value), stamp);
@@ -222,7 +253,7 @@ impl<K: Ord + Clone, V: Clone> LwwMap<K, V> {
     }
 }
 
-impl<K: Ord + Clone, V: Clone> Crdt for LwwMap<K, V> {
+impl<K: Ord + Clone, V: Clone + Serialize> Crdt for LwwMap<K, V> {
     fn merge(&mut self, other: &Self) {
         for (key, register) in &other.entries {
             match self.entries.get_mut(key) {
@@ -251,16 +282,49 @@ pub struct Element<T> {
 /// inserts at the same place are ordered by their ids, the same way on
 /// every replica. It serializes as a list of elements (JSON object keys
 /// must be strings; element ids are not).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// The document order is kept as elements arrive, so a local insert or
+/// delete costs one scan of the kept order, not a re-ordering of the
+/// whole sequence. An
+/// element that arrives before the one it follows is held, invisible,
+/// until that one arrives. Deleted elements stay as tombstones: a
+/// concurrent insert may still name one as its place, and this type does
+/// not know when every replica has seen a deletion.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(from = "Vec<Element<T>>", into = "Vec<Element<T>>")]
 #[serde(bound(serialize = "T: Serialize + Clone", deserialize = "T: Deserialize<'de>"))]
 pub struct Rga<T: Clone> {
     elements: BTreeMap<ElementId, Element<T>>,
+    /// Every placed element, in document order (deleted ones included).
+    // ponytail: a flat scan is O(n) per edit; a counted tree would make it
+    // O(log n) if documents of millions of elements matter.
+    order: Vec<Slot>,
 }
+
+/// A placed element: its id, and whether it shows (not deleted).
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    id: ElementId,
+    visible: bool,
+}
+
+impl<T: Clone + PartialEq> PartialEq for Rga<T> {
+    fn eq(&self, other: &Self) -> bool {
+        // The order is a function of the elements.
+        self.elements == other.elements
+    }
+}
+
+impl<T: Clone + Eq> Eq for Rga<T> {}
 
 impl<T: Clone> From<Vec<Element<T>>> for Rga<T> {
     fn from(elements: Vec<Element<T>>) -> Self {
-        Self { elements: elements.into_iter().map(|element| (element.id, element)).collect() }
+        let mut rga = Self {
+            elements: elements.into_iter().map(|element| (element.id, element)).collect(),
+            order: Vec::new(),
+        };
+        rga.order = rga.ordered();
+        rga
     }
 }
 
@@ -272,34 +336,88 @@ impl<T: Clone> From<Rga<T>> for Vec<Element<T>> {
 
 impl<T: Clone> Default for Rga<T> {
     fn default() -> Self {
-        Self { elements: BTreeMap::new() }
+        Self { elements: BTreeMap::new(), order: Vec::new() }
     }
 }
 
 impl<T: Clone> Rga<T> {
     /// Inserts `value` after the element `after` (`None`: at the start),
-    /// with the new element's `id`.
+    /// with the new element's `id`. If `after` has not arrived yet, the
+    /// element is held until it does.
     pub fn insert_after(&mut self, after: Option<ElementId>, value: T, id: ElementId) {
-        self.elements.entry(id).or_insert(Element { id, after, value, deleted: false });
+        let start = match after {
+            None => Some(0),
+            Some(after) => self.order.iter().position(|slot| slot.id == after).map(|at| at + 1),
+        };
+        self.add(Element { id, after, value, deleted: false }, start);
     }
 
     /// Inserts `value` at visible position `index`.
     pub fn insert(&mut self, index: usize, value: T, id: ElementId) {
-        let after =
-            index.checked_sub(1).and_then(|previous| self.visible_ids().get(previous).copied());
-        self.insert_after(after, value, id);
+        let (after, start) = match index.checked_sub(1).and_then(|previous| self.visible(previous))
+        {
+            Some(at) => (Some(self.order[at].id), at + 1),
+            None => (None, 0),
+        };
+        self.add(Element { id, after, value, deleted: false }, Some(start));
     }
 
     /// Deletes the visible element at `index`.
     pub fn delete(&mut self, index: usize) {
-        if let Some(id) = self.visible_ids().get(index).copied() {
-            if let Some(element) = self.elements.get_mut(&id) {
+        if let Some(at) = self.visible(index) {
+            self.order[at].visible = false;
+            if let Some(element) = self.elements.get_mut(&self.order[at].id) {
                 element.deleted = true;
             }
         }
     }
 
-    fn ordered(&self) -> Vec<ElementId> {
+    /// The position in `order` of the visible element at `index`.
+    fn visible(&self, index: usize) -> Option<usize> {
+        let mut seen = 0;
+        for (at, slot) in self.order.iter().enumerate() {
+            if slot.visible {
+                if seen == index {
+                    return Some(at);
+                }
+                seen += 1;
+            }
+        }
+        None
+    }
+
+    /// Adds `element`, placing it from `start` (the position after its
+    /// predecessor) or holding it when its predecessor is not placed.
+    fn add(&mut self, element: Element<T>, start: Option<usize>) {
+        let (id, after) = (element.id, element.after);
+        if self.elements.contains_key(&id) {
+            return;
+        }
+        self.elements.insert(id, element);
+        let Some(start) = start else { return };
+        // Skip the siblings that order first (newer ids) and everything
+        // under them: the run of elements whose predecessor is the parent
+        // or one of the skipped.
+        let mut skipped = BTreeSet::from([after]);
+        let mut at = start;
+        while let Some(next) = self.order.get(at) {
+            let Some(placed) = self.elements.get(&next.id) else { break };
+            if !skipped.contains(&placed.after) || (placed.after == after && next.id < id) {
+                break;
+            }
+            skipped.insert(Some(next.id));
+            at += 1;
+        }
+        self.order.insert(at, Slot { id, visible: true });
+        if self.order.len() < self.elements.len()
+            && self.elements.values().any(|held| held.after == Some(id))
+        {
+            // An element was held for this one: place everything again.
+            self.order = self.ordered();
+        }
+    }
+
+    fn ordered(&self) -> Vec<Slot> {
         let mut children: BTreeMap<Option<ElementId>, Vec<ElementId>> = BTreeMap::new();
         for element in self.elements.values() {
             children.entry(element.after).or_default().push(element.id);
@@ -312,7 +430,8 @@ impl<T: Clone> Rga<T> {
         let mut stack: Vec<ElementId> =
             children.get(&None).cloned().unwrap_or_default().into_iter().rev().collect();
         while let Some(id) = stack.pop() {
-            order.push(id);
+            let visible = self.elements.get(&id).is_some_and(|element| !element.deleted);
+            order.push(Slot { id, visible });
             if let Some(next) = children.get(&Some(id)) {
                 stack.extend(next.iter().rev().copied());
             }
@@ -320,19 +439,14 @@ impl<T: Clone> Rga<T> {
         order
     }
 
-    fn visible_ids(&self) -> Vec<ElementId> {
-        self.ordered()
-            .into_iter()
-            .filter(|id| self.elements.get(id).is_some_and(|element| !element.deleted))
-            .collect()
-    }
-
     /// The visible values, in order.
     #[must_use]
     pub fn to_vec(&self) -> Vec<T> {
-        self.visible_ids()
+        self.order
             .iter()
-            .filter_map(|id| self.elements.get(id).map(|element| element.value.clone()))
+            .filter(|slot| slot.visible)
+            .filter_map(|slot| self.elements.get(&slot.id))
+            .map(|element| element.value.clone())
             .collect()
     }
 }
@@ -347,13 +461,18 @@ impl Rga<char> {
 
 impl<T: Clone> Crdt for Rga<T> {
     fn merge(&mut self, other: &Self) {
+        let mut changed = false;
         for (id, element) in &other.elements {
-            match self.elements.get_mut(id) {
-                Some(mine) => mine.deleted |= element.deleted,
-                None => {
-                    self.elements.insert(*id, element.clone());
-                }
+            if let Some(mine) = self.elements.get_mut(id) {
+                changed |= element.deleted && !mine.deleted;
+                mine.deleted |= element.deleted;
+            } else {
+                self.elements.insert(*id, element.clone());
+                changed = true;
             }
+        }
+        if changed {
+            self.order = self.ordered();
         }
     }
 }

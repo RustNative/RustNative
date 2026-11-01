@@ -109,7 +109,7 @@ pub async fn device_session(
                 client
                     .publish(BusMessage {
                         topic: topic(id, "reported"),
-                        payload: encode(&report)?,
+                        payload: encode(&report).map_err(|error| error.to_string())?,
                         qos: QoS::AtLeastOnce,
                         retain: true,
                     })
@@ -159,7 +159,7 @@ impl Cloud {
     async fn publish(&mut self) -> Result<(), String> {
         let message = BusMessage {
             topic: topic(&self.device, "desired"),
-            payload: encode(&self.twin.desired)?,
+            payload: encode(&self.twin.desired).map_err(|error| error.to_string())?,
             qos: QoS::AtLeastOnce,
             retain: true,
         };
@@ -180,8 +180,10 @@ impl Cloud {
     pub async fn collect(&mut self, wait: Duration) {
         while let Ok(Some(message)) = tokio::time::timeout(wait, self.client.incoming.recv()).await
         {
+            // A payload that is not a report, or a report ahead of what
+            // the cloud desired, is not recorded.
             if let Ok(report) = decode::<Config>(&message.payload) {
-                self.twin.report(report);
+                let _ = self.twin.report(report);
             }
         }
     }
