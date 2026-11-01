@@ -256,36 +256,33 @@ impl ComponentTree {
     /// Creates a tree rooted at `root` whose tasks run on `scheduler` — for
     /// a host with its own executor, and for tests that drive a
     /// [`crate::ManualExecutor`] so every task and delay is deterministic.
+    ///
+    /// Every tree made this way keeps its persisted values under the key
+    /// path root `main`: two such trees over one state store share it.
     pub fn with_scheduler<C: Component>(
         root: C,
         services: Services,
         theme: Theme,
         scheduler: Scheduler,
     ) -> Self {
-        Self::with_state_root(
-            root,
-            services,
-            theme,
-            scheduler,
-            Some(crate::window::MAIN.to_owned()),
-        )
+        let state = crate::persistence::StateCache::new(services.state_store().cloned());
+        Self::with_state(root, services, theme, scheduler, crate::window::MAIN.to_owned(), state)
     }
 
-    /// [`Self::with_scheduler`], with every persisted key under
-    /// `state_root` (the window's [`crate::Window::state_key`]); `None`
-    /// keeps persisted values in memory only.
-    pub(crate) fn with_state_root<C: Component>(
+    /// [`Self::with_scheduler`], with every persisted key under the key
+    /// path root `state_root` (the window's [`crate::Window::state_key`]),
+    /// buffered in `state`.
+    pub(crate) fn with_state<C: Component>(
         mut root: C,
         services: Services,
         theme: Theme,
         scheduler: Scheduler,
-        state_root: Option<String>,
+        state_root: String,
+        state: crate::persistence::StateCache,
     ) -> Self {
         root.mounted();
         let local: Rc<dyn crate::LocalExecutor> =
             Rc::new(crate::LocalPool::new(scheduler.host_waker()));
-        let store = state_root.as_ref().and_then(|_| services.state_store().cloned());
-        let state = crate::persistence::StateCache::new(store);
         let mut tree = Self {
             components: HashMap::new(),
             pending_children: HashMap::new(),
@@ -311,7 +308,7 @@ impl ComponentTree {
             // application, so it survives a rename of the root type, a
             // move between modules, and a new compiler (L3-F10), and
             // distinct per window (L3-RP4).
-            paths: HashMap::from([(ComponentId::ROOT, state_root.unwrap_or_default())]),
+            paths: HashMap::from([(ComponentId::ROOT, state_root)]),
             state: Rc::new(RefCell::new(state)),
             parents: HashMap::new(),
             dirty: HashMap::new(),

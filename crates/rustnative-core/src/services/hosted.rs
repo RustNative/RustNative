@@ -121,7 +121,9 @@ pub trait DocumentService: Send + Sync {
 ///
 /// A write replaces the document atomically ([`crate::fs::write_atomic`]):
 /// a crash or power loss in the middle leaves the old document or the new
-/// one, never an empty or partial one. With the `threads` feature the file
+/// one, never an empty or partial one; it can leave a hidden temporary
+/// file (`.<name>.<process>-<n>.tmp`) beside the document, which nothing
+/// reads or cleans up. With the `threads` feature the file
 /// is read and written on a thread of its own, so awaiting either never
 /// blocks the executor (or the UI thread a local task runs on).
 ///

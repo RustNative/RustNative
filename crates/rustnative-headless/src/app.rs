@@ -1062,7 +1062,11 @@ impl HeadlessApp {
     /// store. Only what was flushed before the kill survives, exactly as on
     /// a host that reclaims a background process: the killed application is
     /// leaked rather than dropped, so nothing a component does on unmount or
-    /// in `Drop` can save state a real kill would lose (L4-F2).
+    /// in `Drop` can save state a real kill would lose (L4-F2). Tasks it
+    /// handed to the shared thread pool are not cancelled and may still
+    /// finish; their results reach nothing, but one that writes to the
+    /// store itself would outlive the kill, which a real kill does not
+    /// allow.
     #[must_use]
     pub fn kill_and_restore(mut self) -> Self {
         // The killed process's leftovers are not the test's; the new one's

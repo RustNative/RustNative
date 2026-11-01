@@ -3,12 +3,16 @@
 //!
 //! | The desktop says | The application hears | State |
 //! |---|---|---|
-//! | logind's `PrepareForSleep(true)` (suspend, hibernate) | `Lifecycle::Suspending` | flushed first |
+//! | logind's `PrepareForSleep(true)` (suspend, hibernate) | `Lifecycle::Suspending` | flushed before and after |
 //! | logind's `PrepareForSleep(false)` | `Lifecycle::Resuming` | — |
-//! | logind's `PrepareForShutdown(true)` | `Lifecycle::Terminating` | flushed first |
-//! | GIO's memory monitor at `low` or worse (the kernel's pressure stall information) | `Lifecycle::LowMemory` | flushed first |
-//! | the last window closed (the loop ends) | `Lifecycle::Terminating` | flushed first (`gtk::app`) |
+//! | logind's `PrepareForShutdown(true)` | `Lifecycle::Terminating` | flushed before and after |
+//! | GIO's memory monitor at `low` or worse (the kernel's pressure stall information) | `Lifecycle::LowMemory` | flushed before and after |
+//! | the last window closed (the loop ends) | `Lifecycle::Terminating` | flushed before and after (`gtk::app`, through `Application::lifecycle`) |
 //! | a burst of writes went quiet for [`IDLE_FLUSH`] | nothing | flushed |
+//!
+//! "Before and after": before the event, so what was written is on disk
+//! even if the system does not wait; after it, so what the components
+//! write in answer (a draft saved on `Terminating`) is too (L3-F4).
 //!
 //! The primary window's placement is saved in the same store when it
 //! closes and restored when it next opens: its size and whether it was
@@ -47,17 +51,22 @@ impl std::fmt::Debug for Watchers {
     }
 }
 
-/// Reports `lifecycle` to the application: state is flushed, then the
-/// primary window's tree hears it.
+/// Reports `lifecycle` to the application: state is flushed, the primary
+/// window's tree hears it, and state is flushed again, so what the tree
+/// wrote in answer is saved too (L3-F4). Work runs in the order posted.
 pub(crate) fn report(lifecycle: Lifecycle) {
-    post(Work::Call(Box::new(|registry| {
-        super::best_effort(
-            registry.with_application(rustnative_core::Application::flush_state),
-            "flushing state",
-            "the last changes may be lost if the process is ended",
-        );
-    })));
+    let flush = || {
+        Work::Call(Box::new(|registry| {
+            super::best_effort(
+                registry.with_application(rustnative_core::Application::flush_state),
+                "flushing state",
+                "the last changes may be lost if the process is ended",
+            );
+        }))
+    };
+    post(flush());
     post(Work::Event(WindowId::PRIMARY, Event::Lifecycle(lifecycle)));
+    post(flush());
 }
 
 impl Watchers {

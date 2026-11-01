@@ -3,12 +3,16 @@
 //!
 //! | Windows says | The application hears | State |
 //! |---|---|---|
-//! | `WM_QUERYENDSESSION` (sign-out, shutdown) | `Lifecycle::Terminating` | flushed first |
-//! | `WM_POWERBROADCAST` / `PBT_APMSUSPEND` | `Lifecycle::Suspending` | flushed first |
+//! | `WM_QUERYENDSESSION` (sign-out, shutdown) | `Lifecycle::Terminating` | flushed before and after |
+//! | `WM_POWERBROADCAST` / `PBT_APMSUSPEND` | `Lifecycle::Suspending` | flushed before and after |
 //! | `WM_POWERBROADCAST` / `PBT_APMRESUMEAUTOMATIC` | `Lifecycle::Resuming` | — |
-//! | the low-memory resource notification (`native::memory_watch`) | `Lifecycle::LowMemory` | flushed first |
-//! | the last window closed (the loop ends) | `Lifecycle::Terminating` | flushed first |
+//! | the low-memory resource notification (`native::memory_watch`) | `Lifecycle::LowMemory` | flushed before and after |
+//! | the last window closed (the loop ends) | `Lifecycle::Terminating` | flushed before and after |
 //! | a burst of writes went quiet for [`IDLE_FLUSH`] | nothing | flushed |
+//!
+//! "Before and after": before the event, so what was written is on disk
+//! even if Windows does not wait; after it, so what the components write
+//! in answer (a draft saved on `Terminating`) is too (L3-F4).
 //!
 //! The idle flush is what bounds how much a crash can lose: a component
 //! that saved something a second and a half ago has it on disk, without

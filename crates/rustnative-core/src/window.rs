@@ -139,6 +139,12 @@ pub(crate) fn apply_window_event(state: &mut WindowState, event: &Event) {
 /// ([`Window::with_state_key`]).
 pub const MAIN: &str = "main";
 
+/// Whether `key` can be a window's state key: not empty, and without the
+/// `/` and `#` that separate a key path's parts.
+pub(crate) fn usable_state_key(key: &str) -> bool {
+    !key.is_empty() && !key.contains(['/', '#'])
+}
+
 /// A window's static definition: title, initial size, and (optionally) a
 /// native menu bar. Like a window's title/size, its menu is fixed at
 /// creation time — see [`Self::with_menu`].
@@ -194,7 +200,8 @@ impl Window {
     /// translated and changes. The primary window is `main` unless it is
     /// given another. A secondary window persists only with a key, and only
     /// while no other open window has the same one: otherwise its values
-    /// last as long as the window and are never written.
+    /// last as long as the window, are never written, and the next flush
+    /// reports it. A key must not be empty or contain `/` or `#`.
     #[must_use]
     pub fn with_state_key(mut self, key: impl Into<String>) -> Self {
         self.state_key = Some(key.into());

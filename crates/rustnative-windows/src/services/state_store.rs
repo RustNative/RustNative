@@ -5,10 +5,10 @@
 //! That engine is shared with the Linux, Android, and terminal backends: one
 //! file per key named by a hash of the key and holding the key itself and a
 //! checksum, written with `rustnative_core::fs::write_atomic` (on Windows,
-//! `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`), with
-//! the previous value kept for a disk that tears a write, and damaged files
-//! moved to `quarantine\`. Files this store wrote before the checksum
-//! existed (format version 0) are still read.
+//! `std::fs::rename` over the old file, then `FlushFileBuffers` on the new
+//! one), with the previous value kept for a disk that tears a write, and
+//! damaged files moved to `quarantine\`. Files this store wrote before the
+//! checksum existed (format version 0) are still read.
 
 use std::path::{Path, PathBuf};
 

@@ -321,6 +321,47 @@ fn a_window_whose_key_is_taken_does_not_persist() {
     );
     let button = save_button(&application, twin);
     application.dispatch_to_window(twin, Event::Click { target: button });
-    application.flush_state().unwrap();
+    let reported = application.flush_state().unwrap_err().to_string();
+    assert!(reported.contains("another open window has its state key"), "{reported}");
     assert!(store.keys().is_empty(), "the twin's value never reached the primary's key");
+    application.flush_state().expect("reported once");
+}
+
+// Review I5: a secondary window with no key says that it does not persist.
+#[test]
+fn a_window_without_a_state_key_reports_that_it_does_not_persist() {
+    let store = MemoryStateStore::new();
+    let services = Services::default().with_state_store(Arc::new(store.clone()));
+    let mut application = Application::with_services(
+        Saver::new(Rc::default()),
+        Window::new("primary", Size::new(100, 100)),
+        services,
+    );
+    application.open_window(
+        Saver::new(Rc::default()),
+        Window::new("Preferences", Size::new(100, 100)),
+        None,
+    );
+    let reported = application.flush_state().unwrap_err().to_string();
+    assert!(reported.contains("`Preferences` does not persist"), "{reported}");
+}
+
+// L3-F10 migration, against a frozen key of the old format: the root
+// type's name (`std::any::type_name::<Saver>()` in this test crate), then
+// the key path.
+#[test]
+fn state_saved_under_the_root_type_name_is_moved_to_the_window_key() {
+    const OLD_KEY: &str = "window_state::Saver#value";
+    let store = MemoryStateStore::new();
+    store.save(OLD_KEY, b"7").unwrap();
+    let services = Services::default().with_state_store(Arc::new(store.clone()));
+    let mut application = Application::with_services(
+        Saver::new(Rc::default()),
+        Window::new("primary", Size::new(100, 100)),
+        services,
+    );
+    assert_eq!(shown(&application, WindowId::PRIMARY), "7", "read from the old key");
+    application.flush_state().unwrap();
+    assert_eq!(store.keys(), ["main#value"], "moved to the new key");
+    assert_eq!(store.load("main#value").unwrap().as_deref(), Some(&b"7"[..]));
 }

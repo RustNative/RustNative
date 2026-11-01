@@ -21,17 +21,30 @@ use crate::services::ServiceError;
 /// absent: its component was given its default without knowing what is
 /// stored, so a write to it is refused rather than allowed to replace the
 /// real value (L3-F17), and the load is tried again on every read until it
-/// succeeds. Every such failure, and every value set aside because it no
-/// longer deserializes, is reported by the next [`Self::flush`].
+/// succeeds. A key whose stored bytes no longer deserialize and could not
+/// be set aside is *undecodable*: its writes are refused until a read
+/// deserializes or the bytes are set aside. Every such failure, and every
+/// value set aside, is reported by the next [`Self::flush`].
 #[derive(Default)]
 pub(crate) struct StateCache {
     store: Option<Arc<dyn StateStore>>,
     /// What each key read as or was written as; `None` is nothing stored.
     values: HashMap<String, Option<Vec<u8>>>,
     unreadable: BTreeSet<String>,
+    undecodable: BTreeSet<String>,
     dirty: BTreeSet<String>,
     /// What went wrong since the last flush, one report per key.
     problems: BTreeMap<String, ServiceError>,
+    /// The key path root state is now under, and the one it was under
+    /// before keys were window state keys (the root type's name): a key
+    /// absent under the new root is read once from the old one (L3-F10).
+    legacy: Option<(String, String)>,
+    /// New key → the old key its value was read from, removed once the
+    /// value is saved under the new one.
+    migrated: BTreeMap<String, String>,
+    /// Why this window's values are not persisted although the application
+    /// has a store: reported the first time one is used.
+    unpersisted: Option<String>,
 }
 
 impl fmt::Debug for StateCache {
@@ -40,6 +53,7 @@ impl fmt::Debug for StateCache {
             .field("store", &self.store.is_some())
             .field("cached", &self.values.len())
             .field("unreadable", &self.unreadable)
+            .field("undecodable", &self.undecodable)
             .field("dirty", &self.dirty)
             .finish_non_exhaustive()
     }
@@ -50,9 +64,26 @@ impl StateCache {
         Self { store, ..Self::default() }
     }
 
+    /// A cache that also reads, once, what an earlier version stored under
+    /// the key path root `old` for a key now under `new`.
+    pub(crate) fn with_legacy_root(mut self, new: String, old: String) -> Self {
+        self.legacy = Some((new, old));
+        self
+    }
+
+    /// A cache with no store, for a window that cannot persist (`why`),
+    /// reported the first time one of its components uses a value.
+    pub(crate) fn unpersisted(why: String) -> Self {
+        Self { unpersisted: Some(why), ..Self::default() }
+    }
+
     /// Loads `key` from the store into the cache, or marks it unreadable.
     fn load(&mut self, key: &str) -> Option<Vec<u8>> {
         let loaded = self.store.as_ref().map_or(Ok(None), |store| store.load(key));
+        let loaded = match loaded {
+            Ok(None) => self.load_legacy(key),
+            other => other,
+        };
         match loaded {
             Ok(value) => {
                 self.unreadable.remove(key);
@@ -76,10 +107,34 @@ impl StateCache {
         }
     }
 
+    /// What an earlier version stored for `key` under the legacy root; a
+    /// value found is buffered under `key`, so the next flush saves it there
+    /// and then removes the old key.
+    fn load_legacy(&mut self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        let (Some(store), Some((new, old))) = (&self.store, &self.legacy) else { return Ok(None) };
+        let Some(rest) = key.strip_prefix(new.as_str()) else { return Ok(None) };
+        if !(rest.starts_with('/') || rest.starts_with('#')) {
+            return Ok(None);
+        }
+        let old_key = format!("{old}{rest}");
+        let Some(value) = store.load(&old_key)? else { return Ok(None) };
+        self.dirty.insert(key.to_owned());
+        self.migrated.insert(key.to_owned(), old_key);
+        Ok(Some(value))
+    }
+
+    /// Reports, once, that this window does not persist.
+    fn note_unpersisted(&mut self, key: &str) {
+        if let Some(why) = self.unpersisted.take() {
+            self.report(key, why);
+        }
+    }
+
     /// The bytes under `key`: the buffered value if there is one, otherwise
     /// the store's (read once, then remembered). An unreadable key reads as
     /// nothing, so its component shows its default rather than failing.
     fn read(&mut self, key: &str) -> Option<Vec<u8>> {
+        self.note_unpersisted(key);
         match self.values.get(key) {
             Some(value) => value.clone(),
             None => self.load(key),
@@ -87,11 +142,16 @@ impl StateCache {
     }
 
     fn write(&mut self, key: &str, value: Option<Vec<u8>>) {
-        if self.unreadable.contains(key) {
+        self.note_unpersisted(key);
+        if self.unreadable.contains(key) || self.undecodable.contains(key) {
             // The value was computed from a default shown in place of what
-            // is stored: refused. Loading again lets the next render show
-            // the real value, after which writes go through.
-            self.load(key);
+            // is stored: refused. Loading an unreadable key again lets the
+            // next render show the real value, after which writes go
+            // through; an undecodable one stays refused until it decodes
+            // or is set aside.
+            if self.unreadable.contains(key) {
+                self.load(key);
+            }
             self.report(
                 key,
                 format!(
@@ -108,22 +168,34 @@ impl StateCache {
         self.dirty.insert(key.to_owned());
     }
 
+    /// `key`'s stored value deserialized: writes to it are allowed again.
+    fn decoded(&mut self, key: &str) {
+        self.undecodable.remove(key);
+    }
+
     /// Sets the stored value of `key` aside because it is unusable
     /// (`why`), so it is kept and reported, and `key` reads as nothing.
     fn set_aside(&mut self, key: &str, why: &str) {
-        if self.dirty.contains(key) {
+        if self.dirty.contains(key) && !self.migrated.contains_key(key) {
             // Bytes this run wrote and has not stored: nothing to keep.
             return;
         }
-        let outcome = self.store.as_ref().map_or(Ok(()), |store| store.quarantine(key));
+        let outcome = self.store.as_ref().map_or(Ok(()), |store| {
+            // A migrated value is still only under its old key.
+            store.quarantine(self.migrated.get(key).map_or(key, String::as_str))
+        });
         let report = match outcome {
             Ok(()) => {
                 self.values.insert(key.to_owned(), None);
+                self.dirty.remove(key);
+                self.migrated.remove(key);
+                self.undecodable.remove(key);
                 format!("persisted state `{key}` {why}; it was set aside and the default applies")
             }
             Err(error) => {
-                self.unreadable.insert(key.to_owned());
-                self.values.remove(key);
+                self.undecodable.insert(key.to_owned());
+                self.dirty.remove(key);
+                self.migrated.remove(key);
                 format!(
                     "persisted state `{key}` {why}, and could not be set aside ({error}); \
                      writes to it are refused"
@@ -146,11 +218,15 @@ impl StateCache {
     ///
     /// A key whose write fails stays buffered, so the next flush tries it
     /// again; the first error is reported after every other key has been
-    /// attempted, so one bad key does not hold back the rest. A load that
-    /// failed, a refused write, or a value set aside since the last flush
-    /// is reported here too, first.
+    /// attempted, so one bad key does not hold back the rest. Every load
+    /// that failed, write refused, value set aside, or window that does not
+    /// persist since the last flush is reported first, all in one error.
     pub(crate) fn flush(&mut self) -> Result<(), ServiceError> {
-        let mut first_error = std::mem::take(&mut self.problems).into_values().next();
+        let problems = std::mem::take(&mut self.problems);
+        let mut first_error = (!problems.is_empty()).then(|| {
+            let messages = problems.values().map(ToString::to_string).collect::<Vec<_>>();
+            ServiceError::new(messages.join("; "))
+        });
         let Some(store) = self.store.clone() else {
             // Nowhere to write to: the buffer *is* the storage.
             self.dirty.clear();
@@ -161,6 +237,10 @@ impl StateCache {
                 Some(Some(value)) => store.save(&key, value),
                 Some(None) | None => store.remove(&key),
             };
+            let outcome = outcome.and_then(|()| match self.migrated.remove(&key) {
+                Some(old_key) => store.remove(&old_key),
+                None => Ok(()),
+            });
             if let Err(error) = outcome {
                 self.dirty.insert(key);
                 first_error.get_or_insert(error);
@@ -283,7 +363,10 @@ impl<T: Serialize + DeserializeOwned + Clone> Persisted<T> {
         let mut cache = self.cache.borrow_mut();
         let Some(bytes) = cache.read(&self.key) else { return self.default.clone() };
         match serde_json::from_slice(&bytes) {
-            Ok(value) => value,
+            Ok(value) => {
+                cache.decoded(&self.key);
+                value
+            }
             Err(error) => {
                 cache.set_aside(&self.key, &format!("no longer deserializes ({error})"));
                 self.default.clone()
@@ -453,5 +536,66 @@ mod tests {
         value.update(|count| *count += 1);
         cache.borrow_mut().flush().unwrap();
         assert_eq!(inner.load("k").unwrap().as_deref(), Some(&b"42"[..]));
+    }
+
+    /// A store that cannot set values aside: the trait's default.
+    struct NoQuarantine(MemoryStateStore);
+
+    impl StateStore for NoQuarantine {
+        fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+            self.0.load(key)
+        }
+        fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+            self.0.save(key, value)
+        }
+        fn remove(&self, key: &str) -> Result<(), ServiceError> {
+            self.0.remove(key)
+        }
+    }
+
+    // L3-F18 (review I3): with no way to set a value aside, an undecodable
+    // value is never overwritten, however many writes follow.
+    #[test]
+    fn an_undecodable_value_a_store_cannot_set_aside_is_never_overwritten() {
+        let inner = MemoryStateStore::new();
+        inner.save("a/n", b"\"not a number\"").unwrap();
+        let store = Arc::new(NoQuarantine(inner.clone()));
+        let cache = Rc::new(RefCell::new(StateCache::new(Some(store))));
+        let value = Persisted::new("a/n".to_owned(), 1u32, Rc::clone(&cache));
+        assert_eq!(value.get(), 1);
+        value.set(&2);
+        value.set(&3);
+        assert!(cache.borrow_mut().flush().is_err(), "reported");
+        value.set(&4);
+        let _ = cache.borrow_mut().flush();
+        assert_eq!(inner.load("a/n").unwrap().as_deref(), Some(&b"\"not a number\""[..]));
+    }
+
+    // L3-F10 migration: a value saved under the root type's name is read
+    // under the window's key once, then moved there.
+    #[test]
+    fn a_value_under_the_old_root_is_migrated_to_the_new_one() {
+        let store = MemoryStateStore::new();
+        store.save("app::Root/list#scroll", b"120").unwrap();
+        let cache = StateCache::new(Some(Arc::new(store.clone())))
+            .with_legacy_root("main".to_owned(), "app::Root".to_owned());
+        let cache = Rc::new(RefCell::new(cache));
+        let value = Persisted::new("main/list#scroll".to_owned(), 0u32, Rc::clone(&cache));
+        assert_eq!(value.get(), 120);
+        cache.borrow_mut().flush().unwrap();
+        assert_eq!(store.keys(), ["main/list#scroll"], "moved, not copied");
+        assert_eq!(store.load("main/list#scroll").unwrap().as_deref(), Some(&b"120"[..]));
+    }
+
+    #[test]
+    fn every_problem_since_the_last_flush_is_reported() {
+        let store = MemoryStateStore::new();
+        store.save("a", b"x").unwrap();
+        store.save("b", b"y").unwrap();
+        let cache = Rc::new(RefCell::new(StateCache::new(Some(Arc::new(store)))));
+        let _ = Persisted::new("a".to_owned(), 0u8, Rc::clone(&cache)).get();
+        let _ = Persisted::new("b".to_owned(), 0u8, Rc::clone(&cache)).get();
+        let error = cache.borrow_mut().flush().unwrap_err().to_string();
+        assert!(error.contains("`a`") && error.contains("`b`"), "{error}");
     }
 }

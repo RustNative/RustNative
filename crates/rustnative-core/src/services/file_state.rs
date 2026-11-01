@@ -146,7 +146,9 @@ impl StateStore for FileStateStore {
             // the previous value is the last whole one.
             Read::Value(value) => {
                 if damaged {
-                    self.set_aside(&current)?;
+                    // Best effort: a damaged file left in place is ignored
+                    // the same way, and moved at the next load.
+                    let _ = self.set_aside(&current);
                 }
                 Ok(Some(value))
             }
@@ -325,6 +327,38 @@ mod tests {
                 if cut == new.len() { b"the new value, a little longer" } else { b"old" };
             assert_eq!(loaded.as_deref(), Some(expected), "renamed cut {cut}");
         }
+    }
+
+    // Task 3.9 (review): the state a crash between a save's two renames
+    // leaves — the committed file already moved to `.prev`, the new one
+    // only partly written — reads as the old value at every cut.
+    #[test]
+    fn a_crash_between_the_two_renames_of_a_save_reads_as_the_old_value() {
+        let directory = scratch("between-renames");
+        let store = FileStateStore::in_directory(&directory).unwrap();
+        let new = encode("key", b"the new value");
+        for cut in 0..=new.len() {
+            store.save("key", b"old").unwrap();
+            fs::rename(store.path_for("key", EXTENSION), store.path_for("key", PREVIOUS)).unwrap();
+            fs::write(
+                directory.join(format!(".{:016x}.state.1-{cut}.tmp", fnv1a(b"key"))),
+                &new[..cut],
+            )
+            .unwrap();
+            assert_eq!(store.load("key").unwrap().as_deref(), Some(&b"old"[..]), "cut {cut}");
+        }
+    }
+
+    #[test]
+    fn a_flipped_bit_reads_as_the_previous_value() {
+        let store = FileStateStore::in_directory(scratch("flipped")).unwrap();
+        store.save("key", b"first").unwrap();
+        store.save("key", b"second").unwrap();
+        let path = store.path_for("key", EXTENSION);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[14] ^= 1;
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(store.load("key").unwrap().as_deref(), Some(&b"first"[..]));
     }
 
     // L3-RP5

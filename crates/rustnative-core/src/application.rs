@@ -161,6 +161,23 @@ impl Application {
         })
     }
 
+    /// The buffer of a window that cannot persist (`why`): its values last
+    /// as long as the window, and when the application has a store, the
+    /// first one used is reported by the next flush.
+    fn unpersisted(
+        services: &Services,
+        window: &Window,
+        why: &str,
+    ) -> crate::persistence::StateCache {
+        if services.state_store().is_none() {
+            return crate::persistence::StateCache::new(None);
+        }
+        crate::persistence::StateCache::unpersisted(format!(
+            "window `{}` does not persist its state: {why}; its values last as long as it does",
+            window.title()
+        ))
+    }
+
     fn build<C: Component>(
         component: C,
         window: Window,
@@ -169,18 +186,28 @@ impl Application {
         executor: Option<std::sync::Arc<dyn crate::Executor>>,
     ) -> Self {
         let primary_window = WindowId::PRIMARY;
-        let state_root = window.state_key().unwrap_or(crate::window::MAIN).to_owned();
+        let key = window.state_key().unwrap_or(crate::window::MAIN).to_owned();
+        let (state_root, state) = if crate::window::usable_state_key(&key) {
+            // State saved before keys were window keys is under the root
+            // type's name: read once and moved (L3-F10).
+            let state = crate::persistence::StateCache::new(services.state_store().cloned())
+                .with_legacy_root(key.clone(), std::any::type_name::<C>().to_owned());
+            (Some(key), state)
+        } else {
+            (None, Self::unpersisted(&services, &window, "its state key is not usable"))
+        };
         let entry = WindowEntry {
             state: WindowState::new(window.size()),
-            components: ComponentTree::with_state_root(
+            components: ComponentTree::with_state(
                 component,
                 services.clone(),
                 theme.clone(),
                 Self::scheduler_for_new_window(executor.as_ref()),
-                Some(state_root.clone()),
+                state_root.clone().unwrap_or_default(),
+                state,
             ),
             window,
-            state_root: Some(state_root),
+            state_root,
         };
         let mut windows = HashMap::new();
         windows.insert(primary_window, entry);
@@ -650,20 +677,38 @@ impl Application {
     ) -> WindowId {
         let id = self.allocate_window_id();
         // A window persists under its own key, and only while no other open
-        // window has the same one (see `Window::with_state_key`).
-        let state_root = window.state_key().map(str::to_owned).filter(|key| {
-            !self.windows.values().any(|entry| entry.state_root.as_ref() == Some(key))
-        });
+        // window has the same one (see `Window::with_state_key`); otherwise
+        // the first value one of its components uses is reported.
+        let why = match window.state_key() {
+            None => Some("it has no state key (`Window::with_state_key`)"),
+            Some(key) if !crate::window::usable_state_key(key) => {
+                Some("its state key is not usable")
+            }
+            Some(key)
+                if self.windows.values().any(|entry| entry.state_root.as_deref() == Some(key)) =>
+            {
+                Some("another open window has its state key")
+            }
+            Some(_) => None,
+        };
+        let (state_root, state) = match why {
+            None => (
+                window.state_key().map(str::to_owned),
+                crate::persistence::StateCache::new(self.services.state_store().cloned()),
+            ),
+            Some(why) => (None, Self::unpersisted(&self.services, &window, why)),
+        };
         self.windows.insert(
             id,
             WindowEntry {
                 state: WindowState::new(window.size()).with_modal_parent(modal_parent),
-                components: ComponentTree::with_state_root(
+                components: ComponentTree::with_state(
                     component,
                     self.services.clone(),
                     self.theme.clone(),
                     Self::scheduler_for_new_window(self.executor.as_ref()),
-                    state_root.clone(),
+                    state_root.clone().unwrap_or_default(),
+                    state,
                 ),
                 window,
                 state_root,
