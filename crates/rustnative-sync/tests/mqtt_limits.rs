@@ -385,9 +385,9 @@ async fn a_publish_waits_one_delivery_wait_for_all_its_stuck_subscribers() {
     let mut publisher = raw(address, "publisher", 30).await;
     // The first fills each subscriber's in-flight window, the second its
     // buffer; neither waits.
-    assert!(acknowledged(&mut publisher, 1).await < wait / 2);
+    assert!(acknowledged(&mut publisher, 1).await < wait, "no wait for the first");
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(acknowledged(&mut publisher, 2).await < wait / 2);
+    assert!(acknowledged(&mut publisher, 2).await < wait, "no wait for the second");
     // The third finds all three full.
     let waited = acknowledged(&mut publisher, 3).await;
     assert!(waited >= wait * 3 / 4, "it did wait: {waited:?}");

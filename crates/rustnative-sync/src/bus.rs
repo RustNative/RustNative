@@ -598,7 +598,8 @@ impl LocalBus {
     }
 
     /// Publishes, waiting while a subscriber's buffer is full (up to
-    /// [`BrokerLimits::max_delivery_wait`] per subscriber): when it
+    /// [`BrokerLimits::max_delivery_wait`] in all, one deadline shared by
+    /// every subscriber of this publish): when it
     /// returns, every subscriber has the message or has been disconnected
     /// with its persistent session keeping it.
     pub async fn publish_waiting(&self, message: &BusMessage) {
