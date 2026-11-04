@@ -113,12 +113,38 @@ impl UrlPolicy {
                 "the URL contains {bad:?}, which a URL carries only percent-encoded"
             )));
         }
+        if scheme == "mailto" {
+            if let Some(field) = unsafe_mail_field(rest) {
+                return Err(ServiceError::new(format!(
+                    "`mailto:` with a `{field}` field is not opened (allowed: {})",
+                    MAIL_FIELDS.join(", ")
+                )));
+            }
+        }
         Ok(url)
     }
 
     fn allows(&self, scheme: &str) -> bool {
         self.schemes().any(|allowed| allowed == scheme)
     }
+}
+
+/// The `mailto:` header fields a link may set (RFC 6068). Others are
+/// refused: some mail clients honour `attach=` (or `attachment=`) with a
+/// local path, so a link in untrusted content could attach a local file to
+/// a draft.
+const MAIL_FIELDS: [&str; 6] = ["to", "cc", "bcc", "subject", "body", "in-reply-to"];
+
+/// The first field of a `mailto:` URL's query that is not one of
+/// [`MAIL_FIELDS`] (compared case-insensitively; a percent-encoded name is
+/// never one of them).
+fn unsafe_mail_field(rest: &str) -> Option<&str> {
+    let (_, query) = rest.split_once('?')?;
+    query
+        .split('&')
+        .map(|field| field.split('=').next().unwrap_or_default())
+        .filter(|name| !name.is_empty())
+        .find(|name| !MAIL_FIELDS.iter().any(|allowed| allowed.eq_ignore_ascii_case(name)))
 }
 
 /// RFC 3986: `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`.
@@ -151,6 +177,7 @@ mod tests {
             "https://example.com",
             "https://[::1]:8080/x",
             "mailto:someone@example.com",
+            "mailto:someone@example.com?subject=Hi&body=See%20you&CC=x@example.com",
             "mailto:€",
             "https://例え.jp/パス",
         ] {
@@ -182,6 +209,10 @@ mod tests {
             "https:///etc/passwd",
             "https://?q",
             "mailto:",
+            // L9-F46: mail clients that honour these attach a local file.
+            "mailto:a@example.com?attach=C:/Users/me/.ssh/id_rsa",
+            "mailto:a@example.com?subject=x&Attachment=/etc/passwd",
+            "mailto:a@example.com?%61ttach=/etc/passwd",
             "https://example.com/\" & calc.exe",
             "https://example.com/a b",
             "https://example.com/|whoami",

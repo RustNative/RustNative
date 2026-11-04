@@ -1,7 +1,12 @@
 //! Accepting connections on a listener that must keep serving: an accept
 //! error caused by one peer or by a passing shortage (out of file
 //! descriptors, a connection aborted before it was accepted) is waited out,
-//! never returned, so a burst of connections cannot stop a broker or a live server.
+//! never returned, so a burst of connections cannot stop the server.
+//!
+//! The same file is `rustnative-server/src/listen.rs` and
+//! `rustnative-sync/src/listen.rs` (the sync crate does not depend on the
+//! server crate without its `server` feature); a test in the sync crate
+//! fails when the two differ, so change both together.
 
 use std::io;
 use std::net::SocketAddr;
@@ -31,7 +36,10 @@ pub(crate) async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, Soc
             Err(error) if concerns_one_connection(&error) => {}
             Err(error) => {
                 if backoff == MIN_BACKOFF {
-                    eprintln!("rustnative-sync: accepting a connection: {error}; retrying");
+                    eprintln!(
+                        "{}: accepting a connection: {error}; retrying",
+                        env!("CARGO_PKG_NAME")
+                    );
                 }
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -40,6 +48,9 @@ pub(crate) async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, Soc
     }
 }
 
+/// Whether `error` is about the one connection being accepted, so the
+/// next `accept` can go ahead at once. `PermissionDenied` is Linux's
+/// `EPERM` from `accept`: a firewall rule refused that connection.
 fn concerns_one_connection(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -49,5 +60,20 @@ fn concerns_one_connection(error: &io::Error) -> bool {
             | io::ErrorKind::Interrupted
             | io::ErrorKind::WouldBlock
             | io::ErrorKind::TimedOut
+            | io::ErrorKind::PermissionDenied
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // L9-F46
+    #[test]
+    fn a_connection_a_firewall_refused_does_not_back_off_the_listener() {
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::ConnectionAborted] {
+            assert!(concerns_one_connection(&io::Error::from(kind)), "{kind:?}");
+        }
+        assert!(!concerns_one_connection(&io::Error::from(io::ErrorKind::OutOfMemory)));
+    }
 }
