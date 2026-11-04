@@ -16,3 +16,6 @@ workspace = true
 
 [dependencies]
 rustnative-core.workspace = true
+
+[dev-dependencies]
+proptest = "1"

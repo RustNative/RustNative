@@ -2410,6 +2410,7 @@ dependencies = [
 name = "rustnative-drawlist"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rustnative-core",
 ]
 
