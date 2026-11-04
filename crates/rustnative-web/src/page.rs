@@ -535,17 +535,17 @@ fn document_start(document: &Document, cx: &PageContext, css: &str, preload: &[S
     }
     for face in &cx.fonts {
         out.push_str("<link rel=\"preload\" as=\"font\" type=\"font/ttf\" crossorigin href=\"");
-        escape_into(&mut out, &face.url);
+        escape_into(&mut out, crate::html::address(&face.url));
         out.push_str("\">");
     }
     for url in preload {
         out.push_str("<link rel=\"modulepreload\" href=\"");
-        escape_into(&mut out, url);
+        escape_into(&mut out, crate::html::address(url));
         out.push_str("\">");
     }
     if cx.external_css {
         out.push_str("<link rel=\"stylesheet\" href=\"");
-        escape_into(&mut out, &stylesheet_url(cx, css));
+        escape_into(&mut out, crate::html::address(&stylesheet_url(cx, css)));
         out.push_str("\">");
     } else {
         style(&mut out, nonce, css);

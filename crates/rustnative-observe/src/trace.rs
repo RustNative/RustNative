@@ -295,14 +295,15 @@ impl<S: HttpService> HttpService for TracedHttp<S> {
         let span = self
             .tracer
             .span_of_kind(
-                &format!("{:?} {}", request.method(), crate::conventions::path_of(request.url())),
+                &format!(
+                    "{} {}",
+                    request.method().as_str(),
+                    crate::conventions::path_of(request.url())
+                ),
                 SpanKind::Client,
                 parent.as_ref(),
             )
-            .attribute(
-                crate::conventions::HTTP_METHOD,
-                format!("{:?}", request.method()).to_uppercase(),
-            )
+            .attribute(crate::conventions::HTTP_METHOD, request.method().as_str().to_owned())
             .attribute(crate::conventions::URL_FULL, request.url().to_owned());
         let result = match request.header("traceparent", span.context().traceparent()) {
             Ok(request) => self.inner.execute(request).await,

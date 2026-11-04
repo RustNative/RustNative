@@ -157,20 +157,41 @@ pub fn check_header(name: &str, value: &str) -> Result<(), ServiceError> {
     Ok(())
 }
 
+/// The headers that carry credentials: [`Redirects::Follow`] drops them
+/// when a redirect leads to another origin (scheme, host, or port).
+pub const CREDENTIAL_HEADERS: [&str; 3] = ["authorization", "proxy-authorization", "cookie"];
+
+/// Whether header `name` carries credentials ([`CREDENTIAL_HEADERS`],
+/// matched case-insensitively).
+#[must_use]
+pub fn is_credential_header(name: &str) -> bool {
+    CREDENTIAL_HEADERS.iter().any(|credential| credential.eq_ignore_ascii_case(name))
+}
+
 /// What a request does when the server answers with a redirect
 /// (`L3-F36`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Redirects {
-    /// Follow at most [`HttpRequest::MAX_REDIRECTS`] redirects, never from
-    /// `https` to `http`; a request that would need more fails, and a
-    /// downgrade is not followed (the backend fails, or answers with the
-    /// redirect itself). The default. Two platforms differ: a browser's
-    /// `fetch` follows up to its own limit of 20, and Android's connection
-    /// does not follow `http` to `https` either.
+    /// Follow at most [`HttpRequest::MAX_REDIRECTS`] redirects; a request
+    /// that would need more fails. A redirect from `https` to `http` is not
+    /// followed: the request fails. A redirect to another origin (scheme,
+    /// host, or port) is followed without the request's
+    /// [`CREDENTIAL_HEADERS`], so a bearer token (`BearerAuth`'s included)
+    /// never reaches a host it was not meant for; a `303`, or a `301`/`302`
+    /// answering a `POST`, is followed as a `GET` without the body, as
+    /// browsers do. The default.
+    ///
+    /// The browser differs: its `fetch` follows up to its own limit of 20
+    /// and applies the Fetch rules (it drops `Authorization` on a
+    /// cross-origin redirect, and a page cannot set `Cookie` or
+    /// `Proxy-Authorization` at all). `WinHTTP` and Android's connection do
+    /// not follow redirects themselves; their backends do, by these rules.
     #[default]
     Follow,
-    /// Follow none: the redirect response itself is the answer.
+    /// Follow none: the redirect response itself is the answer. In the
+    /// browser, `fetch` exposes no redirect response, so the answer there is
+    /// status 0 with no headers or body.
     Stop,
 }
 

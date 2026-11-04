@@ -15,7 +15,8 @@
 //! timer on the HTTP thread that cancels the request; the body is read in
 //! chunks and a body past the response limit fails the request; and
 //! [`Redirects::Follow`] lets libsoup follow at most `MAX_REDIRECTS`,
-//! never from `https` to `http` (a further redirect cancels the request).
+//! never from `https` to `http` (a further redirect cancels the request),
+//! and without credential headers to another origin.
 //! Headers arrive checked by [`HttpRequest::header`] (`L6-F5`).
 
 use std::sync::{Arc, OnceLock};
@@ -109,6 +110,18 @@ impl HttpService for SoupHttp {
     }
 }
 
+/// `uri`'s origin: scheme, host, and port (the scheme's default when none
+/// is given).
+fn origin(uri: &glib::Uri) -> (String, String, i32) {
+    let scheme = uri.scheme().to_ascii_lowercase();
+    let port = match (uri.port(), scheme.as_str()) {
+        (-1, "https") => 443,
+        (-1, _) => 80,
+        (port, _) => port,
+    };
+    (scheme, uri.host().map(|host| host.to_ascii_lowercase()).unwrap_or_default(), port)
+}
+
 async fn send(
     agent: &str,
     pins: &CertificatePins,
@@ -149,16 +162,28 @@ async fn send(
     if request.redirect_policy() == Redirects::Stop {
         message.add_flags(soup::MessageFlags::NO_REDIRECT);
     } else {
-        // `restarted` runs before each redirect is sent.
+        // `restarted` runs before each redirect is sent. (It also runs for
+        // an authentication retry, which needs an auth manager this
+        // session does not have, so every restart here is a redirect.)
         let (refuse, secure) = (refuse.clone(), uri.scheme() == "https");
+        let home = origin(&uri);
         let followed = std::cell::Cell::new(0_u32);
         message.connect_restarted(move |message| {
             followed.set(followed.get() + 1);
-            let downgrade = secure && message.uri().is_some_and(|uri| uri.scheme() == "http");
+            let next = message.uri();
+            let downgrade = secure && next.as_ref().is_some_and(|uri| uri.scheme() == "http");
             if downgrade {
                 refuse("a redirect from https to http is not followed".to_owned());
             } else if followed.get() > HttpRequest::MAX_REDIRECTS {
                 refuse(format!("more than {} redirects", HttpRequest::MAX_REDIRECTS));
+            } else if next.as_ref().map(origin) != Some(home.clone()) {
+                // Another origin: no credentials go with it (libsoup before
+                // the CVE-2025-46421 fix would send them).
+                if let Some(headers) = message.request_headers() {
+                    for name in rustnative_core::services::CREDENTIAL_HEADERS {
+                        headers.remove(name);
+                    }
+                }
             }
         });
     }
@@ -366,6 +391,46 @@ mod tests {
             run(SoupHttp::new().execute(HttpRequest::get(format!("http://127.0.0.1:{port}/"))));
         let seen = finish(port, 8, server);
         assert!(seen <= 6 && outcome.is_err(), "{seen} requests: {outcome:?}");
+    }
+
+    #[test]
+    fn credentials_do_not_follow_a_redirect_to_another_host() {
+        // L3-F36 (review I1)
+        use std::io::{Read, Write};
+        let foreign = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let other = foreign.local_addr().map_or(0, |address| address.port());
+        let abroad = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = foreign.accept() else { return String::new() };
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let (port, home) = serve(1, move |_| {
+            format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{other}/foreign\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+        });
+        let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"))
+            .header("Authorization", "Bearer secret")
+            .and_then(|request| request.header("Cookie", "session=secret"))
+            .and_then(|request| request.header("X-Kept", "yes"))
+            .expect("headers");
+        let outcome = run(SoupHttp::new().execute(request));
+        let _ = finish(port, 1, home);
+        let seen = abroad.join().unwrap_or_default();
+        assert_eq!(outcome.map(|response| response.status()).ok(), Some(200), "{seen}");
+        assert!(
+            seen.contains("/foreign") && seen.to_ascii_lowercase().contains("x-kept: yes"),
+            "{seen}"
+        );
+        assert!(!seen.contains("secret"), "{seen}");
     }
 
     #[test]

@@ -5,12 +5,13 @@
 //! — the same digest the Linux and Windows backends check — and only then
 //! is the request written; redirects are not followed for a pinned host.
 //!
-//! The request's limits (`L3-F36`): its time limit is each phase's timeout
-//! and a deadline for reading the body; a body past its response limit
-//! fails the request; [`Redirects::Follow`] is the platform's own
-//! following (at most five, never across schemes), and
-//! [`Redirects::Stop`] turns it off. Headers arrive checked by
-//! [`HttpRequest::header`] (`L6-F5`).
+//! The request's limits (`L3-F36`): its time limit is a watchdog that
+//! disconnects at the deadline (each phase's timeout is also the time
+//! left); a body past its response limit fails the request; and
+//! `RnServices.exchange` follows redirects itself, not the platform:
+//! at most `MAX_REDIRECTS`, never from `https` to `http`, and without
+//! credential headers to another origin ([`Redirects::Stop`] follows none).
+//! Headers arrive checked by [`HttpRequest::header`] (`L6-F5`).
 
 use std::sync::Arc;
 

@@ -11,10 +11,11 @@
 //! cannot lead the request somewhere the pins do not cover.
 //!
 //! The request's limits (`L3-F36`) are enforced here: its time limit is
-//! one deadline, from which each phase's `WinHTTP` timeout is the time
-//! left; its response limit ends the read with an error; and
-//! [`Redirects::Follow`] follows at most `MAX_REDIRECTS`, never from
-//! `https` to `http`. Headers reach `WinHttpAddRequestHeaders` already
+//! one deadline, and every blocking call's `WinHTTP` timeout is set from the
+//! time left just before it, so none ends after the deadline; its response
+//! limit ends the read with an error; and redirects are followed here, not
+//! by `WinHTTP`: at most `MAX_REDIRECTS`, never from `https` to `http`, and
+//! without credential headers to another origin. Headers reach `WinHttpAddRequestHeaders` already
 //! checked by [`HttpRequest::header`], so none carries a line break
 //! (`L6-F5`).
 
@@ -27,14 +28,12 @@ use rustnative_core::{CertificatePins, HttpRequest, HttpResponse, HttpService, S
 use windows_sys::Win32::Networking::WinHttp::{
     URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
     WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTPS,
-    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
-    WINHTTP_OPTION_RECEIVE_TIMEOUT, WINHTTP_OPTION_REDIRECT_POLICY,
-    WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_OPTION_SERVER_CERT_CONTEXT,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE,
-    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen,
-    WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpQueryOption,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-    WinHttpSetTimeouts, WinHttpWriteData,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_RECEIVE_TIMEOUT,
+    WINHTTP_OPTION_SERVER_CERT_CONTEXT, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RAW_HEADERS_CRLF,
+    WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
+    WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+    WinHttpQueryHeaders, WinHttpQueryOption, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWriteData,
 };
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_SHA256_ALG_HANDLE, BCryptHash, CERT_CONTEXT, CertFreeCertificateContext,
@@ -297,39 +296,52 @@ fn read_body(request: &Handle, limit: usize, deadline: Instant) -> Result<Vec<u8
     }
 }
 
-fn send(
-    agent: &str,
+/// One exchange's answer, before its body is read.
+struct Answer {
+    handle: Handle,
+    status: u16,
+    headers: Vec<(String, String)>,
+    // Kept alive for `handle`.
+    _connection: Handle,
+}
+
+/// Sets each phase's timeout to the time left before `deadline`, so no
+/// blocking call outlives it (`L3-F36`): `WinHttpSendRequest` resolves,
+/// connects, and sends one after another, so those three share what is
+/// left; each later call gets all of it, set again just before it.
+fn set_timeouts(handle: &Handle, deadline: Instant) -> Result<(), ServiceError> {
+    let left = i32::try_from(remaining(deadline)?).unwrap_or(i32::MAX);
+    let third = (left / 3).max(1);
+    // SAFETY: a live request handle; the timeouts are in milliseconds.
+    if unsafe { WinHttpSetTimeouts(handle.0, third, third, third, left) } == 0 {
+        return Err(last_error("WinHttpSetTimeouts"));
+    }
+    Ok(())
+}
+
+/// Sends one request (`WinHTTP` follows no redirect itself) and receives
+/// its status and headers.
+#[allow(clippy::too_many_arguments, reason = "one exchange's parts, all needed")]
+fn exchange(
+    session: &Handle,
     pins: &CertificatePins,
-    request: &HttpRequest,
-) -> Result<HttpResponse, ServiceError> {
-    let deadline = Instant::now() + request.time_limit();
-    let target = crack(request.url())?;
+    target: &Target,
+    method: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    deadline: Instant,
+) -> Result<Answer, ServiceError> {
     let pinned = pins.is_pinned(&target.host);
     if pinned && !target.secure {
         return Err(ServiceError::new(format!("{} is pinned; plain HTTP is refused", target.host)));
     }
-    let agent = wide(agent);
-    // SAFETY: nul-terminated agent; null proxy strings with the automatic
-    // proxy access type, as documented.
-    let session = Handle::new(
-        unsafe {
-            WinHttpOpen(
-                agent.as_ptr(),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-            )
-        },
-        "WinHttpOpen",
-    )?;
     let host = wide(&target.host);
     // SAFETY: a live session and a nul-terminated host name.
     let connection = Handle::new(
         unsafe { WinHttpConnect(session.0, host.as_ptr(), target.port, 0) },
         "WinHttpConnect",
     )?;
-    let verb = wide(request.method().as_str());
+    let verb = wide(method);
     let path = wide(&target.path);
     let flags = if target.secure { WINHTTP_FLAG_SECURE } else { 0 };
     // SAFETY: a live connection; nul-terminated verb and path; null version,
@@ -348,27 +360,13 @@ fn send(
         },
         "WinHttpOpenRequest",
     )?;
-    if pinned || request.redirect_policy() == Redirects::Stop {
-        set_option(&handle, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_REDIRECTS);
-    } else {
-        set_option(
-            &handle,
-            WINHTTP_OPTION_REDIRECT_POLICY,
-            WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
-        );
-        set_option(
-            &handle,
-            WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
-            HttpRequest::MAX_REDIRECTS,
-        );
-    }
-    let left = i32::try_from(remaining(deadline)?).unwrap_or(i32::MAX);
-    // SAFETY: a live request handle; the timeouts are in milliseconds.
-    if unsafe { WinHttpSetTimeouts(handle.0, left, left, left, left) } == 0 {
-        return Err(last_error("WinHttpSetTimeouts"));
-    }
-    if !request.headers().is_empty() {
-        let headers = request.headers().iter().fold(String::new(), |mut all, (name, value)| {
+    // Redirects are followed by `send`, which applies the policy (limit,
+    // no downgrade, no credentials to another origin) that `WinHTTP`'s own
+    // following does not (it resends added headers to any host).
+    set_option(&handle, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_REDIRECTS);
+    set_timeouts(&handle, deadline)?;
+    if !headers.is_empty() {
+        let headers = headers.iter().fold(String::new(), |mut all, (name, value)| {
             use std::fmt::Write as _;
             let _ = write!(all, "{name}: {value}\r\n");
             all
@@ -382,7 +380,6 @@ fn send(
             return Err(last_error("WinHttpAddRequestHeaders"));
         }
     }
-    let body = request.body_bytes();
     let length =
         u32::try_from(body.len()).map_err(|_| ServiceError::new("the body is too large"))?;
     // Headers only: the body follows once the certificate is checked.
@@ -403,6 +400,7 @@ fn send(
         }
     }
     if !body.is_empty() {
+        set_timeouts(&handle, deadline)?;
         let mut written = 0_u32;
         // SAFETY: the body buffer and its length.
         if unsafe { WinHttpWriteData(handle.0, body.as_ptr().cast(), length, &raw mut written) }
@@ -418,11 +416,92 @@ fn send(
     }
     let status = query_status(&handle)?;
     let headers = query_headers(&handle);
-    let body = read_body(&handle, request.response_limit(), deadline)?;
-    drop(handle);
-    drop(connection);
-    drop(session);
-    Ok(HttpResponse::new(status, headers, body))
+    Ok(Answer { handle, status, headers, _connection: connection })
+}
+
+/// The URL `location` names, relative to `base` (whose parts are `from`).
+fn resolve(from: &Target, base: &str, location: &str) -> String {
+    let scheme = if from.secure { "https" } else { "http" };
+    let host = if from.host.contains(':') { format!("[{}]", from.host) } else { from.host.clone() };
+    let lower = location.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        location.to_owned()
+    } else if location.starts_with("//") {
+        format!("{scheme}:{location}")
+    } else if location.starts_with('/') {
+        format!("{scheme}://{host}:{}{location}", from.port)
+    } else {
+        let path = base.split(['?', '#']).next().unwrap_or(base);
+        let directory = path.rsplit_once('/').map_or(path, |(directory, _)| directory);
+        format!("{directory}/{location}")
+    }
+}
+
+fn send(
+    agent: &str,
+    pins: &CertificatePins,
+    request: &HttpRequest,
+) -> Result<HttpResponse, ServiceError> {
+    let deadline = Instant::now() + request.time_limit();
+    let agent = wide(agent);
+    // SAFETY: nul-terminated agent; null proxy strings with the automatic
+    // proxy access type, as documented.
+    let session = Handle::new(
+        unsafe {
+            WinHttpOpen(
+                agent.as_ptr(),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        },
+        "WinHttpOpen",
+    )?;
+    let mut url = request.url().to_owned();
+    let mut target = crack(&url)?;
+    // A pinned host's redirects are not followed: a redirect cannot lead
+    // the request somewhere the pins do not cover.
+    let follow = request.redirect_policy() == Redirects::Follow && !pins.is_pinned(&target.host);
+    let mut method = request.method().as_str().to_owned();
+    let mut headers = request.headers().to_vec();
+    let mut body = request.body_bytes();
+    let mut followed = 0;
+    loop {
+        let answer = exchange(&session, pins, &target, &method, &headers, body, deadline)?;
+        let location = answer
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("location"))
+            .map(|(_, value)| value.clone());
+        let redirect = matches!(answer.status, 301 | 302 | 303 | 307 | 308);
+        let (true, true, Some(location)) = (follow, redirect, location) else {
+            let body = read_body(&answer.handle, request.response_limit(), deadline)?;
+            return Ok(HttpResponse::new(answer.status, answer.headers, body));
+        };
+        followed += 1;
+        if followed > HttpRequest::MAX_REDIRECTS {
+            return Err(ServiceError::new(format!(
+                "more than {} redirects",
+                HttpRequest::MAX_REDIRECTS
+            )));
+        }
+        let next_url = resolve(&target, &url, &location);
+        let next = crack(&next_url)?;
+        if target.secure && !next.secure {
+            return Err(ServiceError::new("a redirect from https to http is not followed"));
+        }
+        if (next.secure, &next.host, next.port) != (target.secure, &target.host, target.port) {
+            headers.retain(|(name, _)| !rustnative_core::services::is_credential_header(name));
+        }
+        if answer.status == 303 || (matches!(answer.status, 301 | 302) && method == "POST") {
+            if method != "HEAD" {
+                "GET".clone_into(&mut method);
+            }
+            body = &[];
+        }
+        (url, target) = (next_url, next);
+    }
 }
 
 #[cfg(test)]
@@ -590,7 +669,65 @@ ok",
             &HttpRequest::get(format!("http://127.0.0.1:{port}/")),
         );
         let seen = finish(port, 8, server);
-        assert!(seen.len() <= 6, "{} requests: {outcome:?}", seen.len());
+        assert!(seen.len() <= 6 && outcome.is_err(), "{} requests: {outcome:?}", seen.len());
+    }
+
+    #[test]
+    fn credentials_do_not_follow_a_redirect_to_another_host() {
+        // L3-F36 (review I1): a 302 to another origin drops Authorization
+        // and Cookie; a redirect within the origin keeps them.
+        let (other, foreign) = serve(1, |_, _| EMPTY.to_vec());
+        let (port, home) = serve(2, move |port, n| {
+            let to = if n == 0 {
+                format!("http://127.0.0.1:{port}/same")
+            } else {
+                format!("http://localhost:{other}/foreign")
+            };
+            format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+        });
+        let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"))
+            .header("Authorization", "Bearer secret")
+            .and_then(|request| request.header("Cookie", "session=secret"))
+            .and_then(|request| request.header("X-Kept", "yes"))
+            .unwrap();
+        let outcome = send("test", &CertificatePins::new(), &request);
+        let at_home = finish(port, 2, home);
+        let abroad = finish(other, 1, foreign).join("");
+        assert_eq!(outcome.map(|response| response.status()).ok(), Some(200));
+        assert!(
+            at_home.len() == 2 && at_home[1].contains("Authorization: Bearer secret"),
+            "{at_home:?}"
+        );
+        assert!(abroad.starts_with("GET /foreign") && abroad.contains("X-Kept: yes"), "{abroad}");
+        assert!(!abroad.contains("secret"), "{abroad}");
+    }
+
+    #[test]
+    fn a_trickling_body_still_ends_at_the_deadline() {
+        // L3-F36 (review I2): every read gets only the time left.
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let mut buffer = [0_u8; 1024];
+            let _ = stream.read(&mut buffer);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n");
+            for _ in 0..100 {
+                if stream.write_all(b"x").is_err() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"))
+            .timeout(std::time::Duration::from_millis(800));
+        let started = Instant::now();
+        let outcome = send("test", &CertificatePins::new(), &request);
+        let took = started.elapsed();
+        assert!(outcome.is_err(), "{outcome:?}");
+        assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
+        drop(server);
     }
 
     #[test]

@@ -39,7 +39,12 @@ const HOSTILE: [&str; 9] = [
 ];
 
 /// Addresses that stay as they are.
-const SAFE: [&str; 9] = [
+const SAFE: [&str; 12] = [
+    // Entity forms are relative paths: the value is escaped at the sink,
+    // so the browser sees `&amp;#58;`, never a colon (review M5).
+    "javascript&#58;alert(1)",
+    "&#x6A;avascript:alert(1)",
+    "javascript&colon;alert(1)",
     "https://example.com/a?b=1&c=2#top",
     "http://example.com",
     "/notes/7",
@@ -152,6 +157,30 @@ fn an_element_built_by_hand_cannot_carry_a_script_address_or_handler() {
     image.set("src", "javascript:alert(1)");
     let html = rustnative_web::html::render(&image);
     assert!(!html.contains("onerror") && !html.contains("javascript"), "{html}");
+    // Review M1: a tag that runs, loads, or animates something by itself is
+    // a `span`; SVG `set` could otherwise put `javascript:` into an `href`
+    // without any address attribute.
+    for tag in
+        ["script", "SCRIPT", "style", "base", "meta", "iframe", "object", "embed", "set", "animate"]
+    {
+        let element = Element::new(tag)
+            .attr("attributeName", "href")
+            .attr("to", "javascript:alert(1)")
+            .text("x");
+        let html = rustnative_web::html::render(&element);
+        assert!(html.starts_with("<span ") && html.ends_with("</span>"), "{tag}: {html}");
+    }
+}
+
+#[test]
+fn the_page_shell_writes_only_safe_addresses() {
+    // Review M2: the head's links go through the same check.
+    let head = Head::new("T", "D")
+        .canonical("javascript:alert(1)")
+        .alternate("fr", "javascript:alert(2)")
+        .image("javascript:alert(3)");
+    let html = head.render("n");
+    assert!(!html.contains("javascript"), "{html}");
 }
 
 #[test]
@@ -412,11 +441,44 @@ proptest::proptest! {
             }
         }
         if !plain {
-            expected.retain(|(tag, _)| tag != "zzp" && tag != "/zzp");
-            for (_, names) in &mut expected {
+            // A tag that is not a plain name is written as a `span`.
+            for (tag, names) in &mut expected {
+                if tag == "zzp" {
+                    "span".clone_into(tag);
+                } else if tag == "/zzp" {
+                    "/span".clone_into(tag);
+                }
                 names.retain(|name| name != "zzp");
             }
         }
         proptest::prop_assert_eq!(found, expected, "{}", html);
     }
+}
+
+#[test]
+fn the_runtime_refuses_a_body_past_the_limit_while_reading_it() {
+    // Review I3 (L3-F36): the browser bridge stops reading once the body
+    // passes the limit, instead of buffering it all first; and it refuses
+    // the same tags as `html::tag_of` (review M1).
+    if node().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+let pulled = 0;
+const stream = new ReadableStream({ pull(c) { pulled++; if (pulled > 100) { c.close(); return; } c.enqueue(new Uint8Array(1000)); } });
+const message = (promise) => promise.then((bytes) => bytes.byteLength, (error) => error.message);
+const big = await message(rn.readLimited(new Response(stream), 5000));
+const declared = await message(rn.readLimited(new Response("x".repeat(10), { headers: { "content-length": "10" } }), 5));
+const fine = await message(rn.readLimited(new Response("hello"), 5));
+const tags = ["script", "SET", "animate", "div", "a b", "rn-x"].map(rn.tagOf);
+process.stdout.write(JSON.stringify({ big, pulled, declared, fine, tags }));
+"#;
+    let out = run_node(script, &serde_json::json!({}));
+    assert!(out["big"].as_str().is_some_and(|m| m.contains("limit")), "{out}");
+    assert!(out["pulled"].as_u64().is_some_and(|n| n <= 10), "{out}");
+    assert!(out["declared"].as_str().is_some_and(|m| m.contains("limit")), "{out}");
+    assert_eq!(out["fine"], 5, "{out}");
+    assert_eq!(out["tags"], serde_json::json!(["span", "span", "span", "div", "span", "rn-x"]));
 }

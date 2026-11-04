@@ -50,7 +50,7 @@ async fn one_trace_spans_the_client_and_the_server() {
     assert_eq!(client.trace_id, screen.trace_id);
     assert_eq!(server.trace_id, client.trace_id, "one trace across the boundary");
     assert_eq!(server.parent_id.as_deref(), Some(client.span_id.as_str()));
-    assert_eq!(client.name, "Get /hello", "no query string in a span name");
+    assert_eq!(client.name, "GET /hello", "no query string in a span name");
     assert_eq!(server.attributes["http.response.status_code"], 200);
     assert_eq!(exporter.logs()[0].trace_id.as_deref(), Some(screen.trace_id.as_str()));
 }

@@ -147,19 +147,19 @@ impl Head {
         tag("<meta property=\"", "og:description", &self.description);
         tag("<meta property=\"", "og:type", self.kind);
         if let Some(image) = &self.image {
-            tag("<meta property=\"", "og:image", image);
+            tag("<meta property=\"", "og:image", crate::html::address(image));
             tag("<meta name=\"", "twitter:card", "summary_large_image");
         }
         if let Some(canonical) = &self.canonical {
             head.push_str("<link rel=\"canonical\" href=\"");
-            escape_into(&mut head, canonical);
+            escape_into(&mut head, crate::html::address(canonical));
             head.push_str("\">");
         }
         for (lang, url) in &self.alternates {
             head.push_str("<link rel=\"alternate\" hreflang=\"");
             escape_into(&mut head, lang);
             head.push_str("\" href=\"");
-            escape_into(&mut head, url);
+            escape_into(&mut head, crate::html::address(url));
             head.push_str("\">");
         }
         if let Some(data) = &self.structured_data {

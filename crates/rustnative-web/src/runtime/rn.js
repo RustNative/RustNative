@@ -858,6 +858,14 @@ const ADDRESS_ATTRIBUTES = new Set(["href", "src", "action", "formaction", "xlin
 
 /// What attribute `name` of a `tag` element may be set to, or null to
 /// leave it out — `html::attribute`.
+const REFUSED_TAGS = new Set(["script", "style", "base", "meta", "link", "iframe", "frame", "frameset", "object", "embed", "applet", "portal", "noscript", "template", "animate", "set", "animatemotion", "animatetransform", "discard"]);
+
+/// The tag an element is created as — `html::tag_of`: `span` for a tag
+/// that is not a plain name or that runs, loads, or animates by itself.
+export function tagOf(tag) {
+  return /^[A-Za-z][A-Za-z0-9_:.-]*$/.test(tag) && !REFUSED_TAGS.has(tag.toLowerCase()) ? tag : "span";
+}
+
 function attrValue(tag, name, value) {
   const lower = name.toLowerCase();
   if (!/^[A-Za-z][A-Za-z0-9_:.-]*$/.test(name) || lower.startsWith("on") || lower === "srcdoc") return null;
@@ -1367,10 +1375,11 @@ const census = { created: 0 };
 export function create(element, svg = false) {
   if (typeof element === "string") return document.createTextNode(element);
   if ((element.a || []).some(([name]) => name === "id")) census.created++;
-  const inSvg = svg || element.t === "svg";
-  const node = inSvg ? document.createElementNS(SVG, element.t) : document.createElement(element.t);
+  const tag = tagOf(element.t);
+  const inSvg = svg || tag === "svg";
+  const node = inSvg ? document.createElementNS(SVG, tag) : document.createElement(tag);
   for (const [name, given] of element.a || []) {
-    const value = name === "xmlns" ? null : attrValue(element.t, name, given);
+    const value = name === "xmlns" ? null : attrValue(tag, name, given);
     if (value !== null) node.setAttribute(name, value);
   }
   for (const child of element.c || []) node.appendChild(create(child, inSvg));
@@ -1409,7 +1418,7 @@ export function patch(dom, old, next, svg = false) {
   }
   for (const [name, value] of nextAttrs) {
     if (name === "xmlns") continue;
-    const allowed = attrValue(next.t, name, value);
+    const allowed = attrValue(tagOf(next.t), name, value);
     if (allowed === null) { dom.removeAttribute(name); continue; }
     if (oldAttrs.get(name) !== value) dom.setAttribute(name, allowed);
     if (name === "value" && dom.value !== value) setValueKeepingSelection(dom, value);
@@ -2459,6 +2468,36 @@ export class LiveIsland {
 
 const utf8 = { encoder: new TextEncoder(), decoder: new TextDecoder() };
 
+/// `response`'s body, refused past `limit` bytes without buffering the rest
+/// (L3-F36): a `Content-Length` over it fails at once, and otherwise the
+/// stream is read with a running total and cancelled once it passes.
+export async function readLimited(response, limit) {
+  const tooLarge = () => new Error(`the response is larger than the request's limit of ${limit} bytes`);
+  if (limit === undefined || limit === null) return new Uint8Array(await response.arrayBuffer());
+  if (Number(response.headers.get("content-length")) > limit) {
+    if (response.body) await response.body.cancel().catch(() => {});
+    throw tooLarge();
+  }
+  if (!response.body) return new Uint8Array(0);
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) { out.set(chunk, at); at += chunk.byteLength; }
+  return out;
+}
+
 /// Carries out a WebAssembly subtree's service request (its HTTP, storage,
 /// and clipboard services); the answer goes back as JSON.
 async function serviceRequest(request) {
@@ -2475,11 +2514,11 @@ async function serviceRequest(request) {
         }
         const body = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
         // The request's limits (L3-F36): one deadline, a body cap, and
-        // whether redirects are followed (the browser's own limit is 20).
+        // whether redirects are followed (the browser's own limit is 20;
+        // with "manual" the answer is the opaque redirect: status 0).
         const signal = request.timeout ? AbortSignal.timeout(Math.min(request.timeout, 2147483647)) : undefined;
         const response = await fetch(target, { method: request.method, headers, body, credentials: "same-origin", signal, redirect: request.redirect || "follow" });
-        const bytes = await response.arrayBuffer();
-        if (request.limit !== undefined && bytes.byteLength > request.limit) return { error: `the response is larger than the request's limit of ${request.limit} bytes` };
+        const bytes = await readLimited(response, request.limit);
         return { status: response.status, headers: [...response.headers], body: utf8.decoder.decode(bytes) };
       }
       case "storage_get": return { value: localStorage.getItem(`rn:w:${request.key}`) };

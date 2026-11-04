@@ -675,7 +675,7 @@ final class RnServices {
 
     /** A request in flight, then its response, read field by field from Rust. */
     static final class Response {
-        HttpURLConnection connection;
+        volatile HttpURLConnection connection;
         byte[] digest;
         int status;
         String[] headers;
@@ -683,81 +683,169 @@ final class RnServices {
         String error;
         int limit;
         long deadline;
+        boolean follow;
+        String[] requestHeaders;
+        volatile boolean timedOut;
+        Thread watchdog;
+    }
+
+    /** The milliseconds left before {@code deadline}, at least 1. */
+    private static int remaining(long deadline) {
+        return (int) Math.max(1, Math.min(Integer.MAX_VALUE, (deadline - System.nanoTime()) / 1_000_000L));
+    }
+
+    /** A connection to {@code url} carrying {@code headers} (name, value pairs). */
+    private static HttpURLConnection connect(URL url, String method, String[] headers, long deadline) throws java.io.IOException {
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        connection.setRequestMethod(method);
+        connection.setConnectTimeout(remaining(deadline));
+        connection.setReadTimeout(remaining(deadline));
+        // Redirects are followed by `exchange`, which applies the policy
+        // (L3-F36): at most five, never https to http, no credentials to
+        // another origin.
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestProperty("User-Agent", "RustNative");
+        for (int i = 0; i + 1 < headers.length; i += 2) {
+            connection.addRequestProperty(headers[i], headers[i + 1]);
+        }
+        return connection;
+    }
+
+    private static boolean isCredential(String name) {
+        return name.equalsIgnoreCase("authorization") || name.equalsIgnoreCase("proxy-authorization") || name.equalsIgnoreCase("cookie");
+    }
+
+    private static boolean sameOrigin(URL a, URL b) {
+        int pa = a.getPort() == -1 ? a.getDefaultPort() : a.getPort();
+        int pb = b.getPort() == -1 ? b.getDefaultPort() : b.getPort();
+        return a.getProtocol().equalsIgnoreCase(b.getProtocol()) && a.getHost().equalsIgnoreCase(b.getHost()) && pa == pb;
     }
 
     /**
      * Opens a connection. {@code headers} alternate name and value. When
      * {@code pinned}, it connects now, records the SHA-256 of the peer's
      * leaf certificate ({@link #digest}) for Rust to check before a byte of
-     * the request is written, and follows no redirects.
+     * the request is written, and follows no redirects. A watchdog
+     * disconnects at the deadline, so the time limit is total (L3-F36).
      */
     static Response open(String method, String url, String[] headers, boolean pinned, int timeoutMillis, boolean follow, int limit) {
         Response response = new Response();
         response.limit = limit;
         response.deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
-        try {
-            HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-            response.connection = connection;
-            connection.setRequestMethod(method);
-            connection.setConnectTimeout(timeoutMillis);
-            connection.setReadTimeout(timeoutMillis);
-            // The platform follows at most five, never across schemes.
-            connection.setInstanceFollowRedirects(follow);
-            connection.setRequestProperty("User-Agent", "RustNative");
-            for (int i = 0; i + 1 < headers.length; i += 2) {
-                connection.addRequestProperty(headers[i], headers[i + 1]);
+        response.follow = follow && !pinned;
+        response.requestHeaders = headers;
+        response.watchdog = new Thread(() -> {
+            try {
+                Thread.sleep(timeoutMillis);
+            } catch (InterruptedException e) {
+                return;
             }
+            response.timedOut = true;
+            HttpURLConnection connection = response.connection;
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }, "rustnative-http-deadline");
+        response.watchdog.setDaemon(true);
+        response.watchdog.start();
+        try {
+            HttpURLConnection connection = connect(new URL(url), method, headers, response.deadline);
+            response.connection = connection;
             if (pinned) {
                 if (!(connection instanceof javax.net.ssl.HttpsURLConnection)) {
                     response.error = connection.getURL().getHost()
                         + " is pinned, and cannot be reached over plain HTTP";
+                    response.watchdog.interrupt();
                     return response;
                 }
-                connection.setInstanceFollowRedirects(false);
                 connection.connect();
                 Certificate[] chain = ((javax.net.ssl.HttpsURLConnection) connection).getServerCertificates();
                 response.digest = MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded());
             }
         } catch (Exception e) {
-            response.error = "the request to " + url + " failed: " + e;
+            response.error = response.timedOut ? "the request timed out" : "the request to " + url + " failed: " + e;
+            response.watchdog.interrupt();
         }
         return response;
     }
 
-    /** Sends the body (if any) and reads the response; closes the connection. */
+    /**
+     * Sends the body (if any) and reads the response, following redirects
+     * when the request does; closes the connection.
+     */
     static void exchange(Response response, byte[] body) {
-        HttpURLConnection connection = response.connection;
         try {
-            String method = connection.getRequestMethod();
-            if (body.length > 0 || method.equals("POST") || method.equals("PUT") || method.equals("PATCH")) {
-                connection.setDoOutput(true);
-                try (OutputStream out = connection.getOutputStream()) {
-                    out.write(body);
+            String method = response.connection.getRequestMethod();
+            for (int followed = 0; ; followed++) {
+                HttpURLConnection connection = response.connection;
+                if (body.length > 0 || method.equals("POST") || method.equals("PUT") || method.equals("PATCH")) {
+                    connection.setDoOutput(true);
+                    try (OutputStream out = connection.getOutputStream()) {
+                        out.write(body);
+                    }
                 }
-            }
-            response.status = connection.getResponseCode();
-            List<String> pairs = new ArrayList<>();
-            for (Map.Entry<String, List<String>> entry : connection.getHeaderFields().entrySet()) {
-                if (entry.getKey() == null) {
+                int status = connection.getResponseCode();
+                String location = connection.getHeaderField("Location");
+                boolean redirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+                if (response.follow && redirect && location != null) {
+                    if (followed >= 5) {
+                        throw new java.io.IOException("more than 5 redirects");
+                    }
+                    URL from = connection.getURL();
+                    URL to = new URL(from, location);
+                    if (!to.getProtocol().equals("http") && !to.getProtocol().equals("https")) {
+                        throw new java.io.IOException("a redirect to " + to.getProtocol() + ": is not followed");
+                    }
+                    if (from.getProtocol().equals("https") && to.getProtocol().equals("http")) {
+                        throw new java.io.IOException("a redirect from https to http is not followed");
+                    }
+                    List<String> kept = new ArrayList<>();
+                    for (int i = 0; i + 1 < response.requestHeaders.length; i += 2) {
+                        if (sameOrigin(from, to) || !isCredential(response.requestHeaders[i])) {
+                            kept.add(response.requestHeaders[i]);
+                            kept.add(response.requestHeaders[i + 1]);
+                        }
+                    }
+                    response.requestHeaders = kept.toArray(new String[0]);
+                    if (status == 303 || ((status == 301 || status == 302) && method.equals("POST"))) {
+                        method = method.equals("HEAD") ? "HEAD" : "GET";
+                        body = new byte[0];
+                    }
+                    connection.disconnect();
+                    response.connection = connect(to, method, response.requestHeaders, response.deadline);
                     continue;
                 }
-                for (String value : entry.getValue()) {
-                    pairs.add(entry.getKey());
-                    pairs.add(value);
+                response.status = status;
+                List<String> pairs = new ArrayList<>();
+                for (Map.Entry<String, List<String>> entry : connection.getHeaderFields().entrySet()) {
+                    if (entry.getKey() == null) {
+                        continue;
+                    }
+                    for (String value : entry.getValue()) {
+                        pairs.add(entry.getKey());
+                        pairs.add(value);
+                    }
                 }
+                response.headers = pairs.toArray(new String[0]);
+                InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+                response.body = in == null ? new byte[0] : drainWithin(in, response.limit, response.deadline);
+                return;
             }
-            response.headers = pairs.toArray(new String[0]);
-            InputStream in = response.status >= 400 ? connection.getErrorStream() : connection.getInputStream();
-            response.body = in == null ? new byte[0] : drainWithin(in, response.limit, response.deadline);
         } catch (Exception e) {
-            response.error = "the request to " + connection.getURL() + " failed: " + e;
+            response.error = response.timedOut
+                ? "the request timed out"
+                : "the request to " + response.connection.getURL() + " failed: " + e;
         } finally {
-            connection.disconnect();
+            response.connection.disconnect();
+            response.watchdog.interrupt();
         }
     }
 
     /** Abandons a connection (a pin did not match). */
     static void close(Response response) {
+        if (response.watchdog != null) {
+            response.watchdog.interrupt();
+        }
         if (response.connection != null) {
             response.connection.disconnect();
         }

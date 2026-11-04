@@ -12,13 +12,22 @@
 //! languages (`U26`). [`render_into`] is the one place an [`Element`]
 //! becomes HTML, so it is where each attribute's context is enforced, for
 //! every element whatever built it (the realizer, a mapper, a WebAssembly
-//! subtree): a tag or attribute name that is not a plain name is not
-//! written; an event-handler attribute (`on…`) or `srcdoc` is not written;
+//! subtree): a tag that is not a plain name, or that runs, loads, or
+//! redirects something by itself ([`REFUSED_TAGS`]: `script`, `style`,
+//! `base`, `iframe`, SVG `animate`/`set`, …), is written as a `span`; an
+//! attribute name that is not a plain name is not written; an
+//! event-handler attribute (`on…`) or `srcdoc` is not written;
 //! and an address attribute (`href`, `src`, `action`, …) is written only
 //! when it is a [`SafeUrl`] (or, on an image, a `data:image/` address),
 //! otherwise `href` becomes `#` and the others are left out. The browser
 //! runtime (`rn.js`) applies the same rules where it creates and patches
 //! elements.
+//!
+//! The page shell's own addresses (`head.rs` links, the stylesheet, font,
+//! and module links in `page.rs`) are written outside this sink:
+//! both write every address (canonical, alternates, `og:image`, fonts,
+//! module preloads, the stylesheet) through the same [`SafeUrl`] check,
+//! as `#` when it fails.
 
 use std::fmt::Write as _;
 
@@ -112,6 +121,12 @@ impl SafeUrl {
     }
 }
 
+/// `text` if it is a [`SafeUrl`], otherwise `#`: how the page shell
+/// (`head.rs`, `page.rs`) writes an address it does not build itself.
+pub(crate) fn address(text: &str) -> &str {
+    if SafeUrl::parse(text).is_some() { text } else { "#" }
+}
+
 /// A tag or attribute name written as is: ASCII letters, digits, `-`,
 /// `_`, `:`, and `.`, starting with a letter (`L7-F3`).
 fn is_name(name: &str) -> bool {
@@ -155,27 +170,60 @@ fn attribute<'a>(tag: &str, name: &str, value: &'a str) -> Option<&'a str> {
     }
 }
 
-/// Appends `element` as HTML. A tag that is not a plain name writes only
-/// the element's children.
+/// Tags an element may not be written as (matched case-insensitively): each
+/// runs script, loads or embeds another document or stylesheet, changes the
+/// page's base address or metadata, or (SVG animation) sets an attribute,
+/// such as `href`, to a value no address check sees. `rn.js` refuses the
+/// same.
+pub const REFUSED_TAGS: [&str; 19] = [
+    "script",
+    "style",
+    "base",
+    "meta",
+    "link",
+    "iframe",
+    "frame",
+    "frameset",
+    "object",
+    "embed",
+    "applet",
+    "portal",
+    "noscript",
+    "template",
+    "animate",
+    "set",
+    "animatemotion",
+    "animatetransform",
+    "discard",
+];
+
+/// The tag `element` is written as: its own, or `span` when it is not a
+/// plain name or is a [`REFUSED_TAGS`] one.
+fn tag_of(element: &Element) -> &str {
+    let tag = element.tag.as_str();
+    let refused = REFUSED_TAGS.iter().any(|refused| refused.eq_ignore_ascii_case(tag));
+    if is_name(tag) && !refused { tag } else { "span" }
+}
+
+/// Appends `element` as HTML; see the [module documentation](self) for
+/// what each tag and attribute may be.
 pub fn render_into(out: &mut String, element: &Element) {
-    let tag = is_name(&element.tag).then_some(element.tag.as_str());
-    if let Some(tag) = tag {
-        out.push('<');
-        out.push_str(tag);
-        for (name, value) in &element.attrs {
-            let Some(value) = attribute(tag, name, value) else { continue };
-            out.push(' ');
-            out.push_str(name);
-            if !value.is_empty() {
-                out.push_str("=\"");
-                escape_into(out, value);
-                out.push('"');
-            }
+    let tag = tag_of(element);
+    out.push('<');
+    out.push_str(tag);
+    for (name, value) in &element.attrs {
+        let Some(value) = attribute(tag, name, value) else { continue };
+        out.push(' ');
+        out.push_str(name);
+        if !value.is_empty() {
+            out.push_str("=\"");
+            escape_into(out, value);
+            out.push('"');
         }
-        out.push('>');
-        if is_void(tag) {
-            return;
-        }
+    }
+    out.push('>');
+    if is_void(tag) {
+        return;
     }
     for child in &element.children {
         match child {
@@ -183,9 +231,7 @@ pub fn render_into(out: &mut String, element: &Element) {
             Child::Element(child) => render_into(out, child),
         }
     }
-    if let Some(tag) = tag {
-        let _ = write!(out, "</{tag}>");
-    }
+    let _ = write!(out, "</{tag}>");
 }
 
 /// `element` as HTML.
