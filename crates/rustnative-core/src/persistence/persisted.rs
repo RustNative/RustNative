@@ -237,8 +237,13 @@ impl StateCache {
                 Some(Some(value)) => store.save(&key, value),
                 Some(None) | None => store.remove(&key),
             };
-            let outcome = outcome.and_then(|()| match self.migrated.remove(&key) {
-                Some(old_key) => store.remove(&old_key),
+            // The migration record is kept until the old key is gone, so a
+            // failed removal is tried again with the next flush.
+            let old_key = self.migrated.get(&key).cloned();
+            let outcome = outcome.and_then(|()| match old_key {
+                Some(old_key) => store.remove(&old_key).map(|()| {
+                    self.migrated.remove(&key);
+                }),
                 None => Ok(()),
             });
             if let Err(error) = outcome {
@@ -597,5 +602,40 @@ mod tests {
         let _ = Persisted::new("b".to_owned(), 0u8, Rc::clone(&cache)).get();
         let error = cache.borrow_mut().flush().unwrap_err().to_string();
         assert!(error.contains("`a`") && error.contains("`b`"), "{error}");
+    }
+
+    /// A store whose first `remove` fails.
+    struct RemoveFailsOnce {
+        inner: MemoryStateStore,
+        failed: std::sync::atomic::AtomicBool,
+    }
+
+    impl StateStore for RemoveFailsOnce {
+        fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+            self.inner.load(key)
+        }
+        fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+            self.inner.save(key, value)
+        }
+        fn remove(&self, key: &str) -> Result<(), ServiceError> {
+            if !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return Err(ServiceError::new("the file is locked"));
+            }
+            self.inner.remove(key)
+        }
+    }
+
+    #[test]
+    fn a_failed_removal_of_the_old_key_is_tried_again() {
+        let inner = MemoryStateStore::new();
+        inner.save("app::Root#n", b"5").unwrap();
+        let store = Arc::new(RemoveFailsOnce { inner: inner.clone(), failed: false.into() });
+        let cache = StateCache::new(Some(store))
+            .with_legacy_root("main".to_owned(), "app::Root".to_owned());
+        let cache = Rc::new(RefCell::new(cache));
+        assert_eq!(Persisted::new("main#n".to_owned(), 0u32, Rc::clone(&cache)).get(), 5);
+        assert!(cache.borrow_mut().flush().is_err(), "the failed removal is reported");
+        cache.borrow_mut().flush().unwrap();
+        assert_eq!(inner.keys(), ["main#n"], "the old key went on the retry");
     }
 }

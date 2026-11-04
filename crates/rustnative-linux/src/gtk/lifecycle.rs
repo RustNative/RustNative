@@ -13,6 +13,9 @@
 //! "Before and after": before the event, so what was written is on disk
 //! even if the system does not wait; after it, so what the components
 //! write in answer (a draft saved on `Terminating`) is too (L3-F4).
+//! The logind and memory events are delivered to the primary window's
+//! tree only (the flushes cover every window); the end of the loop goes
+//! through `Application::lifecycle`, which tells every window.
 //!
 //! The primary window's placement is saved in the same store when it
 //! closes and restored when it next opens: its size and whether it was

@@ -174,7 +174,8 @@ impl StateStore for FileStateStore {
             }
             _ => {}
         }
-        crate::fs::write_atomic(&target, &encode(key, value))
+        // Owner-only: state can hold what the person typed.
+        crate::fs::write_atomic_private(&target, &encode(key, value))
             .map_err(|error| io_error("write a state file", &error))
     }
 

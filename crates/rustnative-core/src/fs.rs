@@ -15,10 +15,12 @@
 //! one.
 //!
 //! The temporary file is created readable by its owner only (`0600` on
-//! Unix) and given the destination's permissions before anything is
-//! written to it, so the new contents are never readable by more people
-//! than the old ones were. [`write_atomic_private`] keeps the result owner
-//! only, whatever the old file allowed: for secrets.
+//! Unix) and written and flushed so; only then, before the rename makes it
+//! visible, is it given its final mode: the old file's, or for a new file
+//! what `std::fs::write` gives one (`0666` less the umask). So the new
+//! contents are never readable by more people than the final file allows.
+//! [`write_atomic_private`] keeps the result owner-only whatever the old
+//! file allowed.
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -31,7 +33,7 @@ pub(crate) const TEMPORARY_EXTENSION: &str = "tmp";
 /// [module documentation](self)).
 ///
 /// The new file keeps the old one's permissions; a file that did not exist
-/// is created readable and writable by its owner only (`0600`) on Unix. A
+/// gets what `std::fs::write` would give it (`0666` less the umask). A
 /// symbolic link at `path` is followed, so the file it names is replaced
 /// and the link stays. A crash can leave a temporary file
 /// (`.<name>.<process>-<n>.tmp`) beside the destination; nothing reads it.
@@ -61,6 +63,10 @@ pub fn write_atomic(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<()> {
 /// old one allowed more. On Windows a file takes its folder's access list,
 /// as with [`write_atomic`]; keep secrets under the user's own profile.
 ///
+/// Used for persisted component state, which can hold what the person
+/// typed. It is also what a writer of keys or tokens should call (the
+/// CLI's `update keygen` is to move to it in its own unit, U49).
+///
 /// # Errors
 ///
 /// As [`write_atomic`].
@@ -79,14 +85,12 @@ fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
     let (temporary, mut file) = create_temporary(&directory, name)?;
     let mut written = || {
-        // The permissions first: the bytes are never more readable than the
-        // file they replace.
-        if !private {
-            if let Ok(existing) = std::fs::metadata(&path) {
-                file.set_permissions(existing.permissions())?;
-            }
-        }
+        // Written while the file is owner-only; given its final mode only
+        // then, before the rename makes it visible, and flushed with it.
         file.write_all(bytes)?;
+        if let Some(permissions) = final_permissions(&path, private) {
+            file.set_permissions(permissions)?;
+        }
         file.sync_all()
     };
     let written = written();
@@ -97,6 +101,55 @@ fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
         return Err(error);
     }
     sync_rename(&directory, &path)
+}
+
+/// The mode the new file gets: the old file's, or for a new file what
+/// `std::fs::write` would give it (`0666` less the umask) — owner-only
+/// when `private`.
+#[cfg(unix)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "one signature for both platforms; on Windows there can be nothing to set"
+)]
+fn final_permissions(path: &Path, private: bool) -> Option<std::fs::Permissions> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = if private {
+        0o600
+    } else {
+        std::fs::metadata(path)
+            .map_or_else(|_| 0o666 & !umask(), |existing| existing.permissions().mode())
+    };
+    Some(std::fs::Permissions::from_mode(mode))
+}
+
+/// Windows: a file takes its folder's access list; only the old file's
+/// read-only attribute carries over. `None` leaves the temporary file's.
+#[cfg(not(unix))]
+fn final_permissions(path: &Path, private: bool) -> Option<std::fs::Permissions> {
+    (!private)
+        .then(|| std::fs::metadata(path).ok())
+        .flatten()
+        .map(|existing| existing.permissions())
+}
+
+/// The process's umask, read once from the mode a probe file is created
+/// with (setting the umask to read it would race other threads).
+#[cfg(unix)]
+fn umask() -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    static UMASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *UMASK.get_or_init(|| {
+        let probe = std::env::temp_dir().join(format!(".rustnative-umask-{}", process_id()));
+        let mode = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+            .and_then(|file| file.metadata())
+            .map(|metadata| metadata.permissions().mode() & 0o777);
+        let _ = std::fs::remove_file(&probe);
+        // The usual umask when the probe cannot be made.
+        mode.map_or(0o022, |mode| !mode & 0o777)
+    })
 }
 
 /// `path`, or the file it links to when it is a symbolic link.
@@ -255,13 +308,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn new_and_private_files_are_owner_only_and_others_keep_their_mode() {
+    fn new_files_follow_the_umask_secrets_are_owner_only_and_others_keep_their_mode() {
         use std::os::unix::fs::PermissionsExt as _;
         let directory = scratch("modes");
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         let new = directory.join("new.txt");
         write_atomic(&new, b"x").unwrap();
-        assert_eq!(mode(&new), 0o600, "a new file is owner-only");
+        let usual = directory.join("usual.txt");
+        std::fs::write(&usual, b"x").unwrap();
+        assert_eq!(mode(&new), mode(&usual), "a new file follows the umask, as fs::write does");
+        let secret = directory.join("secret.txt");
+        write_atomic_private(&secret, b"x").unwrap();
+        assert_eq!(mode(&secret), 0o600, "a new secret is owner-only");
         let shared = directory.join("shared.txt");
         std::fs::write(&shared, b"old").unwrap();
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o644)).unwrap();
