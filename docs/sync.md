@@ -26,24 +26,29 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
 - **Access.** Every push and pull is made as a principal (over HTTP, the
   request's `Principal<P>`; `InMemory::new(server, principal)` in
   process). The collection's `Access` decides, record by record: `Owner`
-  (only the principal that created a record), `Everyone`, or a
-  `Rule(principal, owner, operation)`. A `Filter` is a preference, not
-  access control.
+  (only the principal that created a record; each principal has its own
+  namespace of ids, so a write to an id never says whether someone else
+  uses it), `Everyone`, or a `Rule(principal, owner, operation)` (ids are
+  shared: use unguessable ids). A `Filter` is a preference, not access
+  control.
 - **Conflict policy.** The server declares one per collection, and
-  assigns the conflict metadata itself: a client's stamp and base decide
-  nothing it could forge.
+  bounds what a client's conflict metadata can do.
   - `ServerAuthority`: a write is accepted only if its base is the
     sequence the server gave the record; otherwise it is refused, and the
     writer receives the server's copy (or the record's absence, if it may
     not read it).
-  - `LastWriterWins`: the server stamps every write it accepts with its
-    own hybrid logical clock, so the write it accepts last wins.
-    `HlcClock::new` reads the system's wall time;
+  - `LastWriterWins`: the later-written edit wins, by its writer's hybrid
+    logical clock stamp, whichever edit reaches the server first: an edit
+    made offline earlier and synced later loses to a newer one. The server
+    clamps a stamp to at most its own wall time plus its drift bound, so a
+    forged far-future stamp wins for that long at most. `HlcClock::new` reads the system's wall time;
     `HlcClock::with_clock(replica, clock, epoch)` reads a core `Clock`
     instead (`Services::clock`, or a `ManualClock` a test advances). A
     clock refuses a remote stamp more than `max_drift` (60 s) ahead.
   - `Merge(fn)`: the two values are combined. For collaborative text,
-    merge the CRDTs inside them, as `examples/collab-notes` does.
+    merge the CRDTs inside them, as `examples/collab-notes` does. A writer
+    that may not read a record may not merge into it (the merge is sent
+    back).
 - **Every write is settled.** A write to an unknown collection, one the
   writer may not make, or one with no schema upgrade is refused, never
   left pending to be resent forever.
@@ -52,11 +57,19 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
 - **Paged pulls.** A pull returns at most `PAGE` (1000) changes; `sync`
   pulls until nothing more is waiting.
 - **Restarts.** The server has an epoch, chosen when it starts. A replica
-  whose cursor is from another epoch reads everything again, and an
-  unfiltered replica sends back what the new server no longer holds. The
-  server itself keeps its records in memory.
+  whose cursor is from another epoch reads everything again. It keeps its
+  own writes not yet accepted (and sends them as usual) and drops its
+  copies of what the new server lacks: those may be another principal's,
+  older than what was lost, or deleted since, so sending them back would
+  hand over ownership, roll back, or resurrect. The server keeps its
+  records in memory only, so a restart loses what it held; persisting it
+  is still open.
 - **Server push.** `SyncServer::subscribe` signals every accepted write.
-  Over HTTP, `GET /_sync/wait?since=N` long-polls for it.
+  Over HTTP, `GET /_sync/wait?since=N&epoch=E` long-polls for it, as a
+  signed-in principal (`SyncedCollection::cursor` and `epoch` give `N` and
+  `E`). It answers at once when the server is in another epoch. It tells
+  any signed-in waiter the server-wide write count, and any write wakes
+  every waiter.
 - **Schema versions.**
   - Records carry the version they were written at.
   - `Record::upgrade` brings an older record up to date, on the server and

@@ -1,6 +1,6 @@
-//! The sync server decides who reads and writes each record, assigns the
-//! conflict metadata itself, survives its own restart, and settles every
-//! write it is sent (L9-F27, L9-F28, L9-F34).
+//! The sync server decides who reads and writes each record, bounds the
+//! conflict metadata a client sends, keeps clients seeing through its own
+//! restart, and settles every write it is sent (L9-F27, L9-F28, L9-F34).
 
 #![allow(
     clippy::unwrap_used,
@@ -56,7 +56,8 @@ fn change(id: &str, text: &str, stamp: Hlc, base: u64) -> Change {
     }
 }
 
-// L9-F27
+// L9-F27; review M3: under `Owner`, ids are per principal, so a write to
+// an id someone else uses is answered exactly like a write to an unused one.
 #[tokio::test]
 async fn another_user_can_neither_read_nor_overwrite_an_owners_record() {
     for policy in [ConflictPolicy::ServerAuthority, ConflictPolicy::LastWriterWins] {
@@ -73,11 +74,14 @@ async fn another_user_can_neither_read_nor_overwrite_an_owners_record() {
         assert_eq!(mallory.list(), Vec::new(), "mallory reads nothing of alice's");
 
         mallory.put(&note("n1", "pwned")).unwrap();
+        mallory.put(&note("unused", "x")).unwrap();
         let report = mallory.sync(&mallory_link).await.unwrap();
-        assert_eq!((report.sent, report.refused), (0, 1), "the overwrite is refused");
-        assert_eq!(mallory.get("n1"), None, "and alice's copy is not handed over");
-        assert_eq!(mallory.pending(), 0, "the refused write is settled, not resent");
+        assert_eq!((report.sent, report.refused), (2, 0), "a taken id reads as a free one");
+        assert_eq!(mallory.get("n1").unwrap().text, "pwned", "in mallory's own namespace");
 
+        alice.sync(&alice_link).await.unwrap();
+        assert_eq!(alice.get("n1").unwrap().text, "alice's secret", "alice's is untouched");
+        assert_eq!(alice.get("unused"), None);
         alice.put(&note("n1", "alice's edit")).unwrap();
         let report = alice.sync(&alice_link).await.unwrap();
         assert_eq!(report.sent, 1, "the owner can still write");
@@ -132,10 +136,17 @@ fn pull(since: u64, epoch: u64) -> Pull {
     Pull { collection: "notes".into(), since, filter: None, version: 1, epoch }
 }
 
-// L9-F27, L9-F12: the server stamps every write it accepts.
+// L9-F27, L9-F12: a writer's stamp is clamped to the server's time plus
+// its drift bound, so a forged far-future stamp wins for that long at most.
 #[tokio::test]
-async fn a_forged_stamp_does_not_win_under_last_writer_wins() {
-    let server = server(ConflictPolicy::LastWriterWins, Access::Owner);
+async fn a_forged_stamp_wins_for_the_drift_bound_at_most() {
+    let time = rustnative_core::ManualClock::new();
+    let epoch = std::time::Duration::from_secs(1_700_000_000);
+    let server = Arc::new(Mutex::new(
+        SyncServer::new()
+            .with_clock(HlcClock::with_clock(0, Arc::new(time.clone()), epoch))
+            .collection::<Note>(ConflictPolicy::LastWriterWins, 1, Access::Owner),
+    ));
     let forged = Hlc { wall: u64::MAX - 1, counter: u32::MAX, replica: 666 };
     let reply = server.lock().unwrap().push(
         "ada",
@@ -145,42 +156,63 @@ async fn a_forged_stamp_does_not_win_under_last_writer_wins() {
             epoch: 0,
         },
     );
-    assert!(reply.accepted[0].stamp < forged, "the server's stamp replaces the client's");
+    let kept = reply.accepted[0].stamp;
+    assert_eq!(kept.wall, 1_700_000_000_000 + 60_000, "clamped to now plus the bound");
 
     let link = InMemory::new(Arc::clone(&server), "ada");
-    let mut ada = replica(1);
-    ada.sync(&link).await.unwrap();
-    ada.put(&note("n1", "a later edit")).unwrap();
+    let mut ada = SyncedCollection::<Note>::new(Arc::new(HlcClock::with_clock(
+        1,
+        Arc::new(time.clone()),
+        epoch,
+    )));
+    // A writer that has not seen the forged stamp writes before it...
+    ada.put(&note("n1", "within the bound")).unwrap();
+    assert_eq!(ada.sync(&link).await.unwrap().refused, 1, "inside the bound it still wins");
+
+    time.advance(std::time::Duration::from_secs(61));
+    ada.put(&note("n1", "after the bound")).unwrap();
     let report = ada.sync(&link).await.unwrap();
-    assert_eq!(report.sent, 1, "the later write wins");
-    assert_eq!(ada.get("n1").unwrap().text, "a later edit");
+    assert_eq!(report.sent, 1, "once the bound has passed, an honest write wins");
+    assert_eq!(ada.get("n1").unwrap().text, "after the bound");
 }
 
-// L9-F28
+// L9-F28; review I1: after a restart a replica sends only its own writes
+// not yet accepted, never its copies of what the server lost (they may be
+// stale, deleted since, or another principal's).
 #[tokio::test]
 async fn a_restarted_server_does_not_leave_clients_blind() {
     let server = server(ConflictPolicy::LastWriterWins, Access::Everyone);
     let (alice_link, bob_link) =
         (InMemory::new(Arc::clone(&server), "alice"), InMemory::new(Arc::clone(&server), "bob"));
     let (mut alice, mut bob) = (replica(1), replica(2));
-    for index in 0..5 {
-        alice.put(&note(&format!("a{index}"), "before the restart")).unwrap();
-    }
+    alice.put(&note("shared", "v1")).unwrap();
+    alice.put(&note("doomed", "deleted later")).unwrap();
     alice.sync(&alice_link).await.unwrap();
+    bob.sync(&bob_link).await.unwrap();
+    // Alice moves on; bob's copies go stale.
+    alice.put(&note("shared", "v2")).unwrap();
+    alice.delete("doomed");
+    alice.sync(&alice_link).await.unwrap();
+    // Bob writes offline, so this write is pending across the restart.
+    bob_link.set_online(false);
+    bob.put(&note("bob's", "written before the restart")).unwrap();
+    assert!(bob.sync(&bob_link).await.is_err());
 
     *server.lock().unwrap() =
         SyncServer::new().collection::<Note>(ConflictPolicy::LastWriterWins, 1, Access::Everyone);
-    bob.put(&note("b1", "after the restart")).unwrap();
+    bob_link.set_online(true);
     bob.sync(&bob_link).await.unwrap();
-
     let report = alice.sync(&alice_link).await.unwrap();
-    assert_eq!(report.received, 1, "bob's write reaches alice");
-    assert_eq!(alice.get("b1").unwrap().text, "after the restart");
-    assert_eq!(alice.pending(), 5, "what the new server lacks is sent again");
-    alice.sync(&alice_link).await.unwrap();
+    assert_eq!(report.received, 1, "bob's pending write reaches alice");
+    assert_eq!(alice.get("bob's").unwrap().text, "written before the restart");
+    for (who, replica) in [("alice", &alice), ("bob", &bob)] {
+        assert_eq!(replica.pending(), 0, "{who} resends nothing it did not write");
+        assert_eq!(replica.get("shared"), None, "{who} does not bring back a lost copy");
+        assert_eq!(replica.get("doomed"), None, "{who} does not resurrect a deletion");
+    }
     bob.sync(&bob_link).await.unwrap();
-    assert_eq!(alice.list().len(), 6);
-    assert_eq!(alice.list(), bob.list(), "converged on the new server");
+    assert_eq!(alice.list(), bob.list(), "both mirror the new server");
+    assert_eq!(server.lock().unwrap().sequence(), 1, "the new server holds bob's write only");
 }
 
 // L9-F34: a pull is paged; a replica still receives everything.

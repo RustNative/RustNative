@@ -65,7 +65,7 @@ libc = "0.2"
 default = ["health", "metrics", "serve", "db", "web"]
 # Serving on a socket: the listener, WebSocket upgrades, the local deploy
 # proxy.
-serve = ["dep:hyper", "dep:hyper-util", "tokio/net", "tokio/rt-multi-thread", "rustnative-core/threads"]
+serve = ["dep:hyper", "dep:hyper-util", "tokio/net", "tokio/rt-multi-thread", "rustnative-core/threads", "rustnative-core/listen"]
 # SQLite: data, jobs, the admin surface, row policies.
 db = ["dep:rusqlite"]
 # Pages (`rustnative_web`): always part of the pipeline; the feature names

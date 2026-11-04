@@ -1,12 +1,10 @@
 //! Accepting connections on a listener that must keep serving: an accept
 //! error caused by one peer or by a passing shortage (out of file
 //! descriptors, a connection aborted before it was accepted) is waited out,
-//! never returned, so a burst of connections cannot stop the server.
+//! never returned, so a burst of connections cannot stop a server.
 //!
-//! The same file is `rustnative-server/src/listen.rs` and
-//! `rustnative-sync/src/listen.rs` (the sync crate does not depend on the
-//! server crate without its `server` feature); a test in the sync crate
-//! fails when the two differ, so change both together.
+//! The one accept loop of `rustnative-server`'s listener, the deploy proxy,
+//! and `rustnative-sync`'s live and MQTT servers (feature `listen`).
 
 use std::io;
 use std::net::SocketAddr;
@@ -27,7 +25,7 @@ const MAX_BACKOFF: Duration = Duration::from_millis(100);
 ///
 /// Only an error that says the listener itself is unusable (`EINVAL`):
 /// retrying it would never succeed.
-pub(crate) async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr)> {
+pub async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr)> {
     let mut backoff = MIN_BACKOFF;
     loop {
         match listener.accept().await {
@@ -36,10 +34,7 @@ pub(crate) async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, Soc
             Err(error) if concerns_one_connection(&error) => {}
             Err(error) => {
                 if backoff == MIN_BACKOFF {
-                    eprintln!(
-                        "{}: accepting a connection: {error}; retrying",
-                        env!("CARGO_PKG_NAME")
-                    );
+                    eprintln!("rustnative: accepting a connection: {error}; retrying");
                 }
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(MAX_BACKOFF);

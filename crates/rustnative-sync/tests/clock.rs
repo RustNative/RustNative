@@ -68,7 +68,12 @@ proptest! {
             let stamp = clock.now();
             prop_assert!(stamp > last, "{stamp:?} after {last:?}");
             let physical = u64::try_from((EPOCH + manual.now()).as_millis()).unwrap();
-            prop_assert!(stamp.wall <= physical.max(last.wall) + 60_000 + 1, "bounded drift");
+            // Measured from physical time, not from the last stamp: a clock
+            // that bounded drift from its own last stamp would creep ahead.
+            prop_assert!(
+                stamp.wall <= (physical + 60_000).max(last.wall + 1),
+                "bounded drift: {stamp:?}, physical {physical}, after {last:?}"
+            );
             last = stamp;
         }
     }

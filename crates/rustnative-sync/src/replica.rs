@@ -8,19 +8,26 @@
 //! version: a newer server upgrades an older client's writes, and sends an
 //! older client records it can read or tells it to upgrade.
 //!
-//! The server trusts nothing a client says about a write but its value:
+//! The server does not let a client's word about a write decide more than
+//! it should:
 //!
 //! - Every push and pull names the principal making it, and each
 //!   collection's [`Access`] decides, per record, whether that principal may
 //!   read or write it. A record's owner is the principal that created it.
-//! - The server stamps every write it accepts with its own clock, so last
-//!   writer wins means the write the server accepted last; a client's stamp
-//!   orders only its own pending writes.
+//!   Under [`Access::Owner`] each principal has its own namespace of ids, so
+//!   a write cannot tell whether another principal uses an id.
+//! - A write keeps its writer's hybrid logical clock stamp, so last writer
+//!   wins follows the order edits were written in, whichever reaches the
+//!   server first; but the server clamps the stamp to at most its own wall
+//!   time plus its clock's drift bound, so a forged far-future stamp wins
+//!   for that long at most.
 //! - A write's `base` must be the sequence the server gave the record the
 //!   writer last saw; any other value is outdated.
 //! - The server has an epoch, chosen when it starts. A replica that finds a
 //!   new epoch (the server restarted, or was restored) reads everything
-//!   again, and sends back what the server no longer holds.
+//!   again; it keeps its own writes not yet accepted, and drops its copies
+//!   of everything the new server lacks. The server keeps its records in
+//!   memory only: a restart loses what it held.
 //!
 //! Migrating from the earlier protocol: [`SyncServer::collection`] takes an
 //! [`Access`]; [`SyncServer::push`] and [`SyncServer::pull`] take the
@@ -73,8 +80,9 @@ pub enum ConflictPolicy {
     /// The server's copy wins: a write based on an outdated copy is refused
     /// and the writer gets the server's.
     ServerAuthority,
-    /// The write the server accepts last wins (the server stamps each
-    /// write it accepts; a client's own stamp decides nothing).
+    /// The later-written edit wins, by its writer's hybrid logical clock
+    /// stamp (clamped by the server to its own time plus the drift bound),
+    /// whichever edit reaches the server first.
     LastWriterWins,
     /// Both are combined by a function of the two values (server's first).
     Merge(MergeFn),
@@ -148,9 +156,8 @@ pub struct Change {
     pub id: String,
     /// Its new value, or `None` for a deletion.
     pub value: Option<Value>,
-    /// When it was written: the writer's clock while the write is pending,
-    /// the server's once the server accepted it (the server ignores the
-    /// writer's).
+    /// When it was written, by the writer's clock; once accepted, as the
+    /// server kept it (clamped to the server's time plus its drift bound).
     pub stamp: Hlc,
     /// The schema version it was written at.
     pub version: u32,
@@ -302,16 +309,38 @@ struct Stored {
     owner: String,
 }
 
+/// Where a record is kept: its owner's namespace under [`Access::Owner`]
+/// (empty otherwise), and its id.
+type Key = (String, String);
+
 struct CollectionState {
     policy: ConflictPolicy,
     access: Access,
     version: u32,
     minimum_readable: u32,
     upgrade: Arc<dyn Fn(u32, Value) -> Result<Value, String> + Send + Sync>,
-    records: BTreeMap<String, Stored>,
-    /// Record ids by their current sequence, so a pull reads only what is
+    records: BTreeMap<Key, Stored>,
+    /// Record keys by their current sequence, so a pull reads only what is
     /// newer than its cursor.
-    by_sequence: BTreeMap<u64, String>,
+    by_sequence: BTreeMap<u64, Key>,
+}
+
+impl CollectionState {
+    /// Under [`Access::Owner`] every principal has its own namespace: an id
+    /// another principal uses is neither visible nor taken, so a write
+    /// cannot tell whether it exists.
+    fn key(&self, principal: &str, id: &str) -> Key {
+        let namespace = if matches!(self.access, Access::Owner) { principal } else { "" };
+        (namespace.to_owned(), id.to_owned())
+    }
+}
+
+/// The stamp after `stamp`.
+const fn successor(stamp: Hlc) -> Hlc {
+    match stamp.counter.checked_add(1) {
+        Some(counter) => Hlc { counter, ..stamp },
+        None => Hlc { wall: stamp.wall.saturating_add(1), counter: 0, ..stamp },
+    }
 }
 
 /// The server side of sync: every collection's current records, in
@@ -344,6 +373,15 @@ fn fresh_epoch() -> u64 {
 }
 
 impl SyncServer {
+    /// This server, reading time from `clock` (a `ManualClock` in a test):
+    /// its wall time and drift bound limit how far ahead a writer's stamp
+    /// may be.
+    #[must_use]
+    pub fn with_clock(mut self, clock: HlcClock) -> Self {
+        self.clock = clock;
+        self
+    }
+
     /// A server with no collections, in a new epoch.
     #[must_use]
     pub fn new() -> Self {
@@ -402,15 +440,25 @@ impl SyncServer {
 
     /// Applies a push from `principal` (the application's stable id for
     /// the signed-in user). Every write is accepted or refused.
+    ///
+    /// A write keeps the stamp its writer gave it, so last writer wins
+    /// follows the order edits were written in, but the stamp is clamped to
+    /// at most this server's wall time plus its clock's drift bound: a
+    /// forged far-future stamp wins for that long at most.
     pub fn push(&mut self, principal: &str, push: Push) -> PushReply {
         let mut reply = PushReply { accepted: Vec::new(), refused: Vec::new() };
         let bases_trusted = push.epoch == self.epoch;
+        let limit =
+            self.clock.now().wall.saturating_add(
+                u64::try_from(self.clock.max_drift().as_millis()).unwrap_or(u64::MAX),
+            );
         for mut change in push.changes {
             let Some(state) = self.collections.get_mut(&change.collection) else {
                 reply.refused.push(change.absent());
                 continue;
             };
-            let existing = state.records.get(&change.id).cloned();
+            let key = state.key(principal, &change.id);
+            let existing = state.records.get(&key).cloned();
             let owner =
                 existing.as_ref().map_or(principal, |stored| stored.owner.as_str()).to_owned();
             let refusal = existing
@@ -432,35 +480,53 @@ impl SyncServer {
                 }
                 change.version = state.version;
             }
-            let value = match (&state.policy, &existing) {
-                (_, None) | (ConflictPolicy::LastWriterWins, Some(_)) => change.value,
-                (ConflictPolicy::ServerAuthority, Some(current)) => {
-                    if bases_trusted && change.base == current.change.sequence {
-                        change.value
-                    } else {
+            let stamp = if change.stamp.wall > limit {
+                Hlc { wall: limit, counter: 0, replica: change.stamp.replica }
+            } else {
+                change.stamp
+            };
+            let readable = existing.as_ref().is_none_or(|stored| {
+                state.access.allows(principal, &stored.owner, Operation::Read)
+            });
+            let (value, stamp) = match (&state.policy, &existing) {
+                (_, None) => (change.value, stamp),
+                (ConflictPolicy::LastWriterWins, Some(current)) => {
+                    // The later-written edit wins, whichever reaches the
+                    // server first.
+                    if stamp <= current.change.stamp {
                         reply.refused.push(refusal);
                         continue;
                     }
+                    (change.value, stamp)
+                }
+                (ConflictPolicy::ServerAuthority, Some(current)) => {
+                    if !(bases_trusted && change.base == current.change.sequence) {
+                        reply.refused.push(refusal);
+                        continue;
+                    }
+                    (change.value, stamp.max(successor(current.change.stamp)))
                 }
                 (ConflictPolicy::Merge(merge), Some(current)) => {
-                    match (&current.change.value, &change.value) {
+                    // A merge sends its result back, so a writer that may
+                    // not read the record may not merge into it.
+                    if !readable {
+                        reply.refused.push(refusal);
+                        continue;
+                    }
+                    let value = match (&current.change.value, &change.value) {
                         (Some(server), Some(client)) => Some(merge(server, client)),
                         (_, client) => client.clone(),
-                    }
+                    };
+                    (value, stamp.max(successor(current.change.stamp)))
                 }
             };
             self.sequence += 1;
             let based_on = existing.as_ref().map_or(0, |stored| stored.change.sequence);
-            let accepted = Change {
-                value,
-                stamp: self.clock.now(),
-                base: based_on,
-                sequence: self.sequence,
-                ..change
-            };
+            let accepted =
+                Change { value, stamp, base: based_on, sequence: self.sequence, ..change };
             state.by_sequence.remove(&based_on);
-            state.by_sequence.insert(accepted.sequence, accepted.id.clone());
-            state.records.insert(accepted.id.clone(), Stored { change: accepted.clone(), owner });
+            state.by_sequence.insert(accepted.sequence, key.clone());
+            state.records.insert(key, Stored { change: accepted.clone(), owner });
             reply.accepted.push(accepted);
         }
         if !reply.accepted.is_empty() {
@@ -485,13 +551,13 @@ impl SyncServer {
         let mut changes = Vec::new();
         let mut scanned = since;
         let mut more = false;
-        for (&sequence, id) in state.by_sequence.range(since.saturating_add(1)..) {
+        for (&sequence, key) in state.by_sequence.range(since.saturating_add(1)..) {
             if changes.len() == PAGE {
                 more = true;
                 break;
             }
             scanned = sequence;
-            let Some(stored) = state.records.get(id) else { continue };
+            let Some(stored) = state.records.get(key) else { continue };
             if state.access.allows(principal, &stored.owner, Operation::Read)
                 && pull.filter.as_ref().is_none_or(|filter| filter.matches(&stored.change))
             {
@@ -579,6 +645,10 @@ pub struct SyncReport {
     pub refused: usize,
     /// Remote changes applied.
     pub received: usize,
+    /// Stamps from the server this replica's clock refused to adopt (more
+    /// than its drift bound ahead: one of the two clocks is wrong). The
+    /// records were still applied.
+    pub skewed: usize,
 }
 
 impl<T: Record> SyncedCollection<T> {
@@ -617,11 +687,13 @@ impl<T: Record> SyncedCollection<T> {
         Ok(())
     }
 
-    /// Moves this replica's clock past a stamp from the server. A stamp
-    /// beyond the clock's drift bound is not adopted: the record is still
-    /// applied, but the clock does not jump with it.
-    fn adopt(&self, stamp: Hlc) {
-        let _ = self.clock.observe(stamp);
+    /// Moves this replica's clock past a stamp from the server, counting
+    /// in `report` a stamp beyond the clock's drift bound (not adopted; the
+    /// record is still applied).
+    fn adopt(&self, stamp: Hlc, report: &mut SyncReport) {
+        if self.clock.observe(stamp).is_err() {
+            report.skewed += 1;
+        }
     }
 
     fn decode(change: &Change) -> Option<T> {
@@ -690,11 +762,26 @@ impl<T: Record> SyncedCollection<T> {
         self.local.pending.len()
     }
 
+    /// The server sequence this replica has read up to.
+    #[must_use]
+    pub const fn cursor(&self) -> u64 {
+        self.local.cursor
+    }
+
+    /// The server epoch [`Self::cursor`] comes from (0 before the first
+    /// sync).
+    #[must_use]
+    pub const fn epoch(&self) -> u64 {
+        self.local.epoch
+    }
+
     /// Pushes local writes and pulls remote ones, every page of them.
     ///
     /// When the server is in a new epoch (it restarted), the replica reads
-    /// everything again and sends back what it holds that the server no
-    /// longer does.
+    /// everything again and keeps only what the new server sent and its own
+    /// writes not yet accepted (which it sends as usual). It never sends
+    /// back copies of records the server lost: those may be someone
+    /// else's, older than the lost ones, or deleted since.
     ///
     /// # Errors
     ///
@@ -707,13 +794,13 @@ impl<T: Record> SyncedCollection<T> {
             let versions = BTreeMap::from([(T::COLLECTION.to_owned(), T::VERSION)]);
             let reply = transport.push(Push { changes, versions, epoch: self.local.epoch }).await?;
             for accepted in reply.accepted {
-                self.adopt(accepted.stamp);
+                self.adopt(accepted.stamp, &mut report);
                 self.local.pending.remove(&accepted.id);
                 self.local.records.insert(accepted.id.clone(), accepted);
                 report.sent += 1;
             }
             for refused in reply.refused {
-                self.adopt(refused.stamp);
+                self.adopt(refused.stamp, &mut report);
                 self.local.pending.remove(&refused.id);
                 self.local.records.insert(refused.id.clone(), refused);
                 report.refused += 1;
@@ -738,7 +825,7 @@ impl<T: Record> SyncedCollection<T> {
                         rebuilt = Some(BTreeSet::new());
                     }
                     for change in changes {
-                        self.adopt(change.stamp);
+                        self.adopt(change.stamp, &mut report);
                         if let Some(held) = rebuilt.as_mut() {
                             held.insert(change.id.clone());
                         }
@@ -757,23 +844,12 @@ impl<T: Record> SyncedCollection<T> {
             }
         }
         if let Some(held) = rebuilt {
-            // A record the new server did not send: an unfiltered replica
-            // sends it back as a new write (the server lost it); a filtered
-            // one cannot tell lost from filtered out, so it drops its copy.
-            let resend = self.filter.is_none();
-            let pending = &mut self.local.pending;
-            self.local.records.retain(|id, record| {
-                if held.contains(id) || pending.contains_key(id) {
-                    return true;
-                }
-                if resend && record.value.is_some() {
-                    record.sequence = 0;
-                    record.base = 0;
-                    pending.insert(id.clone(), record.clone());
-                    return true;
-                }
-                false
-            });
+            let pending = &self.local.pending;
+            self.local.records.retain(|id, _| held.contains(id) || pending.contains_key(id));
+            // A pending write's base is a sequence of the old epoch.
+            for change in self.local.pending.values_mut() {
+                change.base = 0;
+            }
         }
         Ok(report)
     }

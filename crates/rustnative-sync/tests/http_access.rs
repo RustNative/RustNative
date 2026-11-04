@@ -112,8 +112,16 @@ async fn each_request_reads_and_writes_as_its_principal() {
     assert_eq!(changes(&body), 0, "mallory does not");
     let (_, body) = post(&service, "/_sync/push", Some("mallory"), push()).await;
     let reply = serde_json::from_slice::<PushReply>(&body).unwrap();
-    assert_eq!((reply.accepted.len(), reply.refused.len()), (0, 1), "nor overwrites it");
-    assert_eq!(reply.refused[0].value, None, "and is not shown alice's copy");
+    assert_eq!(reply.accepted.len(), 1, "mallory's n1 is her own record");
+    let (_, body) = post(&service, "/_sync/pull", Some("alice"), pull()).await;
+    assert_eq!(changes(&body), 1, "alice still reads only hers");
+
+    let wait = http::Request::builder()
+        .method("GET")
+        .uri("/_sync/wait?since=0&epoch=0")
+        .body(Bytes::new())
+        .unwrap();
+    assert_eq!(service.handle(wait, None).await.status().as_u16(), 401, "wait is signed in too");
 
     let (status, _) = post(&service, "/_sync/pull", None, pull()).await;
     assert_eq!(status, 401, "no principal, no sync");

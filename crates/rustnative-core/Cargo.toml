@@ -62,6 +62,9 @@ markup = ["dep:rustnative-macros"]
 # subtree, a WASI request — which run on `HostExecutor` instead (Web
 # milestones A and K).
 threads = ["dep:tokio"]
+# The accept loop servers share (`listen::accept`): `rustnative-server`'s
+# listener and `rustnative-sync`'s live and MQTT servers.
+listen = ["dep:tokio", "tokio/net"]
 # The operating system's random source, for the inspection server's token.
 # Off where there is none (`wasm32-unknown-unknown`).
 os-random = ["dep:getrandom"]

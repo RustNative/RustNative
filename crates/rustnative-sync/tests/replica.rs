@@ -40,35 +40,49 @@ fn server(policy: ConflictPolicy) -> Arc<Mutex<SyncServer>> {
     Arc::new(Mutex::new(SyncServer::new().collection::<Note>(policy, 1, Access::Owner)))
 }
 
+// The later-written edit wins whichever device syncs first (review m1).
 #[tokio::test]
-async fn two_offline_devices_converge_last_writer_wins() {
-    let server = server(ConflictPolicy::LastWriterWins);
-    let (laptop, phone) =
-        (InMemory::new(Arc::clone(&server), "ada"), InMemory::new(Arc::clone(&server), "ada"));
-    let mut on_laptop = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
-    let mut on_phone = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(2)));
-    on_laptop.put(&note("n1", "ada", "Buy milk")).unwrap();
-    on_laptop.sync(&laptop).await.unwrap();
-    on_phone.sync(&phone).await.unwrap();
+async fn two_offline_devices_converge_on_the_later_written_edit() {
+    for phone_first in [false, true] {
+        let server = server(ConflictPolicy::LastWriterWins);
+        let (laptop, phone) =
+            (InMemory::new(Arc::clone(&server), "ada"), InMemory::new(Arc::clone(&server), "ada"));
+        let mut on_laptop = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
+        let mut on_phone = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(2)));
+        on_laptop.put(&note("n1", "ada", "Buy milk")).unwrap();
+        on_laptop.sync(&laptop).await.unwrap();
+        on_phone.sync(&phone).await.unwrap();
 
-    laptop.set_online(false);
-    phone.set_online(false);
-    on_laptop.put(&note("n1", "ada", "Buy oat milk")).unwrap();
-    std::thread::sleep(Duration::from_millis(5));
-    on_phone.put(&note("n1", "ada", "Buy oat milk and bread")).unwrap();
-    on_phone.put(&note("n2", "ada", "Call Grace")).unwrap();
-    assert!(matches!(on_laptop.sync(&laptop).await, Err(SyncError::Unreachable(_))));
-    assert_eq!(on_laptop.get("n1").unwrap().text, "Buy oat milk", "reads are local while offline");
-    assert_eq!(on_laptop.pending(), 1, "nothing lost");
+        laptop.set_online(false);
+        phone.set_online(false);
+        on_laptop.put(&note("n1", "ada", "Buy oat milk")).unwrap();
+        // The phone's edit is written later.
+        std::thread::sleep(Duration::from_millis(5));
+        on_phone.put(&note("n1", "ada", "Buy oat milk and bread")).unwrap();
+        on_phone.put(&note("n2", "ada", "Call Grace")).unwrap();
+        assert!(matches!(on_laptop.sync(&laptop).await, Err(SyncError::Unreachable(_))));
+        assert_eq!(on_laptop.get("n1").unwrap().text, "Buy oat milk", "reads are local offline");
+        assert_eq!(on_laptop.pending(), 1, "nothing lost");
 
-    laptop.set_online(true);
-    phone.set_online(true);
-    on_laptop.sync(&laptop).await.unwrap();
-    on_phone.sync(&phone).await.unwrap();
-    on_laptop.sync(&laptop).await.unwrap();
-    assert_eq!(on_laptop.list(), on_phone.list(), "converged");
-    assert_eq!(on_laptop.get("n1").unwrap().text, "Buy oat milk and bread", "the later write");
-    assert_eq!(on_laptop.list().len(), 2);
+        laptop.set_online(true);
+        phone.set_online(true);
+        if phone_first {
+            on_phone.sync(&phone).await.unwrap();
+            on_laptop.sync(&laptop).await.unwrap();
+        } else {
+            on_laptop.sync(&laptop).await.unwrap();
+            on_phone.sync(&phone).await.unwrap();
+            on_laptop.sync(&laptop).await.unwrap();
+        }
+        on_phone.sync(&phone).await.unwrap();
+        assert_eq!(on_laptop.list(), on_phone.list(), "converged");
+        let text = on_laptop.get("n1").unwrap().text;
+        assert_eq!(
+            text, "Buy oat milk and bread",
+            "the later-written edit (phone first: {phone_first})"
+        );
+        assert_eq!(on_laptop.list().len(), 2);
+    }
 }
 
 #[tokio::test]

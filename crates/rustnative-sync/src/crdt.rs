@@ -123,7 +123,9 @@ impl<T: Serialize> LwwRegister<T> {
 
 impl<T: Clone + Serialize> Crdt for LwwRegister<T> {
     /// The later stamp wins; on equal stamps, the value whose JSON is
-    /// greater, so replicas never keep two values for one stamp.
+    /// greater, so replicas never keep two values for one stamp. This needs
+    /// `T`'s JSON to be the same on every replica: no `HashMap` inside it
+    /// (its order differs between processes); use a `BTreeMap`.
     fn merge(&mut self, other: &Self) {
         if replaces(other.stamp, &other.value, self.stamp, &self.value) {
             self.value = other.value.clone();
@@ -155,9 +157,12 @@ impl<T: Ord + Clone> OrSet<T> {
     /// [`HlcClock::now`](crate::HlcClock::now)).
     ///
     /// The add's dot follows the clock as well as this set's own count, so
-    /// a replica restarted with an empty set and the same id never reuses
+    /// a replica restarted with an empty set and the same id does not reuse
     /// a dot its earlier life added and removed (which every peer holds as
-    /// removed, so the new add would be invisible).
+    /// removed, so the new add would be invisible), as long as its wall
+    /// clock is not set back past that earlier life. A replica whose clock
+    /// may be set back keeps its last stamp across restarts and starts its
+    /// clock past it.
     pub fn add(&mut self, value: T, stamp: Hlc) {
         let counter = self.counters.entry(stamp.replica).or_default();
         *counter = counter.saturating_add(1).max(dot_number(stamp));

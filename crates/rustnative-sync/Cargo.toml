@@ -39,7 +39,7 @@ bytes = { version = "1", optional = true }
 default = ["net"]
 # Replication, channels, live sessions, and device messaging: everything
 # that talks over a network.
-net = ["rustnative-core/default", "dep:async-trait", "dep:tokio", "dep:tokio-tungstenite", "dep:futures-util", "dep:getrandom"]
+net = ["rustnative-core/default", "rustnative-core/listen", "dep:async-trait", "dep:tokio", "dep:tokio-tungstenite", "dep:futures-util", "dep:getrandom"]
 # The sync endpoints on a `rustnative-server` application.
 server = ["net", "dep:rustnative-server", "dep:hyper", "dep:hyper-util", "dep:http", "dep:bytes"]
 

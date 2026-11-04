@@ -1,7 +1,7 @@
 //! Sync over HTTP: the client adapter over the core `HttpService` (so the
 //! Windows application syncs through `WinHttp`), and — with the `server`
 //! feature — the endpoints on a `rustnative_server` application:
-//! `POST /_sync/push`, `POST /_sync/pull`, and `GET /_sync/wait?since=N`,
+//! `POST /_sync/push`, `POST /_sync/pull`, and `GET /_sync/wait?since=N&epoch=E`,
 //! a long poll that answers as soon as anything newer is accepted (server
 //! push without a socket).
 
@@ -60,13 +60,15 @@ impl HttpSync {
     }
 
     /// Waits (up to the server's poll window) for anything newer than
-    /// `since`; returns the latest sequence.
+    /// `since`, a sequence of server epoch `epoch` (it answers at once when
+    /// the server is in another epoch); returns the latest sequence.
     ///
     /// # Errors
     ///
     /// The server is unreachable.
-    pub async fn wait(&self, since: u64) -> Result<u64, SyncError> {
-        let mut request = HttpRequest::get(format!("{}/_sync/wait?since={since}", self.base));
+    pub async fn wait(&self, since: u64, epoch: u64) -> Result<u64, SyncError> {
+        let mut request =
+            HttpRequest::get(format!("{}/_sync/wait?since={since}&epoch={epoch}", self.base));
         for (name, value) in &self.headers {
             request = request
                 .header(name.clone(), value.clone())
@@ -109,6 +111,9 @@ pub mod server {
     #[derive(Deserialize)]
     struct Since {
         since: u64,
+        /// The epoch `since` comes from (0: none yet).
+        #[serde(default)]
+        epoch: u64,
     }
 
     /// Adds the sync endpoints to `app`, each guarded by `guard`
@@ -147,15 +152,21 @@ pub mod server {
         )
         .route(
             "/_sync/wait",
-            guard(get(move |Query(since): Query<Since>| {
+            // Signed in like the others. It still tells a waiter the
+            // server-wide sequence (how many writes there were, not what or
+            // whose), and any write wakes every waiter.
+            guard(get(move |_signed_in: Principal<P>, Query(since): Query<Since>| {
                 let sync = Arc::clone(&waiting);
                 async move {
-                    let mut changes =
-                        sync.lock().unwrap_or_else(PoisonError::into_inner).subscribe();
+                    let (mut changes, epoch) = {
+                        let server = sync.lock().unwrap_or_else(PoisonError::into_inner);
+                        (server.subscribe(), server.epoch())
+                    };
                     let latest = |sync: &Arc<Mutex<SyncServer>>| {
                         sync.lock().unwrap_or_else(PoisonError::into_inner).sequence()
                     };
-                    if latest(&sync) > since.since {
+                    // Another epoch (the server restarted): sync at once.
+                    if since.epoch != epoch || latest(&sync) != since.since {
                         return Json(latest(&sync));
                     }
                     let _ = tokio::time::timeout(Duration::from_secs(25), changes.recv()).await;
