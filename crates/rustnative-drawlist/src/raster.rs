@@ -240,7 +240,7 @@ impl<T: RasterTarget> State<'_, T> {
 
     fn color(&self, color: Color) -> Color {
         let opacity = self.opacities.last().copied().unwrap_or(1.0);
-        #[allow(
+        #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "alpha × opacity in 0..=1 stays in 0..=255"
@@ -253,7 +253,7 @@ impl<T: RasterTarget> State<'_, T> {
     fn to_units(&self, x: f32, y: f32) -> (f32, f32) {
         let (x, y) = self.transform().apply(x, y);
         let (ux, uy) = self.mapping.to_units(x, y);
-        #[allow(clippy::cast_precision_loss, reason = "grid origins are small integers")]
+        #[expect(clippy::cast_precision_loss, reason = "grid origins are small integers")]
         (ux + self.origin.x as f32, uy + self.origin.y as f32)
     }
 
@@ -459,7 +459,7 @@ impl<T: RasterTarget> State<'_, T> {
         }
     }
 
-    #[allow(clippy::many_single_char_names, reason = "a Bézier curve's textbook names")]
+    #[expect(clippy::many_single_char_names, reason = "a Bézier curve's textbook names")]
     fn flatten(&mut self, path: &Path) -> Vec<Polygon> {
         const STEPS: usize = 8;
         let mut polygons: Vec<Polygon> = Vec::new();
@@ -488,7 +488,7 @@ impl<T: RasterTarget> State<'_, T> {
                 PathSegment::QuadTo { control, to } => {
                     let (c, end) = ((control.x.get(), control.y.get()), (to.x.get(), to.y.get()));
                     for step in 1..=STEPS {
-                        #[allow(clippy::cast_precision_loss, reason = "a small step count")]
+                        #[expect(clippy::cast_precision_loss, reason = "a small step count")]
                         let t = step as f32 / STEPS as f32;
                         let u = 1.0 - t;
                         let x = u * u * at.0 + 2.0 * u * t * c.0 + t * t * end.0;
@@ -508,7 +508,7 @@ impl<T: RasterTarget> State<'_, T> {
                         (to.x.get(), to.y.get()),
                     );
                     for step in 1..=STEPS {
-                        #[allow(clippy::cast_precision_loss, reason = "a small step count")]
+                        #[expect(clippy::cast_precision_loss, reason = "a small step count")]
                         let t = step as f32 / STEPS as f32;
                         let u = 1.0 - t;
                         let x = u * u * u * at.0
@@ -639,13 +639,13 @@ impl<T: RasterTarget> State<'_, T> {
         let opacity = self.opacities.last().copied().unwrap_or(1.0);
         // An image smaller than the units it covers is sampled across those
         // units, so a tiny image still shows its whole self.
-        #[allow(clippy::cast_precision_loss, reason = "small grid coordinates")]
+        #[expect(clippy::cast_precision_loss, reason = "small grid coordinates")]
         let (sx0, sx1) = if x1 - x0 < units.width as f32 {
             (units.x as f32, units.right() as f32)
         } else {
             (x0, x1)
         };
-        #[allow(clippy::cast_precision_loss, reason = "small grid coordinates")]
+        #[expect(clippy::cast_precision_loss, reason = "small grid coordinates")]
         let (sy0, sy1) = if y1 - y0 < units.height as f32 {
             (units.y as f32, units.bottom() as f32)
         } else {
@@ -653,7 +653,7 @@ impl<T: RasterTarget> State<'_, T> {
         };
         for y in visible.y..visible.bottom() {
             for x in visible.x..visible.right() {
-                #[allow(clippy::cast_precision_loss, reason = "small grid coordinates")]
+                #[expect(clippy::cast_precision_loss, reason = "small grid coordinates")]
                 let (fx, upper_y, lower_y) = (x as f32 + 0.5, y as f32 + 0.25, y as f32 + 0.75);
                 let sample = |sy: f32| {
                     let u = ((fx - sx0) / (sx1 - sx0)).clamp(0.0, 0.999_999);
@@ -666,7 +666,7 @@ impl<T: RasterTarget> State<'_, T> {
     }
 }
 
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss,

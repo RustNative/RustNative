@@ -265,7 +265,7 @@ impl GridMapping {
     /// The same mapping for floating-point coordinates (a draw list's), in
     /// fractional units.
     #[must_use]
-    #[allow(clippy::cast_precision_loss, reason = "unit sizes are small integers")]
+    #[expect(clippy::cast_precision_loss, reason = "unit sizes are small integers")]
     pub fn to_units(&self, x: f32, y: f32) -> (f32, f32) {
         (x / self.unit_width as f32, y / self.unit_height as f32)
     }
