@@ -135,6 +135,15 @@ fn an_exported_site_works_from_a_static_host() {
             && !policy.contains("nonce"),
         "{policy}"
     );
+    // U05 review M6: the exported policy is as strict as the served one.
+    for weak in
+        ["'unsafe-inline'", "'unsafe-eval'", "'unsafe-hashes'", " *", "script-src 'self' data:"]
+    {
+        assert!(!policy.contains(weak), "{weak}: {policy}");
+    }
+    for part in ["object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'"] {
+        assert!(policy.contains(part), "{part}: {policy}");
+    }
     assert!(
         std::fs::read_to_string(folder.join("sitemap.xml"))
             .unwrap()

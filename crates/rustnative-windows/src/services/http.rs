@@ -400,7 +400,13 @@ fn exchange(
         }
     }
     if !body.is_empty() {
-        set_timeouts(&handle, deadline)?;
+        // Only the write is left of the send phase: it gets all the time
+        // left (review N5).
+        let left = i32::try_from(remaining(deadline)?).unwrap_or(i32::MAX);
+        // SAFETY: a live request handle; the timeouts are in milliseconds.
+        if unsafe { WinHttpSetTimeouts(handle.0, left, left, left, left) } == 0 {
+            return Err(last_error("WinHttpSetTimeouts"));
+        }
         let mut written = 0_u32;
         // SAFETY: the body buffer and its length.
         if unsafe { WinHttpWriteData(handle.0, body.as_ptr().cast(), length, &raw mut written) }
@@ -419,21 +425,65 @@ fn exchange(
     Ok(Answer { handle, status, headers, _connection: connection })
 }
 
-/// The URL `location` names, relative to `base` (whose parts are `from`).
-fn resolve(from: &Target, base: &str, location: &str) -> String {
+/// `path` with its `.` and `..` segments resolved (RFC 3986 §5.2.4); the
+/// query or fragment after it is kept as it is.
+fn without_dots(path: &str) -> String {
+    let (path, rest) = path.find(['?', '#']).map_or((path, ""), |at| path.split_at(at));
+    let mut segments: Vec<&str> = Vec::new();
+    let parts: Vec<&str> = path.split('/').collect();
+    for (index, segment) in parts.iter().enumerate() {
+        let last = index + 1 == parts.len();
+        match *segment {
+            "." => {
+                if last {
+                    segments.push("");
+                }
+            }
+            ".." => {
+                if segments.len() > 1 {
+                    segments.pop();
+                }
+                if last {
+                    segments.push("");
+                }
+            }
+            other => segments.push(other),
+        }
+    }
+    let joined = segments.join("/");
+    let joined = if joined.starts_with('/') { joined } else { format!("/{joined}") };
+    joined + rest
+}
+
+/// The URL a `Location` header names, relative to the URL whose parts are
+/// `from` (RFC 3986 §5.2: absolute, network-path, absolute-path, query,
+/// fragment, and relative-path references; review N2).
+fn resolve(from: &Target, location: &str) -> String {
     let scheme = if from.secure { "https" } else { "http" };
-    let host = if from.host.contains(':') { format!("[{}]", from.host) } else { from.host.clone() };
+    // `WinHttpCrackUrl` keeps an IPv6 host's brackets.
+    let host = if from.host.contains(':') && !from.host.starts_with('[') {
+        format!("[{}]", from.host)
+    } else {
+        from.host.clone()
+    };
+    let origin = format!("{scheme}://{host}:{}", from.port);
+    let base = if from.path.is_empty() { "/" } else { from.path.as_str() };
+    let path = base.split(['?', '#']).next().unwrap_or("/");
     let lower = location.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         location.to_owned()
     } else if location.starts_with("//") {
         format!("{scheme}:{location}")
     } else if location.starts_with('/') {
-        format!("{scheme}://{host}:{}{location}", from.port)
+        format!("{origin}{}", without_dots(location))
+    } else if location.starts_with('?') {
+        format!("{origin}{path}{location}")
+    } else if location.starts_with('#') || location.is_empty() {
+        let without_fragment = base.split('#').next().unwrap_or(base);
+        format!("{origin}{without_fragment}{location}")
     } else {
-        let path = base.split(['?', '#']).next().unwrap_or(base);
-        let directory = path.rsplit_once('/').map_or(path, |(directory, _)| directory);
-        format!("{directory}/{location}")
+        let directory = path.rsplit_once('/').map_or("/", |(directory, _)| directory);
+        format!("{origin}{}", without_dots(&format!("{directory}/{location}")))
     }
 }
 
@@ -458,8 +508,7 @@ fn send(
         },
         "WinHttpOpen",
     )?;
-    let mut url = request.url().to_owned();
-    let mut target = crack(&url)?;
+    let mut target = crack(request.url())?;
     // A pinned host's redirects are not followed: a redirect cannot lead
     // the request somewhere the pins do not cover.
     let follow = request.redirect_policy() == Redirects::Follow && !pins.is_pinned(&target.host);
@@ -486,8 +535,7 @@ fn send(
                 HttpRequest::MAX_REDIRECTS
             )));
         }
-        let next_url = resolve(&target, &url, &location);
-        let next = crack(&next_url)?;
+        let next = crack(&resolve(&target, &location))?;
         if target.secure && !next.secure {
             return Err(ServiceError::new("a redirect from https to http is not followed"));
         }
@@ -499,8 +547,10 @@ fn send(
                 "GET".clone_into(&mut method);
             }
             body = &[];
+            // The body's own headers go with it (review N6).
+            headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("content-"));
         }
-        (url, target) = (next_url, next);
+        target = next;
     }
 }
 
@@ -670,6 +720,47 @@ ok",
         );
         let seen = finish(port, 8, server);
         assert!(seen.len() <= 6 && outcome.is_err(), "{} requests: {outcome:?}", seen.len());
+    }
+
+    #[test]
+    fn a_relative_location_resolves_against_the_request_url() {
+        // Review N2: RFC 3986 §5.4 cases on `WinHttpCrackUrl`'s parts.
+        let at = |url: &str, location: &str| resolve(&crack(url).unwrap(), location);
+        assert_eq!(at("http://h:1", "next"), "http://h:1/next");
+        assert_eq!(at("http://h:1/a/b/c?q=1", "d"), "http://h:1/a/b/d");
+        assert_eq!(at("http://h:1/a/b/c?q=1", "./d/"), "http://h:1/a/b/d/");
+        assert_eq!(at("http://h:1/a/b/c?q=1", "../d"), "http://h:1/a/d");
+        assert_eq!(at("http://h:1/a/b/c?q=1", "../../../../d"), "http://h:1/d");
+        assert_eq!(at("http://h:1/a/b/c?q=1", "?y"), "http://h:1/a/b/c?y");
+        assert_eq!(at("http://h:1/a/b/c?q=1", "#f"), "http://h:1/a/b/c?q=1#f");
+        assert_eq!(at("http://h:1/a/b/c", "/x/../y?z"), "http://h:1/y?z");
+        assert_eq!(at("https://h/a", "//o.example/p"), "https://o.example/p");
+        assert_eq!(at("https://h/a", "HTTP://o.example/p"), "HTTP://o.example/p");
+        assert_eq!(at("http://[::1]:8/a/b", "c"), "http://[::1]:8/a/c");
+    }
+
+    #[test]
+    fn a_post_turned_get_by_a_redirect_carries_no_body_headers() {
+        // Review N6
+        let (port, server) = serve(2, |port, n| {
+            if n == 0 {
+                format!("HTTP/1.1 303 See Other\r\nLocation: http://127.0.0.1:{port}/done\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+            } else {
+                EMPTY.to_vec()
+            }
+        });
+        let request = HttpRequest::new(
+            rustnative_core::Method::Post,
+            format!("http://127.0.0.1:{port}/form"),
+        )
+        .header("Content-Type", "application/json")
+        .unwrap()
+        .body(b"{}".to_vec());
+        let outcome = send("test", &CertificatePins::new(), &request);
+        let seen = finish(port, 2, server);
+        assert_eq!(outcome.map(|response| response.status()).ok(), Some(200));
+        assert!(seen.len() == 2 && seen[1].starts_with("GET /done"), "{seen:?}");
+        assert!(!seen[1].to_ascii_lowercase().contains("content-type"), "{seen:?}");
     }
 
     #[test]

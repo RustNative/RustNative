@@ -685,6 +685,7 @@ final class RnServices {
         long deadline;
         boolean follow;
         String[] requestHeaders;
+        String[] pinnedHosts;
         volatile boolean timedOut;
         Thread watchdog;
     }
@@ -728,8 +729,9 @@ final class RnServices {
      * the request is written, and follows no redirects. A watchdog
      * disconnects at the deadline, so the time limit is total (L3-F36).
      */
-    static Response open(String method, String url, String[] headers, boolean pinned, int timeoutMillis, boolean follow, int limit) {
+    static Response open(String method, String url, String[] headers, boolean pinned, int timeoutMillis, boolean follow, int limit, String[] pinnedHosts) {
         Response response = new Response();
+        response.pinnedHosts = pinnedHosts;
         response.limit = limit;
         response.deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
         response.follow = follow && !pinned;
@@ -799,6 +801,13 @@ final class RnServices {
                     if (from.getProtocol().equals("https") && to.getProtocol().equals("http")) {
                         throw new java.io.IOException("a redirect from https to http is not followed");
                     }
+                    // A pinned host is checked by Rust before a request is
+                    // written, which a hop here would skip (review N4).
+                    for (String pinnedHost : response.pinnedHosts) {
+                        if (pinnedHost.equalsIgnoreCase(to.getHost())) {
+                            throw new java.io.IOException("a redirect into pinned host " + to.getHost() + " is not followed");
+                        }
+                    }
                     List<String> kept = new ArrayList<>();
                     for (int i = 0; i + 1 < response.requestHeaders.length; i += 2) {
                         if (sameOrigin(from, to) || !isCredential(response.requestHeaders[i])) {
@@ -810,6 +819,15 @@ final class RnServices {
                     if (status == 303 || ((status == 301 || status == 302) && method.equals("POST"))) {
                         method = method.equals("HEAD") ? "HEAD" : "GET";
                         body = new byte[0];
+                        // The body's own headers go with it (review N6).
+                        List<String> bodiless = new ArrayList<>();
+                        for (int i = 0; i + 1 < response.requestHeaders.length; i += 2) {
+                            if (!response.requestHeaders[i].toLowerCase(java.util.Locale.ROOT).startsWith("content-")) {
+                                bodiless.add(response.requestHeaders[i]);
+                                bodiless.add(response.requestHeaders[i + 1]);
+                            }
+                        }
+                        response.requestHeaders = bodiless.toArray(new String[0]);
                     }
                     connection.disconnect();
                     response.connection = connect(to, method, response.requestHeaders, response.deadline);

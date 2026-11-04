@@ -165,13 +165,17 @@ async fn send(
         // `restarted` runs before each redirect is sent. (It also runs for
         // an authentication retry, which needs an auth manager this
         // session does not have, so every restart here is a redirect.)
-        let (refuse, secure) = (refuse.clone(), uri.scheme() == "https");
+        let refuse = refuse.clone();
+        // The scheme of the hop before, so a downgrade is refused at any
+        // hop, not only from the first (review N3).
+        let secure = std::cell::Cell::new(uri.scheme() == "https");
         let home = origin(&uri);
         let followed = std::cell::Cell::new(0_u32);
         message.connect_restarted(move |message| {
             followed.set(followed.get() + 1);
             let next = message.uri();
-            let downgrade = secure && next.as_ref().is_some_and(|uri| uri.scheme() == "http");
+            let downgrade = secure.get() && next.as_ref().is_some_and(|uri| uri.scheme() == "http");
+            secure.set(next.as_ref().is_some_and(|uri| uri.scheme() == "https"));
             if downgrade {
                 refuse("a redirect from https to http is not followed".to_owned());
             } else if followed.get() > HttpRequest::MAX_REDIRECTS {

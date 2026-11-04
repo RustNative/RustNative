@@ -440,6 +440,11 @@ impl CertificatePins {
         self
     }
 
+    /// The hosts that have pins.
+    pub fn hosts(&self) -> impl Iterator<Item = &str> {
+        self.pins.iter().map(|(host, _)| host.as_str())
+    }
+
     /// Whether `host` has pins.
     #[must_use]
     pub fn is_pinned(&self, host: &str) -> bool {

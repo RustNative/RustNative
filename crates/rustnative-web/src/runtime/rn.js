@@ -863,7 +863,8 @@ const REFUSED_TAGS = new Set(["script", "style", "base", "meta", "link", "iframe
 /// The tag an element is created as — `html::tag_of`: `span` for a tag
 /// that is not a plain name or that runs, loads, or animates by itself.
 export function tagOf(tag) {
-  return /^[A-Za-z][A-Za-z0-9_:.-]*$/.test(tag) && !REFUSED_TAGS.has(tag.toLowerCase()) ? tag : "span";
+  // No prefix: `createElementNS(SVG, "svg:script")` makes a real script.
+  return /^[A-Za-z][A-Za-z0-9_.-]*$/.test(tag) && !REFUSED_TAGS.has(tag.toLowerCase()) ? tag : "span";
 }
 
 function attrValue(tag, name, value) {

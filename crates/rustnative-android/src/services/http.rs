@@ -83,10 +83,14 @@ fn send(pins: &CertificatePins, request: &HttpRequest) -> Result<HttpResponse, S
     let pinned = pins.is_pinned(&host);
     let headers: Vec<String> =
         request.headers().iter().flat_map(|(name, value)| [name.clone(), value.clone()]).collect();
+    // A redirect into one of these is not followed: Rust checks pins
+    // before a request is written, which a hop inside `exchange` skips
+    // (review N4).
+    let pinned_hosts: Vec<String> = pins.hosts().map(str::to_owned).collect();
     let response = java(
         Class::Services,
         "open",
-        &format!("(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;ZIZI){RESPONSE}"),
+        &format!("(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;ZIZI[Ljava/lang/String;){RESPONSE}"),
         &[
             Arg::Str(request.method().as_str()),
             Arg::Str(request.url()),
@@ -95,6 +99,7 @@ fn send(pins: &CertificatePins, request: &HttpRequest) -> Result<HttpResponse, S
             Arg::Int(timeout),
             Arg::Bool(follow),
             Arg::Int(limit),
+            Arg::Strs(&pinned_hosts),
         ],
     )?
     .obj()

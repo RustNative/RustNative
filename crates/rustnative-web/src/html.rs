@@ -198,11 +198,13 @@ pub const REFUSED_TAGS: [&str; 19] = [
 ];
 
 /// The tag `element` is written as: its own, or `span` when it is not a
-/// plain name or is a [`REFUSED_TAGS`] one.
+/// plain name, has a prefix, or is a [`REFUSED_TAGS`] one.
 fn tag_of(element: &Element) -> &str {
     let tag = element.tag.as_str();
     let refused = REFUSED_TAGS.iter().any(|refused| refused.eq_ignore_ascii_case(tag));
-    if is_name(tag) && !refused { tag } else { "span" }
+    // A prefix (`svg:script`) would name a refused element in a foreign
+    // namespace, so a tag has none (review N1).
+    if is_name(tag) && !tag.contains(':') && !refused { tag } else { "span" }
 }
 
 /// Appends `element` as HTML; see the [module documentation](self) for

@@ -160,9 +160,20 @@ fn an_element_built_by_hand_cannot_carry_a_script_address_or_handler() {
     // Review M1: a tag that runs, loads, or animates something by itself is
     // a `span`; SVG `set` could otherwise put `javascript:` into an `href`
     // without any address attribute.
-    for tag in
-        ["script", "SCRIPT", "style", "base", "meta", "iframe", "object", "embed", "set", "animate"]
-    {
+    for tag in [
+        "script",
+        "SCRIPT",
+        "svg:script",
+        "x:set",
+        "style",
+        "base",
+        "meta",
+        "iframe",
+        "object",
+        "embed",
+        "set",
+        "animate",
+    ] {
         let element = Element::new(tag)
             .attr("attributeName", "href")
             .attr("to", "javascript:alert(1)")
@@ -440,14 +451,17 @@ proptest::proptest! {
                 }
             }
         }
-        if !plain {
-            // A tag that is not a plain name is written as a `span`.
-            for (tag, names) in &mut expected {
+        // A tag that is not a plain name, or has a prefix, is written as a
+        // `span`; an attribute name that is not a plain name is left out.
+        for (tag, names) in &mut expected {
+            if !plain || named.contains(':') {
                 if tag == "zzp" {
                     "span".clone_into(tag);
                 } else if tag == "/zzp" {
                     "/span".clone_into(tag);
                 }
+            }
+            if !plain {
                 names.retain(|name| name != "zzp");
             }
         }
@@ -472,7 +486,7 @@ const message = (promise) => promise.then((bytes) => bytes.byteLength, (error) =
 const big = await message(rn.readLimited(new Response(stream), 5000));
 const declared = await message(rn.readLimited(new Response("x".repeat(10), { headers: { "content-length": "10" } }), 5));
 const fine = await message(rn.readLimited(new Response("hello"), 5));
-const tags = ["script", "SET", "animate", "div", "a b", "rn-x"].map(rn.tagOf);
+const tags = ["script", "SET", "animate", "div", "a b", "rn-x", "svg:script", "x:set"].map(rn.tagOf);
 process.stdout.write(JSON.stringify({ big, pulled, declared, fine, tags }));
 "#;
     let out = run_node(script, &serde_json::json!({}));
@@ -480,5 +494,8 @@ process.stdout.write(JSON.stringify({ big, pulled, declared, fine, tags }));
     assert!(out["pulled"].as_u64().is_some_and(|n| n <= 10), "{out}");
     assert!(out["declared"].as_str().is_some_and(|m| m.contains("limit")), "{out}");
     assert_eq!(out["fine"], 5, "{out}");
-    assert_eq!(out["tags"], serde_json::json!(["span", "span", "span", "div", "span", "rn-x"]));
+    assert_eq!(
+        out["tags"],
+        serde_json::json!(["span", "span", "span", "div", "span", "rn-x", "span", "span"])
+    );
 }
