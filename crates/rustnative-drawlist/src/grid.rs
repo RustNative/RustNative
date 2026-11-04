@@ -7,8 +7,11 @@
 //! - **lengths** round half away from zero, and a nonzero length is never
 //!   zero units (a one-pixel gap is still a gap);
 //! - **rectangles** snap their two edges separately, so boxes that touch in
-//!   logical pixels still touch in units and never overlap or open a seam;
-//!   a nonempty rectangle keeps at least one unit on each axis;
+//!   logical pixels still touch in units and never open a seam; a nonempty
+//!   rectangle keeps at least one unit on each axis, so a box narrower than
+//!   a unit can share the unit it is widened to with its neighbour (two
+//!   3 px boxes side by side are both cell 0) — boxes at least a unit wide
+//!   never overlap, and [`GridMapping::quantize`] makes every box so;
 //! - **points** belong to the unit they fall in (floor division), which is
 //!   what hit-testing needs.
 //!
@@ -87,7 +90,7 @@ impl GridRect {
         if right <= x || bottom <= y {
             Self::new(x, y, 0, 0)
         } else {
-            Self::new(x, y, right - x, bottom - y)
+            Self::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
         }
     }
 
@@ -102,7 +105,12 @@ impl GridRect {
         }
         let x = self.x.min(other.x);
         let y = self.y.min(other.y);
-        Self::new(x, y, self.right().max(other.right()) - x, self.bottom().max(other.bottom()) - y)
+        Self::new(
+            x,
+            y,
+            self.right().max(other.right()).saturating_sub(x),
+            self.bottom().max(other.bottom()).saturating_sub(y),
+        )
     }
 
     /// Moved by (`dx`, `dy`).
@@ -127,7 +135,7 @@ impl Default for GridMapping {
 }
 
 /// `value / divisor`, rounded half away from zero.
-fn round_div(value: i64, divisor: i64) -> i64 {
+pub(crate) fn round_div(value: i64, divisor: i64) -> i64 {
     let half = divisor / 2;
     if value >= 0 { (value + half) / divisor } else { -((-value + half) / divisor) }
 }
@@ -282,6 +290,7 @@ mod tests {
         assert_eq!(cells.rows(24), 2);
     }
 
+    // L5-F14: the guarantee the module states, over every split.
     #[test]
     fn adjacent_rectangles_stay_adjacent_whatever_their_sizes() {
         let cells = GridMapping::new(8, 16);
@@ -290,7 +299,12 @@ mod tests {
             let right = cells.rect(Rect::new(3 + split, 0, 97, 16));
             if split > 0 {
                 assert!(left.width >= 1);
-                assert!(left.right() <= right.x + 1);
+                // No seam, and an overlap only by the unit a box narrower
+                // than one unit was widened to.
+                assert!(left.right() >= right.x);
+                if left.right() > right.x {
+                    assert!(split < 8 && left.right() == right.x + 1, "split {split}");
+                }
             }
             assert!(right.width >= 1);
         }
@@ -323,6 +337,30 @@ mod tests {
         let rect = cells.rect(Rect::new(i32::MAX - 1, i32::MIN, i32::MAX, i32::MAX));
         assert!(rect.width >= 0 && rect.height >= 0);
         assert_eq!(GridMapping::new(0, 0), GridMapping::new(1, 1));
+    }
+
+    // L5-F15
+    #[test]
+    fn set_operations_on_extreme_rectangles_saturate() {
+        let left = GridRect::new(i32::MIN, 0, 1, 1);
+        let right = GridRect::new(i32::MAX - 1, 0, 1, 1);
+        let union = left.union(&right);
+        assert_eq!((union.x, union.width), (i32::MIN, i32::MAX));
+        let wide = GridRect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
+        assert_eq!(wide.intersect(&right), GridRect::new(i32::MAX - 1, 0, 0, 0));
+    }
+
+    // L5-F14: a box narrower than a unit is widened to one, so it can
+    // share that unit with its neighbour, by one unit at most.
+    #[test]
+    fn adjacent_rectangles_share_at_most_the_unit_a_narrow_one_was_widened_to() {
+        let cells = GridMapping::new(8, 16);
+        let left = cells.rect(Rect::new(0, 0, 3, 16));
+        let right = cells.rect(Rect::new(3, 0, 3, 16));
+        assert_eq!((left, right), (GridRect::new(0, 0, 1, 1), GridRect::new(0, 0, 1, 1)));
+        let left = cells.rect(Rect::new(0, 0, 12, 16));
+        let right = cells.rect(Rect::new(12, 0, 12, 16));
+        assert_eq!(left.right(), right.x, "boxes a unit or wider never overlap");
     }
 
     #[test]

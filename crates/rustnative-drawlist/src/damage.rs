@@ -149,12 +149,19 @@ impl Region {
         self.rects[i] = union;
     }
 
-    /// The damaged units of each row, as `(row, first column, end column)`
-    /// runs in row order — what a line-oriented writer (a terminal) visits.
+    /// The damaged units of each row of `within` (the grid being written),
+    /// as `(row, first column, end column)` runs in row order — what a
+    /// line-oriented writer (a terminal) visits. Only units inside `within`
+    /// are returned, so the runs are bounded by the grid however large the
+    /// damage recorded (L5-F15).
     #[must_use]
-    pub fn row_spans(&self) -> Vec<(i32, i32, i32)> {
+    pub fn row_spans(&self, within: GridRect) -> Vec<(i32, i32, i32)> {
         let mut spans: Vec<(i32, i32, i32)> = Vec::new();
         for rect in &self.rects {
+            let rect = rect.intersect(&within);
+            if rect.is_empty() {
+                continue;
+            }
             for row in rect.y..rect.bottom() {
                 spans.push((row, rect.x, rect.right()));
             }
@@ -216,10 +223,23 @@ mod tests {
         let mut damage = Region::new();
         damage.add(GridRect::new(0, 0, 3, 2));
         damage.add(GridRect::new(10, 1, 2, 1));
-        assert_eq!(damage.row_spans(), vec![(0, 0, 3), (1, 0, 3), (1, 10, 12)]);
+        assert_eq!(
+            damage.row_spans(GridRect::new(0, 0, 80, 24)),
+            vec![(0, 0, 3), (1, 0, 3), (1, 10, 12)]
+        );
         assert_eq!(damage.bounds(), GridRect::new(0, 0, 12, 2));
         assert!(!damage.take().is_empty());
         assert!(damage.is_empty());
+    }
+
+    // L5-F15: the runs are of what can be written, however tall the damage.
+    #[test]
+    fn row_spans_are_only_of_the_grid_written() {
+        let mut damage = Region::new();
+        damage.add(GridRect::new(-5, -1_000_000_000, 10, 2_000_000_000));
+        let grid = GridRect::new(0, 0, 80, 24);
+        let spans = damage.row_spans(grid);
+        assert_eq!(spans, (0..24).map(|row| (row, 0, 5)).collect::<Vec<_>>());
     }
 
     #[test]
