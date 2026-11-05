@@ -1,0 +1,504 @@
+//! Workflow executions under contention, failure, and waiting: leases and
+//! compare-and-set status changes (L9-F51, Task 0.31), journaled step
+//! failures (L9-F52), signal waits (L9-F53), and retried compensations
+//! (L9-F39).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed expectation in an integration test is the test failing"
+)]
+
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rustnative_durable::{
+    LocalEngine, Status, Workflow, WorkflowContext, WorkflowEngine, WorkflowError,
+};
+use rustnative_server::db::Db;
+
+#[derive(Clone, Default)]
+struct Counters {
+    shipped: Arc<AtomicU32>,
+    refunded: Arc<AtomicU32>,
+    runs: Arc<AtomicU32>,
+}
+
+/// Ships slowly, so two runners overlap inside the step.
+struct Ship(Counters);
+
+#[async_trait::async_trait]
+impl Workflow for Ship {
+    const KIND: &'static str = "ship";
+    type Input = ();
+    type Output = String;
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<String, WorkflowError> {
+        let shipped = Arc::clone(&self.0.shipped);
+        context
+            .step("ship", |_| async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                shipped.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .await?;
+        let refunded = Arc::clone(&self.0.refunded);
+        context.compensate("refund", move || async move {
+            refunded.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        Ok("shipped".into())
+    }
+}
+
+// L9-F51: two runners of one engine claim the execution once between them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_runners_run_each_step_once_and_agree_on_the_outcome() {
+    let counters = Counters::default();
+    let db = Db::memory("workflow-two-runners", 4).unwrap();
+    let engine = LocalEngine::new(db).unwrap().register(Ship(counters.clone()));
+    engine.start::<Ship>("order", &()).unwrap();
+    let other = engine.clone();
+    tokio::join!(engine.run_until_idle(), other.run_until_idle());
+    assert_eq!(counters.shipped.load(Ordering::SeqCst), 1, "shipped once");
+    assert_eq!(counters.refunded.load(Ordering::SeqCst), 0, "nothing was undone");
+    assert_eq!(engine.status("order"), Some(Status::Completed("\"shipped\"".into())));
+}
+
+/// Charges; when the charge is declined, waits an hour and says so.
+struct Charge(Arc<AtomicU32>);
+
+#[async_trait::async_trait]
+impl Workflow for Charge {
+    const KIND: &'static str = "charge";
+    type Input = ();
+    type Output = String;
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<String, WorkflowError> {
+        let attempts = Arc::clone(&self.0);
+        let charged = context
+            .step("charge", |_| async move {
+                if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err("declined".to_owned())
+                } else {
+                    Ok(())
+                }
+            })
+            .await;
+        match charged {
+            Ok(()) => {
+                context.step("ship", |_| async { Ok(()) }).await?;
+                Ok("shipped".into())
+            }
+            Err(WorkflowError::Failed(why)) => {
+                context.sleep(Duration::from_secs(3600)).await?;
+                Ok(format!("told the customer: {why}"))
+            }
+            Err(other) => Err(other),
+        }
+    }
+}
+
+// L9-F52: a failed step is journaled, so a replay takes the same branch.
+#[tokio::test]
+async fn a_handled_step_failure_is_replayed_not_rerun() {
+    let attempts = Arc::new(AtomicU32::new(0));
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-step-failure", 2).unwrap();
+    let engine = LocalEngine::new(db)
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(Charge(Arc::clone(&attempts)));
+    engine.start::<Charge>("c", &()).unwrap();
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("c"), Some(Status::Running), "sleeping after the decline");
+    clock.fetch_add(3_600_000, Ordering::SeqCst);
+    engine.run_until_idle().await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1, "the charge ran once");
+    assert_eq!(
+        engine.status("c"),
+        Some(Status::Completed("\"told the customer: declined\"".into()))
+    );
+}
+
+/// Waits for an approval, counting how often it runs.
+struct Approve(Counters);
+
+#[async_trait::async_trait]
+impl Workflow for Approve {
+    const KIND: &'static str = "approve";
+    type Input = ();
+    type Output = bool;
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<bool, WorkflowError> {
+        self.0.runs.fetch_add(1, Ordering::SeqCst);
+        for index in 0..20 {
+            context.step(&format!("prepare {index}"), |_| async { Ok(()) }).await?;
+        }
+        context.signal("approve").await
+    }
+}
+
+// L9-F53: a workflow waiting for a signal does no work until it arrives.
+#[tokio::test]
+async fn a_workflow_waiting_for_a_signal_is_not_replayed_each_tick() {
+    let counters = Counters::default();
+    let db = Db::memory("workflow-signal-wait", 2).unwrap();
+    let engine = LocalEngine::new(db).unwrap().register(Approve(counters.clone()));
+    engine.start::<Approve>("a", &()).unwrap();
+    for _ in 0..10 {
+        engine.run_until_idle().await;
+    }
+    assert_eq!(counters.runs.load(Ordering::SeqCst), 1, "one run, then waiting");
+    engine.signal("a", "approve", &true).unwrap();
+    engine.run_until_idle().await;
+    assert_eq!(counters.runs.load(Ordering::SeqCst), 2);
+    assert_eq!(engine.status("a"), Some(Status::Completed("true".into())));
+}
+
+/// Charges, then fails to ship; the refund fails once before it works.
+struct Saga(Counters);
+
+#[async_trait::async_trait]
+impl Workflow for Saga {
+    const KIND: &'static str = "saga";
+    type Input = ();
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
+        context.step("charge", |_| async { Ok(()) }).await?;
+        let refunded = Arc::clone(&self.0.refunded);
+        context.compensate("refund", move || async move {
+            if refunded.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err("the bank is down".to_owned())
+            } else {
+                Ok(())
+            }
+        });
+        context.step("ship", |_| async { Err::<(), _>("the courier refused".to_owned()) }).await?;
+        Ok(())
+    }
+}
+
+// L9-F39: a compensation that fails is retried until it succeeds.
+#[tokio::test]
+async fn a_failed_compensation_is_retried() {
+    let counters = Counters::default();
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-compensation-retry", 2).unwrap();
+    let engine = LocalEngine::new(db)
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(Saga(counters.clone()));
+    engine.start::<Saga>("s", &()).unwrap();
+    engine.run_until_idle().await;
+    assert!(
+        matches!(engine.status("s"), Some(Status::Compensating(ref why)) if why.contains("bank")),
+        "not finished while a compensation is owed: {:?}",
+        engine.status("s")
+    );
+    clock.fetch_add(3_600_000, Ordering::SeqCst);
+    engine.run_until_idle().await;
+    assert_eq!(counters.refunded.load(Ordering::SeqCst), 2, "retried once, then done");
+    let Some(Status::Failed(why)) = engine.status("s") else { panic!("{:?}", engine.status("s")) };
+    assert!(why.contains("courier"), "{why}");
+}
+
+/// Panics on every run.
+struct Crashes(Arc<AtomicU32>);
+
+#[async_trait::async_trait]
+impl Workflow for Crashes {
+    const KIND: &'static str = "crashes";
+    type Input = ();
+    type Output = ();
+
+    async fn run(&self, _: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        panic!("a bug");
+    }
+}
+
+// L9-F39 (panics), Task 8.5: a panicking execution does not stop the
+// others, and one that crashes every attempt is parked, not looped.
+#[tokio::test]
+async fn a_crash_loop_is_parked_and_does_not_stop_other_executions() {
+    let runs = Arc::new(AtomicU32::new(0));
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-crash-loop", 2).unwrap();
+    let engine = LocalEngine::new(db)
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(Crashes(Arc::clone(&runs)))
+        .register(Ship(Counters::default()));
+    engine.start::<Crashes>("bad", &()).unwrap();
+    engine.start::<Ship>("good", &()).unwrap();
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("good"), Some(Status::Completed("\"shipped\"".into())));
+    assert_eq!(engine.status("bad"), Some(Status::Running), "retried with backoff");
+    for _ in 0..10 {
+        clock.fetch_add(7_200_000, Ordering::SeqCst);
+        engine.run_until_idle().await;
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 5, "five attempts, then parked");
+    let Some(Status::Parked(why)) = engine.status("bad") else {
+        panic!("{:?}", engine.status("bad"))
+    };
+    assert!(why.contains("5 times"), "{why}");
+    assert!(engine.resume("bad").unwrap());
+    engine.run_until_idle().await;
+    assert_eq!(runs.load(Ordering::SeqCst), 6, "resumed by a person");
+}
+
+/// Its first run never finishes its step, as if its process died there.
+struct Hangs(Arc<Mutex<Vec<String>>>);
+
+#[async_trait::async_trait]
+impl Workflow for Hangs {
+    const KIND: &'static str = "hangs";
+    type Input = ();
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
+        let keys = Arc::clone(&self.0);
+        context
+            .step("call", |key| async move {
+                let first = {
+                    let mut keys = keys.lock().unwrap();
+                    keys.push(key);
+                    keys.len() == 1
+                };
+                if first {
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            })
+            .await
+    }
+}
+
+// Task 0.31: a runner that died holds its lease until it expires; then
+// another runner carries on, repeating the step's idempotency key.
+#[tokio::test]
+async fn a_dead_runners_lease_expires_and_another_runner_carries_on() {
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-lease-expiry", 2).unwrap();
+    let engine = LocalEngine::new(db)
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(Hangs(Arc::clone(&keys)));
+    engine.start::<Hangs>("h", &()).unwrap();
+    let dead = engine.clone();
+    let _ = tokio::time::timeout(Duration::from_millis(100), dead.run_until_idle()).await;
+    engine.run_until_idle().await;
+    assert_eq!(keys.lock().unwrap().len(), 1, "the lease is still held");
+    clock.fetch_add(61_000, Ordering::SeqCst);
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("h"), Some(Status::Completed("null".into())));
+    let keys = keys.lock().unwrap().clone();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], keys[1], "the retry repeats the idempotency key");
+}
+
+/// The fixture's workflow: reserve, sleep, ship.
+struct Fixture(Arc<AtomicU32>);
+
+#[async_trait::async_trait]
+impl Workflow for Fixture {
+    const KIND: &'static str = "fixture";
+    type Input = ();
+    type Output = u32;
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<u32, WorkflowError> {
+        let reserved = Arc::clone(&self.0);
+        let items: u32 = context
+            .step("reserve", |_| async move {
+                reserved.fetch_add(1, Ordering::SeqCst);
+                Ok(1)
+            })
+            .await?;
+        context.sleep(Duration::from_secs(3600)).await?;
+        context.step("ship", |_| async move { Ok(items + 1) }).await
+    }
+}
+
+// Task 8.5: a version 1 journal is migrated in place and resumes.
+#[tokio::test]
+async fn a_version_1_journal_resumes_after_the_migration() {
+    let reserved = Arc::new(AtomicU32::new(0));
+    let db = Db::memory("workflow-journal-v1", 1).unwrap();
+    db.get().execute_batch(include_str!("fixtures/workflow-journal-v1.sql")).unwrap();
+    let clock = Arc::new(AtomicU64::new(2000));
+    let engine =
+        LocalEngine::new(db).unwrap().with_clock(clock).register(Fixture(Arc::clone(&reserved)));
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("order-1"), Some(Status::Completed("8".into())));
+    assert_eq!(reserved.load(Ordering::SeqCst), 0, "the recorded step was not run again");
+}
+
+// L9-F49 (workflows), Task 8.5: finished executions and their journals
+// are deleted after the retention window, so the journal stays bounded.
+#[tokio::test]
+async fn finished_executions_are_deleted_after_the_retention_window() {
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-retention", 1).unwrap();
+    let engine = LocalEngine::new(db.clone())
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .retain(Duration::from_secs(60))
+        .register(Ship(Counters::default()));
+    for index in 0..20 {
+        engine.start::<Ship>(&format!("o{index}"), &()).unwrap();
+    }
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("o0"), Some(Status::Completed("\"shipped\"".into())));
+    clock.fetch_add(61_000, Ordering::SeqCst);
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("o0"), None);
+    let left: i64 = db
+        .get()
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM _workflows) + (SELECT COUNT(*) FROM _workflow_steps)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+// --- Task 8.5: a small workflow language, crashed at every step ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Op {
+    Step,
+    Fail,
+    Transactional,
+    Sleep,
+    Signal,
+}
+
+/// Runs a program of `Op`s. Its `crash_at`-th piece of work panics after
+/// its effect, before the journal records it: a crash mid-step.
+struct Program {
+    effects: Arc<Mutex<Vec<String>>>,
+    crash_at: Arc<AtomicU32>,
+}
+
+fn crash(crash_at: &AtomicU32) {
+    assert!(crash_at.fetch_sub(1, Ordering::SeqCst) != 1, "the process died here");
+}
+
+#[async_trait::async_trait]
+impl Workflow for Program {
+    const KIND: &'static str = "program";
+    type Input = Vec<Op>;
+    type Output = String;
+
+    async fn run(
+        &self,
+        context: &mut WorkflowContext,
+        ops: Vec<Op>,
+    ) -> Result<String, WorkflowError> {
+        use std::fmt::Write as _;
+        let mut output = String::new();
+        for (index, op) in ops.into_iter().enumerate() {
+            let crash_at = Arc::clone(&self.crash_at);
+            match op {
+                Op::Step | Op::Fail => {
+                    let effects = Arc::clone(&self.effects);
+                    let result = context
+                        .step(&format!("op {index}"), |key| async move {
+                            effects.lock().unwrap().push(key.clone());
+                            crash(&crash_at);
+                            if op == Op::Fail { Err(key) } else { Ok(index) }
+                        })
+                        .await;
+                    match result {
+                        Ok(value) => write!(output, "s{value} ").unwrap(),
+                        Err(WorkflowError::Failed(why)) => write!(output, "f({why}) ").unwrap(),
+                        Err(other) => return Err(other),
+                    }
+                }
+                Op::Transactional => {
+                    let value: usize =
+                        context.transactional_step(&format!("op {index}"), |tx| {
+                            tx.execute(
+                                "INSERT INTO effects (op) VALUES (?1)",
+                                [i64::try_from(index).unwrap()],
+                            )
+                            .map_err(|error| error.to_string())?;
+                            crash(&crash_at);
+                            Ok(index)
+                        })?;
+                    write!(output, "t{value} ").unwrap();
+                }
+                Op::Sleep => context.sleep(Duration::from_secs(3600)).await?,
+                Op::Signal => {
+                    let value: u32 = context.signal("go").await?;
+                    write!(output, "g{value} ").unwrap();
+                }
+            }
+        }
+        Ok(output)
+    }
+}
+
+/// Runs `ops` to the end with a crash at the `crash_at`-th piece of work (0
+/// for none). Returns the outcome, the outside effects' keys, and the rows
+/// the transactional steps wrote.
+async fn execute(ops: &[Op], crash_at: u32, name: &str) -> (Option<Status>, Vec<String>, i64) {
+    let effects = Arc::new(Mutex::new(Vec::new()));
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory(name, 1).unwrap();
+    db.get().execute_batch("CREATE TABLE effects (op INTEGER NOT NULL)").unwrap();
+    let engine =
+        LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register(Program {
+            effects: Arc::clone(&effects),
+            crash_at: Arc::new(AtomicU32::new(crash_at)),
+        });
+    engine.start::<Program>("p", &ops.to_vec()).unwrap();
+    let signals = ops.iter().filter(|op| **op == Op::Signal).count();
+    for index in 0..signals {
+        engine.signal("p", "go", &index).unwrap();
+    }
+    for _ in 0..40 {
+        engine.run_until_idle().await;
+        if engine.status("p") != Some(Status::Running) {
+            break;
+        }
+        clock.fetch_add(7_200_000, Ordering::SeqCst);
+    }
+    let rows: i64 =
+        db.get().query_row("SELECT COUNT(*) FROM effects", [], |row| row.get(0)).unwrap();
+    let keys = effects.lock().unwrap().clone();
+    (engine.status("p"), keys, rows)
+}
+
+#[tokio::test]
+async fn replay_after_a_crash_at_any_step_gives_the_same_result_and_effects() {
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % below).unwrap()
+    };
+    let all = [Op::Step, Op::Fail, Op::Transactional, Op::Sleep, Op::Signal];
+    for program in 0..30 {
+        let ops: Vec<Op> = (0..=random(6)).map(|_| all[random(5)]).collect();
+        let (status, keys, rows) = execute(&ops, 0, &format!("program-{program}")).await;
+        assert!(matches!(status, Some(Status::Completed(_))), "{ops:?}: {status:?}");
+        let work = ops.iter().filter(|op| !matches!(op, Op::Sleep | Op::Signal)).count();
+        for crash in 1..=u32::try_from(work).unwrap() {
+            let name = format!("program-{program}-crash-{crash}");
+            let (crashed, mut crashed_keys, crashed_rows) = execute(&ops, crash, &name).await;
+            assert_eq!(crashed, status, "{ops:?}, crashing at work {crash}");
+            assert_eq!(crashed_rows, rows, "{ops:?}: transactional effects exactly once");
+            // An outside effect is at least once, with the same key.
+            crashed_keys.dedup();
+            assert_eq!(crashed_keys, keys, "{ops:?}, crashing at work {crash}");
+        }
+    }
+}

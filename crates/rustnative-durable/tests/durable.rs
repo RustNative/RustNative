@@ -17,7 +17,7 @@ use rustnative_core::SupervisionPolicy;
 use rustnative_durable::operations::{RemoteState, cancel, follow};
 use rustnative_durable::{
     Actor, ActorContext, BatchResult, EventEnvelope, EventHandler, EventRunner, LocalActorSystem,
-    LocalEngine, Operations, Status, Storage, WorkerEvent, Workflow, WorkflowContext,
+    LocalEngine, Operations, Status, Storage, StorageError, WorkerEvent, Workflow, WorkflowContext,
     WorkflowEngine, WorkflowError, supervise,
 };
 use rustnative_server::RequestScope;
@@ -112,7 +112,7 @@ impl Workflow for Changed {
 }
 
 #[tokio::test]
-async fn a_diverging_replay_fails_loudly() {
+async fn a_diverging_replay_is_parked_loudly() {
     let clock = Arc::new(AtomicU64::new(0));
     let db = Db::memory("workflow-divergence", 1).unwrap();
     let first =
@@ -123,8 +123,9 @@ async fn a_diverging_replay_fails_loudly() {
     clock.fetch_add(86_400_000, Ordering::SeqCst);
     let changed = LocalEngine::new(db).unwrap().with_clock(clock).register(Changed);
     changed.run_until_idle().await;
-    let Some(Status::Failed(why)) = changed.status("c") else {
-        panic!("the divergence should fail it")
+    // Parked, not failed: nothing is compensated for a deploy bug (L9-F52).
+    let Some(Status::Parked(why)) = changed.status("c") else {
+        panic!("the divergence should park it: {:?}", changed.status("c"))
     };
     assert!(why.contains("diverged") && why.contains("sleep") && why.contains("audit"), "{why}");
 }
@@ -207,12 +208,12 @@ impl Actor for Document {
     type Message = Edit;
     type Reply = (String, Vec<String>, u32);
 
-    fn start(_: &str, storage: &Storage) -> Self {
-        Self {
-            text: storage.get("text").unwrap_or_default(),
-            editors: storage.get("editors").unwrap_or_default(),
-            reminders: storage.get("reminders").unwrap_or_default(),
-        }
+    fn start(_: &str, storage: &Storage) -> Result<Self, StorageError> {
+        Ok(Self {
+            text: storage.get("text")?.unwrap_or_default(),
+            editors: storage.get("editors")?.unwrap_or_default(),
+            reminders: storage.get("reminders")?.unwrap_or_default(),
+        })
     }
 
     async fn handle(&mut self, edit: Edit, context: &ActorContext) -> Self::Reply {
@@ -305,15 +306,29 @@ async fn a_failing_worker_is_restarted_by_its_policy() {
     );
 }
 
+/// An application whose requests are signed in as their `x-user` header
+/// (a stand-in for sessions), with the operations mounted.
+fn operations_app(operations: &Operations) -> InProcess {
+    let app = rustnative_server::ServerApp::new().before(Arc::new(
+        |request: &mut rustnative_server::RequestContext| {
+            if let Some(user) = request.header("x-user").map(str::to_owned) {
+                request.insert(rustnative_server::auth::Principal(user));
+            }
+            Ok(())
+        },
+    ));
+    let app =
+        operations.mount(app, |router| router.csrf_exempt().signed_in::<String>(), String::clone);
+    InProcess(app.into_service())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_follows_and_cancels_a_server_operation() {
     let operations = Operations::new();
-    let service = operations
-        .mount(rustnative_server::ServerApp::new(), |router| router.csrf_exempt().public())
-        .into_service();
-    let http = InProcess(service);
+    let http = operations_app(&operations);
     let base = "https://app.example.com";
-    let finishing = operations.start("Export", |reporter| async move {
+    let ada = [("x-user", "ada")];
+    let finishing = operations.start("ada", "Export", |reporter| async move {
         for percent in [25, 50, 75] {
             reporter.report(percent);
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -321,7 +336,7 @@ async fn a_client_follows_and_cancels_a_server_operation() {
         Ok(json!("export.zip"))
     });
     let mut seen = Vec::new();
-    let last = follow(&http, base, finishing, &[], Duration::from_millis(5), |state| {
+    let last = follow(&http, base, &finishing, &ada, Duration::from_millis(5), |state| {
         seen.push(state.clone());
     })
     .await
@@ -332,13 +347,46 @@ async fn a_client_follows_and_cancels_a_server_operation() {
         "progress crossed over"
     );
 
-    let endless = operations.start("Reindex", |reporter| async move {
+    let endless = operations.start("ada", "Reindex", |reporter| async move {
         loop {
             reporter.report("working");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     });
-    cancel(&http, base, endless, &[]).await.unwrap();
-    let last = follow(&http, base, endless, &[], Duration::from_millis(5), |_| {}).await.unwrap();
+    cancel(&http, base, &endless, &ada).await.unwrap();
+    let last = follow(&http, base, &endless, &ada, Duration::from_millis(5), |_| {}).await.unwrap();
     assert_eq!(last, RemoteState::Cancelled);
+}
+
+// L9-F29, Task 0.18: an operation's id is unguessable, and only its owner
+// can read or cancel it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_user_can_neither_read_nor_cancel_an_operation() {
+    let operations = Operations::new();
+    let http = operations_app(&operations);
+    let base = "https://app.example.com";
+    let first = operations.start("ada", "Export", |_| async { Ok(json!("ada.zip")) });
+    let second = operations.start("ada", "Export", |_| async { Ok(json!("ada.zip")) });
+    assert_ne!(first, second);
+    assert!(first.len() >= 20 && first.parse::<u64>().is_err(), "not a count: {first}");
+    let endless = operations.start("ada", "Reindex", |_| std::future::pending());
+    let eve = [("x-user", "eve")];
+    let read = follow(&http, base, &first, &eve, Duration::from_millis(5), |_| {}).await;
+    assert!(read.unwrap_err().contains("404"));
+    assert!(cancel(&http, base, &endless, &eve).await.unwrap_err().contains("404"));
+    assert!(cancel(&http, base, &endless, &[]).await.unwrap_err().contains("401"));
+    assert!(matches!(operations.state("ada", &endless), Some(RemoteState::Running { .. })));
+    assert_eq!(operations.state("eve", &endless), None);
+}
+
+// A panicking operation finishes as failed, so its follower returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panicking_operation_fails() {
+    let operations = Operations::new();
+    let id = operations.start("ada", "Export", |_| async { panic!("a bug") });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        operations.state("ada", &id),
+        Some(RemoteState::Failed { error: "the operation panicked".into() })
+    );
 }

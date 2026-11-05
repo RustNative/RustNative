@@ -11,6 +11,10 @@
 //! - [`crate::edge`]: an actor per request on an edge host, which routes
 //!   each actor id to one instance at a time; its storage is the host's
 //!   key-value store.
+//!
+//! A storage read that fails is an error, never an empty value: an actor
+//! that cannot read its state does not start, so it cannot overwrite the
+//! state it could not read.
 
 #[cfg(feature = "local")]
 use std::collections::HashMap;
@@ -20,7 +24,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "local")]
-use rustnative_server::db::{Db, DbError};
+use futures_util::FutureExt;
+#[cfg(feature = "local")]
+use rustnative_server::db::{Db, DbError, add_missing_columns};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 #[cfg(feature = "local")]
@@ -29,7 +35,7 @@ use tokio::sync::{mpsc, oneshot};
 /// An actor's identity.
 pub type ActorId = String;
 
-/// Storage refused a write.
+/// Storage refused a read or a write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageError(pub String);
 
@@ -51,8 +57,12 @@ impl From<DbError> for StorageError {
 /// Where actors keep their state: each actor's values by key (as JSON),
 /// and its alarm.
 pub trait Backend: Send + Sync + 'static {
-    /// `actor`'s value at `key`.
-    fn get(&self, actor: &str, key: &str) -> Option<String>;
+    /// `actor`'s value at `key`, or `None` if nothing is stored there.
+    ///
+    /// # Errors
+    ///
+    /// The store could not be read.
+    fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError>;
 
     /// Stores `value` at `key` for `actor`, durably, before returning.
     ///
@@ -83,10 +93,19 @@ impl Storage {
         Self { backend, actor: actor.into() }
     }
 
-    /// A stored value.
-    #[must_use]
-    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        serde_json::from_str(&self.backend.get(&self.actor, key)?).ok()
+    /// A stored value, or `None` if nothing is stored at `key`.
+    ///
+    /// # Errors
+    ///
+    /// The store could not be read, or the stored value is not a `T`.
+    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, StorageError> {
+        self.backend
+            .get(&self.actor, key)?
+            .map(|text| {
+                serde_json::from_str(&text)
+                    .map_err(|error| StorageError(format!("the value at {key:?}: {error}")))
+            })
+            .transpose()
     }
 
     /// Stores a value, durably, before returning.
@@ -112,25 +131,54 @@ impl SqliteBackend {
     ///
     /// The tables cannot be created.
     pub fn new(db: Db) -> Result<Self, DbError> {
-        db.get().execute_batch(
+        let connection = db.get();
+        connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS _actor_storage (actor TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (actor, key));
              CREATE TABLE IF NOT EXISTS _actor_alarms (actor TEXT PRIMARY KEY, at INTEGER NOT NULL);",
         )?;
+        // An alarm being delivered is leased, so a second `fire_alarms`
+        // does not deliver it again, and a crash before it is handled
+        // delivers it again once the lease expires.
+        add_missing_columns(
+            &connection,
+            "_actor_alarms",
+            &[("lease_until", "INTEGER NOT NULL DEFAULT 0")],
+        )?;
+        drop(connection);
         Ok(Self(db))
+    }
+
+    /// The alarm set for `at` was handled: delete it, unless the actor set
+    /// another meanwhile.
+    fn finish_alarm(&self, actor: &str, at: i64) {
+        let _ = self.0.get().execute(
+            "DELETE FROM _actor_alarms WHERE actor = ?1 AND at = ?2",
+            rusqlite::params![actor, at],
+        );
+    }
+
+    /// The alarm set for `at` was not handled: deliver it again.
+    fn release_alarm(&self, actor: &str, at: i64) {
+        let _ = self.0.get().execute(
+            "UPDATE _actor_alarms SET lease_until = 0 WHERE actor = ?1 AND at = ?2",
+            rusqlite::params![actor, at],
+        );
     }
 }
 
 #[cfg(feature = "local")]
 impl Backend for SqliteBackend {
-    fn get(&self, actor: &str, key: &str) -> Option<String> {
-        self.0
-            .get()
-            .query_row(
-                "SELECT value FROM _actor_storage WHERE actor = ?1 AND key = ?2",
-                rusqlite::params![actor, key],
-                |row| row.get(0),
-            )
-            .ok()
+    fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError> {
+        let read = self.0.get().query_row(
+            "SELECT value FROM _actor_storage WHERE actor = ?1 AND key = ?2",
+            rusqlite::params![actor, key],
+            |row| row.get(0),
+        );
+        match read {
+            Ok(value) => Ok(Some(value)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(error) => Err(StorageError(error.to_string())),
+        }
     }
 
     fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
@@ -149,7 +197,8 @@ impl Backend for SqliteBackend {
         self.0
             .get()
             .execute(
-                "INSERT INTO _actor_alarms (actor, at) VALUES (?1, ?2) ON CONFLICT (actor) DO UPDATE SET at = excluded.at",
+                "INSERT INTO _actor_alarms (actor, at) VALUES (?1, ?2)
+                 ON CONFLICT (actor) DO UPDATE SET at = excluded.at, lease_until = 0",
                 rusqlite::params![actor, at],
             )
             .map_err(DbError::from)?;
@@ -209,7 +258,14 @@ pub trait Actor: Send + 'static {
     type Reply: Send + 'static;
 
     /// A fresh instance for `id`, loading what it needs from `storage`.
-    fn start(id: &str, storage: &Storage) -> Self;
+    ///
+    /// # Errors
+    ///
+    /// Its storage could not be read: the instance does not start, and the
+    /// messages for it are answered with the error.
+    fn start(id: &str, storage: &Storage) -> Result<Self, StorageError>
+    where
+        Self: Sized;
 
     /// Handles one message. No other message is handled meanwhile.
     async fn handle(&mut self, message: Self::Message, context: &ActorContext) -> Self::Reply;
@@ -219,37 +275,52 @@ pub trait Actor: Send + 'static {
 }
 
 #[cfg(feature = "local")]
-type Envelope<A> = (<A as Actor>::Message, oneshot::Sender<<A as Actor>::Reply>);
+type Envelope<A> = (<A as Actor>::Message, oneshot::Sender<Result<<A as Actor>::Reply, String>>);
 
 #[cfg(feature = "local")]
 enum Input<A: Actor> {
     Message(Envelope<A>),
-    Alarm,
+    /// The alarm set for this time.
+    Alarm(i64),
 }
 
 #[cfg(feature = "local")]
-type Mailboxes<A> = Arc<Mutex<HashMap<ActorId, mpsc::UnboundedSender<Input<A>>>>>;
+type Mailboxes<A> = Arc<Mutex<HashMap<ActorId, mpsc::Sender<Input<A>>>>>;
 
 /// Actors of type `A`, in this process.
+///
+/// Each actor's mailbox is bounded (1024 messages by default), and so is
+/// the number of actors running at once (10 000): past either, `ask`
+/// refuses at once rather than queueing without limit
+/// ([`LocalActorSystem::limits`]). A message whose handler panics is
+/// answered with an error, and the actor restarts from its storage.
 #[cfg(feature = "local")]
 pub struct LocalActorSystem<A: Actor> {
-    db: Db,
     backend: Arc<SqliteBackend>,
+    db: Db,
     running: Mailboxes<A>,
     idle: Duration,
+    mailbox: usize,
+    actors: usize,
 }
 
 #[cfg(feature = "local")]
 impl<A: Actor> Clone for LocalActorSystem<A> {
     fn clone(&self) -> Self {
         Self {
-            db: self.db.clone(),
             backend: Arc::clone(&self.backend),
+            db: self.db.clone(),
             running: Arc::clone(&self.running),
             idle: self.idle,
+            mailbox: self.mailbox,
+            actors: self.actors,
         }
     }
 }
+
+/// How long an alarm being delivered is held before it is delivered again.
+#[cfg(feature = "local")]
+const ALARM_LEASE_MS: i64 = 60_000;
 
 #[cfg(feature = "local")]
 impl<A: Actor> LocalActorSystem<A> {
@@ -261,33 +332,41 @@ impl<A: Actor> LocalActorSystem<A> {
     /// The tables cannot be created.
     pub fn new(db: Db, idle: Duration) -> Result<Self, DbError> {
         let backend = Arc::new(SqliteBackend::new(db.clone())?);
-        Ok(Self { db, backend, running: Arc::default(), idle })
+        Ok(Self { backend, db, running: Arc::default(), idle, mailbox: 1024, actors: 10_000 })
     }
 
-    fn mailbox(&self, id: &str) -> mpsc::UnboundedSender<Input<A>> {
+    /// At most `mailbox` messages wait for one actor, and at most `actors`
+    /// actors run at once (each at least 1).
+    #[must_use]
+    pub fn limits(mut self, mailbox: usize, actors: usize) -> Self {
+        self.mailbox = mailbox.max(1);
+        self.actors = actors.max(1);
+        self
+    }
+
+    fn mailbox(&self, id: &str) -> Result<mpsc::Sender<Input<A>>, String> {
         let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(sender) = running.get(id).filter(|sender| !sender.is_closed()) {
-            return sender.clone();
+            return Ok(sender.clone());
         }
-        let (sender, mut receiver) = mpsc::unbounded_channel::<Input<A>>();
+        running.retain(|_, sender| !sender.is_closed());
+        if running.len() >= self.actors {
+            return Err(format!("{} actors are running, the limit", running.len()));
+        }
+        let (sender, receiver) = mpsc::channel::<Input<A>>(self.mailbox);
         running.insert(id.to_owned(), sender.clone());
         let backend: Arc<dyn Backend> = self.backend.clone();
         let context = ActorContext::new(id.to_owned(), Storage::new(backend, id));
-        let idle = self.idle;
-        tokio::spawn(async move {
-            let mut actor = A::start(&context.id, &context.storage);
-            // One message at a time: this loop is the actor's only thread of
-            // execution.
-            while let Ok(Some(input)) = tokio::time::timeout(idle, receiver.recv()).await {
-                match input {
-                    Input::Message((message, reply)) => {
-                        let _ = reply.send(actor.handle(message, &context).await);
-                    }
-                    Input::Alarm => actor.alarm(&context).await,
-                }
-            }
-        });
-        sender
+        let task = ActorTask {
+            context,
+            receiver,
+            running: Arc::clone(&self.running),
+            sender: sender.clone(),
+            alarms: Arc::clone(&self.backend),
+            idle: self.idle,
+        };
+        tokio::spawn(task.run());
+        Ok(sender)
     }
 
     /// Sends `message` to actor `id`, starting it if needed, and waits for
@@ -295,18 +374,20 @@ impl<A: Actor> LocalActorSystem<A> {
     ///
     /// # Errors
     ///
-    /// The actor stopped before replying.
+    /// The actor's storage could not be read, its mailbox is full, too
+    /// many actors are running, its handler panicked, or it stopped before
+    /// replying.
     pub async fn ask(&self, id: &str, message: A::Message) -> Result<A::Reply, String> {
         let (reply, answer) = oneshot::channel();
         let mut input = Input::Message((message, reply));
-        // An actor evicted between lookup and send is started again.
+        // An actor that has just been evicted is started again.
         for _ in 0..2 {
-            match self.mailbox(id).send(input) {
-                Ok(()) => return answer.await.map_err(|_| "the actor stopped".to_owned()),
-                Err(returned) => {
-                    self.running.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
-                    input = returned.0;
+            match self.mailbox(id)?.try_send(input) {
+                Ok(()) => return answer.await.map_err(|_| "the actor stopped".to_owned())?,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    return Err("the actor's mailbox is full".into());
                 }
+                Err(mpsc::error::TrySendError::Closed(returned)) => input = returned,
             }
         }
         Err("the actor could not be started".into())
@@ -323,24 +404,124 @@ impl<A: Actor> LocalActorSystem<A> {
             .count()
     }
 
-    /// Fires the alarms that are due. Call it on a timer.
+    /// Delivers the alarms that are due; call it on a timer. An alarm is
+    /// deleted once its actor has handled it, so one that a crash
+    /// interrupts is delivered again, and one the actor sets again while
+    /// handling is kept. Returns how many it delivered.
     ///
     /// # Errors
     ///
     /// SQLite refused.
     pub fn fire_alarms(&self) -> Result<usize, DbError> {
         let now = now_ms();
-        let due: Vec<String> = {
+        let due: Vec<(String, i64)> = {
             let connection = self.db.get();
-            let mut statement =
-                connection.prepare("SELECT actor FROM _actor_alarms WHERE at <= ?1")?;
-            let rows = statement.query_map([now], |row| row.get(0))?;
-            rows.filter_map(Result::ok).collect()
+            let mut statement = connection.prepare(
+                "SELECT actor, at FROM _actor_alarms WHERE at <= ?1 AND lease_until <= ?1",
+            )?;
+            let rows = statement.query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
         };
-        for actor in &due {
-            self.db.get().execute("DELETE FROM _actor_alarms WHERE actor = ?1", [actor])?;
-            let _ = self.mailbox(actor).send(Input::Alarm);
+        let mut delivered = 0;
+        for (actor, at) in due {
+            let claimed = self.db.get().execute(
+                "UPDATE _actor_alarms SET lease_until = ?4
+                 WHERE actor = ?1 AND at = ?2 AND lease_until <= ?3",
+                rusqlite::params![actor, at, now, now.saturating_add(ALARM_LEASE_MS)],
+            )?;
+            if claimed == 0 {
+                continue;
+            }
+            let sent = self
+                .mailbox(&actor)
+                .is_ok_and(|mailbox| mailbox.try_send(Input::Alarm(at)).is_ok());
+            if sent {
+                delivered += 1;
+            } else {
+                self.backend.release_alarm(&actor, at);
+            }
         }
-        Ok(due.len())
+        Ok(delivered)
+    }
+}
+
+/// One actor's loop: its only thread of execution.
+#[cfg(feature = "local")]
+struct ActorTask<A: Actor> {
+    context: ActorContext,
+    receiver: mpsc::Receiver<Input<A>>,
+    running: Mailboxes<A>,
+    sender: mpsc::Sender<Input<A>>,
+    alarms: Arc<SqliteBackend>,
+    idle: Duration,
+}
+
+#[cfg(feature = "local")]
+impl<A: Actor> ActorTask<A> {
+    async fn run(mut self) {
+        let mut actor = None;
+        loop {
+            let input = match tokio::time::timeout(self.idle, self.receiver.recv()).await {
+                Ok(Some(input)) => input,
+                Ok(None) => return,
+                Err(_) => {
+                    // Evicted: no new sender can reach this mailbox once it
+                    // is out of the map and closed, and what was already
+                    // sent is still handled.
+                    self.running
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .retain(|_, sender| !sender.same_channel(&self.sender));
+                    self.receiver.close();
+                    while let Some(input) = self.receiver.recv().await {
+                        self.handle(&mut actor, input).await;
+                    }
+                    return;
+                }
+            };
+            self.handle(&mut actor, input).await;
+        }
+    }
+
+    async fn handle(&self, actor: &mut Option<A>, input: Input<A>) {
+        if actor.is_none() {
+            match A::start(&self.context.id, &self.context.storage) {
+                Ok(started) => *actor = Some(started),
+                Err(error) => {
+                    match input {
+                        Input::Message((_, reply)) => {
+                            let _ = reply.send(Err(error.to_string()));
+                        }
+                        Input::Alarm(at) => self.alarms.release_alarm(&self.context.id, at),
+                    }
+                    return;
+                }
+            }
+        }
+        let Some(instance) = actor.as_mut() else { return };
+        match input {
+            Input::Message((message, reply)) => {
+                let handled = std::panic::AssertUnwindSafe(instance.handle(message, &self.context))
+                    .catch_unwind()
+                    .await;
+                if handled.is_err() {
+                    // Its in-memory state may be half changed: start again
+                    // from storage.
+                    *actor = None;
+                }
+                let _ = reply.send(handled.map_err(|_| "the actor panicked".to_owned()));
+            }
+            Input::Alarm(at) => {
+                let handled = std::panic::AssertUnwindSafe(instance.alarm(&self.context))
+                    .catch_unwind()
+                    .await;
+                if handled.is_ok() {
+                    self.alarms.finish_alarm(&self.context.id, at);
+                } else {
+                    *actor = None;
+                    self.alarms.release_alarm(&self.context.id, at);
+                }
+            }
+        }
     }
 }

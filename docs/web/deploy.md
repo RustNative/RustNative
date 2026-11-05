@@ -135,8 +135,9 @@ The actor contract (`rustnative_durable::Actor`: an identity, one message
 at a time, private storage, alarms) runs in two places:
 
 - the local actor system (SQLite);
-- an edge host: `rustnative_durable::edge::serve::<A>("/actors/")` in a
-  `wasm32-wasip1` module. Each request is an instance, the host routes one
+- an edge host: `rustnative_durable::edge::serve::<A>("/actors/", &authorize)`
+  in a `wasm32-wasip1` module, where `authorize(actor_id, authorization)`
+  decides who may message which actor (`403` otherwise). Each request is an instance, the host routes one
   actor id to one instance at a time, storage is `rn_kv`
   (`actor/{id}/{key}`, `alarm/{id}`), and the host's scheduler calls
   `POST /actors/{id}/alarm`.

@@ -48,13 +48,55 @@ engine.signal("order-42", "approve", &true)?;
     only for the time that is left.
   - `signal` waits for `LocalEngine::signal`. An approval is a signal that
     carries `true` or `false`.
-  - A waiting workflow does no work until it is due.
+  - A waiting workflow does no work until it is due: a sleeping one until
+    its wake time, one waiting for a signal until the signal is sent.
+- **Failures are journaled.** A step whose work fails records the failure,
+  and a replay returns that failure again, so a workflow that handles it
+  takes the same branch every time.
 - **Compensation.** If the workflow fails, each `compensate` registered
-  for a completed step runs, newest first. Each compensation is journaled.
+  for a completed step runs, newest first. A compensation that succeeds is
+  journaled. One that fails leaves the execution `Status::Compensating`,
+  and it is retried with backoff (2, 4, 8 … seconds, at most an hour)
+  until it succeeds; then the execution is `Failed`.
+- **One runner at a time.** Several runners may share one database: a
+  clone of the engine, a second server instance, a timer beside a "run
+  now" call. A runner claims an execution with a lease (60 seconds,
+  renewed while it runs) before replaying it. Every journal write and
+  status change holds only while the runner holds the lease, so a step
+  never runs in two runners at once, and a runner that lost the lease
+  stops with `WorkflowError::Interrupted` instead of failing the
+  execution. A runner that died leaves a lease that expires; the next
+  runner carries on from the journal, and a step interrupted mid-way runs
+  again with the same idempotency key. A process restarted after a crash is such a
+  runner: it resumes its executions once their leases expire
+  (`LocalEngine::with_lease` shortens the wait).
+- **Crashes.** A workflow that panics, or whose run is interrupted, is
+  retried with backoff. Each claim counts as an attempt before the run
+  starts, so one that keeps killing its runner is parked after five
+  attempts (`Status::Parked`) instead of looping.
+- **Divergence parks.** A replay that disagrees with the journal parks the
+  execution: nothing is compensated for what is a deploy bug. Fix the
+  code, then `LocalEngine::resume(id)` replays it.
+- **Retention.** A completed or failed execution and its journal are
+  deleted 30 days after it finished (`LocalEngine::retain`). Starting the
+  same id again within that window does nothing; after it, the id starts a
+  new execution. Parked executions are kept.
 - **Versioning.** `version("change", oldest, newest)` gives a new
   execution `newest`. An execution that was already past that point when
   the change shipped gets `oldest`. The answer is recorded, so it never
   changes during an execution.
+
+### Journal versions
+
+`LocalEngine::new` migrates a version 1 journal (before leases) in place:
+it adds the new columns, and every step version 1 recorded is a success,
+which is all version 1 could record. The frozen version 1 journal is
+`crates/rustnative-durable/tests/fixtures/workflow-journal-v1.sql`.
+
+Migrating code (breaking, layer-solidity U14): `Status` gained
+`Compensating` and `Parked`; `WorkflowError` gained `Interrupted`, and a
+`DbError` converts to it rather than to `Failed`; a divergence is parked
+rather than failed and compensated.
 
 ### Determinism
 
@@ -102,15 +144,26 @@ runner.run_until_idle().await?;
   are retried.
 - **Retries.** Retries back off exponentially. After its last attempt, an
   event goes to the dead-letter table with its error.
-- **Deduplication.** An id published twice is processed once.
+- **Poison and leases.** A runner claims an event with a lease (a minute,
+  renewed while the handler runs) and counts the attempt before the
+  handler runs. A handler that panics fails its batch's events; a runner
+  that dies leaves leases that expire. Either way the attempt is used, so
+  a poison event reaches the dead letters instead of blocking the queue.
+  An event that failed before runs in a batch of its own, and a row that
+  no longer decodes is dead-lettered at once as an `undecodable` event.
+- **Deduplication.** An id published twice within the retention window
+  (`EventRunner::retain`, seven days) is processed once. Finished rows are
+  then deleted; dead letters are kept.
 - **Task scope.** Each invocation runs in a task scope that is cancelled
   when the invocation ends.
 - **Serverless platforms.** `events::sqs_batch(handler)` runs a handler as
   a function's entry point: an SQS batch in, `batchItemFailures` out, so
   only the failed records are redelivered (Web milestone K,
   `a_function_batch_reports_its_partial_failures`). The handler contract
-  does not change. Deduplication there is the queue's, or a key the
-  handler checks against its data service.
+  does not change. Records that carry one event id are handed to the
+  handler once, and a failure of that event fails every one of them.
+  Deduplication across invocations is the queue's, or a key the handler
+  checks against its data service.
 
 ## Actors
 
@@ -125,8 +178,21 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
 - **Durable storage.** An actor's storage (`context.storage()`) is
   durable. An idle actor is evicted. Its next message starts a new
   instance, which finds its storage as the last instance left it.
+- **Storage errors.** `Actor::start` returns a `Result`, and
+  `Storage::get` returns `Result<Option<T>, StorageError>`: a read that
+  fails, or a value that does not decode, is an error, never an empty
+  state. An actor that cannot read its state does not start, and its
+  messages are answered with the error, so it cannot overwrite what it
+  could not read.
 - **Alarms.** An alarm (`set_alarm`) is recorded, so it fires through
-  `fire_alarms` even after a restart.
+  `fire_alarms` even after a restart. It is deleted only after its actor
+  has handled it, and only if the actor did not set a new one meanwhile;
+  an alarm whose handler crashed is delivered again.
+- **Limits.** A mailbox holds at most 1024 messages and at most 10 000
+  actors run at once (`LocalActorSystem::limits`); past either, `ask`
+  answers with an error at once. A handler that panics answers with an
+  error, and the actor restarts from its storage. A message sent as an
+  idle actor is evicted is still handled.
 - **Two places.** `LocalActorSystem` is the single-process implementation,
   for development and single-node deployments. `edge::serve::<A>` runs the
   same actor on an edge host, an instance per request with its storage in
@@ -134,6 +200,10 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
   `docs/web/deploy.md`). `examples/edge-actors` runs one collaborative
   document under both. Storage is a `Backend` (SQLite, or the edge store),
   and the crate builds for `wasm32-wasip1` without its `local` feature.
+- **Who may ask on the edge.** `edge::serve::<A>(prefix, authorize)`
+  passes every message through `authorize(actor_id, authorization)`
+  first, with the request's `Authorization` header; a refused request is
+  `403` and reaches no actor.
 
 ## Supervision
 
@@ -144,9 +214,20 @@ function returns the worker's history.
 
 ## Operations across the boundary
 
-`Operations` on the server starts work that reports progress. The server
-serves the work's state at `GET /_ops/:id` and cancels it at
-`POST /_ops/:id/cancel`. A client follows and cancels it over the core
-`HttpService` (`follow`, `cancel`). The states are the same as in
-`rustnative_data::OperationState`: running with progress, succeeded,
-failed, and cancelled.
+`Operations` on the server starts work that reports progress, for an
+owner: `operations.start(owner, goal, work)` returns a random id. The
+server serves the work's state at `GET /_ops/:id` and cancels it at
+`POST /_ops/:id/cancel` (`mount(app, guard, owner_of)`): each request acts
+as its signed-in `Principal<P>`, and an operation another principal
+started is `404`, like one that does not exist. A client follows and
+cancels it over the core `HttpService` (`follow`, `cancel`). The states
+are the same as in `rustnative_data::OperationState`: running with
+progress, succeeded, failed, and cancelled. A panicking operation is
+failed. A finished operation is forgotten an hour after it finished
+(`Operations::keep`).
+
+Migrating code (breaking, layer-solidity U14): `start` takes an owner and
+returns a `String` id; `state` and `cancel` take the owner; `mount` takes
+the function that names a principal's owner; `follow` and `cancel` take
+the id as `&str`. `Actor::start` and `Backend::get` return `Result`;
+`edge::answer` takes an `EdgeRequest` and an `Authorize`.

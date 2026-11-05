@@ -6,15 +6,20 @@
 //!   provider, its per-object routing). The adapter answers
 //!   `POST {prefix}{id}` with the message as JSON, and replies with the
 //!   actor's reply as JSON.
+//! - **Who may ask**: every message passes the application's [`Authorize`]
+//!   check first, with the actor id and the request's `Authorization`
+//!   header; a refused request is `403` and reaches no actor.
 //! - **Instances**: each request starts an instance from storage, handles
 //!   its one message, and ends — the instance lives as long as the request,
-//!   which is what an edge host guarantees.
+//!   which is what an edge host guarantees. Storage that cannot be read is
+//!   `503`, never an empty state.
 //! - **Storage**: the host's key-value store (`KvBackend`, on `wasm32-wasip1`, through the
 //!   `rn_kv` import): `actor/{id}/{key}` for values, `alarm/{id}` for the
 //!   alarm. On a provider, its per-object storage takes the same three
 //!   operations.
 //! - **Alarms**: the host's scheduler calls `POST {prefix}{id}/alarm`; the
-//!   alarm runs if it is due, once.
+//!   alarm runs if it is due, once. It needs no credentials: it runs
+//!   nothing that is not due.
 //!
 //! [`answer`] is the adapter over any [`Backend`], so the same actor code
 //! is exercised natively and on the edge.
@@ -26,14 +31,31 @@ use serde::de::DeserializeOwned;
 
 use crate::actor::{Actor, ActorContext, Backend, Storage, now_ms};
 
+/// Who may send a message to an actor: given the actor id and the
+/// request's `Authorization` header, whether the request may go through.
+pub type Authorize = dyn Fn(&str, Option<&str>) -> bool;
+
+/// One request for an actor.
+#[derive(Debug, Clone, Copy)]
+pub struct EdgeRequest<'a> {
+    /// The method.
+    pub method: &'a str,
+    /// The path.
+    pub path: &'a str,
+    /// The `Authorization` header, if any.
+    pub authorization: Option<&'a str>,
+    /// The body.
+    pub body: &'a [u8],
+}
+
 /// Answers one request for an actor: its status and JSON body. `backend`
-/// must also implement alarm reads, through [`AlarmClock`].
+/// must also implement alarm reads, through [`AlarmClock`]. A message goes
+/// through only if `authorize` allows it.
 pub fn answer<A>(
     backend: &Arc<dyn AlarmClock>,
     prefix: &str,
-    method: &str,
-    path: &str,
-    body: &[u8],
+    request: &EdgeRequest<'_>,
+    authorize: &Authorize,
 ) -> (u16, String)
 where
     A: Actor,
@@ -42,14 +64,14 @@ where
 {
     let error =
         |status: u16, message: &str| (status, serde_json::json!({ "error": message }).to_string());
-    let Some(rest) = path.strip_prefix(prefix) else {
+    let Some(rest) = request.path.strip_prefix(prefix) else {
         return error(404, "not an actor path");
     };
     let mut segments = rest.split('/').filter(|segment| !segment.is_empty());
     let Some(id) = segments.next() else {
         return error(404, "no actor id");
     };
-    if method != "POST" {
+    if request.method != "POST" {
         return error(405, "actors take POST");
     }
     let storage_backend: Arc<dyn Backend> = backend.clone().as_backend();
@@ -57,17 +79,29 @@ where
     let context = ActorContext::new(id.to_owned(), storage.clone());
     match segments.next() {
         None => {
-            let Ok(message) = serde_json::from_slice::<A::Message>(body) else {
+            if !authorize(id, request.authorization) {
+                return error(403, "not allowed to message this actor");
+            }
+            let Ok(message) = serde_json::from_slice::<A::Message>(request.body) else {
                 return error(400, "not a message this actor takes");
             };
-            let mut actor = A::start(id, &storage);
+            let mut actor = match A::start(id, &storage) {
+                Ok(actor) => actor,
+                Err(failure) => return error(503, &failure.to_string()),
+            };
             let reply = rustnative_server::serverless::block_on(actor.handle(message, &context));
             (200, serde_json::to_string(&reply).unwrap_or_else(|_| "null".into()))
         }
         Some("alarm") => {
-            let fired = backend.take_alarm(id, now_ms());
-            if fired {
-                let mut actor = A::start(id, &storage);
+            let mut actor = None;
+            if backend.take_alarm(id, now_ms()) {
+                match A::start(id, &storage) {
+                    Ok(started) => actor = Some(started),
+                    Err(failure) => return error(503, &failure.to_string()),
+                }
+            }
+            let fired = actor.is_some();
+            if let Some(mut actor) = actor {
                 rustnative_server::serverless::block_on(actor.alarm(&context));
             }
             (200, serde_json::json!({ "fired": fired }).to_string())
@@ -92,9 +126,13 @@ pub struct KvBackend;
 
 #[cfg(target_os = "wasi")]
 impl Backend for KvBackend {
-    fn get(&self, actor: &str, key: &str) -> Option<String> {
-        let bytes = rustnative_server::serverless::kv::get(&format!("actor/{actor}/{key}"))?;
-        String::from_utf8(bytes).ok()
+    fn get(&self, actor: &str, key: &str) -> Result<Option<String>, crate::StorageError> {
+        rustnative_server::serverless::kv::get(&format!("actor/{actor}/{key}"))
+            .map(|bytes| {
+                String::from_utf8(bytes)
+                    .map_err(|_| crate::StorageError(format!("the value at {key:?} is not text")))
+            })
+            .transpose()
     }
 
     fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), crate::StorageError> {
@@ -139,10 +177,10 @@ impl AlarmClock for KvBackend {
 
 /// Serves actor type `A` for this run's one request (WAGI): the request
 /// from the CGI variables and standard input, the reply on standard
-/// output.
+/// output. Each message must pass `authorize`.
 #[cfg(target_os = "wasi")]
 #[must_use]
-pub fn serve<A>(prefix: &str) -> std::process::ExitCode
+pub fn serve<A>(prefix: &str, authorize: &Authorize) -> std::process::ExitCode
 where
     A: Actor,
     A::Message: DeserializeOwned,
@@ -151,10 +189,17 @@ where
     use std::io::{Read, Write};
     let method = std::env::var("REQUEST_METHOD").unwrap_or_default();
     let path = std::env::var("PATH_INFO").unwrap_or_else(|_| "/".into());
+    let authorization = std::env::var("HTTP_AUTHORIZATION").ok();
     let mut body = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut body);
     let backend: Arc<dyn AlarmClock> = Arc::new(KvBackend);
-    let (status, reply) = answer::<A>(&backend, prefix, &method, &path, &body);
+    let request = EdgeRequest {
+        method: &method,
+        path: &path,
+        authorization: authorization.as_deref(),
+        body: &body,
+    };
+    let (status, reply) = answer::<A>(&backend, prefix, &request, authorize);
     let mut out = std::io::stdout().lock();
     let _ = write!(
         out,
@@ -176,8 +221,8 @@ mod tests {
     struct Memory(Mutex<HashMap<String, String>>);
 
     impl Backend for Memory {
-        fn get(&self, actor: &str, key: &str) -> Option<String> {
-            self.0.lock().unwrap().get(&format!("{actor}/{key}")).cloned()
+        fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError> {
+            Ok(self.0.lock().unwrap().get(&format!("{actor}/{key}")).cloned())
         }
         fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
             self.0.lock().unwrap().insert(format!("{actor}/{key}"), value.to_owned());
@@ -212,8 +257,8 @@ mod tests {
     impl Actor for Counter {
         type Message = u32;
         type Reply = u32;
-        fn start(_: &str, storage: &Storage) -> Self {
-            Self(storage.get("count").unwrap_or_default())
+        fn start(_: &str, storage: &Storage) -> Result<Self, StorageError> {
+            Ok(Self(storage.get("count")?.unwrap_or_default()))
         }
         async fn handle(&mut self, add: u32, context: &ActorContext) -> u32 {
             self.0 += add;
@@ -226,34 +271,74 @@ mod tests {
         }
     }
 
+    fn post<'a>(path: &'a str, body: &'a [u8]) -> EdgeRequest<'a> {
+        EdgeRequest { method: "POST", path, authorization: Some("Bearer ada"), body }
+    }
+
+    fn ada_only(_: &str, authorization: Option<&str>) -> bool {
+        authorization == Some("Bearer ada")
+    }
+
     #[test]
     fn each_request_is_an_instance_that_finds_its_storage() {
         let backend: Arc<dyn AlarmClock> = Arc::new(Memory::default());
-        assert_eq!(
-            answer::<Counter>(&backend, "/actors/", "POST", "/actors/a", b"2"),
-            (200, "2".into())
-        );
-        assert_eq!(
-            answer::<Counter>(&backend, "/actors/", "POST", "/actors/a", b"3"),
-            (200, "5".into())
-        );
-        assert_eq!(
-            answer::<Counter>(&backend, "/actors/", "POST", "/actors/b", b"1"),
-            (200, "1".into())
-        );
-        assert_eq!(
-            answer::<Counter>(&backend, "/actors/", "POST", "/actors/a/alarm", b"").1,
-            r#"{"fired":true}"#
-        );
-        assert_eq!(
-            answer::<Counter>(&backend, "/actors/", "POST", "/actors/a/alarm", b"").1,
-            r#"{"fired":false}"#
-        );
-        assert_eq!(
-            answer::<Counter>(&backend, "/actors/", "POST", "/actors/a", b"1"),
-            (200, "1".into())
-        );
-        assert_eq!(answer::<Counter>(&backend, "/actors/", "GET", "/actors/a", b"").0, 405);
-        assert_eq!(answer::<Counter>(&backend, "/actors/", "POST", "/actors/a", b"\"x\"").0, 400);
+        let ask =
+            |path, body| answer::<Counter>(&backend, "/actors/", &post(path, body), &ada_only);
+        assert_eq!(ask("/actors/a", b"2"), (200, "2".into()));
+        assert_eq!(ask("/actors/a", b"3"), (200, "5".into()));
+        assert_eq!(ask("/actors/b", b"1"), (200, "1".into()));
+        assert_eq!(ask("/actors/a/alarm", b"").1, r#"{"fired":true}"#);
+        assert_eq!(ask("/actors/a/alarm", b"").1, r#"{"fired":false}"#);
+        assert_eq!(ask("/actors/a", b"1"), (200, "1".into()));
+        let get = EdgeRequest { method: "GET", ..post("/actors/a", b"") };
+        assert_eq!(answer::<Counter>(&backend, "/actors/", &get, &ada_only).0, 405);
+        assert_eq!(ask("/actors/a", br#""x""#).0, 400);
+    }
+
+    // L9-F35: a message from a requester the application refuses reaches
+    // no actor.
+    #[test]
+    fn a_refused_requester_reaches_no_actor() {
+        let backend: Arc<dyn AlarmClock> = Arc::new(Memory::default());
+        let stranger = EdgeRequest { authorization: Some("Bearer eve"), ..post("/actors/a", b"5") };
+        assert_eq!(answer::<Counter>(&backend, "/actors/", &stranger, &ada_only).0, 403);
+        let anonymous = EdgeRequest { authorization: None, ..post("/actors/a", b"5") };
+        assert_eq!(answer::<Counter>(&backend, "/actors/", &anonymous, &ada_only).0, 403);
+        let ada = post("/actors/a", b"1");
+        assert_eq!(answer::<Counter>(&backend, "/actors/", &ada, &ada_only), (200, "1".into()));
+    }
+
+    struct Unreadable;
+
+    impl Backend for Unreadable {
+        fn get(&self, _: &str, _: &str) -> Result<Option<String>, StorageError> {
+            Err(StorageError("the disk is busy".into()))
+        }
+        fn put(&self, _: &str, _: &str, _: &str) -> Result<(), StorageError> {
+            panic!("an actor that could not read its state wrote it")
+        }
+        fn set_alarm(&self, _: &str, _: i64) -> Result<(), StorageError> {
+            Ok(())
+        }
+    }
+
+    impl AlarmClock for Unreadable {
+        fn take_alarm(&self, _: &str, _: i64) -> bool {
+            false
+        }
+        fn as_backend(self: Arc<Self>) -> Arc<dyn Backend> {
+            self
+        }
+    }
+
+    // L9-F30: unreadable storage is an error, not an empty state that the
+    // next write would overwrite.
+    #[test]
+    fn unreadable_storage_starts_no_instance() {
+        let backend: Arc<dyn AlarmClock> = Arc::new(Unreadable);
+        let (status, body) =
+            answer::<Counter>(&backend, "/actors/", &post("/actors/a", b"1"), &ada_only);
+        assert_eq!(status, 503, "{body}");
+        assert!(body.contains("busy"), "{body}");
     }
 }

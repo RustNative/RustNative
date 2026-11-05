@@ -7,14 +7,21 @@
 //!   application, at `GET /_ops/:id` and `POST /_ops/:id/cancel`.
 //! - **Client:** [`follow`] and [`cancel`], over the core `HttpService`, so
 //!   the Windows application can watch a server job.
+//! - **Owners:** an operation belongs to the principal that started it.
+//!   Its id is unguessable, and only its owner can read or cancel it;
+//!   anyone else gets `404`, as for an id that does not exist.
+//! - **Retention:** a finished operation is kept for an hour (so its owner
+//!   can read the result), then forgotten.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use futures_util::FutureExt;
 use rustnative_core::{HttpRequest, HttpService, Method};
+use rustnative_server::auth::Principal;
 use rustnative_server::handler::{Guarded, MethodRouter};
 use rustnative_server::{Json, Path, ServerApp, ServerError, get, post};
 use serde::{Deserialize, Serialize};
@@ -108,16 +115,31 @@ impl Reporter {
 }
 
 struct Entry {
+    owner: String,
     state: Arc<Mutex<RemoteState>>,
     cancelled: Arc<AtomicBool>,
     task: tokio::task::AbortHandle,
+    /// When it finished (milliseconds since the epoch), or 0.
+    ended: Arc<AtomicU64>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The server's running operations.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Operations {
-    entries: Arc<Mutex<HashMap<u64, Entry>>>,
-    next: Arc<AtomicU64>,
+    entries: Arc<Mutex<HashMap<String, Entry>>>,
+    keep: Duration,
+}
+
+impl Default for Operations {
+    fn default() -> Self {
+        Self { entries: Arc::default(), keep: Duration::from_secs(3600) }
+    }
 }
 
 impl Operations {
@@ -127,82 +149,111 @@ impl Operations {
         Self::default()
     }
 
-    /// Starts `work` toward `goal`. Returns its id for the client.
-    pub fn start<F, Fut>(&self, goal: &str, work: F) -> u64
+    /// Keeps a finished operation for `keep` (default an hour).
+    #[must_use]
+    pub const fn keep(mut self, keep: Duration) -> Self {
+        self.keep = keep;
+        self
+    }
+
+    /// Starts `work` toward `goal` for `owner` (the principal that asked,
+    /// as the application names it). Returns its id for the client: random,
+    /// not a count.
+    pub fn start<F, Fut>(&self, owner: &str, goal: &str, work: F) -> String
     where
         F: FnOnce(Reporter) -> Fut,
         Fut: Future<Output = Result<Value, String>> + Send + 'static,
     {
-        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let id = rustnative_server::random_token(16);
         let state =
             Arc::new(Mutex::new(RemoteState::Running { goal: goal.to_owned(), progress: None }));
         let cancelled = Arc::new(AtomicBool::new(false));
+        let ended = Arc::new(AtomicU64::new(0));
         let reporter = Reporter { state: Arc::clone(&state), cancelled: Arc::clone(&cancelled) };
         let future = work(reporter);
-        let finished = Arc::clone(&state);
+        let (finished, ending) = (Arc::clone(&state), Arc::clone(&ended));
         let task = tokio::spawn(async move {
-            let outcome = future.await;
+            let outcome = std::panic::AssertUnwindSafe(future).catch_unwind().await;
             let mut state = finished.lock().unwrap_or_else(PoisonError::into_inner);
             if !state.is_finished() {
                 *state = match outcome {
-                    Ok(result) => RemoteState::Succeeded { result },
-                    Err(error) => RemoteState::Failed { error },
+                    Ok(Ok(result)) => RemoteState::Succeeded { result },
+                    Ok(Err(error)) => RemoteState::Failed { error },
+                    Err(_) => RemoteState::Failed { error: "the operation panicked".into() },
                 };
             }
+            ending.store(now_ms(), Ordering::SeqCst);
         })
         .abort_handle();
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, Entry { state, cancelled, task });
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        // Forget what finished long enough ago.
+        let before = now_ms().saturating_sub(u64::try_from(self.keep.as_millis()).unwrap_or(0));
+        entries.retain(|_, entry| {
+            let ended = entry.ended.load(Ordering::SeqCst);
+            ended == 0 || ended > before
+        });
+        entries
+            .insert(id.clone(), Entry { owner: owner.to_owned(), state, cancelled, task, ended });
         id
     }
 
-    /// Where operation `id` is.
+    /// Where operation `id` is, if `owner` started it.
     #[must_use]
-    pub fn state(&self, id: u64) -> Option<RemoteState> {
+    pub fn state(&self, owner: &str, id: &str) -> Option<RemoteState> {
         self.entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&id)
+            .get(id)
+            .filter(|entry| entry.owner == owner)
             .map(|entry| entry.state.lock().unwrap_or_else(PoisonError::into_inner).clone())
     }
 
-    /// Cancels operation `id`.
-    pub fn cancel(&self, id: u64) {
-        if let Some(entry) = self.entries.lock().unwrap_or_else(PoisonError::into_inner).get(&id) {
-            entry.cancelled.store(true, Ordering::SeqCst);
-            entry.task.abort();
-            let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if !state.is_finished() {
-                *state = RemoteState::Cancelled;
-            }
+    /// Cancels operation `id`, if `owner` started it. Returns its state.
+    pub fn cancel(&self, owner: &str, id: &str) -> Option<RemoteState> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = entries.get(id).filter(|entry| entry.owner == owner)?;
+        entry.cancelled.store(true, Ordering::SeqCst);
+        entry.task.abort();
+        let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.is_finished() {
+            *state = RemoteState::Cancelled;
+            entry.ended.store(now_ms(), Ordering::SeqCst);
         }
+        Some(state.clone())
     }
 
     /// Mounts `GET /_ops/:id` and `POST /_ops/:id/cancel` on `app`, each
-    /// guarded by `guard`.
+    /// guarded by `guard`. Each request acts as its signed-in principal
+    /// (`Principal<P>`, `401` without one), named by `owner` as it was at
+    /// [`Operations::start`]; another principal's operation is `404`.
     #[must_use]
-    pub fn mount(
+    pub fn mount<P, O>(
         &self,
         app: ServerApp,
         guard: impl Fn(MethodRouter) -> MethodRouter<Guarded>,
-    ) -> ServerApp {
+        owner: O,
+    ) -> ServerApp
+    where
+        P: Clone + Send + Sync + 'static,
+        O: Fn(&P) -> String + Clone + Send + Sync + 'static,
+    {
         let (reading, cancelling) = (self.clone(), self.clone());
+        let (read_owner, cancel_owner) = (owner.clone(), owner);
         app.route(
             "/_ops/:id",
-            guard(get(move |Path(id): Path<u64>| {
-                let operations = reading.clone();
-                async move { operations.state(id).map(Json).ok_or_else(ServerError::not_found) }
+            guard(get(move |Principal(principal): Principal<P>, Path(id): Path<String>| {
+                let (operations, owner) = (reading.clone(), read_owner(&principal));
+                async move {
+                    operations.state(&owner, &id).map(Json).ok_or_else(ServerError::not_found)
+                }
             })),
         )
         .route(
             "/_ops/:id/cancel",
-            guard(post(move |Path(id): Path<u64>| {
-                let operations = cancelling.clone();
+            guard(post(move |Principal(principal): Principal<P>, Path(id): Path<String>| {
+                let (operations, owner) = (cancelling.clone(), cancel_owner(&principal));
                 async move {
-                    operations.cancel(id);
-                    Json(operations.state(id))
+                    operations.cancel(&owner, &id).map(Json).ok_or_else(ServerError::not_found)
                 }
             })),
         )
@@ -219,7 +270,7 @@ fn with_headers(mut request: HttpRequest, headers: &[(&str, &str)]) -> Result<Ht
 async fn state_of(
     http: &dyn HttpService,
     base: &str,
-    id: u64,
+    id: &str,
     headers: &[(&str, &str)],
 ) -> Result<RemoteState, String> {
     let request = with_headers(
@@ -227,6 +278,9 @@ async fn state_of(
         headers,
     )?;
     let response = http.execute(request).await.map_err(|error| error.to_string())?;
+    if response.status() != 200 {
+        return Err(format!("the server answered {} for operation {id}", response.status()));
+    }
     serde_json::from_slice(response.body_bytes()).map_err(|error| error.to_string())
 }
 
@@ -235,11 +289,12 @@ async fn state_of(
 ///
 /// # Errors
 ///
-/// The server is unreachable.
+/// The server is unreachable, or it does not know the operation (for this
+/// principal).
 pub async fn follow(
     http: &dyn HttpService,
     base: &str,
-    id: u64,
+    id: &str,
     headers: &[(&str, &str)],
     poll: Duration,
     mut on_state: impl FnMut(&RemoteState),
@@ -262,18 +317,24 @@ pub async fn follow(
 ///
 /// # Errors
 ///
-/// The server is unreachable.
+/// The server is unreachable, or it does not know the operation (for this
+/// principal).
 pub async fn cancel(
     http: &dyn HttpService,
     base: &str,
-    id: u64,
+    id: &str,
     headers: &[(&str, &str)],
 ) -> Result<(), String> {
     let request = with_headers(
         HttpRequest::new(Method::Post, format!("{}/_ops/{id}/cancel", base.trim_end_matches('/'))),
         headers,
     )?;
-    http.execute(request).await.map(|_| ()).map_err(|error| error.to_string())
+    let response = http.execute(request).await.map_err(|error| error.to_string())?;
+    if response.status() == 200 {
+        Ok(())
+    } else {
+        Err(format!("the server answered {} for operation {id}", response.status()))
+    }
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

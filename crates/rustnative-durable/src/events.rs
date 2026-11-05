@@ -8,15 +8,22 @@
 //!   backoff. After its last attempt it goes to the dead-letter table with
 //!   its error.
 //! - Deduplication: an event id is processed once, however often it is
-//!   published.
+//!   published within the retention window (seven days by default).
+//! - Poison: an attempt is counted when an event is claimed, before its
+//!   handler runs, so a panicking handler or a runner that dies still uses
+//!   up attempts. An event that failed before runs in a batch of its own,
+//!   and a row that no longer decodes is dead-lettered at once, so the
+//!   events behind them still run.
 //! - Each invocation runs in a task scope bounded by the invocation, like a
 //!   request's. Work it spawns is cancelled when the invocation ends.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use futures_util::FutureExt;
 use rustnative_server::RequestScope;
-use rustnative_server::db::{Db, DbError};
+use rustnative_server::db::{Db, DbError, add_missing_columns};
+use rustnative_server::jobs::heartbeat;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -69,7 +76,9 @@ pub trait EventHandler: Send + Sync + 'static {
     async fn handle(&self, batch: &[EventEnvelope], scope: &RequestScope) -> BatchResult;
 }
 
-/// The event queue and its runner.
+/// The event queue and its runner. Several runners may share one
+/// database: each event is claimed by one at a time, under a lease that
+/// is renewed while its handler runs and expires if its runner dies.
 #[derive(Clone)]
 pub struct EventRunner {
     db: Db,
@@ -77,6 +86,8 @@ pub struct EventRunner {
     batch: usize,
     attempts: u32,
     base_delay: Duration,
+    lease: Duration,
+    retain: Duration,
 }
 
 fn now_ms() -> i64 {
@@ -84,9 +95,27 @@ fn now_ms() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
+fn ms(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// The claim query: the due events, the longest due first. A claimed
+/// event's `next_at` is its lease's expiry, so one held by a runner is not
+/// due, and one whose runner died becomes due again. The query's index,
+/// `_events_due`, holds only ready events, so finished history does not
+/// slow a claim.
+#[doc(hidden)]
+pub const CLAIM: &str = "SELECT id, envelope, attempts FROM _events
+    WHERE status = 'ready' AND next_at <= ?1 ORDER BY next_at LIMIT ?2";
+
+/// A claimed row: its id, its envelope (decoded, or the text that did not
+/// decode), and this attempt's number.
+type Claimed = (String, Result<EventEnvelope, String>, u32);
+
 impl EventRunner {
     /// A runner for `handler`, taking batches of `batch` and trying each
-    /// event `attempts` times.
+    /// event `attempts` times. A queue written by an earlier version is
+    /// migrated in place.
     ///
     /// # Errors
     ///
@@ -97,19 +126,34 @@ impl EventRunner {
         batch: usize,
         attempts: u32,
     ) -> Result<Self, DbError> {
-        db.get().execute_batch(
-            "CREATE TABLE IF NOT EXISTS _events (
-                id TEXT PRIMARY KEY, envelope TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-                status TEXT NOT NULL DEFAULT 'ready', next_at INTEGER NOT NULL DEFAULT 0, last_error TEXT
-            );
-            CREATE TABLE IF NOT EXISTS _dead_letters (id TEXT PRIMARY KEY, envelope TEXT NOT NULL, error TEXT NOT NULL);",
-        )?;
+        {
+            let connection = db.get();
+            connection.execute_batch(
+                "CREATE TABLE IF NOT EXISTS _events (
+                    id TEXT PRIMARY KEY, envelope TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'ready', next_at INTEGER NOT NULL DEFAULT 0, last_error TEXT
+                );
+                CREATE TABLE IF NOT EXISTS _dead_letters (id TEXT PRIMARY KEY, envelope TEXT NOT NULL, error TEXT NOT NULL);",
+            )?;
+            add_missing_columns(
+                &connection,
+                "_events",
+                &[("lease", "TEXT"), ("finished_at", "INTEGER")],
+            )?;
+            connection.execute_batch(
+                "CREATE INDEX IF NOT EXISTS _events_due ON _events (next_at) WHERE status = 'ready';
+                 CREATE INDEX IF NOT EXISTS _events_finished ON _events (finished_at)
+                    WHERE status IN ('done', 'dead');",
+            )?;
+        }
         Ok(Self {
             db,
             handler,
             batch: batch.max(1),
             attempts: attempts.max(1),
             base_delay: Duration::from_secs(1),
+            lease: Duration::from_secs(60),
+            retain: Duration::from_secs(7 * 86_400),
         })
     }
 
@@ -120,8 +164,26 @@ impl EventRunner {
         self
     }
 
-    /// Accepts an event. An id seen before is ignored. Returns whether the
-    /// event was new.
+    /// How long a claimed event is held for its runner (default a minute,
+    /// renewed while the handler runs). An event whose runner died is
+    /// claimed again once its lease expires.
+    #[must_use]
+    pub const fn lease(mut self, lease: Duration) -> Self {
+        self.lease = lease;
+        self
+    }
+
+    /// Keeps a finished event's row for `retain` (default seven days), then
+    /// deletes it. An id is deduplicated while its row is kept. Dead
+    /// letters are kept until a person removes them.
+    #[must_use]
+    pub const fn retain(mut self, retain: Duration) -> Self {
+        self.retain = retain;
+        self
+    }
+
+    /// Accepts an event. An id seen before (within the retention window)
+    /// is ignored. Returns whether the event was new.
     ///
     /// # Errors
     ///
@@ -136,88 +198,166 @@ impl EventRunner {
         Ok(added == 1)
     }
 
+    /// Claims up to a batch of due events under `lease`, counting each
+    /// attempt before anything runs.
+    fn claim(&self, lease: &str, now: i64) -> Result<Vec<Claimed>, DbError> {
+        let connection = self.db.get();
+        let due: Vec<(String, String, u32)> = connection
+            .prepare(CLAIM)?
+            .query_map(
+                rusqlite::params![now, i64::try_from(self.batch).unwrap_or(i64::MAX)],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut claimed = Vec::new();
+        for (id, envelope, attempts) in due {
+            let taken = connection.execute(
+                "UPDATE _events SET attempts = attempts + 1, next_at = ?3, lease = ?4
+                 WHERE id = ?1 AND status = 'ready' AND next_at <= ?2",
+                rusqlite::params![id, now, now.saturating_add(ms(self.lease)), lease],
+            )?;
+            if taken == 1 {
+                let decoded = serde_json::from_str::<EventEnvelope>(&envelope)
+                    .map(|mut event| {
+                        event.attempt = attempts + 1;
+                        event
+                    })
+                    .map_err(|_| envelope);
+                claimed.push((id, decoded, attempts + 1));
+            }
+        }
+        Ok(claimed)
+    }
+
     /// Runs one batch of ready events. Returns how many it took.
     ///
     /// # Errors
     ///
     /// SQLite refused.
     pub async fn run_batch(&self) -> Result<usize, DbError> {
-        let now = now_ms();
-        let batch: Vec<(EventEnvelope, u32)> = {
-            let connection = self.db.get();
-            let mut statement = connection.prepare(
-                "SELECT envelope, attempts FROM _events WHERE status = 'ready' AND next_at <= ?1 ORDER BY rowid LIMIT ?2",
-            )?;
-            let rows = statement.query_map(
-                rusqlite::params![now, i64::try_from(self.batch).unwrap_or(i64::MAX)],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?)),
-            )?;
-            rows.filter_map(Result::ok)
-                .filter_map(|(envelope, attempts)| {
-                    let mut event: EventEnvelope = serde_json::from_str(&envelope).ok()?;
-                    event.attempt = attempts + 1;
-                    Some((event, attempts + 1))
-                })
-                .collect()
-        };
-        if batch.is_empty() {
-            return Ok(0);
+        let lease = rustnative_server::random_token(16);
+        let claimed = self.claim(&lease, now_ms())?;
+        let taken = claimed.len();
+        let mut fresh = Vec::new();
+        let mut batches = Vec::new();
+        for (id, decoded, attempt) in claimed {
+            match decoded {
+                Err(text) => {
+                    let event = EventEnvelope {
+                        id,
+                        source: "rustnative-durable".into(),
+                        kind: "undecodable".into(),
+                        time: 0,
+                        data: Value::String(text),
+                        attempt,
+                    };
+                    self.dead(&event, &lease, "the stored envelope does not decode")?;
+                }
+                // Each earlier attempt ended without an outcome: its
+                // handler or runner died.
+                Ok(event) if attempt > self.attempts => {
+                    self.dead(&event, &lease, "its handler stopped without an outcome")?;
+                }
+                Ok(event) if attempt > 1 => batches.push(vec![event]),
+                Ok(event) => fresh.push(event),
+            }
         }
-        let events: Vec<EventEnvelope> = batch.iter().map(|(event, _)| event.clone()).collect();
+        if !fresh.is_empty() {
+            batches.push(fresh);
+        }
+        for batch in batches {
+            self.handle(&batch, &lease).await?;
+        }
+        Ok(taken)
+    }
+
+    async fn handle(&self, batch: &[EventEnvelope], lease: &str) -> Result<(), DbError> {
         let scope = RequestScope::default();
-        let result = self.handler.handle(&events, &scope).await;
+        let renew = || {
+            let until = now_ms().saturating_add(ms(self.lease));
+            for event in batch {
+                let _ = self.db.get().execute(
+                    "UPDATE _events SET next_at = ?3 WHERE id = ?1 AND lease = ?2 AND status = 'ready'",
+                    rusqlite::params![event.id, lease, until],
+                );
+            }
+        };
+        let handled =
+            std::panic::AssertUnwindSafe(self.handler.handle(batch, &scope)).catch_unwind();
+        let result = heartbeat(handled, self.lease / 3, renew).await;
         scope.cancel();
-        let connection = self.db.get();
-        for (event, attempt) in &batch {
-            let failure = result
-                .failed
+        let failed = match result {
+            Ok(result) => result.failed,
+            Err(_) => batch
                 .iter()
-                .find(|(id, _)| id == &event.id)
-                .map(|(_, error)| error.clone());
+                .map(|event| (event.id.clone(), "the handler panicked".to_owned()))
+                .collect(),
+        };
+        let now = now_ms();
+        for event in batch {
+            let failure = failed.iter().find(|(id, _)| id == &event.id).map(|(_, error)| error);
             match failure {
                 None => {
-                    connection.execute(
-                        "UPDATE _events SET status = 'done', attempts = ?2 WHERE id = ?1",
-                        rusqlite::params![event.id, attempt],
+                    self.db.get().execute(
+                        "UPDATE _events SET status = 'done', lease = NULL, finished_at = ?3
+                         WHERE id = ?1 AND lease = ?2",
+                        rusqlite::params![event.id, lease, now],
                     )?;
                 }
-                Some(error) if *attempt >= self.attempts => {
-                    let envelope = serde_json::to_string(event).unwrap_or_default();
-                    connection.execute(
-                        "INSERT OR REPLACE INTO _dead_letters (id, envelope, error) VALUES (?1, ?2, ?3)",
-                        rusqlite::params![event.id, envelope, error],
-                    )?;
-                    connection.execute(
-                        "UPDATE _events SET status = 'dead', attempts = ?2, last_error = ?3 WHERE id = ?1",
-                        rusqlite::params![event.id, attempt, error],
-                    )?;
-                }
+                Some(error) if event.attempt >= self.attempts => self.dead(event, lease, error)?,
                 Some(error) => {
-                    let factor = 2u32.saturating_pow(attempt.saturating_sub(1));
-                    let delay = i64::try_from(self.base_delay.saturating_mul(factor).as_millis())
-                        .unwrap_or(i64::MAX);
-                    connection.execute(
-                        "UPDATE _events SET attempts = ?2, last_error = ?3, next_at = ?4 WHERE id = ?1",
-                        rusqlite::params![event.id, attempt, error, now.saturating_add(delay)],
+                    let factor = 2u32.saturating_pow(event.attempt.saturating_sub(1));
+                    let delay = ms(self.base_delay.saturating_mul(factor));
+                    self.db.get().execute(
+                        "UPDATE _events SET lease = NULL, last_error = ?3, next_at = ?4
+                         WHERE id = ?1 AND lease = ?2",
+                        rusqlite::params![event.id, lease, error, now.saturating_add(delay)],
                     )?;
                 }
             }
         }
-        Ok(batch.len())
+        Ok(())
     }
 
-    /// Runs batches until none is ready.
+    /// Moves `event` to the dead letters, if `lease` still holds it.
+    fn dead(&self, event: &EventEnvelope, lease: &str, error: &str) -> Result<(), DbError> {
+        let mut connection = self.db.get();
+        let transaction = connection.transaction()?;
+        let moved = transaction.execute(
+            "UPDATE _events SET status = 'dead', lease = NULL, last_error = ?3, finished_at = ?4
+             WHERE id = ?1 AND lease = ?2",
+            rusqlite::params![event.id, lease, error, now_ms()],
+        )?;
+        if moved == 1 {
+            let envelope =
+                serde_json::to_string(event).map_err(|error| DbError::Task(error.to_string()))?;
+            transaction.execute(
+                "INSERT OR REPLACE INTO _dead_letters (id, envelope, error) VALUES (?1, ?2, ?3)",
+                rusqlite::params![event.id, envelope, error],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Runs batches until none is ready, then deletes the finished rows
+    /// past the retention window.
     ///
     /// # Errors
     ///
     /// SQLite refused.
     pub async fn run_until_idle(&self) -> Result<(), DbError> {
         while self.run_batch().await? > 0 {}
+        self.db.get().execute(
+            "DELETE FROM _events WHERE status IN ('done', 'dead') AND finished_at <= ?1",
+            [now_ms().saturating_sub(ms(self.retain))],
+        )?;
         Ok(())
     }
 
     /// The dead letters: events that failed every attempt, each with its
-    /// last error.
+    /// last error. A row that did not decode is an event of kind
+    /// `undecodable` whose data is the stored text.
     ///
     /// # Errors
     ///
@@ -235,13 +375,16 @@ impl EventRunner {
     }
 
     /// Makes every waiting retry due now (a way for tests to skip the
-    /// backoff).
+    /// backoff). Events held by a runner keep their lease.
     ///
     /// # Errors
     ///
     /// SQLite refused.
     pub fn expedite(&self) -> Result<(), DbError> {
-        self.db.get().execute("UPDATE _events SET next_at = 0 WHERE status = 'ready'", [])?;
+        self.db.get().execute(
+            "UPDATE _events SET next_at = 0 WHERE status = 'ready' AND lease IS NULL",
+            [],
+        )?;
         Ok(())
     }
 }
@@ -253,7 +396,9 @@ impl EventRunner {
 /// redelivers only those — and, after its own retry limit, dead-letters
 /// them. A record whose body is an [`EventEnvelope`] is taken as it is;
 /// any other body is the data of a `sqs.message` event whose id is the
-/// message id. The invocation's scope ends with the batch.
+/// message id. Records that carry one event id are handed over once, and
+/// a failure of that event fails each of them. The invocation's scope ends
+/// with the batch.
 ///
 /// Pass it to [`rustnative_server::serverless::lambda::run`].
 #[must_use = "the hook does nothing until it is passed to `lambda::run`"]
@@ -262,35 +407,34 @@ pub fn sqs_batch(
 ) -> rustnative_server::serverless::lambda::EventHook {
     Box::new(move |event: Value, _remaining: Duration| {
         let records = event["Records"].as_array().cloned().unwrap_or_default();
-        let mut message_ids = Vec::new();
-        let batch: Vec<EventEnvelope> = records
-            .iter()
-            .map(|record| {
-                let message_id = record["messageId"].as_str().unwrap_or_default().to_owned();
-                let body = record["body"].as_str().unwrap_or_default();
-                let attempt = record["attributes"]["ApproximateReceiveCount"]
-                    .as_str()
-                    .and_then(|count| count.parse().ok())
-                    .unwrap_or(1);
-                let mut envelope =
-                    serde_json::from_str::<EventEnvelope>(body).unwrap_or_else(|_| {
-                        let data = serde_json::from_str(body)
-                            .unwrap_or_else(|_| Value::String(body.to_owned()));
-                        let source = record["eventSourceARN"].as_str().unwrap_or("sqs");
-                        EventEnvelope::new(message_id.clone(), source, "sqs.message", data)
-                    });
-                envelope.attempt = attempt;
-                message_ids.push((envelope.id.clone(), message_id));
-                envelope
-            })
-            .collect();
+        let mut message_ids: Vec<(String, String)> = Vec::new();
+        let mut batch: Vec<EventEnvelope> = Vec::new();
+        for record in &records {
+            let message_id = record["messageId"].as_str().unwrap_or_default().to_owned();
+            let body = record["body"].as_str().unwrap_or_default();
+            let attempt = record["attributes"]["ApproximateReceiveCount"]
+                .as_str()
+                .and_then(|count| count.parse().ok())
+                .unwrap_or(1);
+            let mut envelope = serde_json::from_str::<EventEnvelope>(body).unwrap_or_else(|_| {
+                let data =
+                    serde_json::from_str(body).unwrap_or_else(|_| Value::String(body.to_owned()));
+                let source = record["eventSourceARN"].as_str().unwrap_or("sqs");
+                EventEnvelope::new(message_id.clone(), source, "sqs.message", data)
+            });
+            envelope.attempt = attempt;
+            message_ids.push((envelope.id.clone(), message_id));
+            if !batch.iter().any(|seen| seen.id == envelope.id) {
+                batch.push(envelope);
+            }
+        }
         let scope = RequestScope::default();
         let result = rustnative_server::serverless::block_on(handler.handle(&batch, &scope));
         drop(scope);
         let failures: Vec<Value> = result
             .failed
             .iter()
-            .filter_map(|(id, _)| message_ids.iter().find(|(event, _)| event == id))
+            .flat_map(|(id, _)| message_ids.iter().filter(move |(event, _)| event == id))
             .map(|(_, message)| serde_json::json!({ "itemIdentifier": message }))
             .collect();
         serde_json::json!({ "batchItemFailures": failures })

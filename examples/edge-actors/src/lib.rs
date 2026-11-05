@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use rustnative_durable::{Actor, ActorContext, Storage};
+use rustnative_durable::{Actor, ActorContext, Storage, StorageError};
 use serde::{Deserialize, Serialize};
 
 /// The document.
@@ -44,12 +44,12 @@ impl Actor for Document {
     type Message = Edit;
     type Reply = Result<Snapshot, String>;
 
-    fn start(_: &str, storage: &Storage) -> Self {
-        Self {
-            text: storage.get("text").unwrap_or_default(),
-            editors: storage.get("editors").unwrap_or_default(),
-            reminders: storage.get("reminders").unwrap_or_default(),
-        }
+    fn start(_: &str, storage: &Storage) -> Result<Self, StorageError> {
+        Ok(Self {
+            text: storage.get("text")?.unwrap_or_default(),
+            editors: storage.get("editors")?.unwrap_or_default(),
+            reminders: storage.get("reminders")?.unwrap_or_default(),
+        })
     }
 
     async fn handle(&mut self, edit: Edit, context: &ActorContext) -> Self::Reply {

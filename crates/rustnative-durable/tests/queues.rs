@@ -1,0 +1,404 @@
+//! One queue conformance suite (U30, L9.15, L9.20), run against every
+//! durable queue: a poison item followed by a good one, and the good one
+//! completes; a retry limit and a dead-letter place; a lease that expires
+//! when a worker dies; a claim indexed past finished history; retention.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed expectation in an integration test is the test failing"
+)]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rustnative_durable::{BatchResult, EventEnvelope, EventHandler, EventRunner};
+use rustnative_server::RequestScope;
+use rustnative_server::db::Db;
+use rustnative_server::jobs::{Job, JobContext, Jobs};
+use serde_json::json;
+
+/// What an item does when it runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Item {
+    /// Succeeds.
+    Good,
+    /// Fails every time.
+    Failing,
+    /// Panics every time.
+    Panics,
+    /// Never finishes on its first run (its worker died); then succeeds.
+    HangsOnce,
+}
+
+/// A queue under test.
+#[async_trait::async_trait]
+trait Queue {
+    /// Enqueues `item` as `id`.
+    fn push(&self, id: &str, item: Item);
+    /// Stores a row under `id` that no longer decodes.
+    fn push_undecodable(&self, id: &str);
+    /// Runs until idle.
+    async fn work(&self);
+    /// Makes every waiting retry due.
+    fn expedite(&self);
+    /// Whether `id` finished successfully, and what ran, in order.
+    fn ran(&self) -> Vec<String>;
+    /// Whether `id` is dead, with its error.
+    fn dead(&self, id: &str) -> Option<String>;
+    /// The claim query, for its plan.
+    fn claim(&self) -> &'static str;
+    /// Adds `count` finished rows.
+    fn fill_history(&self, count: usize);
+    /// How many rows the queue table holds.
+    fn rows(&self) -> i64;
+    /// The database.
+    fn db(&self) -> &Db;
+}
+
+/// Three attempts each, then dead.
+const ATTEMPTS: u32 = 3;
+
+async fn drain(queue: &dyn Queue) {
+    for _ in 0..=ATTEMPTS {
+        queue.work().await;
+        queue.expedite();
+    }
+}
+
+async fn a_poison_item_does_not_stop_the_good_one_behind_it(queue: &dyn Queue) {
+    queue.push("poison", Item::Panics);
+    queue.push("good", Item::Good);
+    drain(queue).await;
+    assert!(queue.ran().contains(&"good".to_owned()), "{:?}", queue.ran());
+    let why = queue.dead("poison").expect("the poison item is dead");
+    assert!(why.contains("panicked"), "{why}");
+}
+
+async fn a_failing_item_is_dead_after_its_retry_limit(queue: &dyn Queue) {
+    queue.push("failing", Item::Failing);
+    drain(queue).await;
+    drain(queue).await;
+    let runs = queue.ran().iter().filter(|id| *id == "failing!").count();
+    assert_eq!(runs, ATTEMPTS as usize, "tried exactly its limit");
+    assert!(queue.dead("failing").is_some_and(|why| why.contains("refused")));
+}
+
+async fn an_undecodable_row_is_dead_lettered_and_the_rest_run(queue: &dyn Queue) {
+    queue.push_undecodable("garbage");
+    queue.push("good", Item::Good);
+    drain(queue).await;
+    assert!(queue.ran().contains(&"good".to_owned()));
+    assert!(queue.dead("garbage").is_some(), "the undecodable row reached the dead letters");
+}
+
+async fn a_dead_workers_lease_expires(queue: &dyn Queue, lease: Duration) {
+    queue.push("hangs", Item::HangsOnce);
+    let _ = tokio::time::timeout(Duration::from_millis(100), queue.work()).await;
+    queue.work().await;
+    assert!(!queue.ran().contains(&"hangs".to_owned()), "held by the dead worker's lease");
+    tokio::time::sleep(lease + Duration::from_millis(1100)).await;
+    queue.work().await;
+    assert!(queue.ran().contains(&"hangs".to_owned()), "claimed again after the lease");
+}
+
+fn a_claim_does_not_scan_finished_history(queue: &dyn Queue) {
+    queue.fill_history(10_000);
+    let connection = queue.db().get();
+    let mut statement =
+        connection.prepare(&format!("EXPLAIN QUERY PLAN {}", queue.claim())).unwrap();
+    let parameters = std::iter::repeat_n(0, statement.parameter_count());
+    let plan: Vec<String> = statement
+        .query_map(rustnative_server::db::rusqlite::params_from_iter(parameters), |row| row.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let plan = plan.join("; ");
+    assert!(plan.contains("USING INDEX") && !plan.contains("TEMP B-TREE"), "{plan}");
+}
+
+async fn finished_rows_are_deleted_after_retention(queue: &dyn Queue) {
+    queue.push("good", Item::Good);
+    drain(queue).await;
+    assert!(queue.ran().contains(&"good".to_owned()));
+    assert_eq!(queue.rows(), 0, "nothing finished is kept past a zero retention");
+}
+
+// --- The event queue ----------------------------------------------------------
+
+#[derive(Default)]
+struct Recorder {
+    ran: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl EventHandler for Recorder {
+    async fn handle(&self, batch: &[EventEnvelope], _: &RequestScope) -> BatchResult {
+        let mut result = BatchResult::default();
+        for event in batch {
+            match event.data["item"].as_str() {
+                Some("panics") => panic!("a poison event"),
+                Some("failing") => {
+                    self.ran.lock().unwrap().push(format!("{}!", event.id));
+                    result.failed.push((event.id.clone(), "the service refused".into()));
+                }
+                Some("hangs") if event.attempt == 1 => std::future::pending::<()>().await,
+                _ => self.ran.lock().unwrap().push(event.id.clone()),
+            }
+        }
+        result
+    }
+}
+
+struct Events {
+    runner: EventRunner,
+    recorder: Arc<Recorder>,
+    db: Db,
+}
+
+fn events(name: &str, configure: impl FnOnce(EventRunner) -> EventRunner) -> Events {
+    let db = Db::memory(name, 2).unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let runner = configure(EventRunner::new(db.clone(), recorder.clone(), 10, ATTEMPTS).unwrap());
+    Events { runner, recorder, db }
+}
+
+#[async_trait::async_trait]
+impl Queue for Events {
+    fn push(&self, id: &str, item: Item) {
+        let item = match item {
+            Item::Good => "good",
+            Item::Failing => "failing",
+            Item::Panics => "panics",
+            Item::HangsOnce => "hangs",
+        };
+        let event = EventEnvelope::new(id, "test", "item", json!({ "item": item }));
+        assert!(self.runner.publish(&event).unwrap());
+    }
+    fn push_undecodable(&self, id: &str) {
+        self.db
+            .get()
+            .execute("INSERT INTO _events (id, envelope) VALUES (?1, 'not an envelope')", [id])
+            .unwrap();
+    }
+    async fn work(&self) {
+        self.runner.run_until_idle().await.unwrap();
+    }
+    fn expedite(&self) {
+        self.runner.expedite().unwrap();
+    }
+    fn ran(&self) -> Vec<String> {
+        self.recorder.ran.lock().unwrap().clone()
+    }
+    fn dead(&self, id: &str) -> Option<String> {
+        self.runner
+            .dead_letters()
+            .unwrap()
+            .into_iter()
+            .find(|(event, _)| event.id == id)
+            .map(|(_, why)| why)
+    }
+    fn claim(&self) -> &'static str {
+        rustnative_durable::events::CLAIM
+    }
+    fn fill_history(&self, count: usize) {
+        let connection = self.db.get();
+        for index in 0..count {
+            connection
+                .execute(
+                    "INSERT INTO _events (id, envelope, status) VALUES (?1, '{}', 'done')",
+                    [format!("old-{index}")],
+                )
+                .unwrap();
+        }
+    }
+    fn rows(&self) -> i64 {
+        self.db.get().query_row("SELECT COUNT(*) FROM _events", [], |row| row.get(0)).unwrap()
+    }
+    fn db(&self) -> &Db {
+        &self.db
+    }
+}
+
+#[tokio::test]
+async fn events_make_progress_past_a_poison_event() {
+    a_poison_item_does_not_stop_the_good_one_behind_it(&events("q-events-poison", |r| r)).await;
+}
+
+#[tokio::test]
+async fn events_have_a_retry_limit_and_dead_letters() {
+    a_failing_item_is_dead_after_its_retry_limit(&events("q-events-limit", |r| r)).await;
+}
+
+#[tokio::test]
+async fn events_dead_letter_an_undecodable_row() {
+    an_undecodable_row_is_dead_lettered_and_the_rest_run(&events("q-events-garbage", |r| r)).await;
+}
+
+#[tokio::test]
+async fn events_lease_expires_when_the_runner_dies() {
+    let lease = Duration::from_millis(300);
+    a_dead_workers_lease_expires(&events("q-events-lease", |r| r.lease(lease)), lease).await;
+}
+
+#[test]
+fn events_claim_is_indexed_past_finished_history() {
+    a_claim_does_not_scan_finished_history(&events("q-events-index", |r| r));
+}
+
+#[tokio::test]
+async fn events_finished_rows_are_deleted_after_retention() {
+    finished_rows_are_deleted_after_retention(&events("q-events-retention", |r| {
+        r.retain(Duration::ZERO)
+    }))
+    .await;
+}
+
+// --- The job queue ------------------------------------------------------------
+
+/// What every test's jobs ran: the queue's name and the job's id.
+static RAN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Work {
+    queue: String,
+    id: String,
+    item: String,
+}
+
+#[async_trait::async_trait]
+impl Job for Work {
+    const KIND: &'static str = "work";
+    const MAX_ATTEMPTS: u32 = ATTEMPTS;
+
+    async fn run(&self, context: &JobContext) -> Result<(), String> {
+        let ran = |id: String| RAN.lock().unwrap().push((self.queue.clone(), id));
+        match self.item.as_str() {
+            "panics" => panic!("a poison job"),
+            "failing" => {
+                ran(format!("{}!", self.id));
+                Err("the service refused".into())
+            }
+            "hangs" if context.attempt == 1 => std::future::pending().await,
+            _ => {
+                ran(self.id.clone());
+                Ok(())
+            }
+        }
+    }
+}
+
+struct JobQueue {
+    jobs: Jobs,
+    name: String,
+    db: Db,
+}
+
+fn jobs(name: &str, configure: impl FnOnce(Jobs) -> Jobs) -> JobQueue {
+    let db = Db::memory(name, 2).unwrap();
+    let jobs = configure(Jobs::new(db.clone()).unwrap().register::<Work>());
+    JobQueue { jobs, name: name.to_owned(), db }
+}
+
+#[async_trait::async_trait]
+impl Queue for JobQueue {
+    fn push(&self, id: &str, item: Item) {
+        let item = match item {
+            Item::Good => "good",
+            Item::Failing => "failing",
+            Item::Panics => "panics",
+            Item::HangsOnce => "hangs",
+        };
+        let work = Work { queue: self.name.clone(), id: id.to_owned(), item: item.to_owned() };
+        assert!(self.jobs.enqueue(&work, Some(id)).unwrap());
+    }
+    fn push_undecodable(&self, id: &str) {
+        self.db
+            .get()
+            .execute(
+                "INSERT INTO _jobs (kind, payload, idempotency_key, max_attempts, run_at)
+                 VALUES ('work', 'not a job', ?1, 3, 0)",
+                [id],
+            )
+            .unwrap();
+    }
+    async fn work(&self) {
+        self.jobs.work_until_idle().await.unwrap();
+    }
+    fn expedite(&self) {
+        self.db.get().execute("UPDATE _jobs SET run_at = 0 WHERE status = 'queued'", []).unwrap();
+    }
+    fn ran(&self) -> Vec<String> {
+        RAN.lock()
+            .unwrap()
+            .iter()
+            .filter(|(queue, _)| *queue == self.name)
+            .map(|(_, id)| id.clone())
+            .collect()
+    }
+    fn dead(&self, id: &str) -> Option<String> {
+        self.db
+            .get()
+            .query_row(
+                "SELECT last_error FROM _jobs WHERE idempotency_key = ?1 AND status = 'dead'",
+                [id],
+                |row| row.get(0),
+            )
+            .ok()
+    }
+    fn claim(&self) -> &'static str {
+        rustnative_server::jobs::CLAIM
+    }
+    fn fill_history(&self, count: usize) {
+        let connection = self.db.get();
+        for _ in 0..count {
+            connection
+                .execute(
+                    "INSERT INTO _jobs (kind, payload, max_attempts, run_at, status)
+                     VALUES ('work', '{}', 3, 0, 'done')",
+                    [],
+                )
+                .unwrap();
+        }
+    }
+    fn rows(&self) -> i64 {
+        self.db.get().query_row("SELECT COUNT(*) FROM _jobs", [], |row| row.get(0)).unwrap()
+    }
+    fn db(&self) -> &Db {
+        &self.db
+    }
+}
+
+#[tokio::test]
+async fn jobs_make_progress_past_a_poison_job() {
+    a_poison_item_does_not_stop_the_good_one_behind_it(&jobs("q-jobs-poison", |j| j)).await;
+}
+
+#[tokio::test]
+async fn jobs_have_a_retry_limit_and_dead_letters() {
+    a_failing_item_is_dead_after_its_retry_limit(&jobs("q-jobs-limit", |j| j)).await;
+}
+
+#[tokio::test]
+async fn jobs_dead_letter_an_undecodable_row() {
+    an_undecodable_row_is_dead_lettered_and_the_rest_run(&jobs("q-jobs-garbage", |j| j)).await;
+}
+
+#[tokio::test]
+async fn jobs_lease_expires_when_the_worker_dies() {
+    let lease = Duration::from_secs(1);
+    a_dead_workers_lease_expires(&jobs("q-jobs-lease", |j| j.lease(lease)), lease).await;
+}
+
+#[test]
+fn jobs_claim_is_indexed_past_finished_history() {
+    a_claim_does_not_scan_finished_history(&jobs("q-jobs-index", |j| j));
+}
+
+#[tokio::test]
+async fn jobs_finished_rows_are_deleted_after_retention() {
+    finished_rows_are_deleted_after_retention(&jobs("q-jobs-retention", |j| {
+        j.retain(Duration::ZERO)
+    }))
+    .await;
+}
