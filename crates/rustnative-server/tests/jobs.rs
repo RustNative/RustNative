@@ -1,0 +1,276 @@
+//! The job queue with more than one worker, panicking jobs, and cron
+//! schedules: L9-F18, L9-F19, Task 2.4 (typed schedule errors), and E7
+//! (schedules across daylight-saving changes). The queue conformance suite
+//! that also runs against the event queue is
+//! `crates/rustnative-durable/tests/queues.rs`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed expectation in an integration test is the test failing"
+)]
+
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rustnative_server::db::Db;
+use rustnative_server::jobs::{Job, JobContext, Jobs, Schedule};
+use serde::{Deserialize, Serialize};
+
+static SLOW_RUNS: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Serialize, Deserialize)]
+struct Slow;
+
+#[async_trait::async_trait]
+impl Job for Slow {
+    const KIND: &'static str = "slow";
+    async fn run(&self, _: &JobContext) -> Result<(), String> {
+        SLOW_RUNS.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        Ok(())
+    }
+}
+
+// L9-F18: a second worker starting does not take the job a live worker is
+// running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_worker_does_not_rerun_a_running_job() {
+    let db = Db::memory("jobs-two-workers", 4).unwrap();
+    let first = Jobs::new(db.clone()).unwrap().register::<Slow>();
+    first.enqueue(&Slow, None).unwrap();
+    let running = tokio::spawn(async move {
+        let _ = first.work_until_idle().await;
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let second = Jobs::new(db).unwrap().register::<Slow>();
+    let _ = second.work_until_idle().await;
+    running.await.unwrap();
+    assert_eq!(SLOW_RUNS.load(Ordering::SeqCst), 1, "each job runs once");
+}
+
+static GOOD_RUNS: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Serialize, Deserialize)]
+struct Panics;
+
+#[async_trait::async_trait]
+impl Job for Panics {
+    const KIND: &'static str = "panics";
+    async fn run(&self, _: &JobContext) -> Result<(), String> {
+        panic!("a bug in a job")
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Good;
+
+#[async_trait::async_trait]
+impl Job for Good {
+    const KIND: &'static str = "good";
+    async fn run(&self, _: &JobContext) -> Result<(), String> {
+        GOOD_RUNS.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+// L9-F18: a panicking job is a failed attempt; the worker carries on.
+#[tokio::test]
+async fn a_panicking_job_does_not_stop_the_worker() {
+    let db = Db::memory("jobs-panic", 2).unwrap();
+    let jobs = Jobs::new(db).unwrap().register::<Panics>().register::<Good>();
+    jobs.enqueue(&Panics, None).unwrap();
+    jobs.enqueue(&Good, None).unwrap();
+    let _ = jobs.work_until_idle().await;
+    assert_eq!(GOOD_RUNS.load(Ordering::SeqCst), 1);
+    let panicked = jobs.inspect().unwrap().into_iter().find(|job| job.kind == "panics").unwrap();
+    assert_eq!((panicked.status.as_str(), panicked.attempts), ("queued", 1), "retried later");
+    assert!(panicked.last_error.unwrap().contains("panicked"));
+}
+
+/// 2026-11-01 00:00:00 UTC, a Sunday.
+const SUNDAY: u64 = 1_793_491_200;
+
+// L9-F19: with both day fields restricted, cron fires on either.
+#[test]
+fn a_schedule_with_both_day_fields_fires_on_either() {
+    let first_or_monday = Schedule::parse("0 0 1 * 1").unwrap();
+    assert_eq!(first_or_monday.next_after(SUNDAY), SUNDAY + 86_400, "Monday the 2nd");
+    let mondays = Schedule::parse("0 0 * * 1").unwrap();
+    assert_eq!(mondays.next_after(SUNDAY), SUNDAY + 86_400);
+    let sunday_as_seven = Schedule::parse("0 0 * * 7").unwrap();
+    assert_eq!(sunday_as_seven.next_after(SUNDAY), SUNDAY + 7 * 86_400);
+}
+
+// L9-F19, Task 2.4: a zero step and a schedule that never fires are
+// refused when parsed.
+#[test]
+fn a_zero_step_and_an_impossible_schedule_are_refused() {
+    assert!(Schedule::parse("*/0 * * * *").is_err());
+    let started = std::time::Instant::now();
+    assert!(Schedule::parse("0 0 30 2 *").is_err(), "30 February");
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(Schedule::parse("0 0 29 2 *").is_ok(), "29 February comes every four years");
+}
+
+// --- The rest uses the redesigned API -----------------------------------------
+
+use rustnative_server::jobs::{ScheduleError, Zone};
+
+#[test]
+fn schedule_errors_say_which_field_and_item() {
+    assert_eq!(Schedule::parse("* * *"), Err(ScheduleError::FieldCount(3)));
+    assert_eq!(
+        Schedule::parse("*/0 * * * *"),
+        Err(ScheduleError::Item { field: "minute", item: "*/0".into(), why: "a step of zero" })
+    );
+    assert_eq!(
+        Schedule::parse("0 25 * * *"),
+        Err(ScheduleError::Item { field: "hour", item: "25".into(), why: "out of range" })
+    );
+    assert_eq!(Schedule::parse("0 0 31 4,6 *"), Err(ScheduleError::Never));
+}
+
+static TICKS: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Serialize, Deserialize)]
+struct Tick;
+
+#[async_trait::async_trait]
+impl Job for Tick {
+    const KIND: &'static str = "tick";
+    async fn run(&self, _: &JobContext) -> Result<(), String> {
+        TICKS.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+// L9-F19: a firing that passes while the worker is busy for longer than a
+// minute still runs, once; missed firings are coalesced.
+#[tokio::test]
+async fn a_firing_missed_while_busy_runs_once() {
+    let clock = Arc::new(AtomicU64::new(SUNDAY + 30));
+    let db = Db::memory("jobs-missed-firing", 2).unwrap();
+    let jobs = Jobs::new(db)
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register::<Tick>()
+        .every(Schedule::parse("*/5 * * * *").unwrap(), &Tick)
+        .unwrap();
+    jobs.work_until_idle().await.unwrap();
+    assert_eq!(TICKS.load(Ordering::SeqCst), 1, "00:00 had just passed");
+    clock.fetch_add(20 * 60, Ordering::SeqCst);
+    jobs.work_until_idle().await.unwrap();
+    assert_eq!(TICKS.load(Ordering::SeqCst), 2, "00:05 to 00:20, coalesced into one");
+    let other = jobs.clone();
+    jobs.work_until_idle().await.unwrap();
+    other.work_until_idle().await.unwrap();
+    assert_eq!(TICKS.load(Ordering::SeqCst), 2, "nothing more is due");
+    clock.fetch_add(5 * 60, Ordering::SeqCst);
+    jobs.work_until_idle().await.unwrap();
+    other.work_until_idle().await.unwrap();
+    assert_eq!(TICKS.load(Ordering::SeqCst), 3, "two workers enqueue a firing once");
+}
+
+// --- E7: schedules across daylight-saving changes, in three zones -------------
+
+/// A zone's name, the zone, and its offset table.
+type Fixture = (&'static str, Zone, Vec<(i64, i32)>);
+
+/// A fixed offset table (2026), from the tz database: `America/New_York`,
+/// `Europe/London`, `Australia/Sydney`.
+fn zones() -> Vec<Fixture> {
+    let new_york = (-5 * 3600, vec![(1_772_953_200, -4 * 3600), (1_793_512_800, -5 * 3600)]);
+    let london = (0, vec![(1_774_746_000, 3600), (1_792_890_000, 0)]);
+    let sydney = (11 * 3600, vec![(1_775_318_400, 10 * 3600), (1_791_043_200, 11 * 3600)]);
+    [("New York", new_york), ("London", london), ("Sydney", sydney)]
+        .into_iter()
+        .map(|(name, (initial, changes))| {
+            let mut table = vec![(i64::MIN, initial)];
+            table.extend(changes.iter().copied());
+            (name, Zone::new(initial, &changes), table)
+        })
+        .collect()
+}
+
+fn offset(table: &[(i64, i32)], utc: i64) -> i64 {
+    i64::from(table.iter().take_while(|(at, _)| *at <= utc).last().unwrap().1)
+}
+
+/// The oracle: every wall-clock time `wanted` accepts, mapped to its first
+/// instant by scanning every minute; a skipped time maps to the change.
+fn expected(table: &[(i64, i32)], from: i64, to: i64, wanted: impl Fn(i64) -> bool) -> Vec<i64> {
+    let mut firings = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut minute = from - from.rem_euclid(60);
+    while minute <= to {
+        let (before, now) = (offset(table, minute - 60), offset(table, minute));
+        let local = minute + now;
+        // The clocks went forward at this minute: the times they skipped
+        // fire now.
+        let skipped = now > before
+            && (minute + before..minute + now)
+                .step_by(60)
+                .any(|time| wanted(time) && seen.insert(time));
+        let occurs = wanted(local) && seen.insert(local);
+        if occurs || skipped {
+            firings.push(minute);
+        }
+        minute += 60;
+    }
+    firings
+}
+
+#[test]
+fn schedules_fire_once_per_wall_clock_time_across_daylight_saving_changes() {
+    type Wanted = (&'static str, fn(i64) -> bool);
+    let expressions: [Wanted; 4] = [
+        ("30 2 * * *", |local| local.rem_euclid(86_400) == 2 * 3600 + 30 * 60),
+        ("30 1 * * *", |local| local.rem_euclid(86_400) == 3600 + 30 * 60),
+        ("15 * * * *", |local| local.rem_euclid(3600) == 15 * 60),
+        ("*/20 * * * *", |local| local.rem_euclid(1200) == 0),
+    ];
+    for (zone_name, zone, table) in zones() {
+        for change in table.iter().skip(1).map(|(at, _)| *at) {
+            let (from, to) = (change - 3 * 86_400, change + 3 * 86_400);
+            for (expression, wanted) in &expressions {
+                let schedule = Schedule::parse(expression).unwrap().in_zone(zone.clone());
+                let mut firings = Vec::new();
+                let mut at = u64::try_from(from - 1).unwrap();
+                loop {
+                    at = schedule.next_after(at);
+                    if i64::try_from(at).unwrap() > to {
+                        break;
+                    }
+                    firings.push(i64::try_from(at).unwrap());
+                }
+                assert_eq!(
+                    firings,
+                    expected(&table, from, to, wanted),
+                    "{expression} in {zone_name} around {change}"
+                );
+            }
+        }
+    }
+}
+
+// E7: a daily job runs exactly once on each day around the changes.
+#[test]
+fn a_daily_schedule_runs_once_each_day_through_the_changes() {
+    for (zone_name, zone, table) in zones() {
+        let schedule = Schedule::parse("30 2 * * *").unwrap().in_zone(zone);
+        let days = Mutex::new(std::collections::BTreeMap::<i64, u32>::new());
+        let mut at = u64::try_from(table[1].0 - 10 * 86_400).unwrap();
+        for _ in 0..20 {
+            at = schedule.next_after(at);
+            let utc = i64::try_from(at).unwrap();
+            let day = (utc + offset(&table, utc)).div_euclid(86_400);
+            *days.lock().unwrap().entry(day).or_default() += 1;
+        }
+        let days = days.into_inner().unwrap();
+        assert!(days.values().all(|count| *count == 1), "{zone_name}: {days:?}");
+        let (first, last) = (days.keys().next().unwrap(), days.keys().last().unwrap());
+        assert_eq!(last - first + 1, 20, "{zone_name}: no day skipped");
+    }
+}

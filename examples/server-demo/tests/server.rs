@@ -53,7 +53,7 @@ async fn a_signed_in_client_writes_notes_that_jobs_index() {
     assert!(!note.indexed);
     assert!(call::<CreateNote>(&http, BASE, &NewNote { title: " ".into() }, &auth).await.is_err());
 
-    jobs.work_until_idle().await;
+    jobs.work_until_idle().await.unwrap();
     let notes = call::<ListNotes>(&http, BASE, &(), &auth).await.unwrap();
     assert_eq!(notes.len(), 1);
     assert!(notes[0].indexed, "the job ran");

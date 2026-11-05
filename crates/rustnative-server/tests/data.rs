@@ -228,15 +228,15 @@ async fn jobs_are_durable_idempotent_and_retried() {
     }
     let db = Db::open(path.to_str().unwrap(), 1).unwrap();
     let jobs = Jobs::new(db.clone()).unwrap().register::<Welcome>().register::<Flaky>();
-    jobs.work_until_idle().await;
+    jobs.work_until_idle().await.unwrap();
     assert_eq!(RUNS.load(Ordering::SeqCst), 1, "survived the restart, ran once");
 
     jobs.enqueue(&Flaky, None).unwrap();
-    jobs.work_until_idle().await;
+    jobs.work_until_idle().await.unwrap();
     let flaky = jobs.inspect().unwrap().into_iter().find(|job| job.kind == "flaky").unwrap();
     assert_eq!((flaky.status.as_str(), flaky.attempts), ("queued", 1), "backing off");
     db.get().execute("UPDATE _jobs SET run_at = 0 WHERE kind = 'flaky'", []).unwrap();
-    jobs.work_until_idle().await;
+    jobs.work_until_idle().await.unwrap();
     let flaky = jobs.inspect().unwrap().into_iter().find(|job| job.kind == "flaky").unwrap();
     assert_eq!(flaky.status, "dead");
     assert_eq!(flaky.last_error.as_deref(), Some("attempt 2 failed"));

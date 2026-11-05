@@ -1,12 +1,26 @@
 //! Durable background jobs and scheduled work.
 //!
-//! Jobs live in the database (`_jobs`), so a queue survives a restart:
-//! a job that was running when the process died is picked up again. Each
-//! enqueue may carry an idempotency key — enqueueing the same key twice is
-//! one job. A failed job is retried with exponential backoff, and after
-//! its last attempt it is kept as `dead` with its error. Recurring work is
-//! a [`Schedule`] (a cron subset). [`Jobs::inspect`] answers the
-//! inspection protocol's `Jobs` request (Milestone 44).
+//! Jobs live in the database (`_jobs`), so a queue survives a restart.
+//! Each enqueue may carry an idempotency key — enqueueing the same key
+//! twice is one job. A failed job is retried with exponential backoff, and
+//! after its last attempt it is kept as `dead` with its error. Recurring
+//! work is a [`Schedule`] (a cron subset, in UTC or a [`Zone`]).
+//! [`Jobs::inspect`] answers the inspection protocol's `Jobs` request
+//! (Milestone 44).
+//!
+//! **Several workers.** Workers may share one database (a rolling deploy,
+//! a scale-out). A worker claims a job with a lease before running it and
+//! renews the lease while the job runs, so each job runs in one worker at a
+//! time. A worker that dies leaves a lease that expires, and another
+//! worker runs the job again. The attempt is counted at the claim, before
+//! the job runs, and a job that panics is a failed attempt: a job that
+//! keeps killing its worker is dead after its last attempt, and the jobs
+//! behind it still run.
+//!
+//! **Retention.** A `done` job's row is deleted a week after it finished
+//! ([`Jobs::retain`]); its idempotency key can then be used again. `dead`
+//! jobs are kept until a person removes them. The claim query's index
+//! holds only queued and running jobs, so history does not slow a claim.
 //!
 //! ```no_run
 //! # async fn example(db: rustnative_server::db::Db) {
@@ -24,7 +38,7 @@
 //!
 //! let jobs = Jobs::new(db).unwrap().register::<SendWelcome>();
 //! jobs.enqueue(&SendWelcome { email: "ada@example.com".into() }, Some("welcome:ada")).unwrap();
-//! jobs.work_until_idle().await;
+//! jobs.work_until_idle().await.unwrap();
 //! # }
 //! ```
 
@@ -32,12 +46,13 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::db::{Db, DbError};
+use crate::db::{Db, DbError, add_missing_columns};
 
 /// What a job's run can see.
 #[derive(Debug, Clone)]
@@ -85,77 +100,236 @@ pub struct JobRecord {
     pub last_error: Option<String>,
 }
 
-/// A recurring schedule: five cron fields (minute, hour, day of month,
-/// month, day of week), each `*`, `*/n`, a number, or a comma list.
+/// Why a cron expression was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Schedule {
-    fields: [Vec<u32>; 5],
+pub enum ScheduleError {
+    /// It does not have five fields; how many it has.
+    FieldCount(usize),
+    /// An item of a field is not valid.
+    Item {
+        /// The field (`minute`, `hour`, `day of month`, `month`, `day of week`).
+        field: &'static str,
+        /// The item, as written.
+        item: String,
+        /// What is wrong with it.
+        why: &'static str,
+    },
+    /// The schedule never fires (`0 0 30 2 *`).
+    Never,
 }
 
-const RANGES: [(u32, u32); 5] = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)];
+impl std::fmt::Display for ScheduleError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FieldCount(count) => write!(formatter, "five fields expected, found {count}"),
+            Self::Item { field, item, why } => write!(formatter, "{field} {item:?}: {why}"),
+            Self::Never => formatter.write_str("the schedule never fires"),
+        }
+    }
+}
+
+impl std::error::Error for ScheduleError {}
+
+/// A time zone as a table of UTC offsets: the offset before the first
+/// change, then each change's UTC instant and new offset. The framework
+/// ships no time zone database; build a zone from your own (for example
+/// `tzdata`'s transitions for the years you schedule in).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Zone {
+    initial: i64,
+    changes: Vec<(i64, i64)>,
+}
+
+impl Zone {
+    /// UTC.
+    #[must_use]
+    pub const fn utc() -> Self {
+        Self { initial: 0, changes: Vec::new() }
+    }
+
+    /// A zone with `initial` seconds east of UTC, changing to each
+    /// `(at, offset)`'s offset at the UTC instant `at` (seconds since the
+    /// epoch).
+    #[must_use]
+    pub fn new(initial: i32, changes: &[(i64, i32)]) -> Self {
+        let mut changes: Vec<(i64, i64)> =
+            changes.iter().map(|(at, offset)| (*at, i64::from(*offset))).collect();
+        changes.sort_unstable();
+        Self { initial: i64::from(initial), changes }
+    }
+
+    /// The offset in effect at the UTC instant `utc`.
+    #[must_use]
+    pub fn offset_at(&self, utc: i64) -> i64 {
+        self.changes
+            .iter()
+            .take_while(|(at, _)| *at <= utc)
+            .last()
+            .map_or(self.initial, |(_, offset)| *offset)
+    }
+
+    /// The first UTC instant whose wall-clock time is `local`. A time that
+    /// occurs twice (the clocks went back) is its first occurrence; a time
+    /// that does not occur (the clocks went forward over it) is the instant
+    /// of the change.
+    fn first_instant(&self, local: i64) -> i64 {
+        // An offset is at most a day, so the offsets in effect from 14
+        // hours before to 14 hours after are the only candidates.
+        let valid = [local - 50_400, local, local + 50_400]
+            .into_iter()
+            .map(|at| local - self.offset_at(at))
+            .filter(|utc| utc + self.offset_at(*utc) == local);
+        let skipped = self
+            .changes
+            .iter()
+            .filter(|(at, offset)| at + self.offset_at(at - 1) <= local && local < at + offset)
+            .map(|(at, _)| *at);
+        valid.chain(skipped).min().unwrap_or(local - self.initial)
+    }
+}
+
+/// A recurring schedule: five cron fields (minute, hour, day of month,
+/// month, day of week), each `*`, `*/n`, a number, or a comma list of
+/// those. Day of week is 0–7, Sunday being 0 or 7. As in cron, when both
+/// the day of month and the day of week are restricted, the schedule fires
+/// on a day that matches either.
+///
+/// The fields are read in UTC, or in the [`Zone`] given to
+/// [`Schedule::in_zone`]. In a zone, a firing time the clocks skip fires at
+/// the change, and one that occurs twice fires once, the first time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Schedule {
+    expression: String,
+    fields: [Vec<u32>; 5],
+    any_day_of_month: bool,
+    any_day_of_week: bool,
+    zone: Zone,
+}
+
+const RANGES: [(u32, u32); 5] = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)];
+const FIELDS: [&str; 5] = ["minute", "hour", "day of month", "month", "day of week"];
 
 impl Schedule {
     /// Parses a cron expression.
     ///
     /// # Errors
     ///
-    /// It is not five valid fields.
-    pub fn parse(expression: &str) -> Result<Self, String> {
+    /// It is not five valid fields, or it never fires.
+    pub fn parse(expression: &str) -> Result<Self, ScheduleError> {
         let parts = expression.split_whitespace().collect::<Vec<_>>();
         if parts.len() != 5 {
-            return Err(format!("{expression:?}: five fields expected"));
+            return Err(ScheduleError::FieldCount(parts.len()));
         }
         let mut fields: [Vec<u32>; 5] = Default::default();
         for (index, part) in parts.iter().enumerate() {
             let (low, high) = RANGES[index];
+            let refuse = |item: &str, why| ScheduleError::Item {
+                field: FIELDS[index],
+                item: item.to_owned(),
+                why,
+            };
             let mut values = Vec::new();
             for item in part.split(',') {
                 if item == "*" {
                     values.extend(low..=high);
                 } else if let Some(step) = item.strip_prefix("*/") {
-                    let step: u32 = step.parse().map_err(|_| format!("{item:?}: a step"))?;
-                    values.extend((low..=high).step_by(usize::try_from(step.max(1)).unwrap_or(1)));
+                    let step: usize = step.parse().map_err(|_| refuse(item, "not a step"))?;
+                    if step == 0 {
+                        return Err(refuse(item, "a step of zero"));
+                    }
+                    values.extend((low..=high).step_by(step));
                 } else {
-                    let value: u32 = item.parse().map_err(|_| format!("{item:?}: a number"))?;
+                    let value: u32 = item.parse().map_err(|_| refuse(item, "not a number"))?;
                     if !(low..=high).contains(&value) {
-                        return Err(format!("{item:?}: out of range"));
+                        return Err(refuse(item, "out of range"));
                     }
                     values.push(value);
                 }
             }
+            if index == 4 {
+                // Sunday is 0 or 7.
+                for value in &mut values {
+                    *value %= 7;
+                }
+            }
+            values.sort_unstable();
+            values.dedup();
             fields[index] = values;
         }
-        Ok(Self { fields })
+        let schedule = Self {
+            expression: expression.to_owned(),
+            fields,
+            any_day_of_month: parts[2].starts_with('*'),
+            any_day_of_week: parts[4].starts_with('*'),
+            zone: Zone::utc(),
+        };
+        if schedule.next_after(0) == u64::MAX {
+            return Err(ScheduleError::Never);
+        }
+        Ok(schedule)
     }
 
-    /// The first minute after `after` (seconds since the epoch, UTC) the
-    /// schedule fires.
+    /// The same schedule, read in `zone`'s wall-clock time.
+    #[must_use]
+    pub fn in_zone(mut self, zone: Zone) -> Self {
+        self.zone = zone;
+        self
+    }
+
+    /// The expression it was parsed from.
+    #[must_use]
+    pub fn expression(&self) -> &str {
+        &self.expression
+    }
+
+    fn day_matches(&self, month: u32, day: u32, weekday: u32) -> bool {
+        let [_, _, days, months, weekdays] = &self.fields;
+        if !months.contains(&month) {
+            return false;
+        }
+        let (by_day, by_weekday) = (days.contains(&day), weekdays.contains(&weekday));
+        if self.any_day_of_month || self.any_day_of_week {
+            by_day && by_weekday
+        } else {
+            by_day || by_weekday
+        }
+    }
+
+    /// The first instant after `after` (seconds since the epoch) at which
+    /// the schedule fires, or `u64::MAX` if it does not within 28 years.
     #[must_use]
     pub fn next_after(&self, after: u64) -> u64 {
-        // At most four years of minutes; a valid schedule fires long before.
-        for minute in (after / 60 + 1..).take(4 * 366 * 24 * 60) {
-            let (month, day, hour, minute_of_hour, weekday) = civil(minute * 60);
-            let matches = [minute_of_hour, hour, day, month, weekday]
-                .iter()
-                .zip(&self.fields)
-                .all(|(value, allowed)| allowed.contains(value));
-            if matches {
-                return minute * 60;
+        let after = i64::try_from(after).unwrap_or(i64::MAX);
+        let local_after = after.saturating_add(self.zone.offset_at(after));
+        // Wall-clock days from the one before, so that a time that maps
+        // to an earlier instant (around a change) is not missed. 28 years
+        // repeat the calendar's weekdays and leap days.
+        let first = local_after.div_euclid(86_400) - 1;
+        for day in first..first + 28 * 366 {
+            let (month, day_of_month, weekday) = civil(day);
+            if !self.day_matches(month, day_of_month, weekday) {
+                continue;
+            }
+            for hour in &self.fields[1] {
+                for minute in &self.fields[0] {
+                    let local = day * 86_400 + i64::from(hour * 3600 + minute * 60);
+                    let instant = self.zone.first_instant(local);
+                    if instant > after {
+                        return u64::try_from(instant).unwrap_or(0);
+                    }
+                }
             }
         }
         u64::MAX
     }
 }
 
-/// Month, day, hour, minute, and weekday (0 = Sunday) of a Unix time, UTC.
-fn civil(seconds: u64) -> (u32, u32, u32, u32, u32) {
-    let days = seconds / 86_400;
-    let rem = seconds % 86_400;
-    let (hour, minute) =
-        (u32::try_from(rem / 3600).unwrap_or(0), u32::try_from(rem % 3600 / 60).unwrap_or(0));
-    let weekday = u32::try_from((days + 4) % 7).unwrap_or(0);
+/// Month, day of month, and weekday (0 = Sunday) of a day number (days
+/// since 1970-01-01).
+fn civil(days: i64) -> (u32, u32, u32) {
+    let weekday = u32::try_from((days + 4).rem_euclid(7)).unwrap_or(0);
     // Howard Hinnant's days-to-civil.
-    let z = i64::try_from(days).unwrap_or(0) + 719_468;
+    let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -163,46 +337,148 @@ fn civil(seconds: u64) -> (u32, u32, u32, u32, u32) {
     let mp = (5 * doy + 2) / 153;
     let day = u32::try_from(doy - (153 * mp + 2) / 5 + 1).unwrap_or(1);
     let month = u32::try_from(if mp < 10 { mp + 3 } else { mp - 9 }).unwrap_or(1);
-    (month, day, hour, minute, weekday)
+    (month, day, weekday)
 }
 
-fn now() -> u64 {
+fn system_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
+
+fn as_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// Runs `work`, calling `renew` every `period` until it finishes: how a
+/// queue keeps its lease on an item that a worker is still working on, so
+/// that only an item whose worker died is claimed again.
+pub async fn heartbeat<T>(
+    work: impl Future<Output = T>,
+    period: Duration,
+    mut renew: impl FnMut(),
+) -> T {
+    let mut work = std::pin::pin!(work);
+    let mut ticks = tokio::time::interval(period.max(Duration::from_millis(1)));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The first tick is immediate; the claim has just set the lease.
+    ticks.tick().await;
+    loop {
+        tokio::select! {
+            output = &mut work => return output,
+            _ = ticks.tick() => renew(),
+        }
+    }
+}
+
+/// `work`, with a panic caught as `Err`: one job that panics is a failed
+/// attempt, not the end of its worker.
+async fn catch_panic<T>(work: impl Future<Output = T>) -> Result<T, ()> {
+    let mut work = std::pin::pin!(work);
+    std::future::poll_fn(|context| {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.as_mut().poll(context)))
+        {
+            Ok(std::task::Poll::Ready(output)) => std::task::Poll::Ready(Ok(output)),
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Err(_) => std::task::Poll::Ready(Err(())),
+        }
+    })
+    .await
+}
+
+/// The claim query: the first due job. A running job's `run_at` is its
+/// lease's expiry, so a job held by a live worker is not due, and one
+/// whose worker died becomes due again. Its index, `_jobs_due`, holds only
+/// queued and running jobs.
+#[doc(hidden)]
+pub const CLAIM: &str = "SELECT id, kind, payload, attempts, max_attempts FROM _jobs
+    WHERE status IN ('queued', 'running') AND run_at <= ?1 ORDER BY run_at, id LIMIT 1";
+
+/// A scheduled job: its schedule's name, kind, schedule, and payload.
+type Scheduled = (String, &'static str, Schedule, String);
 
 /// The queue.
 #[derive(Clone)]
 pub struct Jobs {
     db: Db,
     runners: HashMap<&'static str, (Runner, u32)>,
-    schedules: Vec<(&'static str, Schedule, String)>,
+    schedules: Vec<Scheduled>,
+    clock: Option<Arc<AtomicU64>>,
+    lease: Duration,
+    retain: Duration,
 }
 
 impl Jobs {
-    /// The queue in `db`; jobs left running by a previous process are
-    /// queued again.
+    /// The queue in `db`. A queue written by an earlier version is
+    /// migrated in place; its running jobs are run again once their
+    /// leases (none, for an earlier version's) expire.
     ///
     /// # Errors
     ///
     /// The table cannot be created.
     pub fn new(db: Db) -> Result<Self, DbError> {
-        let connection = db.get();
-        connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS _jobs (
-                id INTEGER PRIMARY KEY,
-                kind TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                idempotency_key TEXT UNIQUE,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                max_attempts INTEGER NOT NULL,
-                run_at INTEGER NOT NULL,
-                status TEXT NOT NULL DEFAULT 'queued',
-                last_error TEXT
-            );
-            UPDATE _jobs SET status = 'queued' WHERE status = 'running';",
-        )?;
-        drop(connection);
-        Ok(Self { db, runners: HashMap::new(), schedules: Vec::new() })
+        {
+            let connection = db.get();
+            connection.execute_batch(
+                "CREATE TABLE IF NOT EXISTS _jobs (
+                    id INTEGER PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    idempotency_key TEXT UNIQUE,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL,
+                    run_at INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    last_error TEXT
+                );
+                CREATE TABLE IF NOT EXISTS _job_schedules (name TEXT PRIMARY KEY, next INTEGER NOT NULL);",
+            )?;
+            add_missing_columns(
+                &connection,
+                "_jobs",
+                &[("lease", "TEXT"), ("finished_at", "INTEGER")],
+            )?;
+            connection.execute_batch(
+                "CREATE INDEX IF NOT EXISTS _jobs_due ON _jobs (run_at, id)
+                    WHERE status IN ('queued', 'running');
+                 CREATE INDEX IF NOT EXISTS _jobs_finished ON _jobs (finished_at)
+                    WHERE status = 'done';",
+            )?;
+        }
+        Ok(Self {
+            db,
+            runners: HashMap::new(),
+            schedules: Vec::new(),
+            clock: None,
+            lease: Duration::from_secs(60),
+            retain: Duration::from_secs(7 * 86_400),
+        })
+    }
+
+    /// Uses `clock` (seconds since the epoch) instead of the system's, for
+    /// tests of schedules and backoff.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<AtomicU64>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    /// How long a claimed job is held for its worker (default a minute,
+    /// renewed while it runs; at least a second).
+    #[must_use]
+    pub fn lease(mut self, lease: Duration) -> Self {
+        self.lease = lease.max(Duration::from_secs(1));
+        self
+    }
+
+    /// Keeps a `done` job's row for `retain` after it finished (default
+    /// seven days).
+    #[must_use]
+    pub const fn retain(mut self, retain: Duration) -> Self {
+        self.retain = retain;
+        self
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.as_ref().map_or_else(system_now, |clock| clock.load(Ordering::SeqCst))
     }
 
     /// Registers the job kind `J`.
@@ -218,14 +494,19 @@ impl Jobs {
         self
     }
 
-    /// Runs `job` on `schedule`: each time the worker passes a firing
-    /// time, one instance is enqueued (keyed by the time, so two workers
-    /// enqueue it once).
-    #[must_use]
-    pub fn every<J: Job>(mut self, schedule: Schedule, job: &J) -> Self {
-        let payload = serde_json::to_string(job).unwrap_or_default();
-        self.schedules.push((J::KIND, schedule, payload));
-        self
+    /// Runs `job` on `schedule`: each time the schedule fires, one instance
+    /// is enqueued, once however many workers there are. Firings missed
+    /// while no worker ran are coalesced into one.
+    ///
+    /// # Errors
+    ///
+    /// `job` does not serialize.
+    pub fn every<J: Job>(mut self, schedule: Schedule, job: &J) -> Result<Self, DbError> {
+        let payload =
+            serde_json::to_string(job).map_err(|error| DbError::Task(error.to_string()))?;
+        let name = format!("{} {}", J::KIND, schedule.expression());
+        self.schedules.push((name, J::KIND, schedule, payload));
+        Ok(self)
     }
 
     /// Enqueues `job`; with an `idempotency_key` already used, does
@@ -233,14 +514,12 @@ impl Jobs {
     ///
     /// # Errors
     ///
-    /// SQLite refused, or the kind is not registered.
+    /// SQLite refused, `job` does not serialize, or its kind is not
+    /// registered.
     pub fn enqueue<J: Job>(&self, job: &J, idempotency_key: Option<&str>) -> Result<bool, DbError> {
-        self.enqueue_at(
-            J::KIND,
-            &serde_json::to_string(job).unwrap_or_default(),
-            idempotency_key,
-            now(),
-        )
+        let payload =
+            serde_json::to_string(job).map_err(|error| DbError::Task(error.to_string()))?;
+        self.enqueue_at(J::KIND, &payload, idempotency_key, self.now())
     }
 
     fn enqueue_at(
@@ -250,20 +529,43 @@ impl Jobs {
         key: Option<&str>,
         at: u64,
     ) -> Result<bool, DbError> {
-        let max = self.runners.get(kind).map_or(5, |(_, max)| *max);
+        let Some((_, max)) = self.runners.get(kind) else {
+            return Err(DbError::Task(format!("no job kind {kind:?} is registered")));
+        };
         let added = self.db.get().execute(
             "INSERT OR IGNORE INTO _jobs (kind, payload, idempotency_key, max_attempts, run_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![kind, payload, key, max, i64::try_from(at).unwrap_or(i64::MAX)],
+            rusqlite::params![kind, payload, key, max, as_i64(at)],
         )?;
         Ok(added == 1)
     }
 
-    /// Enqueues any scheduled work due by `at`.
-    fn enqueue_scheduled(&self, at: u64) -> Result<(), DbError> {
-        for (kind, schedule, payload) in &self.schedules {
-            let due = schedule.next_after(at.saturating_sub(60));
-            if due <= at {
-                self.enqueue_at(kind, payload, Some(&format!("schedule:{kind}:{due}")), due)?;
+    /// Enqueues any scheduled work due by `now`. Each schedule's next
+    /// firing is stored, and advanced with a compare-and-set, so two
+    /// workers enqueue a firing once and a busy worker skips none.
+    fn enqueue_scheduled(&self, now: u64) -> Result<(), DbError> {
+        for (name, kind, schedule, payload) in &self.schedules {
+            let connection = self.db.get();
+            connection.execute(
+                "INSERT OR IGNORE INTO _job_schedules (name, next) VALUES (?1, ?2)",
+                rusqlite::params![name, as_i64(schedule.next_after(now.saturating_sub(60)))],
+            )?;
+            let due: i64 = connection.query_row(
+                "SELECT next FROM _job_schedules WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )?;
+            if due > as_i64(now) {
+                continue;
+            }
+            let following = as_i64(schedule.next_after(now));
+            let advanced = connection.execute(
+                "UPDATE _job_schedules SET next = ?3 WHERE name = ?1 AND next = ?2",
+                rusqlite::params![name, due, following],
+            )?;
+            drop(connection);
+            if advanced == 1 {
+                let key = format!("schedule:{name}:{due}");
+                self.enqueue_at(kind, payload, Some(&key), u64::try_from(due).unwrap_or(0))?;
             }
         }
         Ok(())
@@ -275,59 +577,84 @@ impl Jobs {
     ///
     /// SQLite refused.
     pub async fn work_one(&self) -> Result<bool, DbError> {
-        self.enqueue_scheduled(now())?;
+        let now = self.now();
+        self.enqueue_scheduled(now)?;
+        let lease = crate::random_token(16);
+        let lease_secs = self.lease.as_secs().max(1);
         let claimed = {
             let connection = self.db.get();
-            let row = connection
-                .query_row(
-                    "SELECT id, kind, payload, attempts FROM _jobs WHERE status = 'queued' AND run_at <= ?1 ORDER BY run_at, id LIMIT 1",
-                    [i64::try_from(now()).unwrap_or(i64::MAX)],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, u32>(3)?)),
-                )
-                .ok();
-            match row {
-                Some(row) => {
-                    let updated = connection.execute(
-                        "UPDATE _jobs SET status = 'running', attempts = attempts + 1 WHERE id = ?1 AND status = 'queued'",
-                        [row.0],
-                    )?;
-                    (updated == 1).then_some(row)
+            let row = connection.query_row(CLAIM, [as_i64(now)], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, u32>(3)?,
+                    row.get::<_, u32>(4)?,
+                ))
+            });
+            let row = match row {
+                Ok(row) => row,
+                Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(false),
+                Err(error) => return Err(error.into()),
+            };
+            let taken = connection.execute(
+                "UPDATE _jobs SET status = 'running', attempts = attempts + 1, run_at = ?3, lease = ?4
+                 WHERE id = ?1 AND status IN ('queued', 'running') AND run_at <= ?2",
+                rusqlite::params![row.0, as_i64(now), as_i64(now + lease_secs), lease],
+            )?;
+            // Another worker took it first: something is still due.
+            if taken == 0 {
+                return Ok(true);
+            }
+            row
+        };
+        let (id, kind, payload, attempts, max) = claimed;
+        let attempt = attempts + 1;
+        let result = if attempt > max {
+            Err("its worker stopped without an outcome on every attempt".to_owned())
+        } else {
+            match self.runners.get(kind.as_str()) {
+                Some((runner, _)) => {
+                    let run =
+                        catch_panic(runner(payload, JobContext { db: self.db.clone(), attempt }));
+                    let renew = || {
+                        let until = as_i64(self.now() + lease_secs);
+                        let _ = self.db.get().execute(
+                            "UPDATE _jobs SET run_at = ?3 WHERE id = ?1 AND lease = ?2",
+                            rusqlite::params![id, lease, until],
+                        );
+                    };
+                    heartbeat(run, self.lease / 3, renew)
+                        .await
+                        .unwrap_or_else(|()| Err("the job panicked".to_owned()))
                 }
-                None => None,
+                None => Err(format!("no job kind {kind:?} is registered")),
             }
         };
-        let Some((id, kind, payload, attempts)) = claimed else { return Ok(false) };
-        let attempt = attempts + 1;
-        let result = match self.runners.get(kind.as_str()) {
-            Some((runner, _)) => runner(payload, JobContext { db: self.db.clone(), attempt }).await,
-            None => Err(format!("no job kind {kind:?} is registered")),
-        };
+        let now = as_i64(self.now());
         let connection = self.db.get();
         match result {
             Ok(()) => {
                 connection.execute(
-                    "UPDATE _jobs SET status = 'done', last_error = NULL WHERE id = ?1",
-                    [id],
+                    "UPDATE _jobs SET status = 'done', last_error = NULL, lease = NULL, finished_at = ?3
+                     WHERE id = ?1 AND lease = ?2",
+                    rusqlite::params![id, lease, now],
+                )?;
+            }
+            Err(error) if attempt >= max => {
+                connection.execute(
+                    "UPDATE _jobs SET status = 'dead', last_error = ?3, lease = NULL, finished_at = ?4
+                     WHERE id = ?1 AND lease = ?2",
+                    rusqlite::params![id, lease, error, now],
                 )?;
             }
             Err(error) => {
-                let max: u32 = connection.query_row(
-                    "SELECT max_attempts FROM _jobs WHERE id = ?1",
-                    [id],
-                    |row| row.get(0),
+                let backoff = as_i64(Self::backoff(attempt).as_secs());
+                connection.execute(
+                    "UPDATE _jobs SET status = 'queued', last_error = ?3, lease = NULL, run_at = ?4
+                     WHERE id = ?1 AND lease = ?2",
+                    rusqlite::params![id, lease, error, now.saturating_add(backoff)],
                 )?;
-                if attempt >= max {
-                    connection.execute(
-                        "UPDATE _jobs SET status = 'dead', last_error = ?2 WHERE id = ?1",
-                        rusqlite::params![id, error],
-                    )?;
-                } else {
-                    let backoff = Self::backoff(attempt).as_secs();
-                    connection.execute(
-                        "UPDATE _jobs SET status = 'queued', last_error = ?2, run_at = ?3 WHERE id = ?1",
-                        rusqlite::params![id, error, i64::try_from(now() + backoff).unwrap_or(i64::MAX)],
-                    )?;
-                }
             }
         }
         Ok(true)
@@ -340,16 +667,31 @@ impl Jobs {
         Duration::from_secs(2u64.saturating_pow(attempt).min(3600))
     }
 
-    /// Runs due jobs until none is due.
-    pub async fn work_until_idle(&self) {
-        while matches!(self.work_one().await, Ok(true)) {}
+    /// Runs due jobs until none is due, then deletes the `done` rows past
+    /// the retention window.
+    ///
+    /// # Errors
+    ///
+    /// SQLite refused; the job being run is retried once its lease expires.
+    pub async fn work_until_idle(&self) -> Result<(), DbError> {
+        while self.work_one().await? {}
+        let before = self.now().saturating_sub(self.retain.as_secs());
+        self.db.get().execute(
+            "DELETE FROM _jobs WHERE status = 'done' AND finished_at <= ?1",
+            [as_i64(before)],
+        )?;
+        Ok(())
     }
 
-    /// Works until `shutdown`, polling every `interval` when idle.
+    /// Works until `shutdown`, polling every `interval` when idle. A
+    /// database error is reported on standard error, and the worker tries
+    /// again after `interval`.
     pub async fn run(&self, interval: Duration, shutdown: impl Future<Output = ()>) {
         let mut shutdown = std::pin::pin!(shutdown);
         loop {
-            self.work_until_idle().await;
+            if let Err(error) = self.work_until_idle().await {
+                eprintln!("rustnative-server: jobs: {error}");
+            }
             tokio::select! {
                 () = tokio::time::sleep(interval) => {}
                 () = &mut shutdown => return,

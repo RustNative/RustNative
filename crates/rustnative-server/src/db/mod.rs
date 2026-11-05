@@ -134,7 +134,15 @@ impl Db {
             let connection = open()?;
             connection.busy_timeout(std::time::Duration::from_secs(5))?;
             connection.pragma_update(None, "foreign_keys", true)?;
-            let _ = connection.pragma_update(None, "journal_mode", "WAL");
+            // L9-F13: a file that cannot enter WAL mode (a read-only
+            // directory, a network file system) is an error, not a slower
+            // mode in silence. An in-memory database answers `memory`.
+            let mode: String =
+                connection
+                    .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+            if !mode.eq_ignore_ascii_case("wal") && !mode.eq_ignore_ascii_case("memory") {
+                return Err(DbError::Task(format!("the database stayed in journal mode {mode}")));
+            }
             idle.push(connection);
         }
         Ok(Self { pool: Arc::new(Pool { idle: Mutex::new(idle), returned: Condvar::new() }) })
@@ -193,6 +201,32 @@ impl Db {
         })
         .await
     }
+}
+
+/// Adds each of `columns` (a name and its SQL definition) that `table`
+/// lacks: how the framework's own tables gain columns in place, keeping
+/// the rows a previous version wrote. `table` is the framework's constant,
+/// never input.
+///
+/// # Errors
+///
+/// SQLite refused.
+pub fn add_missing_columns(
+    connection: &Connection,
+    table: &str,
+    columns: &[(&str, &str)],
+) -> rusqlite::Result<()> {
+    let present: Vec<String> = connection
+        .prepare(&format!("PRAGMA table_info({table})"))?
+        .query_map([], |row| row.get(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (name, definition) in columns {
+        if !present.iter().any(|column| column == name) {
+            connection
+                .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {definition}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// A parameter, owned, so a query can cross to the blocking pool.

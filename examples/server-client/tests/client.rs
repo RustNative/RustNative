@@ -69,7 +69,7 @@ fn the_client_signs_in_writes_and_shows_the_servers_answer() {
     settle_until(&mut app, |app| text(app, "summary") == "1 notes, 0 indexed");
     assert!(text(&app, "note-1").starts_with("Water the plants"));
 
-    runtime.block_on(jobs.work_until_idle());
+    runtime.block_on(jobs.work_until_idle()).unwrap();
     app.set_text(&Query::key("draft"), "Call Ada").unwrap();
     app.click(&Query::key("add")).unwrap();
     settle_until(&mut app, |app| text(app, "summary") == "2 notes, 1 indexed");
