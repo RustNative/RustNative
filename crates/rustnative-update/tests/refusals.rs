@@ -1,0 +1,344 @@
+//! One refusal per `UpdateError` variant the shared crate can produce, and
+//! the decisions around them (L5-F5, L5-F6, L5-F8, L5-F9, L5-F10).
+//! `BadPackage` is the hosts' (`rustnative-windows` `update` tests);
+//! `Forbidden` needs an Android device installed from Google Play.
+
+#![allow(clippy::unwrap_used, reason = "a failed expectation in a test is the test failing")]
+
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ed25519_dalek::{Signer as _, SigningKey};
+use rustnative_update::{
+    Decision, Installation, PayloadKind, TrustedKey, UpdateError, UpdateManifest, VerifiedManifest,
+    public_key, sha256_hex,
+};
+
+const SECRET: [u8; 32] = [7; 32];
+const NEXT: [u8; 32] = [8; 32];
+const NOW: u64 = 1_800_000_000;
+const APP: &str = "dev.example.notes";
+
+fn at(seconds: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(seconds)
+}
+
+fn manifest(version: &str) -> UpdateManifest {
+    UpdateManifest {
+        app: APP.into(),
+        version: version.parse().unwrap(),
+        url: "https://example.com/notes.zip".into(),
+        sha256: sha256_hex(b"package"),
+        size: 7,
+        rollout: 100,
+        payload: PayloadKind::Application,
+        expires: NOW + 3600,
+    }
+}
+
+fn model(version: &str, name: &str, compatible: &str) -> UpdateManifest {
+    let mut model = manifest(version);
+    model.payload = PayloadKind::Model { name: name.into(), compatible: compatible.into() };
+    model
+}
+
+/// Signs `manifest` after `edit` changes its JSON, for fields the typed
+/// manifest cannot hold.
+fn signed_with(manifest: &UpdateManifest, edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    let mut json = serde_json::to_value(manifest).unwrap();
+    edit(&mut json);
+    let text = json.to_string();
+    let signature = SigningKey::from_bytes(&SECRET).sign(text.as_bytes()).to_bytes();
+    let signature = signature.iter().fold(String::new(), |mut out, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+        out
+    });
+    serde_json::to_vec(&serde_json::json!({ "manifest": text, "signature": signature })).unwrap()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let directory =
+        std::env::temp_dir().join(format!("rustnative-update-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    directory
+}
+
+fn key(secret: &[u8; 32]) -> TrustedKey {
+    TrustedKey::new(&public_key(secret)).unwrap()
+}
+
+fn installation(name: &str, current: &str) -> Installation {
+    Installation::new(scratch(name), APP, &[key(&SECRET)], current).unwrap()
+}
+
+fn taken(here: &Installation, envelope: &[u8]) -> VerifiedManifest {
+    match here.check_at(envelope, at(NOW)) {
+        Ok(Decision::Update(manifest)) => *manifest,
+        other => panic!("not an update: {other:?}"),
+    }
+}
+
+#[test]
+fn a_tampered_manifest_or_a_key_that_is_not_a_key_is_a_bad_signature() {
+    let here = installation("tampered", "1.0.0");
+    let tampered = String::from_utf8(manifest("1.1.0").sign(&SECRET))
+        .unwrap()
+        .replace("example.com", "evil.example");
+    assert_eq!(here.check_at(tampered.as_bytes(), at(NOW)), Err(UpdateError::BadSignature));
+    assert_eq!(TrustedKey::new("not hex").err(), Some(UpdateError::BadSignature));
+    assert_eq!(
+        Installation::new(scratch("no-keys"), APP, &[], "1.0.0").err(),
+        Some(UpdateError::BadSignature),
+        "an installation trusting no key could take nothing"
+    );
+}
+
+#[test]
+fn a_manifest_signed_by_a_retired_key_is_refused_after_its_retirement() {
+    // L5-F8: the release that rotates trusts both keys, the old one until
+    // its retirement.
+    let retired = NOW + 60;
+    let keys = [key(&SECRET).not_after(retired), key(&NEXT)];
+    let here = Installation::new(scratch("rotation"), APP, &keys, "1.0.0").unwrap();
+    let old = manifest("1.1.0").sign(&SECRET);
+    let new = manifest("1.1.0").sign(&NEXT);
+    assert!(matches!(here.check_at(&old, at(NOW)), Ok(Decision::Update(_))));
+    assert!(matches!(here.check_at(&new, at(NOW)), Ok(Decision::Update(_))));
+    assert_eq!(here.check_at(&old, at(retired)), Err(UpdateError::BadSignature));
+    assert!(matches!(here.check_at(&new, at(retired)), Ok(Decision::Update(_))));
+    // A key no longer listed (revoked) signs nothing.
+    let revoked = Installation::new(scratch("revoked"), APP, &[key(&NEXT)], "1.0.0").unwrap();
+    assert_eq!(revoked.check_at(&old, at(NOW)), Err(UpdateError::BadSignature));
+}
+
+#[test]
+fn a_package_that_is_not_the_manifests_is_a_bad_digest() {
+    let here = installation("digest", "1.0.0");
+    let taken = taken(&here, &manifest("1.1.0").sign(&SECRET));
+    assert_eq!(taken.verify_package(b"pickage"), Err(UpdateError::BadDigest));
+    assert_eq!(taken.verify_package(b"package"), Ok(()));
+}
+
+#[test]
+fn a_download_longer_than_the_signed_size_is_stopped() {
+    let here = installation("size", "1.0.0");
+    let taken = taken(&here, &manifest("1.1.0").sign(&SECRET));
+    // An endless download is cut off one byte past the signed size.
+    assert_eq!(
+        taken.read_package(std::io::repeat(b'x')),
+        Err(UpdateError::WrongSize { expected: 7, found: 8 })
+    );
+    assert_eq!(
+        taken.read_package(&b"pack"[..]),
+        Err(UpdateError::WrongSize { expected: 7, found: 4 })
+    );
+    assert_eq!(taken.read_package(&b"package"[..]).as_deref(), Ok(&b"package"[..]));
+}
+
+#[test]
+fn malformed_manifests_are_refused() {
+    let here = installation("malformed", "1.0.0");
+    let refused = |envelope: &[u8]| {
+        let result = here.check_at(envelope, at(NOW));
+        assert!(matches!(result, Err(UpdateError::BadManifest(_))), "{result:?}");
+    };
+    refused(b"not json");
+    // L5-F5: each of these used to be read as some other version.
+    for version in ["v2.0.0", "1.2.x", "01.0.0", "1.0.123456789012345678901", "1.2", r"..\x"] {
+        refused(&signed_with(&manifest("1.1.0"), |json| json["version"] = version.into()));
+    }
+    refused(&signed_with(&manifest("1.1.0"), |json| json["sha256"] = "abc".into()));
+    refused(&signed_with(&manifest("1.1.0"), |json| json["rollout"] = 101.into()));
+    refused(&signed_with(&manifest("1.1.0"), |json| {
+        json.as_object_mut().unwrap().remove("size");
+    }));
+    // L5-F9: a model name is one directory below `models/`.
+    for name in ["../../escaped", "..", "", r"a\b", "a/b", "C:x", ".hidden"] {
+        refused(&model("2.0.0", name, "1.0").sign(&SECRET));
+    }
+    refused(&model("2.0.0", "ranker", "1.x").sign(&SECRET));
+    assert!(matches!(here.model_directory("../escaped"), Err(UpdateError::BadManifest(_))));
+}
+
+#[test]
+fn a_running_version_that_is_not_semver_is_refused() {
+    for current in ["v1.0.0", "1.0", ""] {
+        assert!(
+            matches!(
+                Installation::new(scratch("current"), APP, &[key(&SECRET)], current),
+                Err(UpdateError::BadVersion(_))
+            ),
+            "{current:?}"
+        );
+    }
+}
+
+#[test]
+fn another_applications_manifest_is_refused() {
+    let here = installation("other", "1.0.0");
+    let mut other = manifest("1.1.0");
+    other.app = "dev.example.other".into();
+    assert!(matches!(
+        here.check_at(&other.sign(&SECRET), at(NOW)),
+        Err(UpdateError::WrongApplication { .. })
+    ));
+}
+
+#[test]
+fn an_expired_manifest_is_refused() {
+    let here = installation("expired", "1.0.0");
+    let signed = manifest("1.1.0").sign(&SECRET);
+    assert_eq!(here.check_at(&signed, at(NOW + 3600)), Err(UpdateError::Expired));
+}
+
+#[test]
+fn a_signed_older_version_is_refused() {
+    let here = installation("downgrade", "1.2.0");
+    assert_eq!(
+        here.check_at(&manifest("1.1.0").sign(&SECRET), at(NOW)),
+        Err(UpdateError::Downgrade { installed: "1.2.0".into(), offered: "1.1.0".into() })
+    );
+    assert_eq!(here.check_at(&manifest("1.2.0").sign(&SECRET), at(NOW)), Ok(Decision::UpToDate));
+    assert_eq!(
+        here.check_at(&manifest("1.2.0+rebuilt").sign(&SECRET), at(NOW)),
+        Ok(Decision::UpToDate),
+        "build metadata is not a newer version"
+    );
+}
+
+#[test]
+fn an_older_model_is_refused_and_a_newer_one_taken() {
+    let here = installation("model-downgrade", "1.0.4");
+    let directory = here.model_directory("ranker").unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("current"), "2.0.0").unwrap();
+    assert!(matches!(
+        here.check_at(&model("1.0.0", "ranker", "1.0").sign(&SECRET), at(NOW)),
+        Err(UpdateError::Downgrade { .. })
+    ));
+    assert!(matches!(
+        here.check_at(&model("3.0.0", "ranker", "1.0").sign(&SECRET), at(NOW)),
+        Ok(Decision::Update(_))
+    ));
+    std::fs::write(directory.join("current"), "garbage").unwrap();
+    assert!(matches!(
+        here.check_at(&model("3.0.0", "ranker", "1.0").sign(&SECRET), at(NOW)),
+        Err(UpdateError::BadVersion(_))
+    ));
+}
+
+#[test]
+fn a_model_current_read_error_is_an_error_not_version_zero() {
+    // L5-F6: a `current` that cannot be read used to be "0", so any older
+    // signed model became an update.
+    let here = installation("model-read", "1.0.0");
+    std::fs::create_dir_all(here.model_directory("ranker").unwrap().join("current")).unwrap();
+    assert!(matches!(
+        here.check_at(&model("2.0.0", "ranker", "1.0").sign(&SECRET), at(NOW)),
+        Err(UpdateError::Io(_))
+    ));
+}
+
+#[test]
+fn a_model_fits_only_the_application_versions_it_names() {
+    let here = installation("fits", "1.20.0");
+    assert_eq!(
+        here.check_at(&model("2.0.0", "ranker", "1.2").sign(&SECRET), at(NOW)),
+        Ok(Decision::Incompatible),
+        "1.2 is not 1.20"
+    );
+    for compatible in ["1", "1.20", "1.20.0"] {
+        assert!(
+            matches!(
+                here.check_at(&model("2.0.0", "ranker", compatible).sign(&SECRET), at(NOW)),
+                Ok(Decision::Update(_))
+            ),
+            "{compatible}"
+        );
+    }
+}
+
+#[test]
+fn rollout_and_pinning_decide() {
+    let here = installation("decide", "1.0.0");
+    let mut held = manifest("1.1.0");
+    held.rollout = 0;
+    assert_eq!(here.check_at(&held.sign(&SECRET), at(NOW)), Ok(Decision::NotYetRolledOut));
+    here.pin(true).unwrap();
+    assert_eq!(here.check_at(&manifest("1.1.0").sign(&SECRET), at(NOW)), Ok(Decision::Pinned));
+    here.pin(false).unwrap();
+    here.pin(false).unwrap();
+    assert!(matches!(
+        here.check_at(&manifest("1.1.0").sign(&SECRET), at(NOW)),
+        Ok(Decision::Update(_))
+    ));
+}
+
+#[test]
+fn a_pin_lapses_once_another_version_runs() {
+    // L5-F10: the pin names the version it holds.
+    let root = scratch("pin");
+    Installation::new(&root, APP, &[key(&SECRET)], "1.0.0").unwrap().pin(true).unwrap();
+    let updated = Installation::new(&root, APP, &[key(&SECRET)], "1.1.0").unwrap();
+    assert!(matches!(
+        updated.check_at(&manifest("1.2.0").sign(&SECRET), at(NOW)),
+        Ok(Decision::Update(_))
+    ));
+}
+
+#[test]
+fn a_corrupt_installation_id_is_replaced_not_read_as_bucket_zero() {
+    // L5-F10.
+    let here = installation("corrupt-id", "1.0.0");
+    std::fs::create_dir_all(here.root()).unwrap();
+    std::fs::write(here.root().join("installation-id"), "garbage").unwrap();
+    let bucket = here.bucket().unwrap();
+    let id = std::fs::read_to_string(here.root().join("installation-id")).unwrap();
+    assert_eq!(u64::from(bucket), id.trim().parse::<u64>().unwrap() % 100);
+    assert_eq!(here.bucket().unwrap(), bucket, "and kept");
+}
+
+#[test]
+fn a_new_field_is_signed_and_ignored() {
+    let here = installation("later", "1.0.0");
+    let later = signed_with(&manifest("1.1.0"), |json| json["channel"] = "beta".into());
+    assert!(matches!(here.check_at(&later, at(NOW)), Ok(Decision::Update(_))));
+}
+
+#[test]
+fn two_writers_of_one_record_do_not_collide() {
+    // L5-F7: the fixed `*.new` temporary name let two writers rename each
+    // other's file away.
+    let root = scratch("writers");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("current");
+    let writers: Vec<_> = (0..2)
+        .map(|_| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                (0..200)
+                    .filter(|_| rustnative_update::write_atomically(&path, b"x").is_err())
+                    .count()
+            })
+        })
+        .collect();
+    let failures: usize = writers.into_iter().map(|writer| writer.join().unwrap()).sum();
+    assert_eq!(failures, 0);
+}
+
+#[test]
+fn the_version_1_fixture_is_refused_and_version_2_loads() {
+    // Format version 2 added the signed `size`: a size-less manifest would
+    // make a download unbounded, so version 1 is refused by design.
+    let here = installation("fixtures", "1.0.0");
+    let v1 = include_bytes!("fixtures/manifest/v1.json");
+    let v2 = include_bytes!("fixtures/manifest/v2.json");
+    match here.check_at(v1, at(NOW)) {
+        Err(UpdateError::BadManifest(why)) => assert!(why.contains("size"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    let taken = taken(&here, v2);
+    assert_eq!(taken.version.as_str(), "1.1.0");
+    assert_eq!(taken.verify_package(b"package"), Ok(()));
+}

@@ -69,7 +69,9 @@ fn a_manifest_is_signed_only_with_the_trusted_key() {
     let printed = stdout(&run(&project, &["update", "keygen", "--out", "publisher.key"]));
     let public =
         printed.split("public-key = \"").nth(1).unwrap().split('"').next().unwrap().to_owned();
-    std::fs::write(project.join("package.zip"), b"the package").unwrap();
+    // An empty stored ZIP: its end-of-central-directory record alone.
+    let package = [&0x0605_4b50u32.to_le_bytes()[..], &[0; 18]].concat();
+    std::fs::write(project.join("package.zip"), &package).unwrap();
     let manifest = [
         "update",
         "manifest",
@@ -100,20 +102,22 @@ fn a_manifest_is_signed_only_with_the_trusted_key() {
 
     #[cfg(windows)]
     {
-        use rustnative_windows::update::{Decision, UpdateError, Updater};
+        use rustnative_windows::update::{Decision, TrustedKey, UpdateError, Updater};
+        let keys = [TrustedKey::new(&public).unwrap()];
         let updater =
-            Updater::new(project.join("install"), "dev.rustnative.notes", &public, "1.0.0")
-                .unwrap();
+            Updater::new(project.join("install"), "dev.rustnative.notes", &keys, "1.0.0").unwrap();
         let Ok(Decision::Update(taken)) = updater.check(signed.as_bytes()) else {
             panic!("the updater accepts what the CLI signed: {signed}")
         };
-        assert_eq!(updater.stage(&taken, b"tampered"), Err(UpdateError::BadDigest));
+        let mut tampered = package.clone();
+        tampered[21] = 1;
+        assert_eq!(updater.stage(&taken, &tampered), Err(UpdateError::BadDigest));
         assert!(
-            updater.stage(&taken, b"the package").is_ok(),
+            updater.stage(&taken, &package).is_ok(),
             "the digest the CLI wrote is the package's"
         );
         let other =
-            Updater::new(project.join("other"), "dev.rustnative.other", &public, "1.0.0").unwrap();
+            Updater::new(project.join("other"), "dev.rustnative.other", &keys, "1.0.0").unwrap();
         assert!(
             matches!(other.check(signed.as_bytes()), Err(UpdateError::WrongApplication { .. })),
             "another application signed with the same key refuses it"

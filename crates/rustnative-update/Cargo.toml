@@ -15,8 +15,15 @@ categories = ["cryptography", "gui"]
 workspace = true
 
 [dependencies]
+# Every update record is written through `fs::write_atomic`.
+rustnative-core.workspace = true
 # Ed25519 over the manifest's published bytes, and the package's SHA-256.
 ed25519-dalek = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+
+[dev-dependencies]
+# The version parser's oracle and the property tests that drive it.
+proptest = "1"
+semver = "1"

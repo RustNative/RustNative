@@ -7,13 +7,15 @@
 //!   about it are `rustnative_update`'s, shared with every self-updating
 //!   host: an Ed25519 signature over the manifest's published bytes by the
 //!   publisher's key, pinned at build (`rustnative.toml` `[update]
-//!   public-key`); an unsigned, tampered, expired, or other application's
+//!   public-key`), or by any of the [`TrustedKey`]s while a key rotates;
+//!   an unsigned, tampered, expired, older, or other application's
 //!   manifest is refused.
 //! - **Staged rollout.** Each installation has a stable random id; it takes
 //!   an update only when its bucket (0–99) is under the rollout percentage.
 //! - **Side-by-side versions.** A version is unpacked into
-//!   `versions/<version>/` beside the running one and verified before
-//!   anything switches; activating it is an atomic rename of the `current`
+//!   `versions/<version>/` beside the running one (a strict [`Version`] is
+//!   always one path component) and verified before anything switches;
+//!   every file is flushed before the rename that publishes it; activating it is an atomic rename of the `current`
 //!   pointer, and the previous version is kept.
 //! - **Automatic rollback.** The [`Launcher`] starts the current version.
 //!   A version that fails twice before reaching `interactive` (it calls
@@ -29,7 +31,8 @@ use std::process::ExitStatus;
 
 use rustnative_update::write_atomically;
 pub use rustnative_update::{
-    Decision, Installation, PayloadKind, UpdateError, UpdateManifest, public_key,
+    Decision, Installation, PayloadKind, TrustedKey, UpdateError, UpdateManifest, VerifiedManifest,
+    Version, public_key,
 };
 
 #[allow(clippy::needless_pass_by_value, reason = "used as `map_err(io)`")]
@@ -47,18 +50,18 @@ pub struct Updater {
 impl Updater {
     /// The updater for application `app` installed at `root` (its
     /// `versions/` and pointers live there), running `current`, trusting
-    /// `public_key` (hex).
+    /// `keys`.
     ///
     /// # Errors
     ///
-    /// The key is not an Ed25519 public key.
+    /// As [`Installation::new`].
     pub fn new(
         root: impl Into<PathBuf>,
         app: &str,
-        public_key: &str,
+        keys: &[TrustedKey],
         current: &str,
     ) -> Result<Self, UpdateError> {
-        Ok(Self { installation: Installation::new(root, app, public_key, current)? })
+        Ok(Self { installation: Installation::new(root, app, keys, current)? })
     }
 
     /// This installation's stable rollout bucket, 0–99.
@@ -83,7 +86,7 @@ impl Updater {
     ///
     /// # Errors
     ///
-    /// A malformed, unsigned, expired, or other application's manifest.
+    /// As [`Installation::check`].
     pub fn check(&self, manifest: &[u8]) -> Result<Decision, UpdateError> {
         self.installation.check(manifest)
     }
@@ -95,15 +98,21 @@ impl Updater {
     ///
     /// # Errors
     ///
-    /// The digest does not match, or the package cannot be unpacked.
-    pub fn stage(&self, manifest: &UpdateManifest, package: &[u8]) -> Result<PathBuf, UpdateError> {
+    /// The size or digest does not match, or the package cannot be
+    /// unpacked.
+    pub fn stage(
+        &self,
+        manifest: &VerifiedManifest,
+        package: &[u8],
+    ) -> Result<PathBuf, UpdateError> {
         manifest.verify_package(package)?;
         let versions = match &manifest.payload {
             PayloadKind::Application => self.installation.root().join("versions"),
-            PayloadKind::Model { name, .. } => self.installation.model_directory(name),
+            PayloadKind::Model { name, .. } => self.installation.model_directory(name)?,
         };
         let staging = versions.join(format!("{}.staging", manifest.version));
-        let target = versions.join(&manifest.version);
+        // L6-F7: a strict version is one path component, never `..`.
+        let target = versions.join(manifest.version.as_str());
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging).map_err(io)?;
         for (name, contents) in stored_entries(package)? {
@@ -115,12 +124,13 @@ impl Updater {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(io)?;
             }
-            std::fs::write(path, contents).map_err(io)?;
+            // L6-F7: flushed before the directory rename publishes it.
+            write_atomically(&path, &contents)?;
         }
         let _ = std::fs::remove_dir_all(&target);
         std::fs::rename(&staging, &target).map_err(io)?;
         if matches!(manifest.payload, PayloadKind::Model { .. }) {
-            write_atomically(&versions.join("current"), manifest.version.as_bytes())?;
+            write_atomically(&versions.join("current"), manifest.version.as_str().as_bytes())?;
         }
         Ok(target)
     }
@@ -131,7 +141,7 @@ impl Updater {
     /// # Errors
     ///
     /// The pointers cannot be written.
-    pub fn activate(&self, version: &str) -> Result<(), UpdateError> {
+    pub fn activate(&self, version: &Version) -> Result<(), UpdateError> {
         activate(self.installation.root(), version)
     }
 }
@@ -142,15 +152,25 @@ impl Updater {
 /// # Errors
 ///
 /// The pointers cannot be written.
-pub fn activate(root: &Path, version: &str) -> Result<(), UpdateError> {
+pub fn activate(root: &Path, version: &Version) -> Result<(), UpdateError> {
     std::fs::create_dir_all(root).map_err(io)?;
-    if let Ok(current) = std::fs::read_to_string(root.join("current")) {
-        if current.trim() != version {
-            write_atomically(&root.join("previous"), current.trim().as_bytes())?;
+    if let Some(current) = read_version(&root.join("current"))? {
+        if current != *version {
+            write_atomically(&root.join("previous"), current.as_str().as_bytes())?;
         }
     }
     let _ = std::fs::remove_file(root.join("failures"));
-    write_atomically(&root.join("current"), version.as_bytes())
+    write_atomically(&root.join("current"), version.as_str().as_bytes())
+}
+
+/// A version pointer: `None` when it does not exist; unreadable or not a
+/// version, an error (it names a directory, so it is never guessed).
+fn read_version(path: &Path) -> Result<Option<Version>, UpdateError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text.trim().parse().map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io(error)),
+    }
 }
 
 /// Called by the application when it reaches `interactive`: this version
@@ -159,14 +179,16 @@ pub fn activate(root: &Path, version: &str) -> Result<(), UpdateError> {
 /// # Errors
 ///
 /// The marker cannot be written.
-pub fn mark_interactive(root: &Path, version: &str) -> Result<(), UpdateError> {
-    std::fs::write(root.join("versions").join(version).join(".interactive"), "").map_err(io)?;
+pub fn mark_interactive(root: &Path, version: &Version) -> Result<(), UpdateError> {
+    write_atomically(&root.join("versions").join(version.as_str()).join(".interactive"), b"")?;
     let _ = std::fs::remove_file(root.join("failures"));
     Ok(())
 }
 
 /// Reads the entries of a stored (uncompressed) ZIP archive — the format
-/// `rustnative package` writes.
+/// `rustnative package` writes. The entries must run up to the central
+/// directory (or the end of the archive): anything else there is refused,
+/// rather than read as the end of the entries.
 fn stored_entries(archive: &[u8]) -> Result<Vec<(String, Vec<u8>)>, UpdateError> {
     let bad = |why: &str| UpdateError::BadPackage(why.to_owned());
     let u16_at =
@@ -179,6 +201,11 @@ fn stored_entries(archive: &[u8]) -> Result<Vec<(String, Vec<u8>)>, UpdateError>
     let mut entries = Vec::new();
     let mut at = 0usize;
     while u32_at(at) == Some(0x0403_4b50) {
+        let flags = u16_at(at + 6).ok_or_else(|| bad("header"))?;
+        if flags & 0x8 != 0 {
+            // L6-F7: its sizes follow the data, so the header's are zero.
+            return Err(bad("an entry with a data descriptor"));
+        }
         let method = u16_at(at + 8).ok_or_else(|| bad("header"))?;
         if method != 0 {
             return Err(bad("only stored entries are read"));
@@ -200,7 +227,12 @@ fn stored_entries(archive: &[u8]) -> Result<Vec<(String, Vec<u8>)>, UpdateError>
         }
         at = data_start + size;
     }
-    Ok(entries)
+    match u32_at(at) {
+        // The central directory, or the end record of an empty archive.
+        Some(0x0201_4b50 | 0x0605_4b50) => Ok(entries),
+        None if at == archive.len() => Ok(entries),
+        _ => Err(bad("the entries do not end at the central directory")),
+    }
 }
 
 /// Starts the current version's `exe` under `root` and watches it: a
@@ -216,16 +248,16 @@ pub enum Launch {
     /// It ran; its exit status's success.
     Ran {
         /// Which version.
-        version: String,
+        version: Version,
         /// Whether it exited successfully or reached `interactive`.
         healthy: bool,
     },
     /// It failed twice and was rolled back to `to`.
     RolledBack {
         /// The failed version.
-        from: String,
+        from: Version,
         /// The one restored.
-        to: String,
+        to: Version,
     },
 }
 
@@ -242,13 +274,13 @@ impl Launcher {
     ///
     /// There is no current version, or it cannot be started.
     pub fn launch(&self) -> Result<Launch, UpdateError> {
-        let version =
-            std::fs::read_to_string(self.root.join("current")).map_err(io)?.trim().to_owned();
-        let directory = self.root.join("versions").join(&version);
+        let version = read_version(&self.root.join("current"))?
+            .ok_or_else(|| UpdateError::Io("no version is current".to_owned()))?;
+        let directory = self.root.join("versions").join(version.as_str());
         let status: ExitStatus = std::process::Command::new(directory.join(&self.exe))
             .current_dir(&directory)
             .env("RUSTNATIVE_UPDATE_ROOT", &self.root)
-            .env("RUSTNATIVE_VERSION", &version)
+            .env("RUSTNATIVE_VERSION", version.as_str())
             .status()
             .map_err(io)?;
         let healthy = status.success() || directory.join(".interactive").exists();
@@ -261,11 +293,10 @@ impl Launcher {
             .and_then(|text| text.trim().parse().ok())
             .unwrap_or(0)
             + 1;
-        std::fs::write(self.root.join("failures"), failures.to_string()).map_err(io)?;
+        write_atomically(&self.root.join("failures"), failures.to_string().as_bytes())?;
         if failures >= 2 {
-            if let Ok(previous) = std::fs::read_to_string(self.root.join("previous")) {
-                let previous = previous.trim().to_owned();
-                write_atomically(&self.root.join("current"), previous.as_bytes())?;
+            if let Some(previous) = read_version(&self.root.join("previous"))? {
+                write_atomically(&self.root.join("current"), previous.as_str().as_bytes())?;
                 let _ = std::fs::remove_file(self.root.join("failures"));
                 return Ok(Launch::RolledBack { from: version, to: previous });
             }
@@ -280,7 +311,8 @@ mod tests {
 
     const SECRET: [u8; 32] = [42; 32];
 
-    /// A stored ZIP of `files`, as `rustnative package` writes one.
+    /// A stored ZIP of `files`, as `rustnative package` writes one, ending
+    /// in an end-of-central-directory record.
     fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         for (name, bytes) in files {
@@ -295,20 +327,41 @@ mod tests {
             out.extend_from_slice(name.as_bytes());
             out.extend_from_slice(bytes);
         }
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&[0; 18]);
         out
     }
 
     const APP: &str = "dev.rustnative.demo";
 
+    fn version(text: &str) -> Version {
+        text.parse().unwrap()
+    }
+
+    fn keys() -> [TrustedKey; 1] {
+        [TrustedKey::new(&public_key(&SECRET)).unwrap()]
+    }
+
     fn manifest(version: &str, package: &[u8], rollout: u8) -> UpdateManifest {
         UpdateManifest {
             app: APP.into(),
-            version: version.into(),
+            version: version.parse().unwrap(),
             url: format!("https://updates.example.com/demo-{version}.zip"),
             sha256: rustnative_update::sha256_hex(package),
+            size: u64::try_from(package.len()).unwrap(),
             rollout,
             payload: PayloadKind::Application,
             expires: u64::MAX,
+        }
+    }
+
+    /// What the installation at `root` verifies of `manifest`: a fresh
+    /// installation running 0.0.1, so any offer is newer.
+    fn verified(root: &Path, manifest: &UpdateManifest) -> VerifiedManifest {
+        let fresh = Updater::new(root.join("verifier"), APP, &keys(), "0.0.1").unwrap();
+        match fresh.check(&manifest.sign(&SECRET)) {
+            Ok(Decision::Update(taken)) => *taken,
+            other => panic!("not an update: {other:?}"),
         }
     }
 
@@ -321,16 +374,16 @@ mod tests {
     fn an_update_is_verified_staged_switched_and_rolled_back_when_it_fails() {
         let root = std::env::temp_dir().join(format!("rustnative-update-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let updater = Updater::new(&root, APP, &public_key(&SECRET), "1.0.0").unwrap();
+        let updater = Updater::new(&root, APP, &keys(), "1.0.0").unwrap();
 
         // Version 1.0.0 is installed and runs (a program that succeeds).
         let good = zip(&[("app.exe", &system("whoami.exe"))]);
-        updater.stage(&manifest("1.0.0", &good, 100), &good).unwrap();
-        activate(&root, "1.0.0").unwrap();
+        updater.stage(&verified(&root, &manifest("1.0.0", &good, 100)), &good).unwrap();
+        activate(&root, &version("1.0.0")).unwrap();
         let launcher = Launcher::new(&root, "app.exe");
         assert_eq!(
             launcher.launch().unwrap(),
-            Launch::Ran { version: "1.0.0".into(), healthy: true }
+            Launch::Ran { version: version("1.0.0"), healthy: true }
         );
 
         // A tampered manifest, a wrong package, and a pinned installation
@@ -341,7 +394,10 @@ mod tests {
             .unwrap()
             .replace("updates.example.com", "evil.example.com");
         assert_eq!(updater.check(tampered.as_bytes()), Err(UpdateError::BadSignature));
-        assert_eq!(updater.stage(&offered, &good), Err(UpdateError::BadDigest));
+        assert!(matches!(
+            updater.stage(&verified(&root, &offered), &good),
+            Err(UpdateError::WrongSize { .. } | UpdateError::BadDigest)
+        ));
         updater.pin(true).unwrap();
         assert_eq!(updater.check(&offered.sign(&SECRET)), Ok(Decision::Pinned));
         updater.pin(false).unwrap();
@@ -360,18 +416,18 @@ mod tests {
             panic!("offered")
         };
         updater.stage(&taken, &broken).unwrap();
-        updater.activate("1.1.0").unwrap();
+        updater.activate(&version("1.1.0")).unwrap();
         assert!(
             matches!(launcher.launch().unwrap(), Launch::Ran { healthy: false, .. }),
             "first failure"
         );
         assert_eq!(
             launcher.launch().unwrap(),
-            Launch::RolledBack { from: "1.1.0".into(), to: "1.0.0".into() }
+            Launch::RolledBack { from: version("1.1.0"), to: version("1.0.0") }
         );
         assert_eq!(
             launcher.launch().unwrap(),
-            Launch::Ran { version: "1.0.0".into(), healthy: true }
+            Launch::Ran { version: version("1.0.0"), healthy: true }
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -383,18 +439,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let weights = zip(&[("weights.bin", b"model v2")]);
         let offer = |compatible: &str| {
-            let mut manifest = manifest("2", &weights, 100);
+            let mut manifest = manifest("2.0.0", &weights, 100);
             manifest.payload =
                 PayloadKind::Model { name: "ranker".into(), compatible: compatible.into() };
             manifest.sign(&SECRET)
         };
-        let updater = Updater::new(&root, APP, &public_key(&SECRET), "1.20.0").unwrap();
+        let updater = Updater::new(&root, APP, &keys(), "1.20.0").unwrap();
         assert_eq!(updater.check(&offer("1.2")), Ok(Decision::Incompatible), "1.2 is not 1.20");
         let Ok(Decision::Update(taken)) = updater.check(&offer("1.20")) else {
             panic!("fits 1.20.x")
         };
         updater.stage(&taken, &weights).unwrap();
-        assert_eq!(std::fs::read(root.join("models/ranker/2/weights.bin")).unwrap(), b"model v2");
+        assert_eq!(
+            std::fs::read(root.join("models/ranker/2.0.0/weights.bin")).unwrap(),
+            b"model v2"
+        );
         assert_eq!(
             updater.check(&offer("1.20")),
             Ok(Decision::UpToDate),
@@ -407,17 +466,53 @@ mod tests {
     fn a_package_cannot_write_outside_its_version() {
         let root =
             std::env::temp_dir().join(format!("rustnative-update-escape-{}", std::process::id()));
-        let updater = Updater::new(&root, APP, &public_key(&SECRET), "1.0.0").unwrap();
+        let updater = Updater::new(&root, APP, &keys(), "1.0.0").unwrap();
         for name in ["../../escaped.txt", r"\escaped.txt", "C:escaped.txt"] {
             let evil = zip(&[(name, b"x")]);
             assert!(
                 matches!(
-                    updater.stage(&manifest("2.0.0", &evil, 100), &evil),
+                    updater.stage(&verified(&root, &manifest("2.0.0", &evil, 100)), &evil),
                     Err(UpdateError::BadPackage(_))
                 ),
                 "{name}"
             );
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_version_cannot_name_a_directory_outside_versions() {
+        // L6-F7: `stage` ran `remove_dir_all` on `versions/<version>`, so a
+        // signed `..\..\Documents` deleted outside the installation.
+        for text in [r"..\..\escaped", "../escaped", "C:escaped", "1.0.0/.."] {
+            assert!(text.parse::<Version>().is_err(), "{text}");
+        }
+        // The manifest itself is refused (`rustnative-update`'s
+        // `malformed_manifests_are_refused`), so `stage` only ever sees a
+        // `Version`, which is one path component.
+    }
+
+    #[test]
+    fn an_archive_the_reader_cannot_follow_is_refused() {
+        // L6-F7: an entry with a data descriptor has zero sizes in its
+        // header, so it read as empty and the rest of the archive was
+        // silently dropped.
+        let mut descriptor = Vec::new();
+        descriptor.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        descriptor.extend_from_slice(&[20, 0, 8, 0, 0, 0, 0, 0, 0, 0]);
+        descriptor.extend_from_slice(&[0; 12]);
+        descriptor.extend_from_slice(&5u16.to_le_bytes());
+        descriptor.extend_from_slice(&0u16.to_le_bytes());
+        descriptor.extend_from_slice(b"a.txt");
+        descriptor.extend_from_slice(b"hello");
+        assert!(matches!(stored_entries(&descriptor), Err(UpdateError::BadPackage(_))));
+        let mut trailing = zip(&[("a.txt", b"hello")]);
+        trailing.truncate(trailing.len() - 22);
+        trailing.extend_from_slice(b"junk");
+        assert!(matches!(stored_entries(&trailing), Err(UpdateError::BadPackage(_))));
+        assert_eq!(
+            stored_entries(&zip(&[("a.txt", b"hello")])),
+            Ok(vec![("a.txt".to_owned(), b"hello".to_vec())])
+        );
     }
 }

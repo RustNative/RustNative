@@ -21,7 +21,8 @@ use std::path::PathBuf;
 
 use rustnative_update::write_atomically;
 pub use rustnative_update::{
-    Decision, Installation, PayloadKind, UpdateError, UpdateManifest, public_key,
+    Decision, Installation, PayloadKind, TrustedKey, UpdateError, UpdateManifest, VerifiedManifest,
+    Version, public_key,
 };
 
 #[allow(clippy::needless_pass_by_value, reason = "used as `map_err(io)`")]
@@ -38,18 +39,18 @@ pub struct AndroidUpdater {
 impl AndroidUpdater {
     /// The updater for application `app` keeping its records under `root`
     /// (on a device, `AndroidUpdater::for_application`), running version
-    /// `current`, trusting `public_key` (hex).
+    /// `current`, trusting `keys`.
     ///
     /// # Errors
     ///
-    /// The key is not an Ed25519 public key.
+    /// As [`Installation::new`].
     pub fn new(
         root: impl Into<PathBuf>,
         app: &str,
-        public_key: &str,
+        keys: &[TrustedKey],
         current: &str,
     ) -> Result<Self, UpdateError> {
-        Ok(Self { installation: Installation::new(root, app, public_key, current)? })
+        Ok(Self { installation: Installation::new(root, app, keys, current)? })
     }
 
     /// The updater for this application (`app`, its package name), its
@@ -57,16 +58,16 @@ impl AndroidUpdater {
     ///
     /// # Errors
     ///
-    /// The key is not an Ed25519 public key, or there is no files directory.
+    /// As [`Installation::new`], or there is no files directory.
     #[cfg(target_os = "android")]
     pub fn for_application(
         app: &str,
-        public_key: &str,
+        keys: &[TrustedKey],
         current: &str,
     ) -> Result<Self, UpdateError> {
         let files =
             crate::services::files_dir().map_err(|error| UpdateError::Io(error.to_string()))?;
-        Self::new(files.join("rustnative").join("update"), app, public_key, current)
+        Self::new(files.join("rustnative").join("update"), app, keys, current)
     }
 
     /// This installation's stable rollout bucket, 0–99.
@@ -91,7 +92,7 @@ impl AndroidUpdater {
     ///
     /// # Errors
     ///
-    /// A malformed, unsigned, expired, or other application's manifest.
+    /// As [`Installation::check`].
     pub fn check(&self, manifest: &[u8]) -> Result<Decision, UpdateError> {
         self.installation.check(manifest)
     }
@@ -102,22 +103,23 @@ impl AndroidUpdater {
     ///
     /// # Errors
     ///
-    /// The manifest is not a model's, the digest does not match, or the
-    /// files cannot be written.
+    /// The manifest is not a model's, the size or digest does not match,
+    /// or the files cannot be written.
     pub fn stage_model(
         &self,
-        manifest: &UpdateManifest,
+        manifest: &VerifiedManifest,
         payload: &[u8],
     ) -> Result<PathBuf, UpdateError> {
         let PayloadKind::Model { name, .. } = &manifest.payload else {
             return Err(UpdateError::BadManifest("not a model payload".to_owned()));
         };
         manifest.verify_package(payload)?;
-        let models = self.installation.model_directory(name);
+        // L6-F34: the name and the strict version are each one component.
+        let models = self.installation.model_directory(name)?;
         std::fs::create_dir_all(&models).map_err(io)?;
-        let target = models.join(&manifest.version);
+        let target = models.join(manifest.version.as_str());
         write_atomically(&target, payload)?;
-        write_atomically(&models.join("current"), manifest.version.as_bytes())?;
+        write_atomically(&models.join("current"), manifest.version.as_str().as_bytes())?;
         Ok(target)
     }
 
@@ -129,9 +131,10 @@ impl AndroidUpdater {
     /// # Errors
     ///
     /// The installation came from Google Play ([`UpdateError::Forbidden`]),
-    /// the digest does not match, or the installer refused the session.
+    /// the size or digest does not match, or the installer refused the
+    /// session.
     #[cfg(target_os = "android")]
-    pub fn install(&self, manifest: &UpdateManifest, apk: &[u8]) -> Result<(), UpdateError> {
+    pub fn install(&self, manifest: &VerifiedManifest, apk: &[u8]) -> Result<(), UpdateError> {
         if !matches!(manifest.payload, PayloadKind::Application) {
             return Err(UpdateError::BadManifest("not an application update".to_owned()));
         }
@@ -176,9 +179,10 @@ mod tests {
     fn signed(version: &str, payload: PayloadKind, body: &[u8], rollout: u8) -> Vec<u8> {
         UpdateManifest {
             app: APP.into(),
-            version: version.into(),
+            version: version.parse().expect("a version"),
             url: "https://example.com/x".into(),
             sha256: rustnative_update::sha256_hex(body),
+            size: u64::try_from(body.len()).expect("a size"),
             rollout,
             payload,
             expires: u64::MAX,
@@ -190,7 +194,8 @@ mod tests {
         let directory = std::env::temp_dir()
             .join(format!("rustnative-android-update-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
-        AndroidUpdater::new(directory, APP, &public_key(&SECRET), current).expect("a key")
+        let keys = [TrustedKey::new(&public_key(&SECRET)).expect("a key")];
+        AndroidUpdater::new(directory, APP, &keys, current).expect("an updater")
     }
 
     #[test]
@@ -202,7 +207,13 @@ mod tests {
         assert_eq!(updater.check(tampered.as_bytes()), Err(UpdateError::BadSignature));
         let zero = signed("1.1.0", PayloadKind::Application, b"apk", 0);
         assert_eq!(updater.check(&zero), Ok(Decision::NotYetRolledOut));
-        assert_eq!(installed("older", "1.2.0").check(&manifest), Ok(Decision::UpToDate));
+        assert!(
+            matches!(
+                installed("older", "1.2.0").check(&manifest),
+                Err(UpdateError::Downgrade { .. })
+            ),
+            "a signed older version is refused"
+        );
         updater.pin(true).expect("pinned");
         assert_eq!(updater.check(&manifest), Ok(Decision::Pinned));
     }
@@ -210,10 +221,10 @@ mod tests {
     #[test]
     fn a_model_is_verified_staged_and_made_current() {
         let model = PayloadKind::Model { name: "words".into(), compatible: "1.0".into() };
-        let envelope = signed("3", model, b"weights", 100);
+        let envelope = signed("3.0.0", model, b"weights", 100);
         let updater = installed("model", "1.0.4");
         let Ok(Decision::Update(manifest)) = updater.check(&envelope) else { panic!("an update") };
-        assert_eq!(updater.stage_model(&manifest, b"other"), Err(UpdateError::BadDigest));
+        assert_eq!(updater.stage_model(&manifest, b"weightz"), Err(UpdateError::BadDigest));
         let staged = updater.stage_model(&manifest, b"weights").expect("staged");
         assert_eq!(std::fs::read(staged).ok().as_deref(), Some(&b"weights"[..]));
         assert_eq!(updater.check(&envelope), Ok(Decision::UpToDate));

@@ -1,0 +1,4 @@
+{
+  "manifest": "{\"app\":\"dev.example.notes\",\"version\":\"1.1.0\",\"url\":\"https://example.com/notes-1.1.0.zip\",\"sha256\":\"bc4a71180870f7945155fbb02f4b0a2e3faa2a62d6d31b7039013055ed19869a\",\"rollout\":100,\"payload\":{\"kind\":\"application\"},\"expires\":4102444800}",
+  "signature": "93682d4af43b1efe99f78420317d0029ba896e6a5cce02e3802bc942192de8991755a403aa482da7fdfe3c06e95d5a88dddc8751cd55189487433ce294b76a0a"
+}

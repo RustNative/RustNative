@@ -165,16 +165,24 @@ an older installation. A verified manifest is still refused when it names
 another application id than the installation's, or when it is past its
 `expires` time (default 30 days): a stale manifest served by a compromised
 mirror stops being believed, so republish `latest.json` before it expires.
-Versions compare numerically with pre-releases before their release
-(`1.3.0-beta.2` < `1.3.0`).
+Versions are Semantic Versioning 2.0.0, parsed strictly (`v1.0`, `1.2`, and
+`01.0.0` are refused) and ordered by its precedence, pre-releases before
+their release (`1.3.0-beta.2` < `1.3.0`). A version older than the one
+installed is refused (`UpdateError::Downgrade`). The manifest signs the
+package's size as well as its SHA-256, so a download stops at that size.
+Installations trust a list of keys (`TrustedKey`), each retirable at a time,
+so a key can be rotated by a release; `docs/deploy/update-rules.md` has the
+rules and what they leave open.
 
 An MSIX installed from a web page or a share updates through App Installer
 instead: `rustnative package windows --format msix --appinstaller <url>`
 also writes the `.appinstaller` file, which points App Installer at `<url>`
 and asks it to check on every launch.
 
-In the application: `Updater::check` reads the manifest, and `stage`
-verifies the package and unpacks it beside the running version. `activate`
+In the application: `Updater::check` reads the manifest and, for an update,
+returns a `VerifiedManifest`; `VerifiedManifest::read_package` reads the
+download up to its signed size, and `stage` verifies the package and
+unpacks it beside the running version. `activate`
 switches versions atomically. `Launcher` starts the current version and
 rolls back one that fails twice before `interactive`.
 

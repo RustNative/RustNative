@@ -354,7 +354,7 @@ pub enum UpdateCommand {
     },
     /// Write a signed update manifest for a package.
     Manifest {
-        /// The version offered.
+        /// The version offered (Semantic Versioning 2.0.0, such as `1.2.0`).
         #[arg(long)]
         version: String,
         /// Where the package will be downloaded from.
@@ -416,11 +416,13 @@ pub fn run_update(here: &Path, command: UpdateCommand) -> Result<()> {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs());
+            let version = version.parse().map_err(usage)?;
             let manifest = rustnative_update::UpdateManifest {
                 app: project.config.app.id.clone(),
                 version,
                 url,
                 sha256: rustnative_update::sha256_hex(&bytes),
+                size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
                 rollout: rollout.min(100),
                 payload: rustnative_update::PayloadKind::Application,
                 expires: now.saturating_add(expires_in_days.saturating_mul(86_400)),

@@ -34,3 +34,67 @@ An update can carry a model or a data file instead of the application
 with, and the payload is verified and staged the same way as an
 application update. On hosts that forbid code updates, this is the only
 kind of update allowed.
+
+## What a manifest must pass
+
+`rustnative_update::Installation::check` is the verifier, and only it makes
+a `VerifiedManifest`; a host stages or installs nothing else. In order:
+
+1. **Signature.** Ed25519 over the manifest's published bytes, by one of the
+   installation's `TrustedKey`s that is not retired at the time of the
+   check (`TrustedKey::not_after`). To rotate a key, ship a release that
+   trusts the old key and the new one, retire the old one with `not_after`,
+   and sign with the new one from then on. To revoke a key, ship a release
+   that no longer lists it.
+2. **Fields.** `version` is Semantic Versioning 2.0.0, parsed strictly
+   (`v1.0.0`, `1.2`, `1.2.x`, `01.0.0`, and a number past 64 bits are
+   refused, never read as some other version); `sha256` is 64 hex digits;
+   `rollout` is at most 100; a model's `name` is one safe directory name
+   (letters, digits, `-`, `_`, `.`, not starting with `.`) and its
+   `compatible` is one to three numbers; `size` is present. Each failure is
+   `UpdateError::BadManifest`.
+3. **Application and expiry**, as before.
+4. **No downgrade.** A version older than the one installed (the running
+   application, or the model's `current`) is `UpdateError::Downgrade`, so a
+   validly signed old release cannot bring back its bugs. The same version
+   is `UpToDate`; build metadata (`+…`) never makes a version newer.
+5. **Pin and rollout.** A pin names the version it holds and lapses once
+   another version runs. A rollout bucket comes from a random installation
+   id kept on disk; an id file that cannot be parsed is replaced with a
+   fresh one, never read as bucket 0.
+
+Every update record (`installation-id`, `pinned`, `current`, `previous`,
+staged files) is written with `rustnative_core::fs::write_atomic`: a unique
+temporary file, flushed, renamed. Any failure to read a record other than
+its absence is an error, never a default.
+
+The package is bounded by the signed `size`: `VerifiedManifest::read_package`
+stops reading one byte past it, and `verify_package` checks the length and
+then the SHA-256. Manifest format version 2 added `size`; a version 1
+manifest (no `size`) is refused (`crates/rustnative-update/tests/fixtures/manifest/v1.json`),
+and a version 1 reader ignores the field.
+
+## Compared with TUF
+
+The Update Framework (TUF) defends against key compromise, freeze,
+rollback, mix-and-match, and endless-data attacks with separate roles
+(root, targets, snapshot, timestamp), each with its own keys and a
+threshold of signatures. RustNative's channel covers:
+
+| TUF defence | Here |
+|---|---|
+| Arbitrary software (unsigned or tampered package) | Ed25519 over the manifest's bytes, and the package's SHA-256 and size in the signed manifest |
+| Rollback | The installed version is the floor (`Downgrade`) |
+| Endless data | The signed `size` stops the download |
+| Freeze | `expires`, against the system clock |
+| Key rotation and revocation | A list of trusted keys, each with an optional retirement time; rotation and revocation ship in a release |
+| Wrong target (mix-and-match) | One manifest names one package for one application id |
+
+What remains, and is not claimed: **threshold signatures and role
+separation**. One key signs everything, so one stolen key signs a release
+until a client update retires it, and a lost key can only be replaced by a
+release signed with it (or by reinstalling). There is no timestamp role, so
+freeze protection is only as good as the clock: a clock set back makes an
+expired manifest acceptable again, and the installation does not remember
+the newest time it has seen. And there is no root of trust that can be
+updated without shipping code.
