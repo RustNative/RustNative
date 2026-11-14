@@ -29,6 +29,8 @@ enum Item {
     Panics,
     /// Never finishes on its first run (its worker died); then succeeds.
     HangsOnce,
+    /// Runs for longer than its lease, healthily, then succeeds.
+    Slow,
 }
 
 /// A queue under test.
@@ -102,6 +104,22 @@ async fn a_dead_workers_lease_expires(queue: &dyn Queue, lease: Duration) {
     assert!(queue.ran().contains(&"hangs".to_owned()), "claimed again after the lease");
 }
 
+// I4 (U14 review): a live item that runs past its lease keeps it, renewed
+// by its worker, so another worker polling meanwhile does not take it.
+async fn a_live_item_past_its_lease_is_not_taken(queue: &dyn Queue, runs_for: Duration) {
+    queue.push("slow", Item::Slow);
+    let other_worker = async {
+        let deadline = tokio::time::Instant::now() + runs_for + Duration::from_millis(500);
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            queue.work().await;
+        }
+    };
+    tokio::join!(queue.work(), other_worker);
+    let runs = queue.ran().iter().filter(|id| *id == "slow").count();
+    assert_eq!(runs, 1, "ran once, by the worker that holds it");
+}
+
 fn a_claim_does_not_scan_finished_history(queue: &dyn Queue) {
     queue.fill_history(10_000);
     let connection = queue.db().get();
@@ -143,6 +161,10 @@ impl EventHandler for Recorder {
                     result.failed.push((event.id.clone(), "the service refused".into()));
                 }
                 Some("hangs") if event.attempt == 1 => std::future::pending::<()>().await,
+                Some("slow") => {
+                    tokio::time::sleep(EVENTS_SLOW).await;
+                    self.ran.lock().unwrap().push(event.id.clone());
+                }
                 _ => self.ran.lock().unwrap().push(event.id.clone()),
             }
         }
@@ -171,6 +193,7 @@ impl Queue for Events {
             Item::Failing => "failing",
             Item::Panics => "panics",
             Item::HangsOnce => "hangs",
+            Item::Slow => "slow",
         };
         let event = EventEnvelope::new(id, "test", "item", json!({ "item": item }));
         assert!(self.runner.publish(&event).unwrap());
@@ -280,6 +303,11 @@ impl Job for Work {
                 Err("the service refused".into())
             }
             "hangs" if context.attempt == 1 => std::future::pending().await,
+            "slow" => {
+                tokio::time::sleep(JOBS_SLOW).await;
+                ran(self.id.clone());
+                Ok(())
+            }
             _ => {
                 ran(self.id.clone());
                 Ok(())
@@ -308,6 +336,7 @@ impl Queue for JobQueue {
             Item::Failing => "failing",
             Item::Panics => "panics",
             Item::HangsOnce => "hangs",
+            Item::Slow => "slow",
         };
         let work = Work { queue: self.name.clone(), id: id.to_owned(), item: item.to_owned() };
         assert!(self.jobs.enqueue(&work, Some(id)).unwrap());
@@ -386,7 +415,7 @@ async fn jobs_dead_letter_an_undecodable_row() {
 
 #[tokio::test]
 async fn jobs_lease_expires_when_the_worker_dies() {
-    let lease = Duration::from_secs(1);
+    let lease = Duration::from_secs(3);
     a_dead_workers_lease_expires(&jobs("q-jobs-lease", |j| j.lease(lease)), lease).await;
 }
 
@@ -401,4 +430,20 @@ async fn jobs_finished_rows_are_deleted_after_retention() {
         j.retain(Duration::ZERO)
     }))
     .await;
+}
+
+/// How long a slow item runs: longer than the queue's lease in its test.
+const EVENTS_SLOW: Duration = Duration::from_millis(900);
+const JOBS_SLOW: Duration = Duration::from_millis(4500);
+
+#[tokio::test]
+async fn events_keep_a_live_events_lease() {
+    let queue = events("q-events-renewal", |r| r.lease(Duration::from_millis(300)));
+    a_live_item_past_its_lease_is_not_taken(&queue, EVENTS_SLOW).await;
+}
+
+#[tokio::test]
+async fn jobs_keep_a_live_jobs_lease() {
+    let queue = jobs("q-jobs-renewal", |j| j.lease(Duration::from_secs(3)));
+    a_live_item_past_its_lease_is_not_taken(&queue, JOBS_SLOW).await;
 }

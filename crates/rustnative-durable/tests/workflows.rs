@@ -502,3 +502,108 @@ async fn replay_after_a_crash_at_any_step_gives_the_same_result_and_effects() {
         }
     }
 }
+
+/// Charges, fails to ship, and its refund always fails.
+struct HopelessSaga(Arc<AtomicU32>);
+
+#[async_trait::async_trait]
+impl Workflow for HopelessSaga {
+    const KIND: &'static str = "hopeless-saga";
+    type Input = ();
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
+        context.step("charge", |_| async { Ok(()) }).await?;
+        let attempts = Arc::clone(&self.0);
+        context.compensate("refund", move || async move {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            Err("the bank is gone".to_owned())
+        });
+        context.step("ship", |_| async { Err::<(), _>("the courier refused".to_owned()) }).await?;
+        Ok(())
+    }
+}
+
+// I3 (U14 review): a compensation that fails on every attempt is parked
+// for a person after a bounded number of attempts, not retried forever.
+#[tokio::test]
+async fn a_compensation_that_always_fails_is_parked() {
+    let attempts = Arc::new(AtomicU32::new(0));
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-hopeless-compensation", 2).unwrap();
+    let engine = LocalEngine::new(db)
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(HopelessSaga(Arc::clone(&attempts)));
+    engine.start::<HopelessSaga>("h", &()).unwrap();
+    for _ in 0..20 {
+        engine.run_until_idle().await;
+        clock.fetch_add(7_200_000, Ordering::SeqCst);
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 5, "five attempts, then a person decides");
+    let Some(Status::Parked(why)) = engine.status("h") else { panic!("{:?}", engine.status("h")) };
+    assert!(why.contains("courier") && why.contains("bank"), "{why}");
+    assert!(engine.resume("h").unwrap());
+    engine.run_until_idle().await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 6, "resumed: the compensation runs again");
+}
+
+/// Ships slowly the first time, at once afterwards.
+struct SlowShip(Counters);
+
+#[async_trait::async_trait]
+impl Workflow for SlowShip {
+    const KIND: &'static str = "slow-ship";
+    type Input = ();
+    type Output = String;
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<String, WorkflowError> {
+        let shipped = Arc::clone(&self.0.shipped);
+        context
+            .step("ship", |_| async move {
+                if shipped.fetch_add(1, Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                Ok(())
+            })
+            .await?;
+        let refunded = Arc::clone(&self.0.refunded);
+        context.compensate("refund", move || async move {
+            refunded.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        Ok("shipped".into())
+    }
+}
+
+// M1 (U14 review), L9-F51: a runner whose lease expired mid-step neither
+// records its step nor changes the status; the runner that claimed the
+// execution after it decides the outcome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runner_that_lost_its_lease_changes_nothing() {
+    let counters = Counters::default();
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-lost-lease", 4).unwrap();
+    let engine = LocalEngine::new(db.clone())
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(SlowShip(counters.clone()));
+    engine.start::<SlowShip>("o", &()).unwrap();
+    let slow = engine.clone();
+    let first = tokio::spawn(async move { slow.run_until_idle().await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The first runner is inside its step; its lease runs out.
+    clock.fetch_add(61_000, Ordering::SeqCst);
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("o"), Some(Status::Completed("\"shipped\"".into())));
+    first.await.unwrap();
+    assert_eq!(engine.status("o"), Some(Status::Completed("\"shipped\"".into())));
+    assert_eq!(counters.refunded.load(Ordering::SeqCst), 0, "the loser undid nothing");
+    let steps: i64 = db
+        .get()
+        .query_row("SELECT COUNT(*) FROM _workflow_steps WHERE workflow = 'o'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(steps, 1, "the step is recorded once");
+}

@@ -284,8 +284,17 @@ enum Input<A: Actor> {
     Alarm(i64),
 }
 
+/// An actor id's mailbox, and its turn: the lock each instance of the id
+/// holds for its whole life, so that a new instance starts only once the
+/// previous one (still handling what was sent before its eviction) ends.
 #[cfg(feature = "local")]
-type Mailboxes<A> = Arc<Mutex<HashMap<ActorId, mpsc::Sender<Input<A>>>>>;
+struct Slot<A: Actor> {
+    sender: mpsc::Sender<Input<A>>,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[cfg(feature = "local")]
+type Mailboxes<A> = Arc<Mutex<HashMap<ActorId, Slot<A>>>>;
 
 /// Actors of type `A`, in this process.
 ///
@@ -346,15 +355,17 @@ impl<A: Actor> LocalActorSystem<A> {
 
     fn mailbox(&self, id: &str) -> Result<mpsc::Sender<Input<A>>, String> {
         let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(sender) = running.get(id).filter(|sender| !sender.is_closed()) {
-            return Ok(sender.clone());
+        if let Some(slot) = running.get(id).filter(|slot| !slot.sender.is_closed()) {
+            return Ok(slot.sender.clone());
         }
-        running.retain(|_, sender| !sender.is_closed());
+        // An evicted instance still draining keeps its slot (and its turn).
+        running.retain(|_, slot| !slot.sender.is_closed() || slot.turn.try_lock().is_err());
         if running.len() >= self.actors {
             return Err(format!("{} actors are running, the limit", running.len()));
         }
+        let turn = running.get(id).map_or_else(Arc::default, |slot| Arc::clone(&slot.turn));
         let (sender, receiver) = mpsc::channel::<Input<A>>(self.mailbox);
-        running.insert(id.to_owned(), sender.clone());
+        running.insert(id.to_owned(), Slot { sender: sender.clone(), turn: Arc::clone(&turn) });
         let backend: Arc<dyn Backend> = self.backend.clone();
         let context = ActorContext::new(id.to_owned(), Storage::new(backend, id));
         let task = ActorTask {
@@ -362,6 +373,7 @@ impl<A: Actor> LocalActorSystem<A> {
             receiver,
             running: Arc::clone(&self.running),
             sender: sender.clone(),
+            turn,
             alarms: Arc::clone(&self.backend),
             idle: self.idle,
         };
@@ -400,7 +412,7 @@ impl<A: Actor> LocalActorSystem<A> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .filter(|sender| !sender.is_closed())
+            .filter(|slot| !slot.sender.is_closed())
             .count()
     }
 
@@ -452,6 +464,7 @@ struct ActorTask<A: Actor> {
     receiver: mpsc::Receiver<Input<A>>,
     running: Mailboxes<A>,
     sender: mpsc::Sender<Input<A>>,
+    turn: Arc<tokio::sync::Mutex<()>>,
     alarms: Arc<SqliteBackend>,
     idle: Duration,
 }
@@ -459,28 +472,32 @@ struct ActorTask<A: Actor> {
 #[cfg(feature = "local")]
 impl<A: Actor> ActorTask<A> {
     async fn run(mut self) {
+        // One instance of the id at a time: wait for the previous one.
+        let turn = Arc::clone(&self.turn).lock_owned().await;
         let mut actor = None;
         loop {
-            let input = match tokio::time::timeout(self.idle, self.receiver.recv()).await {
-                Ok(Some(input)) => input,
-                Ok(None) => return,
+            match tokio::time::timeout(self.idle, self.receiver.recv()).await {
+                Ok(Some(input)) => self.handle(&mut actor, input).await,
+                Ok(None) => break,
                 Err(_) => {
-                    // Evicted: no new sender can reach this mailbox once it
-                    // is out of the map and closed, and what was already
-                    // sent is still handled.
-                    self.running
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .retain(|_, sender| !sender.same_channel(&self.sender));
+                    // Evicted: once closed, the mailbox takes nothing new
+                    // (a sender then starts the next instance, which waits
+                    // for this turn), and what was already sent is handled.
                     self.receiver.close();
                     while let Some(input) = self.receiver.recv().await {
                         self.handle(&mut actor, input).await;
                     }
-                    return;
+                    break;
                 }
-            };
-            self.handle(&mut actor, input).await;
+            }
         }
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if running.get(&self.context.id).is_some_and(|slot| slot.sender.same_channel(&self.sender))
+        {
+            running.remove(&self.context.id);
+        }
+        drop(running);
+        drop(turn);
     }
 
     async fn handle(&self, actor: &mut Option<A>, input: Input<A>) {

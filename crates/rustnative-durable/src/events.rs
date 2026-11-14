@@ -168,8 +168,8 @@ impl EventRunner {
     /// renewed while the handler runs). An event whose runner died is
     /// claimed again once its lease expires.
     #[must_use]
-    pub const fn lease(mut self, lease: Duration) -> Self {
-        self.lease = lease;
+    pub fn lease(mut self, lease: Duration) -> Self {
+        self.lease = lease.max(Duration::from_millis(3));
         self
     }
 
@@ -265,20 +265,30 @@ impl EventRunner {
         if !fresh.is_empty() {
             batches.push(fresh);
         }
+        // Every event claimed here stays leased while any batch runs, not
+        // only the batch being handled.
+        let held: Vec<String> = batches.iter().flatten().map(|event| event.id.clone()).collect();
         for batch in batches {
-            self.handle(&batch, &lease).await?;
+            self.handle(&batch, &held, &lease).await?;
         }
         Ok(taken)
     }
 
-    async fn handle(&self, batch: &[EventEnvelope], lease: &str) -> Result<(), DbError> {
+    async fn handle(
+        &self,
+        batch: &[EventEnvelope],
+        held: &[String],
+        lease: &str,
+    ) -> Result<(), DbError> {
         let scope = RequestScope::default();
+        // Never blocks: the handler may hold every pooled connection.
         let renew = || {
             let until = now_ms().saturating_add(ms(self.lease));
-            for event in batch {
-                let _ = self.db.get().execute(
+            let Some(connection) = self.db.try_get() else { return };
+            for id in held {
+                let _ = connection.execute(
                     "UPDATE _events SET next_at = ?3 WHERE id = ?1 AND lease = ?2 AND status = 'ready'",
-                    rusqlite::params![event.id, lease, until],
+                    rusqlite::params![id, lease, until],
                 );
             }
         };

@@ -22,6 +22,12 @@
 //! jobs are kept until a person removes them. The claim query's index
 //! holds only queued and running jobs, so history does not slow a claim.
 //!
+//! **Migrating** (layer-solidity U14, breaking): `Schedule::parse`
+//! returns a [`ScheduleError`]; [`Jobs::every`] and [`Jobs::work_until_idle`]
+//! return a `Result`; [`Jobs::enqueue`] refuses a kind that is not
+//! registered; `Jobs::new` no longer re-queues running jobs (their leases
+//! do). The `_jobs` table gains `lease` and `finished_at`, added in place.
+//!
 //! ```no_run
 //! # async fn example(db: rustnative_server::db::Db) {
 //! use rustnative_server::jobs::{Job, JobContext, Jobs};
@@ -350,7 +356,10 @@ fn as_i64(value: u64) -> i64 {
 
 /// Runs `work`, calling `renew` every `period` until it finishes: how a
 /// queue keeps its lease on an item that a worker is still working on, so
-/// that only an item whose worker died is claimed again.
+/// that only an item whose worker died is claimed again. `renew` runs in
+/// the task it protects, so it must never block: the queues renew through
+/// [`Db::try_get`] and skip a renewal while every connection is in use (a
+/// lease lasts three renewal periods).
 pub async fn heartbeat<T>(
     work: impl Future<Output = T>,
     period: Duration,
@@ -462,10 +471,12 @@ impl Jobs {
     }
 
     /// How long a claimed job is held for its worker (default a minute,
-    /// renewed while it runs; at least a second).
+    /// renewed every third of it while it runs). At least three seconds:
+    /// the queue keeps whole seconds, so a lease must outlast a renewal
+    /// period plus the second it is rounded down by.
     #[must_use]
     pub fn lease(mut self, lease: Duration) -> Self {
-        self.lease = lease.max(Duration::from_secs(1));
+        self.lease = lease.max(Duration::from_secs(3));
         self
     }
 
@@ -504,7 +515,9 @@ impl Jobs {
     pub fn every<J: Job>(mut self, schedule: Schedule, job: &J) -> Result<Self, DbError> {
         let payload =
             serde_json::to_string(job).map_err(|error| DbError::Task(error.to_string()))?;
-        let name = format!("{} {}", J::KIND, schedule.expression());
+        // Two `every` calls differ by their kind, expression, zone, or
+        // payload; each has its own stored next firing.
+        let name = format!("{} {} {:?} {payload}", J::KIND, schedule.expression(), schedule.zone);
         self.schedules.push((name, J::KIND, schedule, payload));
         Ok(self)
     }
@@ -529,10 +542,21 @@ impl Jobs {
         key: Option<&str>,
         at: u64,
     ) -> Result<bool, DbError> {
+        self.enqueue_on(&self.db.get(), kind, payload, key, at)
+    }
+
+    fn enqueue_on(
+        &self,
+        connection: &rusqlite::Connection,
+        kind: &str,
+        payload: &str,
+        key: Option<&str>,
+        at: u64,
+    ) -> Result<bool, DbError> {
         let Some((_, max)) = self.runners.get(kind) else {
             return Err(DbError::Task(format!("no job kind {kind:?} is registered")));
         };
-        let added = self.db.get().execute(
+        let added = connection.execute(
             "INSERT OR IGNORE INTO _jobs (kind, payload, idempotency_key, max_attempts, run_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![kind, payload, key, max, as_i64(at)],
         )?;
@@ -544,29 +568,33 @@ impl Jobs {
     /// workers enqueue a firing once and a busy worker skips none.
     fn enqueue_scheduled(&self, now: u64) -> Result<(), DbError> {
         for (name, kind, schedule, payload) in &self.schedules {
-            let connection = self.db.get();
-            connection.execute(
+            let mut connection = self.db.get();
+            // The advance and the firing's job commit together, so a crash
+            // between them loses no firing.
+            let transaction =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            transaction.execute(
                 "INSERT OR IGNORE INTO _job_schedules (name, next) VALUES (?1, ?2)",
                 rusqlite::params![name, as_i64(schedule.next_after(now.saturating_sub(60)))],
             )?;
-            let due: i64 = connection.query_row(
+            let due: i64 = transaction.query_row(
                 "SELECT next FROM _job_schedules WHERE name = ?1",
                 [name],
                 |row| row.get(0),
             )?;
-            if due > as_i64(now) {
-                continue;
+            if due <= as_i64(now) {
+                let following = as_i64(schedule.next_after(now));
+                let advanced = transaction.execute(
+                    "UPDATE _job_schedules SET next = ?3 WHERE name = ?1 AND next = ?2",
+                    rusqlite::params![name, due, following],
+                )?;
+                if advanced == 1 {
+                    let key = format!("schedule:{name}:{due}");
+                    let at = u64::try_from(due).unwrap_or(0);
+                    self.enqueue_on(&transaction, kind, payload, Some(&key), at)?;
+                }
             }
-            let following = as_i64(schedule.next_after(now));
-            let advanced = connection.execute(
-                "UPDATE _job_schedules SET next = ?3 WHERE name = ?1 AND next = ?2",
-                rusqlite::params![name, due, following],
-            )?;
-            drop(connection);
-            if advanced == 1 {
-                let key = format!("schedule:{name}:{due}");
-                self.enqueue_at(kind, payload, Some(&key), u64::try_from(due).unwrap_or(0))?;
-            }
+            transaction.commit()?;
         }
         Ok(())
     }
@@ -619,7 +647,8 @@ impl Jobs {
                         catch_panic(runner(payload, JobContext { db: self.db.clone(), attempt }));
                     let renew = || {
                         let until = as_i64(self.now() + lease_secs);
-                        let _ = self.db.get().execute(
+                        let Some(connection) = self.db.try_get() else { return };
+                        let _ = connection.execute(
                             "UPDATE _jobs SET run_at = ?3 WHERE id = ?1 AND lease = ?2",
                             rusqlite::params![id, lease, until],
                         );

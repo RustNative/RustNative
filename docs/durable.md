@@ -56,12 +56,15 @@ engine.signal("order-42", "approve", &true)?;
 - **Compensation.** If the workflow fails, each `compensate` registered
   for a completed step runs, newest first. A compensation that succeeds is
   journaled. One that fails leaves the execution `Status::Compensating`,
-  and it is retried with backoff (2, 4, 8 … seconds, at most an hour)
-  until it succeeds; then the execution is `Failed`.
+  and it is retried with backoff (2, 4, 8 … seconds, at most an hour);
+  once it succeeds the execution is `Failed`. A compensation that fails on
+  five attempts parks the execution (`Status::Parked`, with its error);
+  `LocalEngine::resume` runs the compensations again.
 - **One runner at a time.** Several runners may share one database: a
   clone of the engine, a second server instance, a timer beside a "run
   now" call. A runner claims an execution with a lease (60 seconds,
-  renewed while it runs) before replaying it. Every journal write and
+  renewed while it runs, without ever waiting for a pooled connection; a
+  renewal is skipped while every connection is in use) before replaying it. Every journal write and
   status change holds only while the runner holds the lease, so a step
   never runs in two runners at once, and a runner that lost the lease
   stops with `WorkflowError::Interrupted` instead of failing the
@@ -106,8 +109,9 @@ runs.
 - Time, randomness, and I/O are reachable only through the context
   (`now`, `random`, and `step`). The context exposes no services.
 - If a replay asks for a different step than the one recorded at that
-  position, the workflow fails with `WorkflowError::Divergence`, naming
-  both steps. It does not continue on a history that is wrong.
+  position, the execution is parked (`Status::Parked`) with
+  `WorkflowError::Divergence`, naming both steps. It does not continue on
+  a history that is wrong, and nothing is compensated.
 - The compiler cannot stop a workflow from calling the standard library's
   clock or random source directly. Put this `clippy.toml` beside the
   workflow module so such calls fail lint:

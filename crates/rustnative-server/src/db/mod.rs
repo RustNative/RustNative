@@ -160,6 +160,16 @@ impl Db {
         }
     }
 
+    /// Borrows a connection if one is idle now, without waiting: for work
+    /// that must never block, such as renewing a lease from inside the
+    /// task that holds the other connections.
+    #[must_use]
+    pub fn try_get(&self) -> Option<Pooled> {
+        let mut idle = self.pool.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        idle.pop()
+            .map(|connection| Pooled { connection: Some(connection), pool: Arc::clone(&self.pool) })
+    }
+
     /// Runs `work` with a connection on the blocking pool.
     ///
     /// # Errors

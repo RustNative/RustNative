@@ -274,3 +274,36 @@ fn a_daily_schedule_runs_once_each_day_through_the_changes() {
         assert_eq!(last - first + 1, 20, "{zone_name}: no day skipped");
     }
 }
+
+static HOLDER_RUNS: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Serialize, Deserialize)]
+struct HoldsTheConnection;
+
+#[async_trait::async_trait]
+impl Job for HoldsTheConnection {
+    const KIND: &'static str = "holds-the-connection";
+    async fn run(&self, context: &JobContext) -> Result<(), String> {
+        let connection = context.db.get();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        drop(connection);
+        HOLDER_RUNS.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+// I4 (U14 review): renewing the lease never waits for a pooled connection,
+// so a job that holds the pool's only connection across an await, past
+// its lease, does not hang its own worker.
+#[tokio::test]
+async fn a_job_holding_the_only_connection_past_its_lease_finishes() {
+    let db = Db::memory("jobs-one-connection", 1).unwrap();
+    let jobs =
+        Jobs::new(db).unwrap().lease(Duration::from_secs(3)).register::<HoldsTheConnection>();
+    jobs.enqueue(&HoldsTheConnection, None).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), jobs.work_until_idle())
+        .await
+        .expect("the worker did not hang")
+        .unwrap();
+    assert_eq!(HOLDER_RUNS.load(Ordering::SeqCst), 1);
+}

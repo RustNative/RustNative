@@ -503,8 +503,9 @@ pub enum Status {
     /// Failed (and compensated), with why.
     Failed(String),
     /// Stopped without an outcome and without compensation, until a person
-    /// acts ([`LocalEngine::resume`]): it diverged from its journal, or it
-    /// crashed its runner on every attempt. With why.
+    /// acts ([`LocalEngine::resume`]): it diverged from its journal, it
+    /// crashed its runner on every attempt, or a compensation failed on
+    /// every attempt. With why.
     Parked(String),
 }
 
@@ -691,7 +692,8 @@ impl LocalEngine {
     /// SQLite refused.
     pub fn resume(&self, id: &str) -> Result<bool, WorkflowError> {
         let resumed = self.db.get().execute(
-            "UPDATE _workflows SET status = 'running', output = NULL, crashes = 0, wake_at = 0
+            "UPDATE _workflows SET status = 'running', output = NULL, crashes = 0, retries = 0,
+                last_error = NULL, wake_at = 0
              WHERE id = ?1 AND status = 'parked'",
             [id],
         )?;
@@ -747,16 +749,19 @@ impl LocalEngine {
             compensations: Vec::new(),
             now: self.now(),
         };
+        // Never blocks: the workflow may hold every pooled connection.
         let renew = || {
             let until = as_i64(self.now().saturating_add(ms(self.lease)));
-            let _ = self.db.get().execute(
+            let Some(connection) = self.db.try_get() else { return };
+            let _ = connection.execute(
                 "UPDATE _workflows SET lease_until = ?3 WHERE id = ?1 AND lease = ?2",
                 rusqlite::params![id, lease, until],
             );
         };
         let run = std::panic::AssertUnwindSafe(workflow(context, input)).catch_unwind();
+        let ended = heartbeat(run, self.lease / 3, renew).await;
         let retry = as_i64(self.now().saturating_add(ms(Jobs::backoff(attempt))));
-        match heartbeat(run, self.lease / 3, renew).await {
+        match ended {
             Ok((_, Ok(output))) => {
                 if !self.settle(COMPLETE, rusqlite::params![id, lease, output, now])? {
                     let why = "its replay finished after it had failed";
@@ -807,11 +812,25 @@ impl LocalEngine {
                         [&id],
                         |row| row.get(0),
                     )?;
+                    // Bounded: after the limit a person decides (`resume`
+                    // runs the compensations again).
+                    if retries + 1 >= self.crash_limit {
+                        let parked = format!(
+                            "{error}; compensation {why}, on each of {} attempts",
+                            retries + 1
+                        );
+                        self.settle(PARK, rusqlite::params![id, lease, parked])?;
+                        return Ok(());
+                    }
                     let wake = self.now().saturating_add(ms(Jobs::backoff(retries + 1)));
                     self.settle(
                         COMPENSATION_FAILED,
                         rusqlite::params![id, lease, why, as_i64(wake)],
                     )?;
+                    return Ok(());
+                }
+                Err(divergence @ WorkflowError::Divergence { .. }) => {
+                    self.settle(PARK, rusqlite::params![id, lease, divergence.to_string()])?;
                     return Ok(());
                 }
                 Err(_) => {
@@ -829,11 +848,21 @@ impl LocalEngine {
 
     fn prune(&self) -> Result<(), DbError> {
         let before = as_i64(self.now().saturating_sub(ms(self.retain)));
-        let connection = self.db.get();
-        connection.execute_batch("BEGIN IMMEDIATE")?;
-        let pruned = (|| {
+        let mut connection = self.db.get();
+        let expired = connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM _workflows
+             WHERE status IN ('completed', 'failed') AND finished_at < ?1)",
+            [before],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !expired {
+            return Ok(());
+        }
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        {
             for table in ["_workflow_steps", "_workflow_versions", "_workflow_signals"] {
-                connection.execute(
+                transaction.execute(
                     &format!(
                         "DELETE FROM {table} WHERE workflow IN (SELECT id FROM _workflows
                          WHERE status IN ('completed', 'failed') AND finished_at < ?1)"
@@ -841,14 +870,13 @@ impl LocalEngine {
                     [before],
                 )?;
             }
-            connection.execute(
+            transaction.execute(
                 "DELETE FROM _workflows WHERE status IN ('completed', 'failed') AND finished_at < ?1",
                 [before],
             )?;
-            Ok::<_, rusqlite::Error>(())
-        })();
-        connection.execute_batch(if pruned.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
-        Ok(pruned?)
+        }
+        transaction.commit()?;
+        Ok(())
     }
 }
 
@@ -925,24 +953,32 @@ impl WorkflowEngine for LocalEngine {
 
     async fn run_until_idle(&self) {
         let now = as_i64(self.now());
-        let runnable: Vec<(String, String, String)> = {
+        let runnable: Result<Vec<(String, String, String)>, rusqlite::Error> = (|| {
             let connection = self.db.get();
-            let Ok(mut statement) = connection.prepare(
+            let mut statement = connection.prepare(
                 "SELECT id, kind, input FROM _workflows
                  WHERE status IN ('running', 'compensating') AND wake_at <= ?1 AND lease_until <= ?1",
-            ) else {
+            )?;
+            let rows =
+                statement.query_map([now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            rows.collect()
+        })();
+        let runnable = match runnable {
+            Ok(runnable) => runnable,
+            Err(error) => {
+                eprintln!("rustnative-durable: workflows: {error}");
                 return;
-            };
-            statement
-                .query_map([now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-                .map(|rows| rows.filter_map(Result::ok).collect())
-                .unwrap_or_default()
+            }
         };
         for (id, kind, input) in runnable {
             // A database error interrupts this execution's run; its lease
             // expires and a later tick runs it again.
-            let _ = self.run_one(id, kind, input).await;
+            if let Err(error) = self.run_one(id, kind, input).await {
+                eprintln!("rustnative-durable: workflows: {error}");
+            }
         }
-        let _ = self.prune();
+        if let Err(error) = self.prune() {
+            eprintln!("rustnative-durable: workflows: {error}");
+        }
     }
 }

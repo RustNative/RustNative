@@ -93,28 +93,44 @@ where
             (200, serde_json::to_string(&reply).unwrap_or_else(|_| "null".into()))
         }
         Some("alarm") => {
-            let mut actor = None;
-            if backend.take_alarm(id, now_ms()) {
-                match A::start(id, &storage) {
-                    Ok(started) => actor = Some(started),
-                    Err(failure) => return error(503, &failure.to_string()),
-                }
+            // The alarm is cleared only after it has been handled, and only
+            // if the actor did not set another meanwhile: a storage error
+            // (503) leaves it for the scheduler's next call.
+            let at = match backend.due_alarm(id, now_ms()) {
+                Ok(Some(at)) => at,
+                Ok(None) => return (200, serde_json::json!({ "fired": false }).to_string()),
+                Err(failure) => return error(503, &failure.to_string()),
+            };
+            let mut actor = match A::start(id, &storage) {
+                Ok(actor) => actor,
+                Err(failure) => return error(503, &failure.to_string()),
+            };
+            rustnative_server::serverless::block_on(actor.alarm(&context));
+            if let Err(failure) = backend.finish_alarm(id, at) {
+                return error(503, &failure.to_string());
             }
-            let fired = actor.is_some();
-            if let Some(mut actor) = actor {
-                rustnative_server::serverless::block_on(actor.alarm(&context));
-            }
-            (200, serde_json::json!({ "fired": fired }).to_string())
+            (200, serde_json::json!({ "fired": true }).to_string())
         }
         Some(_) => error(404, "no such actor action"),
     }
 }
 
 /// A [`Backend`] whose alarms the adapter can read: an alarm that is due
-/// is taken (cleared) and reported once.
+/// is handled, then cleared, so it fires once.
 pub trait AlarmClock: Backend {
-    /// Whether `actor`'s alarm is due at `now`; clears it if so.
-    fn take_alarm(&self, actor: &str, now: i64) -> bool;
+    /// The time `actor`'s alarm is set for, if it is due at `now`.
+    ///
+    /// # Errors
+    ///
+    /// The store could not be read, or the stored time is not a time.
+    fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, crate::StorageError>;
+
+    /// Clears `actor`'s alarm, if it is still the one set for `at`.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), crate::StorageError>;
 
     /// This, as a plain backend.
     fn as_backend(self: Arc<Self>) -> Arc<dyn Backend>;
@@ -158,16 +174,24 @@ impl Backend for KvBackend {
 
 #[cfg(target_os = "wasi")]
 impl AlarmClock for KvBackend {
-    fn take_alarm(&self, actor: &str, now: i64) -> bool {
-        let key = format!("alarm/{actor}");
-        let at = rustnative_server::serverless::kv::get(&key)
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .and_then(|text| text.parse::<i64>().ok());
-        if at.is_some_and(|at| at <= now) {
-            rustnative_server::serverless::kv::delete(&key);
-            return true;
+    fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, crate::StorageError> {
+        let Some(bytes) = rustnative_server::serverless::kv::get(&format!("alarm/{actor}")) else {
+            return Ok(None);
+        };
+        let at = String::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.parse::<i64>().ok())
+            .ok_or_else(|| crate::StorageError(format!("the alarm of {actor:?} is not a time")))?;
+        Ok((at <= now).then_some(at))
+    }
+
+    fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), crate::StorageError> {
+        // ponytail: a read then a delete; the host routes one request per
+        // actor id at a time, so nothing sets the alarm in between.
+        if self.due_alarm(actor, i64::MAX)? == Some(at) {
+            rustnative_server::serverless::kv::delete(&format!("alarm/{actor}"));
         }
-        false
+        Ok(())
     }
 
     fn as_backend(self: Arc<Self>) -> Arc<dyn Backend> {
@@ -235,16 +259,19 @@ mod tests {
     }
 
     impl AlarmClock for Memory {
-        fn take_alarm(&self, actor: &str, now: i64) -> bool {
-            let mut map = self.0.lock().unwrap();
-            let due = map
+        fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, StorageError> {
+            let map = self.0.lock().unwrap();
+            Ok(map
                 .get(&format!("alarm/{actor}"))
                 .and_then(|at| at.parse::<i64>().ok())
-                .is_some_and(|at| at <= now);
-            if due {
+                .filter(|at| *at <= now))
+        }
+        fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
+            let mut map = self.0.lock().unwrap();
+            if map.get(&format!("alarm/{actor}")) == Some(&at.to_string()) {
                 map.remove(&format!("alarm/{actor}"));
             }
-            due
+            Ok(())
         }
         fn as_backend(self: Arc<Self>) -> Arc<dyn Backend> {
             self
@@ -323,8 +350,11 @@ mod tests {
     }
 
     impl AlarmClock for Unreadable {
-        fn take_alarm(&self, _: &str, _: i64) -> bool {
-            false
+        fn due_alarm(&self, _: &str, _: i64) -> Result<Option<i64>, StorageError> {
+            Ok(Some(0))
+        }
+        fn finish_alarm(&self, _: &str, _: i64) -> Result<(), StorageError> {
+            panic!("an alarm whose actor could not start was cleared")
         }
         fn as_backend(self: Arc<Self>) -> Arc<dyn Backend> {
             self
@@ -340,5 +370,41 @@ mod tests {
             answer::<Counter>(&backend, "/actors/", &post("/actors/a", b"1"), &ada_only);
         assert_eq!(status, 503, "{body}");
         assert!(body.contains("busy"), "{body}");
+        // I2 (U14 review): its due alarm is kept, not cleared before the
+        // actor could start (`finish_alarm` panics if it is called).
+        let (status, body) =
+            answer::<Counter>(&backend, "/actors/", &post("/actors/a/alarm", b""), &ada_only);
+        assert_eq!(status, 503, "{body}");
+    }
+
+    // I2 (U14 review): an alarm the actor sets again while handling the
+    // due one is kept.
+    #[test]
+    fn an_alarm_set_again_while_handling_is_kept_on_the_edge() {
+        let memory = Arc::new(Memory::default());
+        memory.set_alarm("a", 0).unwrap();
+        memory.put("a", "count", "1").unwrap();
+        let backend: Arc<dyn AlarmClock> = memory.clone();
+        let request = post("/actors/a/alarm", b"");
+        assert_eq!(
+            answer::<Rearms>(&backend, "/actors/", &request, &ada_only).1,
+            r#"{"fired":true}"#
+        );
+        assert!(memory.0.lock().unwrap().contains_key("alarm/a"), "the new alarm is kept");
+    }
+
+    struct Rearms;
+
+    #[async_trait::async_trait]
+    impl Actor for Rearms {
+        type Message = ();
+        type Reply = ();
+        fn start(_: &str, _: &Storage) -> Result<Self, StorageError> {
+            Ok(Self)
+        }
+        async fn handle(&mut self, (): (), _: &ActorContext) {}
+        async fn alarm(&mut self, context: &ActorContext) {
+            context.set_alarm(std::time::Duration::from_secs(3600)).unwrap();
+        }
     }
 }

@@ -140,3 +140,56 @@ async fn no_message_is_lost_as_an_idle_actor_exits() {
         tokio::time::sleep(Duration::from_micros(900)).await;
     }
 }
+
+static INSIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static OVERLAPS: AtomicU32 = AtomicU32::new(0);
+
+/// Adds slowly, noticing if another instance of itself is handling too.
+struct Careful(u32);
+
+#[async_trait::async_trait]
+impl Actor for Careful {
+    type Message = u32;
+    type Reply = u32;
+
+    fn start(_: &str, storage: &Storage) -> Result<Self, StorageError> {
+        Ok(Self(storage.get("count")?.unwrap_or_default()))
+    }
+
+    async fn handle(&mut self, add: u32, context: &ActorContext) -> u32 {
+        if INSIDE.swap(true, Ordering::SeqCst) {
+            OVERLAPS.fetch_add(1, Ordering::SeqCst);
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        self.0 += add;
+        context.storage().put("count", &self.0).unwrap();
+        INSIDE.store(false, Ordering::SeqCst);
+        self.0
+    }
+}
+
+// I1 (U14 review): while an evicted instance handles what was sent before
+// its eviction, a new instance of the same id waits for it: one message
+// at a time, and no update lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_evicted_instance_and_its_successor_never_overlap() {
+    let db = Db::memory("actors-successor", 4).unwrap();
+    let system = LocalActorSystem::<Careful>::new(db, Duration::from_millis(1)).unwrap();
+    let senders: Vec<_> = (0..8)
+        .map(|index| {
+            let system = system.clone();
+            tokio::spawn(async move {
+                for round in 0..40 {
+                    system.ask("a", 1).await.unwrap();
+                    let pause = (index * 7 + round * 3) % 4;
+                    tokio::time::sleep(Duration::from_micros(400 * pause)).await;
+                }
+            })
+        })
+        .collect();
+    for sender in senders {
+        sender.await.unwrap();
+    }
+    assert_eq!(OVERLAPS.load(Ordering::SeqCst), 0, "two instances handled at once");
+    assert_eq!(system.ask("a", 0).await.unwrap(), 320, "no update lost");
+}
