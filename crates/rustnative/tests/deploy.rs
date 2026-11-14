@@ -111,9 +111,9 @@ fn a_manifest_is_signed_only_with_the_trusted_key() {
         };
         let mut tampered = package.clone();
         tampered[21] = 1;
-        assert_eq!(updater.stage(&taken, &tampered), Err(UpdateError::BadDigest));
+        assert_eq!(updater.stage(&taken, &tampered[..]), Err(UpdateError::BadDigest));
         assert!(
-            updater.stage(&taken, &package).is_ok(),
+            updater.stage(&taken, &package[..]).is_ok(),
             "the digest the CLI wrote is the package's"
         );
         let other =

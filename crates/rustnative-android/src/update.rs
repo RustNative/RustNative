@@ -17,6 +17,7 @@
 //! `rustnative_update`'s, shared with every self-updating host; this module
 //! holds only how Android installs what was decided.
 
+use std::io::Read;
 use std::path::PathBuf;
 
 use rustnative_update::write_atomically;
@@ -97,33 +98,36 @@ impl AndroidUpdater {
         self.installation.check(manifest)
     }
 
-    /// Verifies a model payload against its manifest and makes it current:
-    /// `models/<name>/<version>`, returned, with `models/<name>/current`
-    /// naming it.
+    /// Reads a model payload from `download` (stopped one byte past the
+    /// signed size), verifies it against its manifest, and makes it
+    /// current: `models/<name>/<version>`, returned, with
+    /// `models/<name>/current` naming it.
     ///
     /// # Errors
     ///
-    /// The manifest is not a model's, the size or digest does not match,
-    /// or the files cannot be written.
+    /// The manifest is not a model's, as [`Installation::read_package`]
+    /// (another installation checked it, or the size or digest does not
+    /// match), or the files cannot be written.
     pub fn stage_model(
         &self,
         manifest: &VerifiedManifest,
-        payload: &[u8],
+        download: impl Read,
     ) -> Result<PathBuf, UpdateError> {
         let PayloadKind::Model { name, .. } = &manifest.payload else {
             return Err(UpdateError::BadManifest("not a model payload".to_owned()));
         };
-        manifest.verify_package(payload)?;
+        let payload = self.installation.read_package(manifest, download)?;
         // L6-F34: the name and the strict version are each one component.
         let models = self.installation.model_directory(name)?;
         std::fs::create_dir_all(&models).map_err(io)?;
         let target = models.join(manifest.version.as_str());
-        write_atomically(&target, payload)?;
+        write_atomically(&target, &payload)?;
         write_atomically(&models.join("current"), manifest.version.as_str().as_bytes())?;
         Ok(target)
     }
 
-    /// Verifies an application update's APK and hands it to the system
+    /// Reads an application update's APK from `download` (stopped one byte
+    /// past the signed size), verifies it, and hands it to the system
     /// package installer, which asks the person to confirm. The
     /// application declares `android.permission.REQUEST_INSTALL_PACKAGES`,
     /// and the person allows "install unknown apps" for it the first time.
@@ -131,22 +135,26 @@ impl AndroidUpdater {
     /// # Errors
     ///
     /// The installation came from Google Play ([`UpdateError::Forbidden`]),
-    /// the size or digest does not match, or the installer refused the
+    /// as [`Installation::read_package`], or the installer refused the
     /// session.
     #[cfg(target_os = "android")]
-    pub fn install(&self, manifest: &VerifiedManifest, apk: &[u8]) -> Result<(), UpdateError> {
+    pub fn install(
+        &self,
+        manifest: &VerifiedManifest,
+        download: impl Read,
+    ) -> Result<(), UpdateError> {
         if !matches!(manifest.payload, PayloadKind::Application) {
             return Err(UpdateError::BadManifest("not an application update".to_owned()));
         }
         if from_play() {
             return Err(UpdateError::Forbidden);
         }
-        manifest.verify_package(apk)?;
+        let apk = self.installation.read_package(manifest, download)?;
         let message = crate::jni_host::call_static(
             crate::jni_host::Class::Services,
             "installPackage",
             "([B)Ljava/lang/String;",
-            &[crate::jni_host::Arg::Bytes(apk)],
+            &[crate::jni_host::Arg::Bytes(&apk)],
         )
         .map_err(|error| UpdateError::Io(error.to_string()))?
         .string();
@@ -224,8 +232,13 @@ mod tests {
         let envelope = signed("3.0.0", model, b"weights", 100);
         let updater = installed("model", "1.0.4");
         let Ok(Decision::Update(manifest)) = updater.check(&envelope) else { panic!("an update") };
-        assert_eq!(updater.stage_model(&manifest, b"weightz"), Err(UpdateError::BadDigest));
-        let staged = updater.stage_model(&manifest, b"weights").expect("staged");
+        assert_eq!(updater.stage_model(&manifest, &b"weightz"[..]), Err(UpdateError::BadDigest));
+        // U08 review I1: an endless download stops one past the signed size.
+        assert_eq!(
+            updater.stage_model(&manifest, std::io::repeat(b'x')),
+            Err(UpdateError::WrongSize { expected: 7, found: 8 })
+        );
+        let staged = updater.stage_model(&manifest, &b"weights"[..]).expect("staged");
         assert_eq!(std::fs::read(staged).ok().as_deref(), Some(&b"weights"[..]));
         assert_eq!(updater.check(&envelope), Ok(Decision::UpToDate));
         assert_eq!(installed("model2", "1.1.0").check(&envelope), Ok(Decision::Incompatible));

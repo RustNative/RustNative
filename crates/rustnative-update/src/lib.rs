@@ -36,6 +36,15 @@
 //! version 1 publishers wrote (`tests/fixtures/manifest/v1.json`), is
 //! refused, so a download is always bounded. A version 1 reader ignores the
 //! field and keeps working.
+//!
+//! The records an installation keeps (a model's `current`, and on Windows
+//! the `current` and `previous` pointers and the `versions/<version>`
+//! directories) were written before version 2 with any string as a version
+//! (`2`, `1.2`, `v1.3.0`). [`read_version_record`] reads such a record once
+//! leniently ([`Version::from_legacy`]: `2` is `2.0.0`, and text with no
+//! version in it sorts below every real one), renames the entry it names to
+//! match, and rewrites it strictly, so an installation from before the
+//! strict parser keeps updating and launching.
 
 #![deny(missing_docs)]
 
@@ -110,6 +119,37 @@ impl Version {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.text
+    }
+
+    /// A version recorded before the strict parser (format version 1 took
+    /// any string): a strict version as itself; one to three numbers, after
+    /// an optional `v`, padded with zeros and keeping a valid pre-release or
+    /// build suffix (`2` is `2.0.0`, `v1.2-beta` is `1.2.0-beta`); anything
+    /// else `0.0.0-legacy.x<hex of the text>`, below every real version, so
+    /// any signed version replaces it. Never use it for a manifest.
+    #[must_use]
+    #[allow(
+        clippy::expect_used,
+        clippy::missing_panics_doc,
+        reason = "`0.0.0-legacy.x` and hex digits are always a version"
+    )]
+    pub fn from_legacy(text: &str) -> Self {
+        let text = text.trim();
+        if let Ok(version) = text.parse() {
+            return version;
+        }
+        let bare = text.strip_prefix(['v', 'V']).unwrap_or(text);
+        let end = bare.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(bare.len());
+        let (head, tail) = bare.split_at(end);
+        let numbers: Option<Vec<u64>> = head.split('.').map(|part| part.parse().ok()).collect();
+        if let Some(mut numbers) = numbers.filter(|numbers| (1..=3).contains(&numbers.len())) {
+            numbers.resize(3, 0);
+            let mapped = format!("{}.{}.{}{tail}", numbers[0], numbers[1], numbers[2]);
+            if let Ok(version) = mapped.parse() {
+                return version;
+            }
+        }
+        format!("0.0.0-legacy.x{}", hex(text.as_bytes())).parse().expect("a version")
     }
 }
 
@@ -262,14 +302,20 @@ impl UpdateManifest {
 /// A manifest whose signature, application, and expiry the installation
 /// has checked. Only [`Installation::check`] makes one, so only a verified
 /// manifest's package can be checked ([`Self::verify_package`]) and staged.
+/// It remembers the installation (records and running version) that
+/// checked it, and [`Installation::read_package`] refuses it anywhere else.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedManifest(UpdateManifest);
+pub struct VerifiedManifest {
+    manifest: UpdateManifest,
+    root: PathBuf,
+    current: Version,
+}
 
 impl std::ops::Deref for VerifiedManifest {
     type Target = UpdateManifest;
 
     fn deref(&self) -> &UpdateManifest {
-        &self.0
+        &self.manifest
     }
 }
 
@@ -374,11 +420,23 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Whether `name` is one safe path component: 1–64 ASCII letters, digits,
-/// `-`, `_`, or `.`, not starting with `.` (so never `.` or `..`).
+/// `-`, `_`, or `.`, not starting with `.` (so never `.` or `..`), not
+/// ending with `.` (Windows drops it, so `ranker.` is `ranker`), and not a
+/// Windows device name before its first `.` (`CON`, `nul.bin`, `COM1`).
 fn is_single_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let named = |names: &[&str]| names.iter().any(|device| stem.eq_ignore_ascii_case(device));
+    let port = stem.len() == 4
+        && stem
+            .get(..3)
+            .is_some_and(|prefix| ["COM", "LPT"].iter().any(|p| prefix.eq_ignore_ascii_case(p)))
+        && stem.as_bytes()[3].is_ascii_digit();
     (1..=64).contains(&name.len())
         && !name.starts_with('.')
+        && !name.ends_with('.')
         && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        && !named(&["CON", "PRN", "AUX", "NUL"])
+        && !port
 }
 
 /// A model's `compatible` field: one to three version numbers.
@@ -439,9 +497,13 @@ impl std::fmt::Display for UpdateError {
         match self {
             Self::BadSignature => formatter.write_str("the update is not signed by the publisher"),
             Self::BadDigest => formatter.write_str("the package does not match its manifest"),
+            Self::WrongSize { expected, found } if found > expected => write!(
+                formatter,
+                "the package is longer than the {expected} bytes its manifest signs"
+            ),
             Self::WrongSize { expected, found } => write!(
                 formatter,
-                "the package is {found} bytes or more, not the {expected} its manifest signs"
+                "the package is {found} bytes, not the {expected} its manifest signs"
             ),
             Self::BadManifest(why) => write!(formatter, "the manifest is unreadable: {why}"),
             Self::BadVersion(text) => {
@@ -490,6 +552,34 @@ fn read_record(path: &Path) -> Result<Option<String>, UpdateError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(UpdateError::Io(format!("{}: {error}", path.display()))),
     }
+}
+
+/// Reads a version pointer (a model's `current`; on Windows `current` and
+/// `previous`) naming an entry of `versions`: `None` when it does not
+/// exist, and a read failure an error. A pointer written before format
+/// version 2 that is not a strict version is read once with
+/// [`Version::from_legacy`]: the entry it names is renamed to the strict
+/// version (when it is a safe name, exists, and the new name is free) and
+/// the pointer is rewritten, so it is strict from then on.
+///
+/// # Errors
+///
+/// The pointer cannot be read, or the migration cannot be written.
+pub fn read_version_record(
+    pointer: &Path,
+    versions: &Path,
+) -> Result<Option<Version>, UpdateError> {
+    let Some(text) = read_record(pointer)? else { return Ok(None) };
+    if let Ok(version) = text.parse() {
+        return Ok(Some(version));
+    }
+    let version = Version::from_legacy(&text);
+    let (legacy, strict) = (versions.join(&text), versions.join(version.as_str()));
+    if is_single_name(&text) && legacy.exists() && !strict.exists() {
+        std::fs::rename(&legacy, &strict).map_err(io)?;
+    }
+    write_atomically(pointer, version.as_str().as_bytes())?;
+    Ok(Some(version))
 }
 
 /// What to do about a manifest.
@@ -580,7 +670,13 @@ impl Installation {
     /// The id file cannot be read or written.
     pub fn bucket(&self) -> Result<u8, UpdateError> {
         let path = self.root.join("installation-id");
-        if let Some(id) = read_record(&path)?.and_then(|text| text.parse().ok()) {
+        // Text that is not a number, or not text at all, is replaced.
+        let id = match std::fs::read(&path) {
+            Ok(bytes) => std::str::from_utf8(&bytes).ok().and_then(|text| text.trim().parse().ok()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(UpdateError::Io(format!("{}: {error}", path.display()))),
+        };
+        if let Some(id) = id {
             return Ok(bucket_of(id));
         }
         let id = fresh_id();
@@ -646,21 +742,14 @@ impl Installation {
     pub fn check_at(&self, envelope: &[u8], now: SystemTime) -> Result<Decision, UpdateError> {
         let now = now.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
         let manifest = self.verify(envelope, now)?;
-        let installed = match &manifest.payload {
-            PayloadKind::Application => Some(self.current.clone()),
-            PayloadKind::Model { name, compatible } => {
-                // `1.2` matches `1.2.0` and every `1.2.x`, never `1.20.0`.
-                let numbers = compatible_numbers(compatible)?;
-                if !self.current.numbers.starts_with(&numbers) {
-                    return Ok(Decision::Incompatible);
-                }
-                // No `current` file: no version of the model is installed.
-                read_record(&self.model_directory(name)?.join("current"))?
-                    .map(|text| text.parse::<Version>())
-                    .transpose()?
+        if let PayloadKind::Model { compatible, .. } = &manifest.payload {
+            // `1.2` matches `1.2.0` and every `1.2.x`, never `1.20.0`.
+            let numbers = compatible_numbers(compatible)?;
+            if !self.current.numbers.starts_with(&numbers) {
+                return Ok(Decision::Incompatible);
             }
-        };
-        if let Some(installed) = installed {
+        }
+        if let Some(installed) = self.installed(&manifest.payload)? {
             match manifest.version.precedence(&installed) {
                 Ordering::Greater => {}
                 Ordering::Equal => return Ok(Decision::UpToDate),
@@ -679,6 +768,54 @@ impl Installation {
             return Ok(Decision::NotYetRolledOut);
         }
         Ok(Decision::Update(Box::new(manifest)))
+    }
+
+    /// The version a payload would replace: the running one for the
+    /// application, a model's `current` for a model (`None`: no version of
+    /// it is installed).
+    fn installed(&self, payload: &PayloadKind) -> Result<Option<Version>, UpdateError> {
+        match payload {
+            PayloadKind::Application => Ok(Some(self.current.clone())),
+            PayloadKind::Model { name, .. } => {
+                let models = self.model_directory(name)?;
+                read_version_record(&models.join("current"), &models)
+            }
+        }
+    }
+
+    /// Reads a verified manifest's package from `download` for staging:
+    /// stopped one byte past its signed size, then checked for size and
+    /// SHA-256 ([`VerifiedManifest::read_package`]). Every host stages
+    /// through this, so none stages unbounded or unchecked bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`UpdateError::BadManifest`] when another installation (other
+    /// records, or another running version) checked `manifest`,
+    /// [`UpdateError::Downgrade`] when a newer version was installed since,
+    /// or the package is not the manifest's.
+    pub fn read_package(
+        &self,
+        manifest: &VerifiedManifest,
+        download: impl Read,
+    ) -> Result<Vec<u8>, UpdateError> {
+        if manifest.root != self.root
+            || manifest.current != self.current
+            || manifest.app != self.app
+        {
+            return Err(UpdateError::BadManifest(
+                "the manifest was checked by another installation".to_owned(),
+            ));
+        }
+        if let Some(installed) = self.installed(&manifest.payload)? {
+            if manifest.version.precedence(&installed) == Ordering::Less {
+                return Err(UpdateError::Downgrade {
+                    installed: installed.as_str().to_owned(),
+                    offered: manifest.version.as_str().to_owned(),
+                });
+            }
+        }
+        manifest.read_package(download)
     }
 
     /// The verifier: the signature over the envelope's exact bytes by a key
@@ -709,7 +846,7 @@ impl Installation {
         if now >= manifest.expires {
             return Err(UpdateError::Expired);
         }
-        Ok(VerifiedManifest(manifest))
+        Ok(VerifiedManifest { manifest, root: self.root.clone(), current: self.current.clone() })
     }
 }
 

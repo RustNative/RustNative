@@ -180,9 +180,11 @@ also writes the `.appinstaller` file, which points App Installer at `<url>`
 and asks it to check on every launch.
 
 In the application: `Updater::check` reads the manifest and, for an update,
-returns a `VerifiedManifest`; `VerifiedManifest::read_package` reads the
-download up to its signed size, and `stage` verifies the package and
-unpacks it beside the running version. `activate`
+returns a `VerifiedManifest`; `stage(&taken, download)` reads the download
+(any `std::io::Read`) up to its signed size, verifies the package, and
+unpacks it beside the running version. Only the updater that checked a
+manifest stages it. Version records written before the strict parser are
+migrated once (`docs/deploy/update-rules.md`). `activate`
 switches versions atomically. `Launcher` starts the current version and
 rolls back one that fails twice before `interactive`.
 

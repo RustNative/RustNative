@@ -26,14 +26,15 @@
 //!   application ([`PayloadKind::Model`]), with the application versions it
 //!   is compatible with (`C89`).
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
-use rustnative_update::write_atomically;
 pub use rustnative_update::{
     Decision, Installation, PayloadKind, TrustedKey, UpdateError, UpdateManifest, VerifiedManifest,
     Version, public_key,
 };
+use rustnative_update::{read_version_record, write_atomically};
 
 #[allow(clippy::needless_pass_by_value, reason = "used as `map_err(io)`")]
 fn io(error: std::io::Error) -> UpdateError {
@@ -91,21 +92,24 @@ impl Updater {
         self.installation.check(manifest)
     }
 
-    /// Verifies `package` against `manifest` and unpacks it beside the
+    /// Reads the package from `download` (stopped one byte past the signed
+    /// size), verifies it against `manifest`, and unpacks it beside the
     /// running version; nothing switches yet. A model payload has no start
     /// to fail, so it is made current as soon as it is verified and
     /// unpacked (`models/<name>/current`).
     ///
     /// # Errors
     ///
-    /// The size or digest does not match, or the package cannot be
-    /// unpacked.
+    /// As [`Installation::read_package`] (another installation checked
+    /// `manifest`, or the size or digest does not match), or the package
+    /// cannot be unpacked.
     pub fn stage(
         &self,
         manifest: &VerifiedManifest,
-        package: &[u8],
+        download: impl Read,
     ) -> Result<PathBuf, UpdateError> {
-        manifest.verify_package(package)?;
+        let package = self.installation.read_package(manifest, download)?;
+        let package = package.as_slice();
         let versions = match &manifest.payload {
             PayloadKind::Application => self.installation.root().join("versions"),
             PayloadKind::Model { name, .. } => self.installation.model_directory(name)?,
@@ -154,22 +158,40 @@ impl Updater {
 /// The pointers cannot be written.
 pub fn activate(root: &Path, version: &Version) -> Result<(), UpdateError> {
     std::fs::create_dir_all(root).map_err(io)?;
-    if let Some(current) = read_version(&root.join("current"))? {
+    if let Some(current) = read_version(root, "current")? {
         if current != *version {
             write_atomically(&root.join("previous"), current.as_str().as_bytes())?;
         }
     }
-    let _ = std::fs::remove_file(root.join("failures"));
+    forget_failures(root)?;
     write_atomically(&root.join("current"), version.as_str().as_bytes())
 }
 
-/// A version pointer: `None` when it does not exist; unreadable or not a
-/// version, an error (it names a directory, so it is never guessed).
-fn read_version(path: &Path) -> Result<Option<Version>, UpdateError> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => text.trim().parse().map(Some),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+/// A version pointer under `root` (`current`, `previous`): `None` when it
+/// does not exist, unreadable an error. One written before the strict
+/// parser is migrated once, with its `versions/` directory
+/// ([`read_version_record`]).
+fn read_version(root: &Path, pointer: &str) -> Result<Option<Version>, UpdateError> {
+    read_version_record(&root.join(pointer), &root.join("versions"))
+}
+
+/// The launch failures counted for the current version. A count that is
+/// not a number reads as none: it only decides when to roll back, so the
+/// cost is one more failed launch. A read failure is an error.
+fn failures(root: &Path) -> Result<u32, UpdateError> {
+    match std::fs::read_to_string(root.join("failures")) {
+        Ok(text) => Ok(text.trim().parse().unwrap_or(0)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
         Err(error) => Err(io(error)),
+    }
+}
+
+/// Forgets the launch failures; only a count that is already gone is not
+/// an error.
+fn forget_failures(root: &Path) -> Result<(), UpdateError> {
+    match std::fs::remove_file(root.join("failures")) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(io(error)),
+        _ => Ok(()),
     }
 }
 
@@ -181,8 +203,7 @@ fn read_version(path: &Path) -> Result<Option<Version>, UpdateError> {
 /// The marker cannot be written.
 pub fn mark_interactive(root: &Path, version: &Version) -> Result<(), UpdateError> {
     write_atomically(&root.join("versions").join(version.as_str()).join(".interactive"), b"")?;
-    let _ = std::fs::remove_file(root.join("failures"));
-    Ok(())
+    forget_failures(root)
 }
 
 /// Reads the entries of a stored (uncompressed) ZIP archive — the format
@@ -274,7 +295,7 @@ impl Launcher {
     ///
     /// There is no current version, or it cannot be started.
     pub fn launch(&self) -> Result<Launch, UpdateError> {
-        let version = read_version(&self.root.join("current"))?
+        let version = read_version(&self.root, "current")?
             .ok_or_else(|| UpdateError::Io("no version is current".to_owned()))?;
         let directory = self.root.join("versions").join(version.as_str());
         let status: ExitStatus = std::process::Command::new(directory.join(&self.exe))
@@ -285,19 +306,15 @@ impl Launcher {
             .map_err(io)?;
         let healthy = status.success() || directory.join(".interactive").exists();
         if healthy {
-            let _ = std::fs::remove_file(self.root.join("failures"));
+            forget_failures(&self.root)?;
             return Ok(Launch::Ran { version, healthy });
         }
-        let failures: u32 = std::fs::read_to_string(self.root.join("failures"))
-            .ok()
-            .and_then(|text| text.trim().parse().ok())
-            .unwrap_or(0)
-            + 1;
+        let failures = failures(&self.root)? + 1;
         write_atomically(&self.root.join("failures"), failures.to_string().as_bytes())?;
         if failures >= 2 {
-            if let Some(previous) = read_version(&self.root.join("previous"))? {
+            if let Some(previous) = read_version(&self.root, "previous")? {
                 write_atomically(&self.root.join("current"), previous.as_str().as_bytes())?;
-                let _ = std::fs::remove_file(self.root.join("failures"));
+                forget_failures(&self.root)?;
                 return Ok(Launch::RolledBack { from: version, to: previous });
             }
         }
@@ -355,11 +372,9 @@ mod tests {
         }
     }
 
-    /// What the installation at `root` verifies of `manifest`: a fresh
-    /// installation running 0.0.1, so any offer is newer.
-    fn verified(root: &Path, manifest: &UpdateManifest) -> VerifiedManifest {
-        let fresh = Updater::new(root.join("verifier"), APP, &keys(), "0.0.1").unwrap();
-        match fresh.check(&manifest.sign(&SECRET)) {
+    /// What `updater` verifies of `manifest`.
+    fn verified(updater: &Updater, manifest: &UpdateManifest) -> VerifiedManifest {
+        match updater.check(&manifest.sign(&SECRET)) {
             Ok(Decision::Update(taken)) => *taken,
             other => panic!("not an update: {other:?}"),
         }
@@ -374,12 +389,13 @@ mod tests {
     fn an_update_is_verified_staged_switched_and_rolled_back_when_it_fails() {
         let root = std::env::temp_dir().join(format!("rustnative-update-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let updater = Updater::new(&root, APP, &keys(), "1.0.0").unwrap();
-
-        // Version 1.0.0 is installed and runs (a program that succeeds).
+        // Version 1.0.0 is installed (by the 0.0.1 bootstrap) and runs (a
+        // program that succeeds).
+        let bootstrap = Updater::new(&root, APP, &keys(), "0.0.1").unwrap();
         let good = zip(&[("app.exe", &system("whoami.exe"))]);
-        updater.stage(&verified(&root, &manifest("1.0.0", &good, 100)), &good).unwrap();
+        bootstrap.stage(&verified(&bootstrap, &manifest("1.0.0", &good, 100)), &good[..]).unwrap();
         activate(&root, &version("1.0.0")).unwrap();
+        let updater = Updater::new(&root, APP, &keys(), "1.0.0").unwrap();
         let launcher = Launcher::new(&root, "app.exe");
         assert_eq!(
             launcher.launch().unwrap(),
@@ -395,7 +411,7 @@ mod tests {
             .replace("updates.example.com", "evil.example.com");
         assert_eq!(updater.check(tampered.as_bytes()), Err(UpdateError::BadSignature));
         assert!(matches!(
-            updater.stage(&verified(&root, &offered), &good),
+            updater.stage(&verified(&updater, &offered), &good[..]),
             Err(UpdateError::WrongSize { .. } | UpdateError::BadDigest)
         ));
         updater.pin(true).unwrap();
@@ -415,7 +431,7 @@ mod tests {
         let Ok(Decision::Update(taken)) = updater.check(&offered.sign(&SECRET)) else {
             panic!("offered")
         };
-        updater.stage(&taken, &broken).unwrap();
+        updater.stage(&taken, &broken[..]).unwrap();
         updater.activate(&version("1.1.0")).unwrap();
         assert!(
             matches!(launcher.launch().unwrap(), Launch::Ran { healthy: false, .. }),
@@ -449,7 +465,7 @@ mod tests {
         let Ok(Decision::Update(taken)) = updater.check(&offer("1.20")) else {
             panic!("fits 1.20.x")
         };
-        updater.stage(&taken, &weights).unwrap();
+        updater.stage(&taken, &weights[..]).unwrap();
         assert_eq!(
             std::fs::read(root.join("models/ranker/2.0.0/weights.bin")).unwrap(),
             b"model v2"
@@ -471,7 +487,7 @@ mod tests {
             let evil = zip(&[(name, b"x")]);
             assert!(
                 matches!(
-                    updater.stage(&verified(&root, &manifest("2.0.0", &evil, 100)), &evil),
+                    updater.stage(&verified(&updater, &manifest("2.0.0", &evil, 100)), &evil[..]),
                     Err(UpdateError::BadPackage(_))
                 ),
                 "{name}"
@@ -481,7 +497,57 @@ mod tests {
     }
 
     #[test]
-    fn a_version_cannot_name_a_directory_outside_versions() {
+    fn staging_stops_at_the_signed_size_and_takes_only_its_own_checks() {
+        // U08 review I1, M1: `stage` reads the download itself, so an
+        // endless one is cut off one byte past the signed size, and a
+        // manifest checked by another installation is refused.
+        let root =
+            std::env::temp_dir().join(format!("rustnative-update-bound-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let package = zip(&[("a.txt", b"hello")]);
+        let offered = manifest("2.0.0", &package, 100);
+        let updater = Updater::new(&root, APP, &keys(), "1.0.0").unwrap();
+        let taken = verified(&updater, &offered);
+        let size = offered.size;
+        assert_eq!(
+            updater.stage(&taken, std::io::repeat(b'x')),
+            Err(UpdateError::WrongSize { expected: size, found: size + 1 })
+        );
+        let elsewhere = Updater::new(root.join("other"), APP, &keys(), "1.0.0").unwrap();
+        let older = Updater::new(&root, APP, &keys(), "0.9.0").unwrap();
+        for stranger in [&elsewhere, &older] {
+            assert!(matches!(
+                stranger.stage(&taken, &package[..]),
+                Err(UpdateError::BadManifest(_))
+            ));
+        }
+        assert!(updater.stage(&taken, &package[..]).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_installation_from_before_strict_versions_still_launches() {
+        // U08 review I2: format version 1 wrote any string as a version;
+        // `current` = `1` names `versions/1`. The launcher migrates it to
+        // `1.0.0` once, rather than refusing to start.
+        let root =
+            std::env::temp_dir().join(format!("rustnative-update-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("versions/1")).unwrap();
+        std::fs::write(root.join("versions/1/app.exe"), system("whoami.exe")).unwrap();
+        std::fs::write(root.join("current"), "1").unwrap();
+        let launcher = Launcher::new(&root, "app.exe");
+        assert_eq!(
+            launcher.launch().unwrap(),
+            Launch::Ran { version: version("1.0.0"), healthy: true }
+        );
+        assert_eq!(std::fs::read_to_string(root.join("current")).unwrap(), "1.0.0");
+        assert!(root.join("versions/1.0.0/app.exe").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_path_like_version_does_not_parse() {
         // L6-F7: `stage` ran `remove_dir_all` on `versions/<version>`, so a
         // signed `..\..\Documents` deleted outside the installation.
         for text in [r"..\..\escaped", "../escaped", "C:escaped", "1.0.0/.."] {

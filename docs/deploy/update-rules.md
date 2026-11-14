@@ -45,12 +45,16 @@ a `VerifiedManifest`; a host stages or installs nothing else. In order:
    check (`TrustedKey::not_after`). To rotate a key, ship a release that
    trusts the old key and the new one, retire the old one with `not_after`,
    and sign with the new one from then on. To revoke a key, ship a release
-   that no longer lists it.
+   that no longer lists it. `not_after` is for planned rotation only: it is
+   checked against the system clock, so setting the clock back un-retires
+   a key as it un-expires a manifest. A compromised key must be removed
+   from the list, not retired.
 2. **Fields.** `version` is Semantic Versioning 2.0.0, parsed strictly
    (`v1.0.0`, `1.2`, `1.2.x`, `01.0.0`, and a number past 64 bits are
    refused, never read as some other version); `sha256` is 64 hex digits;
    `rollout` is at most 100; a model's `name` is one safe directory name
-   (letters, digits, `-`, `_`, `.`, not starting with `.`) and its
+   (letters, digits, `-`, `_`, `.`, not starting or ending with `.`, and
+   not a Windows device name such as `CON`, `nul.bin`, or `COM1`) and its
    `compatible` is one to three numbers; `size` is present. Each failure is
    `UpdateError::BadManifest`.
 3. **Application and expiry**, as before.
@@ -61,18 +65,35 @@ a `VerifiedManifest`; a host stages or installs nothing else. In order:
 5. **Pin and rollout.** A pin names the version it holds and lapses once
    another version runs. A rollout bucket comes from a random installation
    id kept on disk; an id file that cannot be parsed is replaced with a
-   fresh one, never read as bucket 0.
+   fresh one, never read as bucket 0 (and an id that is not text at all is
+   replaced the same way).
 
 Every update record (`installation-id`, `pinned`, `current`, `previous`,
 staged files) is written with `rustnative_core::fs::write_atomic`: a unique
 temporary file, flushed, renamed. Any failure to read a record other than
 its absence is an error, never a default.
 
-The package is bounded by the signed `size`: `VerifiedManifest::read_package`
-stops reading one byte past it, and `verify_package` checks the length and
-then the SHA-256. Manifest format version 2 added `size`; a version 1
+The package is bounded by the signed `size`: every host stages through
+`Installation::read_package` (Windows `Updater::stage`, Android
+`stage_model` and `install` take the download as a reader), which stops
+reading one byte past it and checks the length and then the SHA-256. It
+also refuses a `VerifiedManifest` checked by another installation (other
+records, or another running version), so the floor and the application id
+checked are the ones staged against. Manifest format version 2 added `size`; a version 1
 manifest (no `size`) is refused (`crates/rustnative-update/tests/fixtures/manifest/v1.json`),
 and a version 1 reader ignores the field.
+
+**Records written before version 2.** The format version 1 updater and CLI
+took any string as a version, so an installation may hold a model `current`
+of `2`, or a Windows `current`/`previous` of `1.2` naming `versions/1.2`.
+`rustnative_update::read_version_record` reads such a pointer once with
+`Version::from_legacy` (one to three numbers, an optional `v`, padded with
+zeros: `2` is `2.0.0`; text with no version in it is
+`0.0.0-legacy.x<hex>`, below every real version), renames the directory or
+file it names to the strict version, and rewrites the pointer. Model updates
+and the launcher keep working; a legacy name with characters a model name
+may not have (a space, say) keeps its old directory, and the launcher then
+reports it missing until the application is reinstalled.
 
 ## Compared with TUF
 
@@ -95,6 +116,6 @@ separation**. One key signs everything, so one stolen key signs a release
 until a client update retires it, and a lost key can only be replaced by a
 release signed with it (or by reinstalling). There is no timestamp role, so
 freeze protection is only as good as the clock: a clock set back makes an
-expired manifest acceptable again, and the installation does not remember
+expired manifest acceptable again (and a retired key trusted again), and the installation does not remember
 the newest time it has seen. And there is no root of trust that can be
 updated without shipping code.

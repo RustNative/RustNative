@@ -154,11 +154,30 @@ fn malformed_manifests_are_refused() {
         json.as_object_mut().unwrap().remove("size");
     }));
     // L5-F9: a model name is one directory below `models/`.
-    for name in ["../../escaped", "..", "", r"a\b", "a/b", "C:x", ".hidden"] {
+    // U08 review M3: nor a Windows device name, a trailing `.`, a space.
+    for name in [
+        "../../escaped",
+        "..",
+        "",
+        r"a\b",
+        "a/b",
+        "C:x",
+        ".hidden",
+        "CON",
+        "nul.bin",
+        "com1",
+        "Lpt9.x",
+        "aux",
+        "ranker.",
+        "ranker ",
+    ] {
         refused(&model("2.0.0", name, "1.0").sign(&SECRET));
     }
     refused(&model("2.0.0", "ranker", "1.x").sign(&SECRET));
     assert!(matches!(here.model_directory("../escaped"), Err(UpdateError::BadManifest(_))));
+    for name in ["ranker", "ranker.v2", "console", "com10", "nullable", "lpt"] {
+        assert!(here.model_directory(name).is_ok(), "{name}");
+    }
 }
 
 #[test]
@@ -221,11 +240,48 @@ fn an_older_model_is_refused_and_a_newer_one_taken() {
         here.check_at(&model("3.0.0", "ranker", "1.0").sign(&SECRET), at(NOW)),
         Ok(Decision::Update(_))
     ));
+}
+
+#[test]
+fn a_model_recorded_before_strict_versions_keeps_updating() {
+    // U08 review I2: format version 1 wrote any string as a model's
+    // `current` (the frozen record `fixtures/records/v1/current` is `2`).
+    // It is read once as `2.0.0`, its entry renamed, and rewritten.
+    let here = installation("model-legacy", "1.0.4");
+    let directory = here.model_directory("ranker").unwrap();
+    std::fs::create_dir_all(directory.join("2")).unwrap();
+    std::fs::write(directory.join("current"), include_bytes!("fixtures/records/v1/current"))
+        .unwrap();
+    let offer =
+        |version: &str| here.check_at(&model(version, "ranker", "1.0").sign(&SECRET), at(NOW));
+    assert_eq!(offer("2.0.0"), Ok(Decision::UpToDate));
+    assert!(matches!(offer("1.0.0"), Err(UpdateError::Downgrade { .. })));
+    assert!(matches!(offer("3.0.0"), Ok(Decision::Update(_))));
+    assert_eq!(std::fs::read_to_string(directory.join("current")).unwrap(), "2.0.0");
+    assert!(directory.join("2.0.0").is_dir() && !directory.join("2").exists());
+    // Text with no version in it sorts below every real version.
     std::fs::write(directory.join("current"), "garbage").unwrap();
-    assert!(matches!(
-        here.check_at(&model("3.0.0", "ranker", "1.0").sign(&SECRET), at(NOW)),
-        Err(UpdateError::BadVersion(_))
-    ));
+    assert!(matches!(offer("0.0.1"), Ok(Decision::Update(_))));
+}
+
+#[test]
+fn legacy_versions_map_to_strict_ones() {
+    for (legacy, strict) in [
+        ("2", "2.0.0"),
+        ("1.2", "1.2.0"),
+        ("v1.3.0", "1.3.0"),
+        ("01.2", "1.2.0"),
+        ("1.2-beta.1", "1.2.0-beta.1"),
+        ("1.0.0+7", "1.0.0+7"),
+        (" 3 \n", "3.0.0"),
+    ] {
+        assert_eq!(rustnative_update::Version::from_legacy(legacy).as_str(), strict, "{legacy:?}");
+    }
+    let lowest: rustnative_update::Version = "0.0.0".parse().unwrap();
+    for legacy in ["garbage", "", "1..2", "1.2.3.4", "1.0 beta"] {
+        let mapped = rustnative_update::Version::from_legacy(legacy);
+        assert!(mapped.precedence(&lowest).is_lt(), "{legacy:?}: {mapped}");
+    }
 }
 
 #[test]
@@ -297,6 +353,33 @@ fn a_corrupt_installation_id_is_replaced_not_read_as_bucket_zero() {
     let id = std::fs::read_to_string(here.root().join("installation-id")).unwrap();
     assert_eq!(u64::from(bucket), id.trim().parse::<u64>().unwrap() % 100);
     assert_eq!(here.bucket().unwrap(), bucket, "and kept");
+    // U08 review M4: nor is an id that is not text a permanent `Io`.
+    std::fs::write(here.root().join("installation-id"), [0xff, 0xfe, 0x00]).unwrap();
+    assert!(here.bucket().is_ok());
+    assert!(std::fs::read_to_string(here.root().join("installation-id")).is_ok());
+}
+
+#[test]
+fn a_package_is_read_only_by_the_installation_that_checked_it() {
+    // U08 review M1: another installation, or another running version,
+    // cannot stage what this one checked.
+    let root = scratch("bound");
+    let here = Installation::new(&root, APP, &[key(&SECRET)], "1.0.0").unwrap();
+    let taken = taken(&here, &manifest("1.1.0").sign(&SECRET));
+    let elsewhere =
+        Installation::new(scratch("bound-other"), APP, &[key(&SECRET)], "1.0.0").unwrap();
+    let older = Installation::new(&root, APP, &[key(&SECRET)], "0.9.0").unwrap();
+    for stranger in [&elsewhere, &older] {
+        assert!(matches!(
+            stranger.read_package(&taken, &b"package"[..]),
+            Err(UpdateError::BadManifest(_))
+        ));
+    }
+    assert_eq!(
+        here.read_package(&taken, std::io::repeat(b'x')),
+        Err(UpdateError::WrongSize { expected: 7, found: 8 })
+    );
+    assert_eq!(here.read_package(&taken, &b"package"[..]).as_deref(), Ok(&b"package"[..]));
 }
 
 #[test]
