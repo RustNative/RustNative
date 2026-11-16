@@ -415,7 +415,7 @@ async fn jobs_dead_letter_an_undecodable_row() {
 
 #[tokio::test]
 async fn jobs_lease_expires_when_the_worker_dies() {
-    let lease = Duration::from_secs(3);
+    let lease = Duration::from_secs(6);
     a_dead_workers_lease_expires(&jobs("q-jobs-lease", |j| j.lease(lease)), lease).await;
 }
 
@@ -434,7 +434,7 @@ async fn jobs_finished_rows_are_deleted_after_retention() {
 
 /// How long a slow item runs: longer than the queue's lease in its test.
 const EVENTS_SLOW: Duration = Duration::from_millis(900);
-const JOBS_SLOW: Duration = Duration::from_millis(4500);
+const JOBS_SLOW: Duration = Duration::from_millis(9000);
 
 #[tokio::test]
 async fn events_keep_a_live_events_lease() {
@@ -444,6 +444,6 @@ async fn events_keep_a_live_events_lease() {
 
 #[tokio::test]
 async fn jobs_keep_a_live_jobs_lease() {
-    let queue = jobs("q-jobs-renewal", |j| j.lease(Duration::from_secs(3)));
+    let queue = jobs("q-jobs-renewal", |j| j.lease(Duration::from_secs(6)));
     a_live_item_past_its_lease_is_not_taken(&queue, JOBS_SLOW).await;
 }

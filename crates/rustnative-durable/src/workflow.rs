@@ -527,8 +527,12 @@ pub trait WorkflowEngine: Send + Sync {
     /// The engine refused.
     fn signal_raw(&self, id: &str, name: &str, payload: &str) -> Result<(), WorkflowError>;
 
-    /// Where execution `id` is.
-    fn status(&self, id: &str) -> Option<Status>;
+    /// Where execution `id` is, or `None` if there is no such execution.
+    ///
+    /// # Errors
+    ///
+    /// The engine could not be read: not the same as "no such execution".
+    fn status(&self, id: &str) -> Result<Option<Status>, WorkflowError>;
 
     /// Runs everything that can run now.
     async fn run_until_idle(&self);
@@ -749,17 +753,21 @@ impl LocalEngine {
             compensations: Vec::new(),
             now: self.now(),
         };
-        // Never blocks: the workflow may hold every pooled connection.
+        // On the reserved connection: the workflow may hold the whole pool.
         let renew = || {
             let until = as_i64(self.now().saturating_add(ms(self.lease)));
-            let Some(connection) = self.db.try_get() else { return };
-            let _ = connection.execute(
-                "UPDATE _workflows SET lease_until = ?3 WHERE id = ?1 AND lease = ?2",
-                rusqlite::params![id, lease, until],
-            );
+            let renewed = self.db.reserved(|connection| {
+                connection.execute(
+                    "UPDATE _workflows SET lease_until = ?3 WHERE id = ?1 AND lease = ?2",
+                    rusqlite::params![id, lease, until],
+                )
+            });
+            if let Err(error) = renewed {
+                eprintln!("rustnative-durable: workflows: renewing a lease: {error}");
+            }
         };
         let run = std::panic::AssertUnwindSafe(workflow(context, input)).catch_unwind();
-        let ended = heartbeat(run, self.lease / 3, renew).await;
+        let ended = heartbeat(run, self.lease / 4, renew).await;
         let retry = as_i64(self.now().saturating_add(ms(Jobs::backoff(attempt))));
         match ended {
             Ok((_, Ok(output))) => {
@@ -921,34 +929,36 @@ impl WorkflowEngine for LocalEngine {
         Ok(())
     }
 
-    fn status(&self, id: &str) -> Option<Status> {
-        self.db
-            .get()
-            .query_row(
-                "SELECT status, output, last_error FROM _workflows WHERE id = ?1",
-                [id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                },
-            )
-            .ok()
-            .map(|(status, output, last_error)| {
-                let output = output.unwrap_or_default();
-                match status.as_str() {
-                    "completed" => Status::Completed(output),
-                    "failed" => Status::Failed(output),
-                    "parked" => Status::Parked(output),
-                    "compensating" => Status::Compensating(match last_error {
-                        Some(error) => format!("{output}; compensation {error}"),
-                        None => output,
-                    }),
-                    _ => Status::Running,
-                }
-            })
+    fn status(&self, id: &str) -> Result<Option<Status>, WorkflowError> {
+        let row = self.db.get().query_row(
+            "SELECT status, output, last_error FROM _workflows WHERE id = ?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        );
+        let (status, output, last_error) = match row {
+            Ok(row) => row,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Some({
+            let output = output.unwrap_or_default();
+            match status.as_str() {
+                "completed" => Status::Completed(output),
+                "failed" => Status::Failed(output),
+                "parked" => Status::Parked(output),
+                "compensating" => Status::Compensating(match last_error {
+                    Some(error) => format!("{output}; compensation {error}"),
+                    None => output,
+                }),
+                _ => Status::Running,
+            }
+        }))
     }
 
     async fn run_until_idle(&self) {

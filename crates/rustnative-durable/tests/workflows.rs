@@ -63,7 +63,7 @@ async fn two_runners_run_each_step_once_and_agree_on_the_outcome() {
     tokio::join!(engine.run_until_idle(), other.run_until_idle());
     assert_eq!(counters.shipped.load(Ordering::SeqCst), 1, "shipped once");
     assert_eq!(counters.refunded.load(Ordering::SeqCst), 0, "nothing was undone");
-    assert_eq!(engine.status("order"), Some(Status::Completed("\"shipped\"".into())));
+    assert_eq!(engine.status("order").unwrap(), Some(Status::Completed("\"shipped\"".into())));
 }
 
 /// Charges; when the charge is declined, waits an hour and says so.
@@ -112,12 +112,12 @@ async fn a_handled_step_failure_is_replayed_not_rerun() {
         .register(Charge(Arc::clone(&attempts)));
     engine.start::<Charge>("c", &()).unwrap();
     engine.run_until_idle().await;
-    assert_eq!(engine.status("c"), Some(Status::Running), "sleeping after the decline");
+    assert_eq!(engine.status("c").unwrap(), Some(Status::Running), "sleeping after the decline");
     clock.fetch_add(3_600_000, Ordering::SeqCst);
     engine.run_until_idle().await;
     assert_eq!(attempts.load(Ordering::SeqCst), 1, "the charge ran once");
     assert_eq!(
-        engine.status("c"),
+        engine.status("c").unwrap(),
         Some(Status::Completed("\"told the customer: declined\"".into()))
     );
 }
@@ -154,7 +154,7 @@ async fn a_workflow_waiting_for_a_signal_is_not_replayed_each_tick() {
     engine.signal("a", "approve", &true).unwrap();
     engine.run_until_idle().await;
     assert_eq!(counters.runs.load(Ordering::SeqCst), 2);
-    assert_eq!(engine.status("a"), Some(Status::Completed("true".into())));
+    assert_eq!(engine.status("a").unwrap(), Some(Status::Completed("true".into())));
 }
 
 /// Charges, then fails to ship; the refund fails once before it works.
@@ -194,14 +194,16 @@ async fn a_failed_compensation_is_retried() {
     engine.start::<Saga>("s", &()).unwrap();
     engine.run_until_idle().await;
     assert!(
-        matches!(engine.status("s"), Some(Status::Compensating(ref why)) if why.contains("bank")),
+        matches!(engine.status("s").unwrap(), Some(Status::Compensating(ref why)) if why.contains("bank")),
         "not finished while a compensation is owed: {:?}",
-        engine.status("s")
+        engine.status("s").unwrap()
     );
     clock.fetch_add(3_600_000, Ordering::SeqCst);
     engine.run_until_idle().await;
     assert_eq!(counters.refunded.load(Ordering::SeqCst), 2, "retried once, then done");
-    let Some(Status::Failed(why)) = engine.status("s") else { panic!("{:?}", engine.status("s")) };
+    let Some(Status::Failed(why)) = engine.status("s").unwrap() else {
+        panic!("{:?}", engine.status("s").unwrap())
+    };
     assert!(why.contains("courier"), "{why}");
 }
 
@@ -235,15 +237,15 @@ async fn a_crash_loop_is_parked_and_does_not_stop_other_executions() {
     engine.start::<Crashes>("bad", &()).unwrap();
     engine.start::<Ship>("good", &()).unwrap();
     engine.run_until_idle().await;
-    assert_eq!(engine.status("good"), Some(Status::Completed("\"shipped\"".into())));
-    assert_eq!(engine.status("bad"), Some(Status::Running), "retried with backoff");
+    assert_eq!(engine.status("good").unwrap(), Some(Status::Completed("\"shipped\"".into())));
+    assert_eq!(engine.status("bad").unwrap(), Some(Status::Running), "retried with backoff");
     for _ in 0..10 {
         clock.fetch_add(7_200_000, Ordering::SeqCst);
         engine.run_until_idle().await;
     }
     assert_eq!(runs.load(Ordering::SeqCst), 5, "five attempts, then parked");
-    let Some(Status::Parked(why)) = engine.status("bad") else {
-        panic!("{:?}", engine.status("bad"))
+    let Some(Status::Parked(why)) = engine.status("bad").unwrap() else {
+        panic!("{:?}", engine.status("bad").unwrap())
     };
     assert!(why.contains("5 times"), "{why}");
     assert!(engine.resume("bad").unwrap());
@@ -296,7 +298,7 @@ async fn a_dead_runners_lease_expires_and_another_runner_carries_on() {
     assert_eq!(keys.lock().unwrap().len(), 1, "the lease is still held");
     clock.fetch_add(61_000, Ordering::SeqCst);
     engine.run_until_idle().await;
-    assert_eq!(engine.status("h"), Some(Status::Completed("null".into())));
+    assert_eq!(engine.status("h").unwrap(), Some(Status::Completed("null".into())));
     let keys = keys.lock().unwrap().clone();
     assert_eq!(keys.len(), 2);
     assert_eq!(keys[0], keys[1], "the retry repeats the idempotency key");
@@ -334,7 +336,7 @@ async fn a_version_1_journal_resumes_after_the_migration() {
     let engine =
         LocalEngine::new(db).unwrap().with_clock(clock).register(Fixture(Arc::clone(&reserved)));
     engine.run_until_idle().await;
-    assert_eq!(engine.status("order-1"), Some(Status::Completed("8".into())));
+    assert_eq!(engine.status("order-1").unwrap(), Some(Status::Completed("8".into())));
     assert_eq!(reserved.load(Ordering::SeqCst), 0, "the recorded step was not run again");
 }
 
@@ -353,10 +355,10 @@ async fn finished_executions_are_deleted_after_the_retention_window() {
         engine.start::<Ship>(&format!("o{index}"), &()).unwrap();
     }
     engine.run_until_idle().await;
-    assert_eq!(engine.status("o0"), Some(Status::Completed("\"shipped\"".into())));
+    assert_eq!(engine.status("o0").unwrap(), Some(Status::Completed("\"shipped\"".into())));
     clock.fetch_add(61_000, Ordering::SeqCst);
     engine.run_until_idle().await;
-    assert_eq!(engine.status("o0"), None);
+    assert_eq!(engine.status("o0").unwrap(), None);
     let left: i64 = db
         .get()
         .query_row(
@@ -465,7 +467,7 @@ async fn execute(ops: &[Op], crash_at: u32, name: &str) -> (Option<Status>, Vec<
     }
     for _ in 0..40 {
         engine.run_until_idle().await;
-        if engine.status("p") != Some(Status::Running) {
+        if engine.status("p").unwrap() != Some(Status::Running) {
             break;
         }
         clock.fetch_add(7_200_000, Ordering::SeqCst);
@@ -473,7 +475,7 @@ async fn execute(ops: &[Op], crash_at: u32, name: &str) -> (Option<Status>, Vec<
     let rows: i64 =
         db.get().query_row("SELECT COUNT(*) FROM effects", [], |row| row.get(0)).unwrap();
     let keys = effects.lock().unwrap().clone();
-    (engine.status("p"), keys, rows)
+    (engine.status("p").unwrap(), keys, rows)
 }
 
 #[tokio::test]
@@ -541,7 +543,9 @@ async fn a_compensation_that_always_fails_is_parked() {
         clock.fetch_add(7_200_000, Ordering::SeqCst);
     }
     assert_eq!(attempts.load(Ordering::SeqCst), 5, "five attempts, then a person decides");
-    let Some(Status::Parked(why)) = engine.status("h") else { panic!("{:?}", engine.status("h")) };
+    let Some(Status::Parked(why)) = engine.status("h").unwrap() else {
+        panic!("{:?}", engine.status("h").unwrap())
+    };
     assert!(why.contains("courier") && why.contains("bank"), "{why}");
     assert!(engine.resume("h").unwrap());
     engine.run_until_idle().await;
@@ -595,9 +599,9 @@ async fn a_runner_that_lost_its_lease_changes_nothing() {
     // The first runner is inside its step; its lease runs out.
     clock.fetch_add(61_000, Ordering::SeqCst);
     engine.run_until_idle().await;
-    assert_eq!(engine.status("o"), Some(Status::Completed("\"shipped\"".into())));
+    assert_eq!(engine.status("o").unwrap(), Some(Status::Completed("\"shipped\"".into())));
     first.await.unwrap();
-    assert_eq!(engine.status("o"), Some(Status::Completed("\"shipped\"".into())));
+    assert_eq!(engine.status("o").unwrap(), Some(Status::Completed("\"shipped\"".into())));
     assert_eq!(counters.refunded.load(Ordering::SeqCst), 0, "the loser undid nothing");
     let steps: i64 = db
         .get()
@@ -606,4 +610,57 @@ async fn a_runner_that_lost_its_lease_changes_nothing() {
         })
         .unwrap();
     assert_eq!(steps, 1, "the step is recorded once");
+}
+
+/// Pays, while (as another runner would) a row for the same position is
+/// recorded under it.
+struct Contended(Db, Arc<AtomicU32>);
+
+#[async_trait::async_trait]
+impl Workflow for Contended {
+    const KIND: &'static str = "contended";
+    type Input = ();
+    type Output = u32;
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<u32, WorkflowError> {
+        let (db, runs) = (self.0.clone(), Arc::clone(&self.1));
+        context
+            .step("pay", |key| async move {
+                runs.fetch_add(1, Ordering::SeqCst);
+                let (id, position) = key.rsplit_once(':').unwrap();
+                db.get()
+                    .execute(
+                        "INSERT INTO _workflow_steps (workflow, position, name, result, ok)
+                         VALUES (?1, ?2, 'pay', '2', 1)",
+                        rustnative_server::db::rusqlite::params![
+                            id,
+                            position.parse::<i64>().unwrap()
+                        ],
+                    )
+                    .unwrap();
+                Ok(1)
+            })
+            .await
+    }
+}
+
+// M1 (U14 review rounds 1 and 2): a journal-key conflict means another
+// runner recorded the step. The run is interrupted, not failed, and the
+// replay takes the recorded result.
+#[tokio::test]
+async fn a_journal_key_conflict_interrupts_and_the_replay_takes_the_recorded_step() {
+    let runs = Arc::new(AtomicU32::new(0));
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-journal-conflict", 2).unwrap();
+    let engine = LocalEngine::new(db.clone())
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(Contended(db, Arc::clone(&runs)));
+    engine.start::<Contended>("p", &()).unwrap();
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("p").unwrap(), Some(Status::Running), "interrupted, not failed");
+    clock.fetch_add(60_000, Ordering::SeqCst);
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("p").unwrap(), Some(Status::Completed("2".into())));
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "the recorded step was not run again");
 }

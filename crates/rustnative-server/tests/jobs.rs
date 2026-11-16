@@ -189,7 +189,7 @@ fn zones() -> Vec<Fixture> {
         .map(|(name, (initial, changes))| {
             let mut table = vec![(i64::MIN, initial)];
             table.extend(changes.iter().copied());
-            (name, Zone::new(initial, &changes), table)
+            (name, Zone::new(name, initial, &changes), table)
         })
         .collect()
 }
@@ -284,26 +284,52 @@ struct HoldsTheConnection;
 impl Job for HoldsTheConnection {
     const KIND: &'static str = "holds-the-connection";
     async fn run(&self, context: &JobContext) -> Result<(), String> {
-        let connection = context.db.get();
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        drop(connection);
         HOLDER_RUNS.fetch_add(1, Ordering::SeqCst);
+        let connection = context.db.get();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        drop(connection);
         Ok(())
     }
 }
 
-// I4 (U14 review): renewing the lease never waits for a pooled connection,
-// so a job that holds the pool's only connection across an await, past
-// its lease, does not hang its own worker.
-#[tokio::test]
-async fn a_job_holding_the_only_connection_past_its_lease_finishes() {
-    let db = Db::memory("jobs-one-connection", 1).unwrap();
-    let jobs =
-        Jobs::new(db).unwrap().lease(Duration::from_secs(3)).register::<HoldsTheConnection>();
-    jobs.enqueue(&HoldsTheConnection, None).unwrap();
-    tokio::time::timeout(Duration::from_secs(20), jobs.work_until_idle())
+// I4 (U14 review rounds 1 and 2): a job holding its pool's only connection
+// across an await, past its lease, neither hangs its worker nor loses its
+// lease: renewals use the connection reserved beside the pool, so a second
+// worker (another process, with its own pool) polling all the while never
+// takes the job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_holding_the_whole_pool_past_its_lease_keeps_it() {
+    // A file, as two processes would share it.
+    let path =
+        std::env::temp_dir().join(format!("rustnative-whole-pool-{}.db", std::process::id()));
+    let path = path.to_str().unwrap().to_owned();
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{path}{suffix}"));
+    }
+    let first = Jobs::new(Db::open(&path, 1).unwrap())
+        .unwrap()
+        .lease(Duration::from_secs(6))
+        .register::<HoldsTheConnection>();
+    first.enqueue(&HoldsTheConnection, None).unwrap();
+    let second = Jobs::new(Db::open(&path, 1).unwrap())
+        .unwrap()
+        .lease(Duration::from_secs(6))
+        .register::<HoldsTheConnection>();
+    let polling = tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        while tokio::time::Instant::now() < deadline {
+            second.work_until_idle().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(30), first.work_until_idle())
         .await
         .expect("the worker did not hang")
         .unwrap();
-    assert_eq!(HOLDER_RUNS.load(Ordering::SeqCst), 1);
+    polling.await.unwrap();
+    assert_eq!(HOLDER_RUNS.load(Ordering::SeqCst), 1, "the second worker never took it");
+    drop(first);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{path}{suffix}"));
+    }
 }

@@ -165,11 +165,12 @@ impl EventRunner {
     }
 
     /// How long a claimed event is held for its runner (default a minute,
-    /// renewed while the handler runs). An event whose runner died is
-    /// claimed again once its lease expires.
+    /// renewed every quarter of it while the handler runs; at least 100
+    /// ms, a few timer ticks on every platform). An event whose runner
+    /// died is claimed again once its lease expires.
     #[must_use]
     pub fn lease(mut self, lease: Duration) -> Self {
-        self.lease = lease.max(Duration::from_millis(3));
+        self.lease = lease.max(Duration::from_millis(100));
         self
     }
 
@@ -281,20 +282,24 @@ impl EventRunner {
         lease: &str,
     ) -> Result<(), DbError> {
         let scope = RequestScope::default();
-        // Never blocks: the handler may hold every pooled connection.
+        // On the reserved connection: the handler may hold the whole pool.
         let renew = || {
             let until = now_ms().saturating_add(ms(self.lease));
-            let Some(connection) = self.db.try_get() else { return };
-            for id in held {
-                let _ = connection.execute(
-                    "UPDATE _events SET next_at = ?3 WHERE id = ?1 AND lease = ?2 AND status = 'ready'",
-                    rusqlite::params![id, lease, until],
-                );
-            }
+            self.db.reserved(|connection| {
+                for id in held {
+                    let renewed = connection.execute(
+                        "UPDATE _events SET next_at = ?3 WHERE id = ?1 AND lease = ?2 AND status = 'ready'",
+                        rusqlite::params![id, lease, until],
+                    );
+                    if let Err(error) = renewed {
+                        eprintln!("rustnative-durable: events: renewing a lease: {error}");
+                    }
+                }
+            });
         };
         let handled =
             std::panic::AssertUnwindSafe(self.handler.handle(batch, &scope)).catch_unwind();
-        let result = heartbeat(handled, self.lease / 3, renew).await;
+        let result = heartbeat(handled, self.lease / 4, renew).await;
         scope.cancel();
         let failed = match result {
             Ok(result) => result.failed,
@@ -378,10 +383,15 @@ impl EventRunner {
             connection.prepare("SELECT envelope, error FROM _dead_letters ORDER BY rowid")?;
         let rows = statement
             .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
-        Ok(rows
-            .filter_map(Result::ok)
-            .filter_map(|(envelope, error)| Some((serde_json::from_str(&envelope).ok()?, error)))
-            .collect())
+        // U20: an unreadable row is an error, not a dead letter that
+        // silently is not there.
+        rows.map(|row| {
+            let (envelope, error) = row?;
+            let event = serde_json::from_str(&envelope)
+                .map_err(|failure| DbError::Task(format!("a dead letter: {failure}")))?;
+            Ok((event, error))
+        })
+        .collect()
     }
 
     /// Makes every waiting retry due now (a way for tests to skip the

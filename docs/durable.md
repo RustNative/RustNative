@@ -63,8 +63,9 @@ engine.signal("order-42", "approve", &true)?;
 - **One runner at a time.** Several runners may share one database: a
   clone of the engine, a second server instance, a timer beside a "run
   now" call. A runner claims an execution with a lease (60 seconds,
-  renewed while it runs, without ever waiting for a pooled connection; a
-  renewal is skipped while every connection is in use) before replaying it. Every journal write and
+  renewed every quarter of it while it runs, on a connection reserved beside
+  the pool, so a runner whose work holds every pooled connection still
+  renews in time) before replaying it. Every journal write and
   status change holds only while the runner holds the lease, so a step
   never runs in two runners at once, and a runner that lost the lease
   stops with `WorkflowError::Interrupted` instead of failing the
@@ -96,7 +97,9 @@ it adds the new columns, and every step version 1 recorded is a success,
 which is all version 1 could record. The frozen version 1 journal is
 `crates/rustnative-durable/tests/fixtures/workflow-journal-v1.sql`.
 
-Migrating code (breaking, layer-solidity U14): `Status` gained
+Migrating code (breaking, layer-solidity U14): `WorkflowEngine::status`
+returns `Result<Option<Status>, WorkflowError>` (a read error is not "no
+such execution"); `Status` gained
 `Compensating` and `Parked`; `WorkflowError` gained `Interrupted`, and a
 `DbError` converts to it rather than to `Failed`; a divergence is parked
 rather than failed and compensated.

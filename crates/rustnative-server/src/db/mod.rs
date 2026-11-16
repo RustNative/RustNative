@@ -58,6 +58,8 @@ impl From<DbError> for crate::response::ServerError {
 struct Pool {
     idle: Mutex<Vec<Connection>>,
     returned: Condvar,
+    /// Beside the pool, for lease bookkeeping only (see [`Db::reserved`]).
+    reserved: Mutex<Connection>,
 }
 
 /// A database with a fixed-size connection pool; cloning shares it.
@@ -129,8 +131,9 @@ impl Db {
     }
 
     fn with(size: usize, open: impl Fn() -> rusqlite::Result<Connection>) -> Result<Self, DbError> {
-        let mut idle = Vec::with_capacity(size.max(1));
-        for _ in 0..size.max(1) {
+        let mut idle = Vec::with_capacity(size.max(1) + 1);
+        // One connection more than `size`: the reserved one.
+        for _ in 0..=size.max(1) {
             let connection = open()?;
             connection.busy_timeout(std::time::Duration::from_secs(5))?;
             connection.pragma_update(None, "foreign_keys", true)?;
@@ -145,7 +148,10 @@ impl Db {
             }
             idle.push(connection);
         }
-        Ok(Self { pool: Arc::new(Pool { idle: Mutex::new(idle), returned: Condvar::new() }) })
+        let reserved = Mutex::new(idle.pop().ok_or_else(|| DbError::Task("no connection".into()))?);
+        Ok(Self {
+            pool: Arc::new(Pool { idle: Mutex::new(idle), returned: Condvar::new(), reserved }),
+        })
     }
 
     /// Borrows a connection, waiting for one if all are in use.
@@ -160,14 +166,12 @@ impl Db {
         }
     }
 
-    /// Borrows a connection if one is idle now, without waiting: for work
-    /// that must never block, such as renewing a lease from inside the
-    /// task that holds the other connections.
-    #[must_use]
-    pub fn try_get(&self) -> Option<Pooled> {
-        let mut idle = self.pool.idle.lock().unwrap_or_else(PoisonError::into_inner);
-        idle.pop()
-            .map(|connection| Pooled { connection: Some(connection), pool: Arc::clone(&self.pool) })
+    /// Runs `work` on the connection reserved beside the pool: how a queue
+    /// renews a lease from inside the task that may hold every pooled
+    /// connection, so a healthy worker always renews in time. Keep `work`
+    /// to one short statement; it never waits for the pool.
+    pub fn reserved<T>(&self, work: impl FnOnce(&Connection) -> T) -> T {
+        work(&self.pool.reserved.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Runs `work` with a connection on the blocking pool.

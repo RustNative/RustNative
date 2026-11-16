@@ -77,16 +77,21 @@ async fn timers_signals_and_compensation_are_durable() {
     engine.start::<Approval>("a", &false).unwrap();
     engine.start::<Approval>("b", &true).unwrap();
     engine.run_until_idle().await;
-    assert_eq!(engine.status("a"), Some(Status::Running), "sleeping");
+    assert_eq!(engine.status("a").unwrap(), Some(Status::Running), "sleeping");
 
     clock.fetch_add(86_400_000, Ordering::SeqCst);
     engine.run_until_idle().await;
-    assert_eq!(engine.status("a"), Some(Status::Running), "waiting for approval");
+    assert_eq!(engine.status("a").unwrap(), Some(Status::Running), "waiting for approval");
     engine.signal("a", "approve", &true).unwrap();
     engine.signal("b", "approve", &true).unwrap();
     engine.run_until_idle().await;
-    assert_eq!(engine.status("a"), Some(Status::Completed("\"shipped with fee 5\"".into())));
-    let Some(Status::Failed(why)) = engine.status("b") else { panic!("b should have failed") };
+    assert_eq!(
+        engine.status("a").unwrap(),
+        Some(Status::Completed("\"shipped with fee 5\"".into()))
+    );
+    let Some(Status::Failed(why)) = engine.status("b").unwrap() else {
+        panic!("b should have failed")
+    };
     assert!(why.contains("courier"), "{why}");
     assert_eq!(CHARGED.load(Ordering::SeqCst), 2);
     assert_eq!(REFUNDED.load(Ordering::SeqCst), 1, "the failed order's charge was undone");
@@ -124,8 +129,8 @@ async fn a_diverging_replay_is_parked_loudly() {
     let changed = LocalEngine::new(db).unwrap().with_clock(clock).register(Changed);
     changed.run_until_idle().await;
     // Parked, not failed: nothing is compensated for a deploy bug (L9-F52).
-    let Some(Status::Parked(why)) = changed.status("c") else {
-        panic!("the divergence should park it: {:?}", changed.status("c"))
+    let Some(Status::Parked(why)) = changed.status("c").unwrap() else {
+        panic!("the divergence should park it: {:?}", changed.status("c").unwrap())
     };
     assert!(why.contains("diverged") && why.contains("sleep") && why.contains("audit"), "{why}");
 }

@@ -27,6 +27,11 @@
 //! return a `Result`; [`Jobs::enqueue`] refuses a kind that is not
 //! registered; `Jobs::new` no longer re-queues running jobs (their leases
 //! do). The `_jobs` table gains `lease` and `finished_at`, added in place.
+//! A schedule is now stored under its kind, expression, zone name, and a
+//! digest of its payload: on upgrade it starts from the last minute, so a
+//! firing in the minute before the upgrade may run once more, and a firing
+//! missed while no worker ran for longer than that before the upgrade is
+//! skipped, not caught up. The old `_job_schedules` rows are left unused.
 //!
 //! ```no_run
 //! # async fn example(db: rustnative_server::db::Db) {
@@ -137,11 +142,14 @@ impl std::fmt::Display for ScheduleError {
 impl std::error::Error for ScheduleError {}
 
 /// A time zone as a table of UTC offsets: the offset before the first
-/// change, then each change's UTC instant and new offset. The framework
-/// ships no time zone database; build a zone from your own (for example
-/// `tzdata`'s transitions for the years you schedule in).
+/// change, then each change's UTC instant and new offset, under a name
+/// (its IANA id, such as `Europe/London`). The framework ships no time
+/// zone database; build a zone from your own (for example `tzdata`'s
+/// transitions for the years you schedule in). The name, not the table,
+/// identifies a schedule's zone, so extending the table keeps the schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Zone {
+    name: String,
     initial: i64,
     changes: Vec<(i64, i64)>,
 }
@@ -150,18 +158,24 @@ impl Zone {
     /// UTC.
     #[must_use]
     pub const fn utc() -> Self {
-        Self { initial: 0, changes: Vec::new() }
+        Self { name: String::new(), initial: 0, changes: Vec::new() }
     }
 
-    /// A zone with `initial` seconds east of UTC, changing to each
-    /// `(at, offset)`'s offset at the UTC instant `at` (seconds since the
-    /// epoch).
+    /// The zone `name` (its IANA id), `initial` seconds east of UTC,
+    /// changing to each `(at, offset)`'s offset at the UTC instant `at`
+    /// (seconds since the epoch).
     #[must_use]
-    pub fn new(initial: i32, changes: &[(i64, i32)]) -> Self {
+    pub fn new(name: impl Into<String>, initial: i32, changes: &[(i64, i32)]) -> Self {
         let mut changes: Vec<(i64, i64)> =
             changes.iter().map(|(at, offset)| (*at, i64::from(*offset))).collect();
         changes.sort_unstable();
-        Self { initial: i64::from(initial), changes }
+        Self { name: name.into(), initial: i64::from(initial), changes }
+    }
+
+    /// Its name (`UTC` for UTC).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        if self.name.is_empty() { "UTC" } else { &self.name }
     }
 
     /// The offset in effect at the UTC instant `utc`.
@@ -346,6 +360,14 @@ fn civil(days: i64) -> (u32, u32, u32) {
     (month, day, weekday)
 }
 
+/// A stable 64-bit FNV-1a digest: the same text gives the same digest in
+/// every build, unlike `std`'s hasher.
+fn fingerprint(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 fn system_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
@@ -357,9 +379,9 @@ fn as_i64(value: u64) -> i64 {
 /// Runs `work`, calling `renew` every `period` until it finishes: how a
 /// queue keeps its lease on an item that a worker is still working on, so
 /// that only an item whose worker died is claimed again. `renew` runs in
-/// the task it protects, so it must never block: the queues renew through
-/// [`Db::try_get`] and skip a renewal while every connection is in use (a
-/// lease lasts three renewal periods).
+/// the task it protects, so it must not wait for the pool that task may
+/// hold: the queues renew on [`Db::reserved`], every quarter of the lease,
+/// so even a renewal that fails leaves two more before the lease runs out.
 pub async fn heartbeat<T>(
     work: impl Future<Output = T>,
     period: Duration,
@@ -471,12 +493,12 @@ impl Jobs {
     }
 
     /// How long a claimed job is held for its worker (default a minute,
-    /// renewed every third of it while it runs). At least three seconds:
-    /// the queue keeps whole seconds, so a lease must outlast a renewal
-    /// period plus the second it is rounded down by.
+    /// renewed every quarter of it while it runs). At least six seconds:
+    /// the queue keeps whole seconds, so a lease must outlast two renewal
+    /// periods plus the second it is rounded down by.
     #[must_use]
     pub fn lease(mut self, lease: Duration) -> Self {
-        self.lease = lease.max(Duration::from_secs(3));
+        self.lease = lease.max(Duration::from_secs(6));
         self
     }
 
@@ -517,7 +539,13 @@ impl Jobs {
             serde_json::to_string(job).map_err(|error| DbError::Task(error.to_string()))?;
         // Two `every` calls differ by their kind, expression, zone, or
         // payload; each has its own stored next firing.
-        let name = format!("{} {} {:?} {payload}", J::KIND, schedule.expression(), schedule.zone);
+        let name = format!(
+            "{} {} {} {:016x}",
+            J::KIND,
+            schedule.expression(),
+            schedule.zone.name(),
+            fingerprint(&payload)
+        );
         self.schedules.push((name, J::KIND, schedule, payload));
         Ok(self)
     }
@@ -569,14 +597,31 @@ impl Jobs {
     fn enqueue_scheduled(&self, now: u64) -> Result<(), DbError> {
         for (name, kind, schedule, payload) in &self.schedules {
             let mut connection = self.db.get();
-            // The advance and the firing's job commit together, so a crash
-            // between them loses no firing.
+            let next = connection.query_row(
+                "SELECT next FROM _job_schedules WHERE name = ?1",
+                [name],
+                |row| row.get::<_, i64>(0),
+            );
+            match next {
+                // Not due: no write lock is taken.
+                Ok(next) if next > as_i64(now) => continue,
+                Ok(_) => {}
+                Err(rusqlite::Error::QueryReturnedNoRows) => {
+                    connection.execute(
+                        "INSERT OR IGNORE INTO _job_schedules (name, next) VALUES (?1, ?2)",
+                        rusqlite::params![
+                            name,
+                            as_i64(schedule.next_after(now.saturating_sub(60)))
+                        ],
+                    )?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+            // Due: the advance and the firing's job commit together, so a
+            // crash between them loses no firing, and two workers enqueue
+            // it once.
             let transaction =
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            transaction.execute(
-                "INSERT OR IGNORE INTO _job_schedules (name, next) VALUES (?1, ?2)",
-                rusqlite::params![name, as_i64(schedule.next_after(now.saturating_sub(60)))],
-            )?;
             let due: i64 = transaction.query_row(
                 "SELECT next FROM _job_schedules WHERE name = ?1",
                 [name],
@@ -584,15 +629,13 @@ impl Jobs {
             )?;
             if due <= as_i64(now) {
                 let following = as_i64(schedule.next_after(now));
-                let advanced = transaction.execute(
-                    "UPDATE _job_schedules SET next = ?3 WHERE name = ?1 AND next = ?2",
-                    rusqlite::params![name, due, following],
+                transaction.execute(
+                    "UPDATE _job_schedules SET next = ?2 WHERE name = ?1",
+                    rusqlite::params![name, following],
                 )?;
-                if advanced == 1 {
-                    let key = format!("schedule:{name}:{due}");
-                    let at = u64::try_from(due).unwrap_or(0);
-                    self.enqueue_on(&transaction, kind, payload, Some(&key), at)?;
-                }
+                let key = format!("schedule:{name}:{due}");
+                let at = u64::try_from(due).unwrap_or(0);
+                self.enqueue_on(&transaction, kind, payload, Some(&key), at)?;
             }
             transaction.commit()?;
         }
@@ -647,13 +690,17 @@ impl Jobs {
                         catch_panic(runner(payload, JobContext { db: self.db.clone(), attempt }));
                     let renew = || {
                         let until = as_i64(self.now() + lease_secs);
-                        let Some(connection) = self.db.try_get() else { return };
-                        let _ = connection.execute(
-                            "UPDATE _jobs SET run_at = ?3 WHERE id = ?1 AND lease = ?2",
-                            rusqlite::params![id, lease, until],
-                        );
+                        let renewed = self.db.reserved(|connection| {
+                            connection.execute(
+                                "UPDATE _jobs SET run_at = ?3 WHERE id = ?1 AND lease = ?2",
+                                rusqlite::params![id, lease, until],
+                            )
+                        });
+                        if let Err(error) = renewed {
+                            eprintln!("rustnative-server: jobs: renewing a lease: {error}");
+                        }
                     };
-                    heartbeat(run, self.lease / 3, renew)
+                    heartbeat(run, self.lease / 4, renew)
                         .await
                         .unwrap_or_else(|()| Err("the job panicked".to_owned()))
                 }

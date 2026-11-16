@@ -18,8 +18,9 @@
 //!   alarm. On a provider, its per-object storage takes the same three
 //!   operations.
 //! - **Alarms**: the host's scheduler calls `POST {prefix}{id}/alarm`; the
-//!   alarm runs if it is due, once. It needs no credentials: it runs
-//!   nothing that is not due.
+//!   alarm runs if it is due, and is cleared once handled: at least once
+//!   (a crash between handling and clearing runs it again on the next
+//!   call). It needs no credentials: it runs nothing that is not due.
 //!
 //! [`answer`] is the adapter over any [`Backend`], so the same actor code
 //! is exercised natively and on the edge.
@@ -116,7 +117,7 @@ where
 }
 
 /// A [`Backend`] whose alarms the adapter can read: an alarm that is due
-/// is handled, then cleared, so it fires once.
+/// is handled, then cleared, so it fires at least once.
 pub trait AlarmClock: Backend {
     /// The time `actor`'s alarm is set for, if it is due at `now`.
     ///

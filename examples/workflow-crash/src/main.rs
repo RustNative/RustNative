@@ -20,12 +20,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     engine.start::<Fulfil>("order-42", &Order { id: "42".into(), amount: 1999 })?;
     for _ in 0..50 {
         engine.run_until_idle().await;
-        if engine.status("order-42") != Some(Status::Running) {
+        if engine.status("order-42")? != Some(Status::Running) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    match engine.status("order-42") {
+    match engine.status("order-42")? {
         Some(Status::Completed(output)) => println!("{}", output.trim_matches('"')),
         other => println!("not finished: {other:?}"),
     }
