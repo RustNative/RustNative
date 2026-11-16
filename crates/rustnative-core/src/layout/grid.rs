@@ -95,8 +95,17 @@ impl GridPlacement {
     }
 }
 
+/// The most rows an explicit [`GridPlacement`] can reach: a placement's row
+/// and span are clamped so it ends by this row. The rows of a grid are
+/// allocated up to the last one used, so an index taken from data
+/// (`row: 1_000_000_000`) must not decide how much memory layout takes
+/// (L3-F26). Children placed automatically after it still get rows of
+/// their own.
+pub(crate) const MAX_GRID_ROWS: usize = 10_000;
+
 /// Where each child goes: explicit placements as given (clamped to the
-/// columns), the rest in the next free cell, row by row.
+/// columns and to [`MAX_GRID_ROWS`]), the rest in the next free cell, row
+/// by row.
 #[must_use]
 pub(crate) fn place(columns: usize, placements: &[Option<GridPlacement>]) -> Vec<GridPlacement> {
     let columns = columns.max(1);
@@ -116,11 +125,12 @@ pub(crate) fn place(columns: usize, placements: &[Option<GridPlacement>]) -> Vec
     for (index, placement) in placements.iter().enumerate() {
         if let Some(placement) = placement {
             let column = placement.column.min(columns - 1);
+            let row = placement.row.min(MAX_GRID_ROWS - 1);
             let clamped = GridPlacement {
+                row,
                 column,
                 column_span: placement.column_span.max(1).min(columns - column),
-                row_span: placement.row_span.max(1),
-                ..*placement
+                row_span: placement.row_span.max(1).min(MAX_GRID_ROWS - row),
             };
             occupy(&clamped, &mut taken);
             placed[index] = Some(clamped);
@@ -210,6 +220,20 @@ mod tests {
         assert_eq!(placed[1], GridPlacement::at(0, 0));
         assert_eq!(placed[2], GridPlacement::at(2, 0), "row 1 is taken by the span");
         assert_eq!(placed[4], GridPlacement::at(2, 1));
+    }
+
+    // L3-F26: a placement from data cannot make the grid allocate a row
+    // per unit of its index, or overflow adding its span.
+    #[test]
+    fn a_placement_far_down_the_grid_is_clamped_not_allocated() {
+        let far =
+            GridPlacement { row: 1_000_000_000, column: 0, row_span: usize::MAX, column_span: 1 };
+        let started = std::time::Instant::now();
+        let placed = place(2, &[Some(far), None]);
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
+        assert_eq!(placed[0].row, MAX_GRID_ROWS - 1);
+        assert_eq!(placed[0].row_span, 1);
+        assert_eq!(placed[1], GridPlacement::at(0, 0), "the rest still fill from the top");
     }
 
     #[test]
