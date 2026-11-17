@@ -7,6 +7,19 @@
 //!   credentials the application obtains (an OAuth token for WNS and FCM,
 //!   a provider JWT for APNs). Sending them needs those credentials, so the
 //!   builders are tested against the services' documented formats.
+//!
+//! Every request carries a credential, so each builder sends it only to the
+//! service it belongs to, over TLS (`L9-F15`): a Web Push endpoint must be
+//! an `https` URL on a known push service's host ([`WEB_PUSH_PROVIDERS`],
+//! or the application's own list, [`Vapid::with_hosts`]), a WNS channel
+//! must be under `notify.windows.com`, and the APNs device token and FCM
+//! project must be single path segments. No request follows a redirect. A
+//! refused URL builds no request at all.
+//!
+//! Migration: `wns_request`, `apns_request`, and `fcm_request` return
+//! [`PushError`] (they returned `ServiceError`), and a [`Vapid`] refuses an
+//! endpoint outside [`WEB_PUSH_PROVIDERS`] unless
+//! [`with_hosts`](Vapid::with_hosts) admits it.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,7 +31,7 @@ use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::{PublicKey, SecretKey};
-use rustnative_core::{HttpRequest, HttpResponse, HttpService, Method, ServiceError};
+use rustnative_core::{HttpRequest, HttpResponse, HttpService, Method, Redirects, ServiceError};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
@@ -66,6 +79,89 @@ fn random<const N: usize>() -> Result<[u8; N], PushError> {
     Ok(bytes)
 }
 
+/// The hosts browsers' push services hand out Web Push endpoints on:
+/// Google's (Chrome, Android), Mozilla's (Firefox), Apple's (Safari), and
+/// Microsoft's (Edge). A pattern is an exact host, or `*.` and a domain
+/// for every host under that domain (not the domain itself).
+pub const WEB_PUSH_PROVIDERS: [&str; 4] = [
+    "fcm.googleapis.com",
+    "*.push.services.mozilla.com",
+    "*.push.apple.com",
+    "*.notify.windows.com",
+];
+
+/// The hosts WNS channel URIs are on: Microsoft's guidance is to send to a
+/// channel only after checking it is under `notify.windows.com`.
+const WNS_HOSTS: [&str; 1] = ["*.notify.windows.com"];
+
+/// The origin (`https://host`) of `url`, if it is an `https` URL whose host
+/// one of `hosts` admits (`L9-F15`). Every builder that sends a credential
+/// to a URL the server did not configure calls it first, so the credential
+/// goes to no other host and never in the clear.
+///
+/// The URL must have no user info, no port but 443, a DNS name (not an IP
+/// address) without a trailing dot, and no whitespace, control character,
+/// or backslash anywhere, so no parser downstream reads another host out of
+/// it.
+fn admitted_origin<S: AsRef<str>>(url: &str, hosts: &[S]) -> Result<String, PushError> {
+    let refuse = || error(format!("{url:?} is not an https URL on an allowed push host"));
+    if url.chars().any(|character| character.is_whitespace() || character.is_control())
+        || url.contains('\\')
+    {
+        return Err(refuse());
+    }
+    let rest = url
+        .get(..8)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        .and_then(|_| url.get(8..))
+        .ok_or_else(refuse)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err(refuse());
+    }
+    let host = match authority.split_once(':') {
+        Some((host, "443")) => host,
+        Some(_) => return Err(refuse()),
+        None => authority,
+    }
+    .to_ascii_lowercase();
+    let label = |label: &str| {
+        (1..=63).contains(&label.len())
+            && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    // Labels, and a last one that is not all digits: no IPv4 form.
+    let last = host.rsplit('.').next().unwrap_or_default();
+    if !host.split('.').all(label) || last.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(refuse());
+    }
+    let admitted = hosts.iter().any(|pattern| {
+        let pattern = pattern.as_ref().to_ascii_lowercase();
+        match pattern.strip_prefix("*.") {
+            Some(domain) => {
+                host.strip_suffix(domain).is_some_and(|sub| sub.len() > 1 && sub.ends_with('.'))
+            }
+            None => host == pattern,
+        }
+    });
+    if admitted { Ok(format!("https://{host}")) } else { Err(refuse()) }
+}
+
+/// Whether `value` is one path segment of `allowed` bytes that starts with
+/// an ASCII letter or digit (so neither `.` nor `..`).
+fn segment(value: &str, allowed: impl Fn(u8) -> bool) -> bool {
+    (1..=200).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value.bytes().all(allowed)
+}
+
+/// A credential-carrying push request to `url`. It follows no redirect, so
+/// neither the credential nor the body reaches a host but the admitted one.
+fn post(url: impl Into<String>) -> HttpRequest {
+    HttpRequest::new(Method::Post, url).redirects(Redirects::Stop)
+}
+
 /// Encrypts `payload` for a subscriber (RFC 8291), with the given
 /// ephemeral key and salt: the `aes128gcm` body.
 ///
@@ -111,19 +207,32 @@ pub fn encrypt_with(
     Ok(body)
 }
 
-/// A VAPID identity: the application server's signing key and contact.
+/// A VAPID identity: the application server's signing key and contact,
+/// and the push service hosts it sends to.
 #[derive(Clone)]
 pub struct Vapid {
     key: Secret<[u8; 32]>,
     subject: String,
+    hosts: Vec<String>,
 }
 
 impl Vapid {
     /// A VAPID identity from its 32-byte private key and a `mailto:` or
-    /// `https:` contact.
+    /// `https:` contact, sending to the [`WEB_PUSH_PROVIDERS`].
     #[must_use]
     pub fn new(key: Secret<[u8; 32]>, subject: impl Into<String>) -> Self {
-        Self { key, subject: subject.into() }
+        let hosts = WEB_PUSH_PROVIDERS.map(str::to_owned).to_vec();
+        Self { key, subject: subject.into(), hosts }
+    }
+
+    /// The same identity, sending only to endpoints on `hosts` (patterns as
+    /// in [`WEB_PUSH_PROVIDERS`]) in place of the browsers' push services:
+    /// for an application with its own push service. Chain
+    /// [`WEB_PUSH_PROVIDERS`] in to keep the browsers' too.
+    #[must_use]
+    pub fn with_hosts(mut self, hosts: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.hosts = hosts.into_iter().map(Into::into).collect();
+        self
     }
 
     fn signing_key(&self) -> Result<SigningKey, PushError> {
@@ -144,12 +253,10 @@ impl Vapid {
     ///
     /// # Errors
     ///
-    /// The key is unusable or the endpoint is not a URL.
+    /// The key is unusable, or the endpoint is not an `https` URL on one of
+    /// this identity's hosts.
     pub fn authorization(&self, endpoint: &str) -> Result<String, PushError> {
-        let origin = endpoint.split('/').take(3).collect::<Vec<_>>().join("/");
-        if !origin.starts_with("https://") {
-            return Err(error("the endpoint is not an https URL"));
-        }
+        let origin = admitted_origin(endpoint, &self.hosts)?;
         let expires =
             SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
                 + 12 * 3600;
@@ -168,13 +275,15 @@ impl Vapid {
     ///
     /// # Errors
     ///
-    /// The subscription or key is malformed.
+    /// The subscription or key is malformed, or the endpoint is not an
+    /// `https` URL on one of this identity's hosts.
     pub fn request(
         &self,
         subscription: &Subscription,
         payload: &[u8],
         ttl: u32,
     ) -> Result<HttpRequest, PushError> {
+        let authorization = self.authorization(&subscription.endpoint)?;
         let ua_public = B64
             .decode(subscription.keys.p256dh.trim_end_matches('='))
             .map_err(|_| error("p256dh"))?;
@@ -183,13 +292,12 @@ impl Vapid {
         let ephemeral =
             SecretKey::from_slice(&random::<32>()?).map_err(|_| error("an ephemeral key"))?;
         let body = encrypt_with(payload, &ua_public, &auth, &ephemeral, random::<16>()?)?;
-        let header = |failure: ServiceError| error(failure.to_string());
-        Ok(HttpRequest::new(Method::Post, subscription.endpoint.clone())
-            .header("authorization", self.authorization(&subscription.endpoint)?)
+        Ok(post(subscription.endpoint.clone())
+            .header("authorization", authorization)
             .and_then(|request| request.header("content-encoding", "aes128gcm"))
             .and_then(|request| request.header("content-type", "application/octet-stream"))
             .and_then(|request| request.header("ttl", ttl.to_string()))
-            .map_err(header)?
+            .map_err(|failure| error(failure.to_string()))?
             .body(body))
     }
 
@@ -213,18 +321,25 @@ impl Vapid {
 /// A Windows Push Notification Services request: a raw notification to
 /// `channel_uri`, authorized by the access token WNS issued the app.
 ///
+/// The channel URI comes from the client, so it must be an `https` URL
+/// under `notify.windows.com`: anywhere else, the token would let its
+/// holder push to every user of the app.
+///
 /// # Errors
 ///
-/// The access token holds a line break or another control character.
+/// The channel is not an `https` URL on a WNS host, or the access token
+/// holds a line break or another control character.
 pub fn wns_request(
     channel_uri: &str,
     access_token: &Secret<String>,
     payload: &[u8],
-) -> Result<HttpRequest, ServiceError> {
-    Ok(HttpRequest::new(Method::Post, channel_uri)
-        .header("authorization", format!("Bearer {}", access_token.expose()))?
-        .header("x-wns-type", "wns/raw")?
-        .header("content-type", "application/octet-stream")?
+) -> Result<HttpRequest, PushError> {
+    admitted_origin(channel_uri, &WNS_HOSTS)?;
+    Ok(post(channel_uri)
+        .header("authorization", format!("Bearer {}", access_token.expose()))
+        .and_then(|request| request.header("x-wns-type", "wns/raw"))
+        .and_then(|request| request.header("content-type", "application/octet-stream"))
+        .map_err(|failure| error(failure.to_string()))?
         .body(payload.to_vec()))
 }
 
@@ -233,23 +348,25 @@ pub fn wns_request(
 ///
 /// # Errors
 ///
-/// The token or the topic holds a line break or another control character.
+/// The device token is not hexadecimal, or the provider token or the topic
+/// holds a line break or another control character.
 pub fn apns_request(
     device_token: &str,
     topic: &str,
     provider_token: &Secret<String>,
     alert: &str,
-) -> Result<HttpRequest, ServiceError> {
+) -> Result<HttpRequest, PushError> {
+    if !segment(device_token, |byte| byte.is_ascii_hexdigit()) {
+        return Err(error("the APNs device token is not hexadecimal"));
+    }
     let body = serde_json::json!({ "aps": { "alert": alert } }).to_string();
-    Ok(HttpRequest::new(
-        Method::Post,
-        format!("https://api.push.apple.com/3/device/{device_token}"),
-    )
-    .header("authorization", format!("bearer {}", provider_token.expose()))?
-    .header("apns-topic", topic)?
-    .header("apns-push-type", "alert")?
-    .header("content-type", "application/json")?
-    .body(body.into_bytes()))
+    Ok(post(format!("https://api.push.apple.com/3/device/{device_token}"))
+        .header("authorization", format!("bearer {}", provider_token.expose()))
+        .and_then(|request| request.header("apns-topic", topic))
+        .and_then(|request| request.header("apns-push-type", "alert"))
+        .and_then(|request| request.header("content-type", "application/json"))
+        .map_err(|failure| error(failure.to_string()))?
+        .body(body.into_bytes()))
 }
 
 /// A Firebase Cloud Messaging (HTTP v1) request for `project` to a
@@ -257,20 +374,26 @@ pub fn apns_request(
 ///
 /// # Errors
 ///
-/// The access token holds a line break or another control character.
+/// The project is not a Google Cloud project ID (lowercase letters,
+/// digits, `-`, and a domain-scoped one's `.` and `:`), or the access token
+/// holds a line break or another control character.
 pub fn fcm_request(
     project: &str,
     token: &str,
     access_token: &Secret<String>,
     title: &str,
     body: &str,
-) -> Result<HttpRequest, ServiceError> {
+) -> Result<HttpRequest, PushError> {
+    let project_byte = |byte: u8| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.' | b':')
+    };
+    if !segment(project, project_byte) {
+        return Err(error("the FCM project is not a project ID"));
+    }
     let message = serde_json::json!({ "message": { "token": token, "notification": { "title": title, "body": body } } });
-    Ok(HttpRequest::new(
-        Method::Post,
-        format!("https://fcm.googleapis.com/v1/projects/{project}/messages:send"),
-    )
-    .header("authorization", format!("Bearer {}", access_token.expose()))?
-    .header("content-type", "application/json")?
-    .body(message.to_string().into_bytes()))
+    Ok(post(format!("https://fcm.googleapis.com/v1/projects/{project}/messages:send"))
+        .header("authorization", format!("Bearer {}", access_token.expose()))
+        .and_then(|request| request.header("content-type", "application/json"))
+        .map_err(|failure| error(failure.to_string()))?
+        .body(message.to_string().into_bytes()))
 }

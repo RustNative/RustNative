@@ -225,7 +225,7 @@ fn web_push_encrypts_for_the_subscriber_and_signs_with_vapid() {
 
     let vapid = Vapid::new(Secret::new([3; 32]), "mailto:ops@example.com");
     let subscription = Subscription {
-        endpoint: "https://push.example.net/send/abc".into(),
+        endpoint: "https://fcm.googleapis.com/fcm/send/abc".into(),
         keys: SubscriptionKeys {
             p256dh: engine.encode(ua_public.as_bytes()),
             auth: engine.encode(auth),
@@ -238,7 +238,7 @@ fn web_push_encrypts_for_the_subscriber_and_signs_with_vapid() {
     let parts = jwt.split('.').collect::<Vec<_>>();
     let claims: serde_json::Value =
         serde_json::from_slice(&engine.decode(parts[1]).unwrap()).unwrap();
-    assert_eq!(claims["aud"], "https://push.example.net");
+    assert_eq!(claims["aud"], "https://fcm.googleapis.com");
     let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(
         &engine.decode(vapid.public_key().unwrap()).unwrap(),
     )
