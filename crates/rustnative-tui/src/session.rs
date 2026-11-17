@@ -421,7 +421,8 @@ impl<T: Terminal> Session<T> {
         self.probe_until.is_some()
     }
 
-    /// Whether input bytes wait for the rest of a sequence (a lone `ESC`).
+    /// Whether input bytes wait for the rest of a sequence (a lone `ESC`)
+    /// or a bracketed paste is open.
     pub const fn has_pending_input(&self) -> bool {
         self.pending_since.is_some()
     }
@@ -559,8 +560,8 @@ impl<T: Terminal> Session<T> {
         if self.dirty || self.animating() {
             consider(self.last_frame.map_or(now, |last| last + self.config.frame_interval));
         }
-        if let Some(since) = self.pending_since {
-            consider(since + ESCAPE_TIMEOUT);
+        if let (Some(since), Some(timeout)) = (self.pending_since, self.decoder.pending_timeout()) {
+            consider(since + timeout);
         }
         if let Some(until) = self.probe_until {
             consider(until);
@@ -625,7 +626,8 @@ impl<T: Terminal> Session<T> {
     /// tasks, inspection, queued service output, and the frame.
     pub fn after_input(&mut self) {
         let now = self.now();
-        if self.pending_since.is_some_and(|since| now >= since + ESCAPE_TIMEOUT) {
+        let timeout = self.decoder.pending_timeout().unwrap_or(ESCAPE_TIMEOUT);
+        if self.pending_since.is_some_and(|since| now >= since + timeout) {
             self.pending_since = None;
             for event in self.decoder.flush() {
                 self.input(event);

@@ -137,6 +137,18 @@ fn a_text_field_edits_like_a_native_one() {
     golden("form-text-editing.txt", &terminal.golden());
 }
 
+// L6-F4: a paste whose end marker was lost (a disconnect mid-paste, a
+// multiplexer bug) ends at its timeout, and typing reaches the field again.
+#[test]
+fn a_paste_that_never_ends_lets_typing_through_within_a_second() {
+    let (_, mut terminal) = launch();
+    terminal.click_key("text");
+    terminal.send(b"\x1b[200~lost end");
+    terminal.advance(std::time::Duration::from_secs(1));
+    terminal.type_text("x");
+    assert_eq!(terminal.model().value(id("text")), "lost endx");
+}
+
 #[test]
 fn a_long_value_scrolls_within_its_field() {
     let (_, mut terminal) = launch();

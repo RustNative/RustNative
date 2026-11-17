@@ -37,6 +37,20 @@ use rustnative_core::{Color, KeyCode, KeyModifiers};
 /// Escape key.
 pub const ESCAPE_TIMEOUT: Duration = Duration::from_millis(40);
 
+/// How long an open bracketed paste waits for more bytes before it ends
+/// with what has arrived: a dropped `ESC[201~` (a disconnect mid-paste, a
+/// multiplexer bug) must not leave the UI deaf to keys (L6-F4). A paste
+/// stalled this long is broken; the bytes after it are input again.
+pub const PASTE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// The most bytes one [`InputEvent::Paste`] carries: a longer paste arrives
+/// as several, in order, so what the decoder holds stays bounded.
+pub const MAX_PASTE_CHUNK: usize = 1 << 20;
+
+/// The longest control sequence held while waiting for its final byte; a
+/// longer run is dropped. Real ones are a few dozen bytes.
+pub const MAX_SEQUENCE: usize = 256;
+
 /// Whether a key event is a press, an auto-repeat, or a release (the last
 /// two only from terminals that report them).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -355,10 +369,25 @@ impl Decoder {
     }
 
     /// Whether bytes are held waiting for the rest of a sequence (or for
-    /// [`ESCAPE_TIMEOUT`] to make a lone `ESC` the Escape key).
+    /// [`ESCAPE_TIMEOUT`] to make a lone `ESC` the Escape key), or a
+    /// bracketed paste is open.
     #[must_use]
     pub fn has_pending(&self) -> bool {
-        !self.buffer.is_empty() && self.paste.is_none()
+        self.pending_timeout().is_some()
+    }
+
+    /// How long after the last bytes arrived [`Decoder::flush`] is due:
+    /// [`PASTE_TIMEOUT`] while a paste is open, [`ESCAPE_TIMEOUT`] while a
+    /// sequence is unfinished, and `None` when nothing is held.
+    #[must_use]
+    pub fn pending_timeout(&self) -> Option<Duration> {
+        if self.paste.is_some() {
+            Some(PASTE_TIMEOUT)
+        } else if self.buffer.is_empty() {
+            None
+        } else {
+            Some(ESCAPE_TIMEOUT)
+        }
     }
 
     /// Decodes `bytes`, returning every event they complete.
@@ -367,10 +396,16 @@ impl Decoder {
         self.drain(false)
     }
 
-    /// The timeout passed with bytes held: a lone `ESC` is the Escape key,
-    /// and an unfinished sequence is taken as the keys it is made of.
+    /// The timeout passed with bytes held: an open paste ends with what has
+    /// arrived, a lone `ESC` is the Escape key, and an unfinished sequence
+    /// is taken as the keys it is made of.
     pub fn flush(&mut self) -> Vec<InputEvent> {
-        self.drain(true)
+        let mut events = Vec::new();
+        if let Some(paste) = self.paste.take() {
+            events.push(paste_event(&paste));
+        }
+        events.extend(self.drain(true));
+        events
     }
 
     fn drain(&mut self, flush: bool) -> Vec<InputEvent> {
@@ -381,9 +416,8 @@ impl Decoder {
                 let rest = &self.buffer[at..];
                 if let Some(end) = rest.windows(PASTE_END.len()).position(|w| w == PASTE_END) {
                     paste.extend_from_slice(&rest[..end]);
-                    let text =
-                        String::from_utf8_lossy(paste).replace("\r\n", "\n").replace('\r', "\n");
-                    events.push(InputEvent::Paste(text));
+                    events.extend(take_pieces(paste));
+                    events.push(paste_event(paste));
                     self.paste = None;
                     at += end + PASTE_END.len();
                     continue;
@@ -394,6 +428,7 @@ impl Decoder {
                     .find(|len| rest.len() >= *len && rest.ends_with(&PASTE_END[..*len]))
                     .unwrap_or(0);
                 paste.extend_from_slice(&rest[..rest.len() - keep]);
+                events.extend(take_pieces(paste));
                 at = self.buffer.len() - keep;
                 break;
             }
@@ -535,6 +570,10 @@ impl Decoder {
             index += 1;
         }
         let Some(&final_byte) = bytes.get(index) else {
+            if index > MAX_SEQUENCE {
+                // Never a real sequence: drop it rather than hold it.
+                return Parsed::Done(index, Vec::new());
+            }
             return if flush {
                 // ESC [ with nothing after it: Alt+[.
                 Parsed::Done(2, vec![alt(printable('['))])
@@ -562,6 +601,30 @@ impl Decoder {
         }
         Parsed::Done(length, csi_event(private, &intermediates, &params, final_byte))
     }
+}
+
+/// A paste's text, with its line breaks as `\n`.
+fn paste_event(bytes: &[u8]) -> InputEvent {
+    InputEvent::Paste(String::from_utf8_lossy(bytes).replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+/// Takes [`MAX_PASTE_CHUNK`]-sized pieces off the front of an open paste,
+/// each cut where it splits neither a character nor a `\r\n`.
+fn take_pieces(paste: &mut Vec<u8>) -> Vec<InputEvent> {
+    let mut events = Vec::new();
+    while paste.len() > MAX_PASTE_CHUNK {
+        let mut cut = MAX_PASTE_CHUNK;
+        while cut > 0 && ((paste[cut] & 0xC0) == 0x80 || paste[cut - 1] == b'\r') {
+            cut -= 1;
+        }
+        if cut == 0 {
+            cut = MAX_PASTE_CHUNK;
+        }
+        let rest = paste.split_off(cut);
+        events.push(paste_event(paste));
+        *paste = rest;
+    }
+    events
 }
 
 fn alt(mut key: Key) -> InputEvent {
@@ -881,6 +944,53 @@ mod tests {
             vec![InputEvent::Paste("\x1b[A\x03".to_owned())],
             "keys inside a paste are text"
         );
+    }
+
+    // L6-F4: a paste whose end marker never comes ends at its timeout.
+    #[test]
+    fn an_unterminated_paste_ends_at_its_timeout() {
+        let mut decoder = Decoder::new();
+        assert_eq!(decoder.feed(b"\x1b[200~lost end"), []);
+        assert!(decoder.has_pending(), "an open paste is pending");
+        assert_eq!(decoder.pending_timeout(), Some(PASTE_TIMEOUT));
+        assert_eq!(decoder.flush(), vec![InputEvent::Paste("lost end".to_owned())]);
+        assert!(!decoder.has_pending());
+        assert_eq!(decoder.feed(b"x"), vec![InputEvent::Key(printable('x'))]);
+        // What looked like the start of the end marker is decoded as input.
+        let _ = decoder.feed(b"\x1b[200~more\x1b[20");
+        let flushed = decoder.flush();
+        assert_eq!(flushed.first(), Some(&InputEvent::Paste("more".to_owned())));
+        assert!(!decoder.has_pending());
+    }
+
+    // L6-F4: a huge paste arrives in bounded pieces, losing nothing.
+    #[test]
+    fn a_huge_paste_arrives_in_bounded_pieces() {
+        let mut decoder = Decoder::new();
+        let text = "aé\r\n".repeat(MAX_PASTE_CHUNK / 2);
+        let mut events = decoder.feed(b"\x1b[200~");
+        events.extend(decoder.feed(text.as_bytes()));
+        assert!(!events.is_empty(), "a piece arrives before the end marker");
+        events.extend(decoder.feed(b"\x1b[201~"));
+        let mut whole = String::new();
+        for event in events {
+            let InputEvent::Paste(piece) = event else { panic!("{event:?}") };
+            assert!(piece.len() <= MAX_PASTE_CHUNK);
+            whole.push_str(&piece);
+        }
+        assert_eq!(whole, text.replace("\r\n", "\n"));
+    }
+
+    // L6-F4: a parameter run with no final byte is not held forever.
+    #[test]
+    fn an_endless_control_sequence_is_dropped() {
+        let mut decoder = Decoder::new();
+        let mut run = b"\x1b[".to_vec();
+        run.extend(std::iter::repeat_n(b'1', 100_000));
+        let _ = decoder.feed(&run);
+        assert!(decoder.buffer.len() <= MAX_SEQUENCE, "{} bytes held", decoder.buffer.len());
+        let events = decoder.feed(b"\x1b[A");
+        assert_eq!(events.last(), Some(&InputEvent::Key(Key::new(KeyCode::ArrowUp))));
     }
 
     #[test]
