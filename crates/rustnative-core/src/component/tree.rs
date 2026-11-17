@@ -1083,6 +1083,14 @@ impl ComponentTree {
         while let Some(completed_task) = completed.next() {
             let CompletedTask { target, message, .. } = completed_task;
             if !self.components.contains_key(&target) {
+                // A task that outlived its component: its panic hurt
+                // nothing still running.
+                if let Err(payload) = &message {
+                    crate::crash::settle_deferred(
+                        &crate::scheduler::panic_message(&**payload),
+                        true,
+                    );
+                }
                 continue;
             }
             let message = match message {
@@ -1090,19 +1098,18 @@ impl ComponentTree {
                 Err(payload) => {
                     // The task panicked (L3-F21): that is its component's
                     // failure, contained where the component's own would be.
+                    // Its report waited for this (`catch_deferred`): written
+                    // once, as contained or as the crash it is (L3-F6).
+                    let text = crate::scheduler::panic_message(&*payload);
                     if self.containing_boundary(target).is_none() {
                         // Going on to the panic policy: the other results
-                        // wait for the next pump, and if nothing contains
-                        // it there either, the crash is reported as one —
-                        // the hook saw it contained, in its task.
+                        // wait for the next pump. Whoever pumps decided
+                        // whether it contains a panic before calling.
                         self.scheduler.requeue(completed);
-                        if !crate::panic::is_contained() {
-                            crate::crash::report_uncontained(&crate::scheduler::panic_message(
-                                &*payload,
-                            ));
-                        }
+                        crate::crash::settle_deferred(&text, crate::panic::is_contained());
                         std::panic::resume_unwind(payload);
                     }
+                    crate::crash::settle_deferred(&text, true);
                     self.fail(target, payload);
                     changed = true;
                     continue;

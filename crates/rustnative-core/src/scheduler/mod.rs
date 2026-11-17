@@ -471,7 +471,7 @@ impl Scheduler {
         let task_cancelled = Arc::clone(&cancelled);
         let task_settled = Arc::clone(&settled);
         let handle = self.inner.executor.spawn(Box::pin(async move {
-            let outcome = CatchUnwind::contained(future).await;
+            let outcome = CatchUnwind::delivered(future).await;
             // Re-checked authoritatively in `drain` against the same shared
             // flag: even if this check races a concurrent `cancel()` and
             // sees a stale `false`, the entry is filtered out for real at
@@ -509,7 +509,7 @@ impl Scheduler {
         let task_cancelled = Arc::clone(&cancelled);
         let task_settled = Arc::clone(&settled);
         let handle = local.spawn_local(Box::pin(async move {
-            let outcome = CatchUnwind::contained(future).await;
+            let outcome = CatchUnwind::delivered(future).await;
             inner.complete(target, outcome.map(boxed), &task_cancelled);
             task_settled(id);
         }));

@@ -412,6 +412,92 @@ fn the_panic_hook_sees_whether_a_panic_is_contained() {
     assert_eq!(seen(), [("a bare panic on purpose".to_owned(), false)]);
 }
 
+// U03 re-review: a constructor and `mounted` are inside the boundary too.
+
+struct BadConstructor;
+
+impl Component for BadConstructor {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        panic!("a constructor failed on purpose")
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("built", "built")
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+#[derive(Default)]
+struct BadMounted;
+
+impl Component for BadMounted {
+    type Props = ();
+    type Message = ();
+    unit_component!(BadMounted);
+    fn view(&self) -> Node {
+        Node::label("mounted", "mounted")
+    }
+    fn update(&mut self, _: Event) {}
+    fn mounted(&mut self) {
+        panic!("a mounted hook failed on purpose");
+    }
+}
+
+#[derive(Default)]
+struct ConstructorScreen;
+
+impl Component for ConstructorScreen {
+    type Props = ();
+    type Message = ();
+    unit_component!(ConstructorScreen);
+    fn view(&self) -> Node {
+        Node::column("screen", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        guarded::<BadConstructor>(context)
+    }
+}
+
+#[derive(Default)]
+struct MountedScreen;
+
+impl Component for MountedScreen {
+    type Props = ();
+    type Message = ();
+    unit_component!(MountedScreen);
+    fn view(&self) -> Node {
+        Node::column("screen", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        guarded::<BadMounted>(context)
+    }
+}
+
+#[test]
+fn a_panic_in_a_constructor_is_contained_at_its_boundary() {
+    quiet();
+    let tree = catch_unwind(|| ComponentTree::new(ConstructorScreen))
+        .expect("the constructor's panic was contained, not raised out of the render");
+    assert_eq!(labels(&tree), ["failed: a constructor failed on purpose"]);
+    assert_eq!(seen(), [("a constructor failed on purpose".to_owned(), true)]);
+}
+
+#[test]
+fn a_panic_in_mounted_is_contained_at_its_boundary() {
+    quiet();
+    let tree = catch_unwind(|| ComponentTree::new(MountedScreen))
+        .expect("the mounted hook's panic was contained, not raised out of the render");
+    assert_eq!(labels(&tree), ["failed: a mounted hook failed on purpose"]);
+    assert_eq!(seen(), [("a mounted hook failed on purpose".to_owned(), true)]);
+}
+
 // ---------------------------------------------------------------------
 // L3-F21: a task's panic is its component's
 // ---------------------------------------------------------------------

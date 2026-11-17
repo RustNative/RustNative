@@ -45,6 +45,11 @@ use crate::identity::WindowId;
 thread_local! {
     /// How many containing [`catch`]es this thread is inside.
     static CONTAINING: Cell<usize> = const { Cell::new(0) };
+    /// How many of those leave the report to whoever receives the panic
+    /// ([`catch_deferred`]).
+    static DEFERRING: Cell<usize> = const { Cell::new(0) };
+    /// The innermost host callback this thread is running ([`guarded`]).
+    static ENTRY: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
 /// Runs `f`, catching a panic it raises.
@@ -81,6 +86,54 @@ pub fn catch<R>(contains: bool, f: impl FnOnce() -> R) -> std::thread::Result<R>
 #[must_use]
 pub fn is_contained() -> bool {
     !cfg!(panic = "abort") && CONTAINING.with(Cell::get) > 0
+}
+
+/// [`catch`] for a panic whose fate is decided where it is delivered — a
+/// task's, which reaches its component later and is contained there or
+/// not. The panic is contained while it unwinds ([`is_contained`]), but
+/// crash capture only prepares its report, and the receiver writes it
+/// once, contained or not ([`crate::crash`]).
+pub(crate) fn catch_deferred<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
+    DEFERRING.with(|depth| depth.set(depth.get() + 1));
+    let outcome = catch(true, f);
+    DEFERRING.with(|depth| depth.set(depth.get() - 1));
+    outcome
+}
+
+/// Whether a panic raised on this thread now is reported where it is
+/// delivered ([`catch_deferred`]).
+pub(crate) fn is_deferred() -> bool {
+    !cfg!(panic = "abort") && DEFERRING.with(Cell::get) > 0
+}
+
+/// Runs the body of a host callback — a window procedure, a COM or JNI
+/// method, a GTK signal handler, a looper callback — that the operating
+/// system or a virtual machine called into Rust with: the one entry every
+/// backend's callbacks go through, so a panic never unwinds into the
+/// host's frames, where it aborts the process.
+///
+/// `contains` is [`catch`]'s: whether the backend's [`PanicPolicy`] keeps
+/// the application running after a panic here, decided before `f` runs so
+/// crash capture records the panic once, as what it is. `entry` names the
+/// callback in that record.
+///
+/// # Errors
+///
+/// The panic's message, when `f` panicked; the caller applies its policy
+/// and returns the host's fallback (`DefWindowProcW`, a COM error, a JNI
+/// zero).
+pub fn guarded<R>(entry: &'static str, contains: bool, f: impl FnOnce() -> R) -> Result<R, String> {
+    let outer = ENTRY.with(|current| current.replace(Some(entry)));
+    let outcome = catch(contains, f);
+    ENTRY.with(|current| current.set(outer));
+    outcome.map_err(|payload| crate::scheduler::panic_message(payload.as_ref()))
+}
+
+/// The host callback a panic raised on this thread now escapes from, when
+/// it runs inside [`guarded`] — for crash capture's report.
+#[must_use]
+pub fn entry() -> Option<&'static str> {
+    ENTRY.with(Cell::get)
 }
 
 /// How an application responds to a component panic caught at a platform

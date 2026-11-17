@@ -81,6 +81,23 @@ struct Capture {
 static SETTINGS: OnceLock<Capture> = OnceLock::new();
 static DUMP_WRITER: OnceLock<fn(&Path) -> bool> = OnceLock::new();
 
+/// A report the hook prepared for a panic whose receiver decides whether
+/// it was contained ([`crate::panic::catch_deferred`]): written by
+/// [`settle_deferred`], once.
+struct Deferred {
+    /// The payload's message, which the receiver names it by.
+    payload: String,
+    message: String,
+    backtrace: String,
+}
+
+/// The most deferred reports kept waiting; a panic whose receiver never
+/// settles it (a cancelled task's) is dropped oldest first.
+const DEFERRED_KEPT: usize = 16;
+
+static DEFERRED: Mutex<std::collections::VecDeque<Deferred>> =
+    Mutex::new(std::collections::VecDeque::new());
+
 thread_local! {
     static LAST_TREE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -158,19 +175,29 @@ pub fn install_in(directory: PathBuf, version: &str) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let contained = crate::panic::is_contained();
-        let message = info
-            .payload()
-            .downcast_ref::<&str>()
-            .map(|text| (*text).to_owned())
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "a panic".to_owned());
+        let payload = crate::scheduler::panic_message(info.payload());
         let location = info
             .location()
             .map(|location| format!(" at {}:{}", location.file(), location.line()))
             .unwrap_or_default();
-        if let Some(capture) = SETTINGS.get() {
+        if crate::panic::is_deferred() {
+            let deferred = Deferred {
+                message: format!("panicked in a task: {payload}{location}"),
+                payload,
+                backtrace: std::backtrace::Backtrace::force_capture().to_string(),
+            };
+            let mut waiting = DEFERRED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if waiting.len() == DEFERRED_KEPT {
+                waiting.pop_front();
+            }
+            waiting.push_back(deferred);
+        } else if let Some(capture) = SETTINGS.get() {
             let dump = DUMP_WRITER.get().copied().filter(|_| !contained);
-            let _ = capture.write(&format!("panicked: {message}{location}"), contained, dump);
+            let message = match crate::panic::entry() {
+                Some(entry) => format!("panicked in {entry}: {payload}{location}"),
+                None => format!("panicked: {payload}{location}"),
+            };
+            let _ = capture.write(&message, contained, dump, None);
         }
         previous(info);
     }));
@@ -249,18 +276,24 @@ fn hashed_key(key: &str) -> String {
 /// path — for a host's own failure path (an unhandled exception). `None`
 /// when capture is off or the report cannot be written.
 pub fn write_report(message: &str, dump: Option<impl FnOnce(&Path) -> bool>) -> Option<PathBuf> {
-    SETTINGS.get()?.write(message, false, dump)
+    SETTINGS.get()?.write(message, false, dump, None)
 }
 
-/// Reports a panic raised where it was contained — a task, whose panic is
-/// delivered to its component — that turned out to end the application
-/// after all: nothing contained it where it was delivered. The hook ran
-/// when it was raised and called it contained; this is the crash report,
-/// with the host's dump (L3-F6 review).
-pub(crate) fn report_uncontained(message: &str) {
-    if let Some(capture) = SETTINGS.get() {
-        let dump = DUMP_WRITER.get().copied();
-        let _ = capture.write(&format!("panicked in a task: {message}"), false, dump);
+/// Writes the report the hook prepared for a deferred panic whose payload
+/// says `payload` — a task's, delivered to its component — now that its
+/// receiver knows whether it is `contained`: a boundary or the backend's
+/// panic policy kept the application running, or nothing did and it ends
+/// the run (with the host's dump). One report per panic, either way
+/// (L3-F6). Nothing when no report is waiting under that message.
+pub(crate) fn settle_deferred(payload: &str, contained: bool) {
+    let deferred = {
+        let mut waiting = DEFERRED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let found = waiting.iter().position(|deferred| deferred.payload == payload);
+        found.and_then(|index| waiting.remove(index))
+    };
+    if let (Some(deferred), Some(capture)) = (deferred, SETTINGS.get()) {
+        let dump = DUMP_WRITER.get().copied().filter(|_| !contained);
+        let _ = capture.write(&deferred.message, contained, dump, Some(deferred.backtrace));
     }
 }
 
@@ -279,6 +312,7 @@ impl Capture {
         message: &str,
         contained: bool,
         dump: Option<impl FnOnce(&Path) -> bool>,
+        backtrace: Option<String>,
     ) -> Option<PathBuf> {
         if contained {
             let mut last =
@@ -307,7 +341,8 @@ impl Capture {
             id: id.clone(),
             time,
             message: message.to_owned(),
-            backtrace: std::backtrace::Backtrace::force_capture().to_string(),
+            backtrace: backtrace
+                .unwrap_or_else(|| std::backtrace::Backtrace::force_capture().to_string()),
             app_version: self.version.clone(),
             os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
             tree: LAST_TREE.with(|last| last.try_borrow().ok().and_then(|tree| tree.clone())),
@@ -441,11 +476,14 @@ mod tests {
     fn contained_panics_are_rate_limited_and_the_directory_is_bounded() {
         let folder = scratch("bounded");
         let capture = Capture::new(folder.clone(), "1");
-        assert!(capture.write("contained", true, no_dump()).is_some());
-        assert!(capture.write("contained again", true, no_dump()).is_none(), "within the interval");
+        assert!(capture.write("contained", true, no_dump(), None).is_some());
+        assert!(
+            capture.write("contained again", true, no_dump(), None).is_none(),
+            "within the interval"
+        );
         let mut ids = std::collections::HashSet::new();
         for _ in 0..KEPT_REPORTS + 8 {
-            let path = capture.write("fatal", false, Some(|_: &Path| true)).unwrap();
+            let path = capture.write("fatal", false, Some(|_: &Path| true), None).unwrap();
             assert!(ids.insert(path.clone()), "two reports in one second keep their own names");
         }
         let kept = reports(&folder);
@@ -465,8 +503,9 @@ mod tests {
             std::fs::write(folder.join(format!("{}-77.json", 1_740_000_000 + time)), "{}").unwrap();
         }
         let capture = Capture::new(folder.clone(), "1");
-        let written =
-            (0..3).map(|_| capture.write("fatal", false, no_dump()).unwrap()).collect::<Vec<_>>();
+        let written = (0..3)
+            .map(|_| capture.write("fatal", false, no_dump(), None).unwrap())
+            .collect::<Vec<_>>();
         assert!(written.iter().all(|path| path.exists()), "the new reports were kept");
         let names = std::fs::read_dir(&folder).unwrap().count();
         assert_eq!(names, KEPT_REPORTS, "and the oldest old ones went");

@@ -128,18 +128,20 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "a panic with a non-string payload".to_owned())
 }
 
-/// A future that turns a panic while polling into an `Err`; `contains` as
-/// [`crate::panic::catch`] takes it.
+/// A future that turns a panic while polling into an `Err`. `contained`:
+/// the panic is handled where it is caught (a supervised restart);
+/// otherwise it is delivered on, and its fate — and its crash report — is
+/// decided where it arrives ([`crate::panic::catch_deferred`]).
 pub(crate) struct CatchUnwind<F> {
     future: Pin<Box<F>>,
-    contains: bool,
+    contained: bool,
 }
 
 impl<F> CatchUnwind<F> {
-    /// A task's own catch: its panic is delivered to its component, so it
-    /// is contained where it is raised.
-    pub(crate) fn contained(future: F) -> Self {
-        Self { future: Box::pin(future), contains: true }
+    /// A task's own catch: its panic is delivered to its component, which
+    /// contains it or not.
+    pub(crate) fn delivered(future: F) -> Self {
+        Self { future: Box::pin(future), contained: false }
     }
 }
 
@@ -147,9 +149,15 @@ impl<F: Future> Future for CatchUnwind<F> {
     type Output = std::thread::Result<F::Output>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let contains = self.contains;
+        let contained = self.contained;
         let future = self.future.as_mut();
-        match crate::panic::catch(contains, move || future.poll(cx)) {
+        let poll = move || future.poll(cx);
+        let outcome = if contained {
+            crate::panic::catch(true, poll)
+        } else {
+            crate::panic::catch_deferred(poll)
+        };
+        match outcome {
             Ok(Poll::Pending) => Poll::Pending,
             Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),
             Err(payload) => Poll::Ready(Err(payload)),
@@ -193,9 +201,11 @@ impl TaskScope {
             let mut attempt = 0_u32;
             loop {
                 attempt += 1;
+                // An escalated panic goes on to the component, like an
+                // unsupervised task's.
                 let attempt_run = CatchUnwind {
                     future: Box::pin(make()),
-                    contains: policy != SupervisionPolicy::Escalate,
+                    contained: policy != SupervisionPolicy::Escalate,
                 };
                 match attempt_run.await {
                     Ok(value) => return Ok(value),
@@ -304,7 +314,7 @@ impl Scheduler {
         let scheduler = self.clone();
         let task_cancelled = Arc::clone(&cancelled);
         let handle = self.inner.executor.spawn(Box::pin(async move {
-            if let Err(payload) = CatchUnwind::contained(future).await {
+            if let Err(payload) = CatchUnwind::delivered(future).await {
                 scheduler.inner.complete(target, Err(payload), &task_cancelled);
             }
             task_settled(id);
@@ -399,7 +409,7 @@ impl Background {
         let filled = Arc::clone(&slot);
         let handle = self.scheduler.inner.executor.spawn(Box::pin(async move {
             // A panic is the awaiting task's, raised where it awaits.
-            let value = CatchUnwind::contained(future).await;
+            let value = CatchUnwind::delivered(future).await;
             let waker = {
                 let mut slot = filled.lock();
                 slot.0 = Some(value);
