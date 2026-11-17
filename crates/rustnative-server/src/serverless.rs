@@ -49,22 +49,35 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 pub struct Peer(pub std::net::SocketAddr);
 
 /// Answers one request: what both shapes do with the request they decoded.
-/// A streamed page is answered whole — neither shape streams. The client is
-/// the request's [`Peer`] extension, when the host reported one.
+/// A streamed page is answered whole — neither shape streams — and a body
+/// past the host's [`HostLimits::response_bytes`] is a `500` rather than a
+/// reply the host would refuse, collected only up to that size (`L9-F23`).
+/// The client is the request's [`Peer`] extension, when the host reported
+/// one.
 #[must_use]
 pub fn answer(
     service: &AppService,
     mut request: http::Request<Bytes>,
     limits: HostLimits,
 ) -> crate::Response {
+    let most = limits.response_bytes.and_then(|bytes| usize::try_from(bytes).ok());
+    let most = most.unwrap_or(usize::MAX);
     request.extensions_mut().insert(limits);
     let client = request.extensions().get::<Peer>().map(|peer| peer.0);
+    let too_large = || {
+        crate::ServerError::internal("the response is larger than the host allows").render(false)
+    };
     block_on(async {
         let response = service.handle(request, client).await;
         let stream = response.extensions().get::<Streaming>().and_then(Streaming::take);
-        let Some(mut chunks) = stream else { return response };
+        let Some(mut chunks) = stream else {
+            return if response.body().len() > most { too_large() } else { response };
+        };
         let mut body = Vec::new();
         while let Some(chunk) = chunks.recv().await {
+            if body.len() + chunk.len() > most {
+                return too_large();
+            }
             body.extend_from_slice(&chunk);
         }
         response.map(|_| Bytes::from(body))
@@ -150,6 +163,9 @@ pub mod lambda {
         Ok((headers, response[split..].to_vec()))
     }
 
+    /// The longest an invocation may run (15 minutes).
+    const LONGEST_MS: u64 = 15 * 60 * 1000;
+
     fn now_ms() -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -228,6 +244,11 @@ pub mod lambda {
         })
     }
 
+    /// The reply to an HTTP event that is not a valid request.
+    fn bad_request() -> Value {
+        reply(&crate::ServerError::bad_request("The request could not be read").render(false))
+    }
+
     /// What this function's host allows each invocation.
     fn limits(remaining: Duration) -> HostLimits {
         let memory = std::env::var("AWS_LAMBDA_FUNCTION_MEMORY_SIZE")
@@ -278,9 +299,11 @@ pub mod lambda {
         let Some(id) = header("lambda-runtime-aws-request-id") else {
             return Err(std::io::Error::other("an invocation without an id"));
         };
+        // A runtime API that names no deadline gets the longest a function
+        // may run, not none (`L9-F23`).
         let deadline = header("lambda-runtime-deadline-ms")
             .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(u64::MAX);
+            .unwrap_or_else(|| now_ms().saturating_add(LONGEST_MS));
         let remaining = Duration::from_millis(deadline.saturating_sub(now_ms()));
         let fail = |kind: &str, message: &str| {
             let error = json!({ "errorType": kind, "errorMessage": message });
@@ -296,6 +319,10 @@ pub mod lambda {
         let event: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let reply = if let Some(request) = request(&event) {
             reply(&answer(service, request, limits(remaining)))
+        } else if event.pointer("/requestContext/http").is_some() {
+            // An HTTP event that does not decode (a body that is not the
+            // base64 it says it is): the client's mistake (`L9-F23`).
+            bad_request()
         } else if let Some(hook) = events {
             hook(event, remaining)
         } else {
@@ -568,7 +595,9 @@ pub mod outbound {
                 })
                 .unwrap_or(0);
             let start = line_end + 2;
-            if size == 0 || start + size > body.len() {
+            // Subtracted, not added: an untrusted size near `usize::MAX`
+            // must not wrap past the check (`L9-F23`).
+            if size == 0 || size > body.len() - start {
                 break;
             }
             out.extend_from_slice(&body[start..start + size]);
@@ -579,6 +608,13 @@ pub mod outbound {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn a_chunk_size_past_the_body_ends_the_body() {
+            // L9-F23
+            assert_eq!(super::unchunk(b"ffffffffffffffff\r\nabc\r\n0\r\n\r\n"), b"");
+            assert_eq!(super::unchunk(b"3\r\nabc\r\n0\r\n\r\n"), b"abc");
+        }
+
         #[test]
         fn a_request_head_cannot_be_split() {
             // L9-F23: refused before anything is sent (no listener here).

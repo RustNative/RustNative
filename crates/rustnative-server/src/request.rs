@@ -30,6 +30,26 @@ impl TypeMap {
     }
 }
 
+/// Whether a handler read something that differs from one visitor to the
+/// next and that the response cache's key does not hold — a cookie, the
+/// session or another middleware value, the client's address, a header
+/// other than `Accept` and `Accept-Language`. A response built after such
+/// a read is never shared (`L9-F9`, `L9-F38`): the request records it as
+/// the handler reads, so no handler has to remember to say so.
+#[derive(Clone, Default)]
+pub(crate) struct Personal(Arc<std::sync::atomic::AtomicBool>);
+
+impl Personal {
+    fn note(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether anything personal was read.
+    pub(crate) fn read(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Everything a handler can know about the request it is answering.
 pub struct RequestContext {
     pub(crate) method: Method,
@@ -44,6 +64,7 @@ pub struct RequestContext {
     pub(crate) scope: RequestScope,
     pub(crate) client: Option<SocketAddr>,
     pub(crate) address: Option<std::net::IpAddr>,
+    pub(crate) personal: Personal,
 }
 
 impl RequestContext {
@@ -59,9 +80,11 @@ impl RequestContext {
         &self.path
     }
 
-    /// The headers.
+    /// The headers. Reading them all makes the response personal (it is
+    /// never cached).
     #[must_use]
     pub fn headers(&self) -> &HeaderMap {
+        self.personal.note();
         &self.headers
     }
 
@@ -71,15 +94,26 @@ impl RequestContext {
         &self.body
     }
 
-    /// A header's value, if present and text.
+    /// A header's value, if present and text. Any header but `Accept` and
+    /// `Accept-Language` (which the response cache keys by) makes the
+    /// response personal.
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
+        if !name.eq_ignore_ascii_case("accept") && !name.eq_ignore_ascii_case("accept-language") {
+            self.personal.note();
+        }
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 
-    /// A cookie's value.
+    /// A cookie's value; reading it makes the response personal.
     #[must_use]
     pub fn cookie(&self, name: &str) -> Option<&str> {
+        self.personal.note();
+        self.cookie_unnoted(name)
+    }
+
+    /// A cookie's value, for the pipeline's own use before the handler.
+    pub(crate) fn cookie_unnoted(&self, name: &str) -> Option<&str> {
         self.headers.get_all(http::header::COOKIE).iter().find_map(|value| {
             value.to_str().ok()?.split(';').find_map(|pair| {
                 let (key, value) = pair.trim().split_once('=')?;
@@ -89,9 +123,10 @@ impl RequestContext {
     }
 
     /// A value a middleware attached to this request (the session, the
-    /// principal, …).
+    /// principal, …); reading one makes the response personal.
     #[must_use]
     pub fn value<T: 'static>(&self) -> Option<&T> {
+        self.personal.note();
         self.values.get()
     }
 
@@ -113,17 +148,20 @@ impl RequestContext {
     }
 
     /// The peer's address — the client, or the proxy in front of it — when
-    /// the host reported one.
+    /// the host reported one. Reading it makes the response personal.
     #[must_use]
-    pub const fn client(&self) -> Option<SocketAddr> {
+    pub fn client(&self) -> Option<SocketAddr> {
+        self.personal.note();
         self.client
     }
 
     /// The client's address as [`crate::Security::client_address`] decides
     /// it: the peer, or the nearest untrusted address a trusted proxy
-    /// forwarded. What the rate limit is keyed by.
+    /// forwarded. What the rate limit is keyed by. Reading it makes the
+    /// response personal.
     #[must_use]
-    pub const fn client_address(&self) -> Option<std::net::IpAddr> {
+    pub fn client_address(&self) -> Option<std::net::IpAddr> {
+        self.personal.note();
         self.address
     }
 
@@ -194,39 +232,12 @@ fn scalar(value: &str) -> serde_json::Value {
         .unwrap_or_else(|| serde_json::Value::String(value.to_owned()))
 }
 
-/// Decodes `application/x-www-form-urlencoded` pairs.
-pub(crate) fn form_pairs(text: &str) -> Vec<(String, String)> {
-    text.split('&')
-        .filter(|pair| !pair.is_empty())
-        .map(|pair| {
-            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-            (decode(key), decode(value))
-        })
-        .collect()
-}
-
-fn decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'+' => out.push(b' '),
-            b'%' if index + 2 < bytes.len() => {
-                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
-                match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
-                    Some(byte) => {
-                        out.push(byte);
-                        index += 2;
-                    }
-                    None => out.push(b'%'),
-                }
-            }
-            byte => out.push(byte),
-        }
-        index += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+/// Decodes `application/x-www-form-urlencoded` pairs: at most
+/// [`rustnative_web::request::MAX_FIELDS`] of them, or the request is
+/// refused (`L7-F11`).
+pub(crate) fn form_pairs(text: &str) -> Result<Vec<(String, String)>, ServerError> {
+    rustnative_web::request::form_pairs(text)
+        .map_err(|error| ServerError::bad_request(format!("Invalid input: {error}")))
 }
 
 fn pairs_to<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> Result<T, ServerError> {
@@ -242,7 +253,7 @@ pub struct Query<T>(pub T);
 
 impl<T: DeserializeOwned> FromRequest for Query<T> {
     fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
-        pairs_to(form_pairs(&request.query)).map(Query)
+        pairs_to(form_pairs(&request.query)?).map(Query)
     }
 }
 
@@ -254,7 +265,7 @@ impl<T: DeserializeOwned> FromRequest for Form<T> {
     fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
         let text = std::str::from_utf8(&request.body)
             .map_err(|_| ServerError::bad_request("The form is not UTF-8"))?;
-        let pairs = form_pairs(text).into_iter().filter(|(key, _)| key != "_csrf").collect();
+        let pairs = form_pairs(text)?.into_iter().filter(|(key, _)| key != "_csrf").collect();
         pairs_to(pairs).map(Form)
     }
 }
@@ -272,7 +283,8 @@ fn is_json(value: &str) -> bool {
 /// refused with a `415` before it is read.
 impl<T: DeserializeOwned> FromRequest for Json<T> {
     fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
-        if !request.header("content-type").is_some_and(is_json) {
+        let content_type = request.headers.get(http::header::CONTENT_TYPE);
+        if !content_type.and_then(|value| value.to_str().ok()).is_some_and(is_json) {
             return Err(ServerError::new(
                 http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "The body must be sent as application/json",
@@ -304,10 +316,10 @@ impl FromRequest for RequestScope {
     }
 }
 
-/// The request's headers.
+/// The request's headers (which makes the response personal).
 impl FromRequest for HeaderMap {
     fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
-        Ok(request.headers.clone())
+        Ok(request.headers().clone())
     }
 }
 

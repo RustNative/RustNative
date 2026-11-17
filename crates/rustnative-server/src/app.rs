@@ -104,7 +104,7 @@ impl ServerApp {
         }
         // Under `rustnative dev web`: source maps, and pages that follow
         // the rebuilds.
-        .development_if(std::env::var_os("RUSTNATIVE_DEV").is_some())
+        .development_if(rustnative_core::dev::is_dev())
     }
 
     fn development_if(self, on: bool) -> Self {
@@ -277,10 +277,11 @@ impl ServerApp {
         let mut lines = vec![
             format!("body limit: {} bytes (default 1 MiB)", security.body_limit),
             format!(
-                "listener: at most {} connections; {}s for headers, {}s for a body; {}s for requests in flight at shutdown",
+                "listener: at most {} connections; {}s for headers or while idle, {}s for a body, {}s for a handler; {}s for requests in flight at shutdown",
                 security.max_connections,
                 security.header_timeout.as_secs(),
                 security.body_timeout.as_secs(),
+                security.handler_timeout.as_secs(),
                 security.shutdown_grace.as_secs()
             ),
             match security.rate_limit {
@@ -339,7 +340,7 @@ impl AppService {
         client: Option<SocketAddr>,
     ) -> Response {
         let started = Instant::now();
-        let response = self.answer(request, client).await;
+        let response = self.contained(request, client, None).await;
         let inner = &self.0;
         inner.requests.fetch_add(1, Ordering::Relaxed);
         if response.status().is_server_error() {
@@ -347,6 +348,39 @@ impl AppService {
         }
         let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         inner.micros.fetch_add(micros, Ordering::Relaxed);
+        response
+    }
+
+    /// [`Self::answer`] on a task of its own when there is a runtime, so a
+    /// panicking handler is a `500` rather than a reset connection, and,
+    /// with `deadline`, a handler slower than it is a `503` and is
+    /// cancelled (`L9-F8`).
+    async fn contained(
+        &self,
+        request: http::Request<Bytes>,
+        client: Option<SocketAddr>,
+        deadline: Option<std::time::Duration>,
+    ) -> Response {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return self.answer(request, client).await;
+        }
+        let service = self.clone();
+        let task = tokio::spawn(async move { service.answer(request, client).await });
+        let abort = task.abort_handle();
+        let joined = match deadline {
+            Some(deadline) => tokio::time::timeout(deadline, task).await.ok(),
+            None => Some(task.await),
+        };
+        let mut response = match joined {
+            Some(Ok(response)) => return response,
+            Some(Err(_)) => ServerError::internal("the handler panicked").render(false),
+            None => {
+                abort.abort();
+                ServerError::new(StatusCode::SERVICE_UNAVAILABLE, "The request took too long")
+                    .render(false)
+            }
+        };
+        secure_headers(response.headers_mut(), &self.0.app.security, "", false);
         response
     }
 
@@ -358,7 +392,12 @@ impl AppService {
             parts.headers.get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(
                 |accept| accept.contains("application/json") && !accept.contains("text/html"),
             );
-        let fail = |error: ServerError| error.render(wants_json);
+        // Every early answer carries the security headers too (`L9-F41`).
+        let early = |mut response: Response| {
+            secure_headers(response.headers_mut(), &app.security, "", false);
+            response
+        };
+        let fail = |error: ServerError| early(error.render(wants_json));
 
         let Some(path) = parts.uri.path().strip_prefix(app.prefix.as_str()) else {
             return fail(ServerError::not_found());
@@ -370,7 +409,10 @@ impl AppService {
 
         let address = app.security.client_address(client.map(|peer| peer.ip()), &parts.headers);
         if let Some(limit) = app.security.rate_limit {
-            let key = address.map_or_else(|| "unknown".to_owned(), |address| address.to_string());
+            let key = address.map_or_else(
+                || "unknown".to_owned(),
+                |address| crate::security::client_bucket(address).to_string(),
+            );
             if let Err(wait) = self.0.limiter.take(&key, limit) {
                 let mut response =
                     fail(ServerError::new(StatusCode::TOO_MANY_REQUESTS, "Too many requests"));
@@ -388,8 +430,11 @@ impl AppService {
         }
 
         if let Some(response) = self.operational(&path) {
-            return response;
+            return early(response);
         }
+        // An asset keeps the headers it was built with: a worker script
+        // takes its policy from its own response, and the page's
+        // policy is the one it must run under.
         if let Some(response) = app.web.asset(&path) {
             return response;
         }
@@ -448,8 +493,9 @@ impl AppService {
             scope: scope.clone(),
             client,
             address,
+            personal: crate::request::Personal::default(),
         };
-        let existing = context.cookie(CSRF_COOKIE).map(str::to_owned);
+        let existing = context.cookie_unnoted(CSRF_COOKIE).map(str::to_owned);
         let issued = existing.is_none();
         let csrf = existing.unwrap_or_else(|| random_token(24));
         let nonce = random_token(16);
@@ -496,6 +542,7 @@ impl AppService {
             scope: scope.clone(),
             client,
             address,
+            personal: crate::request::Personal::default(),
         };
         let guard = ScopeGuard(scope);
         let cached = cache_key.as_ref().and_then(|(key, _, _)| app.cache.get(key));
@@ -503,6 +550,10 @@ impl AppService {
         let request = crate::web::request_info(&after_context, &nonce, &csrf);
         let explain = app.web.explain.load(Ordering::Relaxed)
             && after_context.query.split('&').any(|pair| pair == "_rn_explain");
+        // What the handler reads decides whether its output may be shared;
+        // what the middleware before it read does not.
+        let personal = crate::request::Personal::default();
+        context.personal = personal.clone();
         let mut response = if let Some(response) = cached {
             response
         } else {
@@ -510,13 +561,20 @@ impl AppService {
             if explain {
                 crate::web::explain(&app.web, &app.prefix, response, request)
             } else {
-                crate::web::render_pending(&app.web, &app.prefix, response, request).await
+                let shared = (!personal.read()).then(|| {
+                    crate::cache::key(
+                        &after_context.path,
+                        &after_context.query,
+                        &after_context.headers,
+                    )
+                });
+                crate::web::render_pending(&app.web, &app.prefix, response, request, shared).await
             }
         };
         drop(guard);
         let streaming = response.extensions().get::<crate::body::Streaming>().is_some();
         if let Some((key, tags, ttl)) = cache_key.filter(|_| !streaming) {
-            if !hit {
+            if !hit && !personal.read() {
                 app.cache.put(key, &response, tags, ttl);
             }
             response
@@ -640,37 +698,49 @@ impl AppService {
                 let io = hyper_util::rt::TokioIo::new(stream);
                 let deadline = service.0.app.security.body_timeout;
                 let header_timeout = service.0.app.security.header_timeout;
-                let answer = hyper::service::service_fn(
-                    move |request: http::Request<hyper::body::Incoming>| {
-                        let service = service.clone();
-                        async move {
-                            let upgrade = service
-                                .0
-                                .app
-                                .upgrades
-                                .iter()
-                                .find(|(path, _)| request.uri().path() == path)
-                                .map(|(_, handler)| Arc::clone(handler));
-                            if let Some(handler) = upgrade {
-                                let client = service
-                                    .0
-                                    .app
-                                    .security
-                                    .client_address(Some(peer.ip()), request.headers());
-                                return Ok::<_, Infallible>(handler(request, client));
+                let answer = move |request: http::Request<hyper::body::Incoming>| {
+                    let service = service.clone();
+                    async move {
+                        let upgrade = service
+                            .0
+                            .app
+                            .upgrades
+                            .iter()
+                            .find(|(path, _)| request.uri().path() == path)
+                            .map(|(_, handler)| Arc::clone(handler));
+                        if let Some(handler) = upgrade {
+                            let security = &service.0.app.security;
+                            let client =
+                                security.client_address(Some(peer.ip()), request.headers());
+                            // An upgrade counts against the client's rate
+                            // limit like any request (`L9-F8`).
+                            if let Some(limit) = security.rate_limit {
+                                let key = client.map_or_else(
+                                    || "unknown".to_owned(),
+                                    |address| crate::security::client_bucket(address).to_string(),
+                                );
+                                if service.0.limiter.take(&key, limit).is_err() {
+                                    let mut response = ServerError::new(
+                                        StatusCode::TOO_MANY_REQUESTS,
+                                        "Too many requests",
+                                    )
+                                    .render(false);
+                                    secure_headers(response.headers_mut(), security, "", false);
+                                    return Ok::<_, Infallible>(into_body(response));
+                                }
                             }
-                            Ok::<_, Infallible>(
-                                service
-                                    .collect_and_handle(request, Some(peer), Some(deadline))
-                                    .await,
-                            )
+                            return Ok(handler(request, client));
                         }
-                    },
-                );
+                        Ok(service.collect_and_handle(request, Some(peer), Some(deadline)).await)
+                    }
+                };
+                // hyper's header deadline is one deadline for each request's
+                // whole head, the first or the next on a kept-alive
+                // connection, so a quiet connection gives its slot back.
                 let connection = hyper::server::conn::http1::Builder::new()
                     .timer(hyper_util::rt::TokioTimer::new())
                     .header_read_timeout(header_timeout)
-                    .serve_connection(io, answer)
+                    .serve_connection(io, hyper::service::service_fn(answer))
                     .with_upgrades();
                 let mut connection = std::pin::pin!(connection);
                 tokio::select! {
@@ -712,16 +782,33 @@ impl AppService {
             Some(deadline) => tokio::time::timeout(deadline, collect).await.ok(),
             None => Some(collect.await),
         };
+        let refused = |status: StatusCode, message: &str| {
+            let mut response = ServerError::new(status, message).render(false);
+            secure_headers(response.headers_mut(), &self.0.app.security, "", false);
+            response
+        };
         let response = match collected {
             Some(Ok(collected)) => {
-                self.handle(http::Request::from_parts(parts, collected.to_bytes()), client).await
+                let request = http::Request::from_parts(parts, collected.to_bytes());
+                match deadline {
+                    // On the application's own listener the handler has its
+                    // deadline too.
+                    Some(_) => {
+                        let handler = self.0.app.security.handler_timeout;
+                        self.contained(request, client, Some(handler)).await
+                    }
+                    None => self.handle(request, client).await,
+                }
+            }
+            // Too large only when the limit was what stopped it; a client
+            // that went away mid-body is a bad request (`L9-F41`).
+            Some(Err(error)) if error.is::<http_body_util::LengthLimitError>() => {
+                refused(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large")
             }
             Some(Err(_)) => {
-                ServerError::new(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large")
-                    .render(false)
+                refused(StatusCode::BAD_REQUEST, "The request's body could not be read")
             }
-            None => ServerError::new(StatusCode::REQUEST_TIMEOUT, "The request took too long")
-                .render(false),
+            None => refused(StatusCode::REQUEST_TIMEOUT, "The request took too long"),
         };
         into_body(response)
     }

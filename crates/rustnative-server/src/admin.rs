@@ -281,7 +281,7 @@ impl FromRequest for Fields {
         let text = std::str::from_utf8(request.body())
             .map_err(|_| ServerError::bad_request("The form is not UTF-8"))?;
         Ok(Self(
-            crate::request::form_pairs(text)
+            crate::request::form_pairs(text)?
                 .into_iter()
                 .filter(|(key, _)| key != "_csrf")
                 .collect(),

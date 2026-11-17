@@ -83,17 +83,31 @@ impl RequestInfo {
     ///
     /// A parameter is missing or does not parse as its field's type.
     pub fn query_as<T: DeserializeOwned>(&self) -> Result<T, String> {
-        let pairs: Vec<(String, String)> = self
-            .query
-            .split('&')
-            .filter(|pair| !pair.is_empty())
-            .map(|pair| {
-                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-                (decode(key), decode(value))
-            })
-            .collect();
-        from_pairs(pairs)
+        from_pairs(form_pairs(&self.query)?)
     }
+}
+
+/// The most fields a form body or a query string may have
+/// ([`form_pairs`]): more is refused before any is decoded, so the work a
+/// request causes is bounded by this and its size (`L7-F11`).
+pub const MAX_FIELDS: usize = 1000;
+
+/// Decodes `application/x-www-form-urlencoded` text (a query string, a
+/// form body) into its pairs, in order.
+///
+/// # Errors
+///
+/// It has more than [`MAX_FIELDS`] fields.
+pub fn form_pairs(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut pairs = Vec::new();
+    for pair in text.split('&').filter(|pair| !pair.is_empty()) {
+        if pairs.len() == MAX_FIELDS {
+            return Err(format!("more than {MAX_FIELDS} fields"));
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        pairs.push((decode(key), decode(value)));
+    }
+    Ok(pairs)
 }
 
 /// `T` from decoded `application/x-www-form-urlencoded` pairs (a query
@@ -105,11 +119,15 @@ impl RequestInfo {
 ///
 /// A field is missing, or a value does not parse as its type.
 pub fn from_pairs<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> Result<T, String> {
+    // Grouped through an index, so the work is linear in the pairs.
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut fields: Vec<(String, Vec<String>)> = Vec::new();
     for (key, value) in pairs {
-        match fields.iter_mut().find(|(name, _)| *name == key) {
-            Some((_, values)) => values.push(value),
-            None => fields.push((key, vec![value])),
+        if let Some(&at) = index.get(&key) {
+            fields[at].1.push(value);
+        } else {
+            index.insert(key.clone(), fields.len());
+            fields.push((key, vec![value]));
         }
     }
     let map = serde::de::value::MapDeserializer::new(
@@ -329,6 +347,28 @@ mod tests {
         // A number-looking value where text is wanted is still text.
         let request = RequestInfo::get("/search?q=42&page=1&tag=7");
         assert_eq!(request.query_as::<Search>().unwrap().q, "42");
+    }
+
+    // L7-F11
+    #[test]
+    fn a_form_with_too_many_fields_is_refused_in_linear_time() {
+        #[derive(serde::Deserialize)]
+        struct Tags {
+            tag: Vec<String>,
+        }
+        let many = (0..100_000).map(|index| format!("f{index}=x")).collect::<Vec<_>>().join("&");
+        let started = std::time::Instant::now();
+        assert!(form_pairs(&many).is_err());
+        assert!(started.elapsed() < Duration::from_millis(100), "{:?}", started.elapsed());
+        // Grouping is linear: the most fields allowed, all distinct, then
+        // all one name.
+        let distinct = (0..MAX_FIELDS).map(|index| (format!("f{index}"), "1".to_owned()));
+        let started = std::time::Instant::now();
+        let map: std::collections::HashMap<String, u8> = from_pairs(distinct.collect()).unwrap();
+        assert_eq!(map.len(), MAX_FIELDS);
+        let repeated = form_pairs(&"tag=a&".repeat(MAX_FIELDS)).unwrap();
+        assert_eq!(from_pairs::<Tags>(repeated).unwrap().tag.len(), MAX_FIELDS);
+        assert!(started.elapsed() < Duration::from_millis(100), "{:?}", started.elapsed());
     }
 
     #[test]

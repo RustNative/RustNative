@@ -60,12 +60,19 @@ pub struct Security {
     /// upgraded to a WebSocket leaves the count: its handler bounds those.
     pub max_connections: usize,
     /// How long a client has to send a request's headers, on the
-    /// application's own listener (default 30 s); an idle kept-alive
-    /// connection is closed after the same time.
+    /// application's own listener and the deploy proxy (default 30 s): one
+    /// deadline for the whole head, however slowly it trickles. A kept-alive
+    /// connection that sends no next request within the same time is closed
+    /// and its slot freed.
     pub header_timeout: Duration,
     /// How long a client has to send a request's body, on the
     /// application's own listener (default 30 s); slower is `408`.
     pub body_timeout: Duration,
+    /// How long a handler has to answer, on the application's own listener
+    /// (default 60 s); slower is `503`, and the handler is cancelled. A
+    /// streamed body may go on after it: the deadline is for the answer to
+    /// start.
+    pub handler_timeout: Duration,
     /// How long the application's own listener waits, once told to stop,
     /// for the requests in flight to finish (default 10 s).
     pub shutdown_grace: Duration,
@@ -87,6 +94,7 @@ impl Default for Security {
             max_connections: 1024,
             header_timeout: Duration::from_secs(30),
             body_timeout: Duration::from_secs(30),
+            handler_timeout: Duration::from_secs(60),
             shutdown_grace: Duration::from_secs(10),
         }
     }
@@ -120,6 +128,22 @@ impl Security {
                 .find(|address| !self.trusted_proxies.contains(address))
                 .unwrap_or(peer),
         )
+    }
+}
+
+/// The rate-limit bucket `address` counts against: an IPv4 address alone,
+/// an IPv6 address by its /64 — one host is commonly given a whole /64, so
+/// keying by the full address would give it 2^64 buckets (`L9-F54`) — and
+/// an IPv4 address a dual-stack socket reports as IPv6 as itself.
+#[must_use]
+pub fn client_bucket(address: std::net::IpAddr) -> std::net::IpAddr {
+    use std::net::IpAddr;
+    match address {
+        IpAddr::V4(_) => address,
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
+            || IpAddr::V6((u128::from(v6) & !u128::from(u64::MAX)).into()),
+            IpAddr::V4,
+        ),
     }
 }
 
@@ -176,6 +200,7 @@ pub(crate) fn check_csrf(request: &RequestContext) -> Result<(), ServerError> {
     let submitted = request.header("x-csrf-token").map(str::to_owned).or_else(|| {
         let text = std::str::from_utf8(request.body()).ok()?;
         crate::request::form_pairs(text)
+            .ok()?
             .into_iter()
             .find_map(|(key, value)| (key == "_csrf").then_some(value))
     });
@@ -363,6 +388,13 @@ pub(crate) fn secure_headers(
     }
 }
 
+/// The most clients the rate limiter tracks one by one.
+const MAX_BUCKETS: usize = 100_000;
+
+/// The bucket new clients share once [`MAX_BUCKETS`] are all mid-limit
+/// (no address reads like this).
+const OVERFLOW: &str = "(new clients)";
+
 /// A token bucket per client.
 #[derive(Debug, Default)]
 pub(crate) struct RateLimiter {
@@ -377,16 +409,18 @@ impl RateLimiter {
         let rate = capacity / window.as_secs_f64().max(f64::EPSILON);
         let now = Instant::now();
         let mut buckets = self.buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if buckets.len() > 100_000 {
+        let mut client = client;
+        if buckets.len() >= MAX_BUCKETS && !buckets.contains_key(client) {
             // A bucket that has refilled says nothing a fresh one would not:
             // drop those, and keep every client still being limited.
             buckets.retain(|_, (tokens, last)| {
                 *tokens + now.duration_since(*last).as_secs_f64() * rate < capacity
             });
-            if buckets.len() > 100_000 {
-                // ponytail: past this many clients all mid-limit, a brief
-                // amnesty; a sharded table if that ever matters.
-                buckets.clear();
+            if buckets.len() >= MAX_BUCKETS {
+                // Past this many clients all mid-limit, a new client shares
+                // one bucket with every other new client; nobody already
+                // limited is let off (`L9-F54`).
+                client = OVERFLOW;
             }
         }
         let (tokens, last) = buckets.entry(client.to_owned()).or_insert((capacity, now));
@@ -470,5 +504,36 @@ mod tests {
         }
         assert!(limiter.take("someone", limit).is_ok());
         assert!(limiter.take("busy", limit).is_err(), "still limited: its bucket was kept");
+    }
+
+    // L9-F54
+    #[test]
+    fn a_full_table_of_limited_clients_is_no_amnesty() {
+        let limiter = RateLimiter::default();
+        let limit = (1, Duration::from_secs(3600));
+        assert!(limiter.take("busy", limit).is_ok());
+        {
+            let mut buckets = limiter.buckets.lock().unwrap();
+            for index in 0..MAX_BUCKETS {
+                buckets.insert(format!("limited-{index}"), (0.0, Instant::now()));
+            }
+        }
+        assert!(limiter.take("new-1", limit).is_ok(), "new clients share one bucket");
+        assert!(limiter.take("new-2", limit).is_err());
+        assert!(limiter.take("busy", limit).is_err(), "nobody limited is let off");
+        assert!(limiter.buckets.lock().unwrap().len() <= MAX_BUCKETS + 2);
+    }
+
+    // L9-F54
+    #[test]
+    fn an_ipv6_client_counts_by_its_64() {
+        let one: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+        let same: IpAddr = "2001:db8:1:2:ffff:ffff:ffff:ffff".parse().unwrap();
+        let other: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert_eq!(client_bucket(one), client_bucket(same));
+        assert_ne!(client_bucket(one), client_bucket(other));
+        let mapped: IpAddr = "::ffff:203.0.113.7".parse().unwrap();
+        assert_eq!(client_bucket(mapped), "203.0.113.7".parse::<IpAddr>().unwrap());
+        assert_ne!(client_bucket(mapped), client_bucket("::ffff:203.0.113.8".parse().unwrap()));
     }
 }

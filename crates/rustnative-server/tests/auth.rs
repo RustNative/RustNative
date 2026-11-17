@@ -66,7 +66,7 @@ fn service(signer: TokenSigner) -> AppService {
 }
 
 fn signer() -> TokenSigner {
-    TokenSigner::new(Secret::new(vec![9; 32]))
+    TokenSigner::new(Secret::new([9; 32]))
 }
 
 async fn get_with(

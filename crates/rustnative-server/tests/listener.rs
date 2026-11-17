@@ -27,6 +27,15 @@ fn app(security: Security) -> ServerApp {
             })
             .public(),
         )
+        .route("/big", get(|| async { "x".repeat(16 << 20) }).public())
+        .route(
+            "/panics",
+            get(|| async {
+                assert!(!std::hint::black_box(true), "a handler bug");
+                "never"
+            })
+            .public(),
+        )
         .route(
             "/stuck",
             get(|| async {
@@ -44,13 +53,16 @@ async fn listen(security: Security) -> SocketAddr {
     address
 }
 
-/// The whole response to a `GET path` on a fresh connection.
+/// The whole response to a `GET path` on a fresh connection: what arrived
+/// before the server closed it, if it did (a connection past the ceiling
+/// is reset on Windows).
 async fn fetch(address: SocketAddr, path: &str) -> String {
     let mut stream = TcpStream::connect(address).await.unwrap();
     let request = format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).await.unwrap();
     let mut response = String::new();
-    stream.read_to_string(&mut response).await.unwrap();
+    if stream.write_all(request.as_bytes()).await.is_ok() {
+        let _ = stream.read_to_string(&mut response).await;
+    }
     response
 }
 
@@ -179,4 +191,111 @@ async fn shutdown_waits_for_requests_in_flight_only_as_long_as_its_grace() {
         .unwrap();
     assert!(started.elapsed() < Duration::from_secs(5));
     stuck.abort();
+}
+
+// L9-F43 (refuted; kept as the guard): quiet keep-alive connections, each
+// after one complete request, hold every slot; hyper's header deadline for
+// the next request gives them back, so a new client is served within it.
+#[tokio::test]
+async fn idle_kept_alive_connections_give_their_slots_back() {
+    let timeout = Duration::from_millis(500);
+    let address =
+        listen(Security { max_connections: 4, header_timeout: timeout, ..Security::default() })
+            .await;
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream.write_all(b"GET /ping HTTP/1.1\r\nHost: test\r\n\r\n").await.unwrap();
+        let mut buffer = [0u8; 1024];
+        let read = stream.read(&mut buffer).await.unwrap();
+        assert!(String::from_utf8_lossy(&buffer[..read]).contains("pong"));
+        held.push(stream);
+    }
+    let started = Instant::now();
+    for stream in &mut held {
+        assert!(
+            closed_within(stream, timeout * 4).await,
+            "an idle kept-alive connection is closed"
+        );
+    }
+    let deadline = started + timeout * 4;
+    loop {
+        if fetch(address, "/ping").await.contains("\r\npong\r\n") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "a new client is served within the idle timeout");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(held);
+}
+
+// L9-F43 guard: the header deadline is for the whole head, not for each
+// byte.
+#[tokio::test]
+async fn headers_sent_a_byte_at_a_time_still_meet_one_deadline() {
+    let timeout = Duration::from_millis(500);
+    let address = listen(Security { header_timeout: timeout, ..Security::default() }).await;
+    let mut slow = TcpStream::connect(address).await.unwrap();
+    let started = Instant::now();
+    let trickle = async {
+        for byte in b"GET /ping HTTP/1.1\r\nHost: test\r\nX-Pad: aaaaaaaaaaaaaaaaaaaaaaa" {
+            if slow.write_all(&[*byte]).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(10), trickle).await;
+    assert!(
+        started.elapsed() < timeout * 4,
+        "cut off at the header deadline: {:?}",
+        started.elapsed()
+    );
+}
+
+// L9-F43 guard: a client that asks for a large response and never reads it
+// stalls the server's write; that connection gives its slot back too.
+#[tokio::test]
+async fn a_client_that_never_reads_its_response_gives_its_slot_back() {
+    let timeout = Duration::from_millis(500);
+    let address =
+        listen(Security { max_connections: 2, header_timeout: timeout, ..Security::default() })
+            .await;
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream.write_all(b"GET /big HTTP/1.1\r\nHost: test\r\n\r\n").await.unwrap();
+        held.push(stream);
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let deadline = Instant::now() + timeout * 6;
+    loop {
+        let served =
+            tokio::time::timeout(Duration::from_millis(500), fetch(address, "/ping")).await;
+        if served.is_ok_and(|response| response.contains("\r\npong\r\n")) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a new client is served once the stalled writes are cut off"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(held);
+}
+
+// L9-F8: a handler that panics is a 500, not a reset connection, and one
+// slower than its deadline is a 503.
+#[tokio::test]
+async fn a_panicking_or_stuck_handler_is_answered() {
+    let address =
+        listen(Security { handler_timeout: Duration::from_millis(300), ..Security::default() })
+            .await;
+    let response = fetch(address, "/panics").await;
+    assert!(response.starts_with("HTTP/1.1 500"), "{response}");
+    let started = Instant::now();
+    let response = fetch(address, "/stuck").await;
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(fetch(address, "/ping").await.contains("pong"));
 }

@@ -23,19 +23,23 @@ pub struct Claims {
 /// Issues and verifies tokens.
 #[derive(Clone)]
 pub struct TokenSigner {
-    key: Secret<Vec<u8>>,
+    key: Secret<[u8; 32]>,
 }
 
 type HmacSha256 = Hmac<Sha256>;
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
+/// Seconds since the Unix epoch; `None` for a clock before it, which
+/// verifies nothing rather than everything (`L9-F21`).
+fn now() -> Option<u64> {
+    SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|since| since.as_secs())
 }
 
 impl TokenSigner {
-    /// A signer with `key` (at least 32 bytes of randomness).
+    /// A signer with `key`: 32 bytes of randomness, which the type makes
+    /// sure of (`L9-F21`; migration, 2026-11: the key was a `Vec<u8>` of
+    /// any length).
     #[must_use]
-    pub const fn new(key: Secret<Vec<u8>>) -> Self {
+    pub const fn new(key: Secret<[u8; 32]>) -> Self {
         Self { key }
     }
 
@@ -49,7 +53,10 @@ impl TokenSigner {
     #[must_use]
     pub fn issue(&self, subject: impl Into<String>, lifetime: Duration) -> String {
         let engine = &base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        let claims = Claims { subject: subject.into(), expires: now() + lifetime.as_secs() };
+        // A clock before the epoch or a lifetime past the end of time
+        // issues a token that is already expired, never one that wraps.
+        let expires = now().map_or(0, |now| now.saturating_add(lifetime.as_secs()));
+        let claims = Claims { subject: subject.into(), expires };
         let payload = engine.encode(serde_json::to_vec(&claims).unwrap_or_default());
         let signature = engine.encode(self.sign(&payload).unwrap_or_default());
         format!("{payload}.{signature}")
@@ -66,6 +73,21 @@ impl TokenSigner {
             return None;
         }
         let claims: Claims = serde_json::from_slice(&engine.decode(payload).ok()?).ok()?;
-        (claims.expires > now()).then_some(claims)
+        (claims.expires > now()?).then_some(claims)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // L9-F21
+    #[test]
+    fn a_huge_lifetime_does_not_wrap_into_the_past() {
+        let signer = TokenSigner::new(Secret::new([3; 32]));
+        let token = signer.issue("ada", Duration::from_secs(u64::MAX));
+        assert_eq!(signer.verify(&token).map(|claims| claims.expires), Some(u64::MAX));
+        let expired = signer.issue("ada", Duration::ZERO);
+        assert_eq!(signer.verify(&expired), None);
     }
 }

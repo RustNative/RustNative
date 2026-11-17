@@ -274,3 +274,81 @@ async fn an_offline_application_is_configured_from_rustnative_toml() {
     assert!(page.contains("\"sw\":\"/_rn/sw.js\""), "every page registers the worker: {page}");
     assert_eq!(get("/_rn/icon-192.png").await.headers()["content-type"], "image/png");
 }
+
+/// A greeting whose props the handler computed from the visitor's cookie.
+struct Greeting {
+    name: String,
+}
+
+impl Component for Greeting {
+    type Props = String;
+    type Message = ();
+    fn new(name: String) -> Self {
+        Self { name }
+    }
+    fn props(&self) -> &String {
+        &self.name
+    }
+    fn set_props(&mut self, name: String) {
+        self.name = name;
+    }
+    fn view(&self) -> Node {
+        Node::label("greeting", format!("Hello {}", self.name))
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+struct Visitor(String);
+
+impl rustnative_server::FromRequest for Visitor {
+    fn from_request(
+        request: &rustnative_server::RequestContext,
+    ) -> Result<Self, rustnative_server::ServerError> {
+        Ok(Self(request.cookie("name").unwrap_or("stranger").to_owned()))
+    }
+}
+
+async fn greeting(Visitor(name): Visitor) -> Page {
+    Page::new::<Greeting>(head(), name).partial()
+}
+
+async fn note() -> Page {
+    Page::new::<Greeting>(head(), "reader".to_owned()).partial()
+}
+
+/// The whole streamed body of `GET path` with `cookie`.
+fn fetch(address: std::net::SocketAddr, path: &str, cookie: &str) -> String {
+    let mut stream = TcpStream::connect(address).unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut received = Vec::new();
+    stream.read_to_end(&mut received).unwrap();
+    String::from_utf8_lossy(&received).into_owned()
+}
+
+// L9-F38: a partially prerendered page whose props came from the visitor
+// never shares its shell, and the shells of pages that read nothing
+// personal are kept per address and bounded.
+#[test]
+fn a_prerendered_shell_never_carries_one_visitors_props_to_another() {
+    let address = serve(
+        ServerApp::new()
+            // Past the default rate limit's 120 a minute from one address.
+            .security(rustnative_server::Security {
+                rate_limit: None,
+                ..rustnative_server::Security::default()
+            })
+            .route("/greeting", get(greeting).public())
+            .route("/notes/:id", get(note).public()),
+    );
+    let alice = fetch(address, "/greeting", "name=alice");
+    assert!(alice.contains("Hello alice"), "{alice}");
+    let bob = fetch(address, "/greeting", "name=bob");
+    assert!(bob.contains("Hello bob") && !bob.contains("alice"), "{bob}");
+    for id in 0..300 {
+        assert!(fetch(address, &format!("/notes/{id}"), "x=1").contains("Hello reader"));
+    }
+}

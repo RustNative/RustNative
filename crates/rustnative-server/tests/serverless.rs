@@ -195,3 +195,29 @@ fn work_an_invocation_spawned_does_not_outlive_it() {
 fn limits_default_to_none_off_a_host() {
     assert_eq!(HostLimits::default().deadline, None);
 }
+
+// L9-F23: an HTTP event whose body is not the base64 it claims is the
+// client's mistake, answered 400, not an unknown event.
+#[test]
+fn an_http_event_with_a_bad_base64_body_is_a_bad_request() {
+    let service = app(Arc::default()).into_service();
+    let mut event = http_event("/whole");
+    event["isBase64Encoded"] = json!(true);
+    event["body"] = json!("not base64 at all!");
+    let (line, reply) = invoke(&event, now_ms() + 30_000, &service);
+    assert!(line.contains("/invocation/abc/response"), "{line}");
+    assert_eq!(reply["statusCode"], 400);
+}
+
+// L9-F23: a body past the host's response limit is refused here, collected
+// only up to the limit.
+#[test]
+fn a_response_past_the_hosts_limit_is_refused() {
+    let service = ServerApp::new()
+        .route("/big", get(|| async { "x".repeat(7 * 1024 * 1024) }).public())
+        .into_service();
+    let request = http::Request::get("/big").body(bytes::Bytes::new()).unwrap();
+    let limits = HostLimits { response_bytes: Some(6 * 1024 * 1024), ..HostLimits::default() };
+    let response = rustnative_server::serverless::answer(&service, request, limits);
+    assert_eq!(response.status(), 500);
+}

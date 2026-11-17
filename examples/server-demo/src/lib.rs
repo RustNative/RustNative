@@ -91,7 +91,7 @@ pub fn settings(
     directory: &std::path::Path,
 ) -> Result<(Settings, Vec<String>), rustnative_server::config::ConfigError> {
     let config = Config::new()
-        .defaults(&Settings::default())
+        .defaults(&Settings::default())?
         .file(directory.join("server.toml"))?
         .env("NOTES_")
         .secrets_dir(directory.join("secrets"))?;
@@ -213,7 +213,7 @@ async fn sign_in_page(
 /// `key`.
 #[must_use]
 pub fn app(db: &Db, jobs: &Jobs, key: [u8; 32]) -> ServerApp {
-    let signer = TokenSigner::new(Secret::new(key.to_vec()));
+    let signer = TokenSigner::new(Secret::new(key));
     let (before, after) =
         Sessions::new(&Secret::new(key), Duration::from_secs(12 * 3600)).middleware();
     let schema = Schema::of(&db.get()).unwrap_or_default();

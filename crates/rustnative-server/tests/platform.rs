@@ -294,7 +294,7 @@ async fn the_admin_surface_is_generated_and_guarded() {
         )
         .unwrap();
     let schema = Schema::of(&db.get()).unwrap();
-    let signer = TokenSigner::new(Secret::new(vec![1; 32]));
+    let signer = TokenSigner::new(Secret::new([1; 32]));
     let (before, after) =
         Sessions::new(&Secret::new([2; 32]), Duration::from_secs(60)).middleware();
     let jobs = Jobs::new(db.clone()).unwrap();

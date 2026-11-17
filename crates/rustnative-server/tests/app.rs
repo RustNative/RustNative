@@ -322,3 +322,101 @@ async fn it_mounts_inside_an_existing_service() {
     assert_eq!(fetch("/app/users/7").await, "user 7");
     assert_eq!(fetch("/elsewhere").await, "host");
 }
+
+// L7-F11: a form of 10^5 fields, under the body limit, is refused within a
+// fixed time instead of being grouped field by field.
+#[tokio::test]
+async fn a_form_with_too_many_fields_is_refused_at_once() {
+    let service = app(&counter());
+    let token = "t".repeat(32);
+    let form = (0..100_000).map(|index| format!("f{index}=x")).collect::<Vec<_>>().join("&");
+    assert!(form.len() < 1024 * 1024, "under the default body limit");
+    let started = std::time::Instant::now();
+    let response = send(
+        &service,
+        request("POST", "/submit")
+            .header("cookie", format!("__Host-csrf={token}"))
+            .header("x-csrf-token", &token)
+            .body(Bytes::from(form))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+}
+
+// L9-F54: addresses rotated within one IPv6 /64 share one bucket.
+#[tokio::test]
+async fn an_ipv6_client_is_limited_by_its_64() {
+    let service = ServerApp::new()
+        .security(Security {
+            rate_limit: Some((3, Duration::from_secs(3600))),
+            ..Security::default()
+        })
+        .route("/users/:id", get(user).public())
+        .into_service();
+    let mut statuses = Vec::new();
+    for host in 1..=5 {
+        let client = Some(format!("[2001:db8:1:2::{host}]:5000").parse().unwrap());
+        let response =
+            service.handle(request("GET", "/users/1").body(Bytes::new()).unwrap(), client).await;
+        statuses.push(response.status().as_u16());
+    }
+    assert_eq!(statuses, [200, 200, 200, 429, 429]);
+    let neighbour = Some("[2001:db8:1:3::1]:5000".parse().unwrap());
+    let response =
+        service.handle(request("GET", "/users/1").body(Bytes::new()).unwrap(), neighbour).await;
+    assert_eq!(response.status(), StatusCode::OK, "another /64 is another client");
+}
+
+/// The visitor's name, from a cookie, the way an application's own
+/// extractor reads it.
+struct Visitor(String);
+
+impl rustnative_server::FromRequest for Visitor {
+    fn from_request(request: &rustnative_server::RequestContext) -> Result<Self, ServerError> {
+        Ok(Self(request.cookie("name").unwrap_or("stranger").to_owned()))
+    }
+}
+
+async fn hello(Visitor(name): Visitor) -> String {
+    format!("hello {name}")
+}
+
+async fn hello_headers(headers: http::HeaderMap) -> String {
+    let cookie = headers.get("cookie").and_then(|value| value.to_str().ok()).unwrap_or_default();
+    format!("hello {cookie}")
+}
+
+async fn notes() -> &'static str {
+    "the notes"
+}
+
+// L9-F9: a cached public route whose handler read the visitor's cookie
+// answers each visitor with their own page; one that read nothing personal
+// is still served from the cache.
+#[tokio::test]
+async fn a_cached_route_never_replays_a_personalised_answer() {
+    let ttl = Duration::from_secs(60);
+    let service = ServerApp::new()
+        .route("/hello", get(hello).public().cached(&["hello"], ttl))
+        .route("/headers", get(hello_headers).public().cached(&["hello"], ttl))
+        .route("/notes", get(notes).public().cached(&["notes"], ttl))
+        .into_service();
+    for path in ["/hello", "/headers"] {
+        for name in ["alice", "bob"] {
+            let response = send(
+                &service,
+                request("GET", path)
+                    .header("cookie", format!("name={name}"))
+                    .body(Bytes::new())
+                    .unwrap(),
+            )
+            .await;
+            assert!(text(&response).contains(name), "{path} for {name}: {}", text(&response));
+        }
+    }
+    send(&service, request("GET", "/notes").body(Bytes::new()).unwrap()).await;
+    let again = send(&service, request("GET", "/notes").body(Bytes::new()).unwrap()).await;
+    assert_eq!(again.headers()["x-cache"], "hit");
+}

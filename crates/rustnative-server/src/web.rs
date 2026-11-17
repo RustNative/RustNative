@@ -344,12 +344,21 @@ pub(crate) fn request_info(context: &RequestContext, nonce: &str, csrf: &str) ->
     }
 }
 
-/// Renders the page `response` carries, if it carries one.
+/// How many prerendered shells the application keeps; past that they are
+/// all dropped and rendered again as requested.
+const SHELLS: usize = 256;
+
+/// Renders the page `response` carries, if it carries one. `shared` is the
+/// response cache's key for the request when the handler read nothing
+/// personal: a partially prerendered page's shell is kept under it and
+/// served to everyone asking the same; otherwise the shell is rendered for
+/// this request alone (`L9-F38`).
 pub(crate) async fn render_pending(
     web: &Arc<WebAssets>,
     prefix: &str,
     response: Response,
     request: RequestInfo,
+    shared: Option<String>,
 ) -> Response {
     let Some(pending) = response.extensions().get::<PendingPage>().cloned() else {
         return response;
@@ -365,15 +374,15 @@ pub(crate) async fn render_pending(
     cx.pwa.clone_from(&web.pwa.lock().unwrap_or_else(PoisonError::into_inner));
     cx.images = Some(Arc::clone(&web.images));
     cx.dev = web.development.load(std::sync::atomic::Ordering::Relaxed)
-        && std::env::var_os("RUSTNATIVE_DEV").is_some();
+        && rustnative_core::dev::is_dev();
     cx.fonts.clone_from(&web.fonts.lock().unwrap_or_else(PoisonError::into_inner));
     let status = StatusCode::from_u16(page.response_status()).unwrap_or(StatusCode::OK);
     let web = Arc::clone(web);
     if page.render_strategy() == Strategy::Streamed {
         let shell = if page.is_partial() {
-            let key = request.path.clone();
-            let cached =
-                web.shells.lock().unwrap_or_else(PoisonError::into_inner).get(&key).cloned();
+            let cached = shared.as_ref().and_then(|key| {
+                web.shells.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned()
+            });
             if let Some(shell) = cached {
                 Some(shell)
             } else {
@@ -385,10 +394,15 @@ pub(crate) async fn render_pending(
                         .render(false);
                 };
                 let shell = Arc::new(shell);
-                web.shells
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(key, Arc::clone(&shell));
+                if let Some(key) = shared {
+                    let mut shells = web.shells.lock().unwrap_or_else(PoisonError::into_inner);
+                    if shells.len() >= SHELLS {
+                        // ponytail: drop all at the bound; an eviction order
+                        // if hot shells ever matter.
+                        shells.clear();
+                    }
+                    shells.insert(key, Arc::clone(&shell));
+                }
                 Some(shell)
             }
         } else {
@@ -511,5 +525,7 @@ impl crate::AppService {
     pub fn set_version(&self, version: impl Into<String>) {
         *self.0.app.web.version.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(version.into());
+        // A shell names the build's assets: the new build renders its own.
+        self.0.app.web.shells.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 }

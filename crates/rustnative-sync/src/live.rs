@@ -523,11 +523,17 @@ struct SessionHandle {
 type FrameWindow = Arc<Mutex<(Instant, u32)>>;
 
 /// The address a client's sessions count against: an IPv6 address by its
-/// /64, which one host is commonly given whole.
+/// /64, which one host is commonly given whole, and an IPv4 address a
+/// dual-stack socket reports as IPv6 as itself — else every IPv4 client
+/// would share `::ffff:0:0/64`. The server's rate limit buckets the same
+/// way (`rustnative_server::security::client_bucket`).
 fn client_bucket(address: IpAddr) -> IpAddr {
     match address {
         IpAddr::V4(_) => address,
-        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !u128::from(u64::MAX)).into()),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
+            || IpAddr::V6((u128::from(v6) & !u128::from(u64::MAX)).into()),
+            IpAddr::V4,
+        ),
     }
 }
 
@@ -1739,6 +1745,17 @@ impl Component for Subtree {
 
 #[cfg(test)]
 mod tests {
+    // L9-F54: IPv4 clients behind a dual-stack socket keep their own bucket.
+    #[test]
+    fn a_mapped_ipv4_client_counts_as_itself() {
+        let one: std::net::IpAddr = "::ffff:203.0.113.7".parse().unwrap();
+        let two: std::net::IpAddr = "::ffff:203.0.113.8".parse().unwrap();
+        assert_ne!(super::client_bucket(one), super::client_bucket(two));
+        let host: std::net::IpAddr = "2001:db8::1".parse().unwrap();
+        let neighbour: std::net::IpAddr = "2001:db8::2".parse().unwrap();
+        assert_eq!(super::client_bucket(host), super::client_bucket(neighbour));
+    }
+
     use rustnative_core::environment::{SizeClass, keys};
     use rustnative_core::{Component, ComponentContext, ComponentTree, EdgeInsets, Event, Node};
 
