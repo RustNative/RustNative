@@ -240,7 +240,8 @@ impl Backend {
         window: WindowId,
         f: impl FnOnce(&mut WindowRegistry) -> Result<(Flow, R), Error>,
     ) -> Option<R> {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.enter(f)));
+        let contains = self.contains_panics_in(window);
+        let outcome = rustnative_core::panic::guarded("looper work", contains, || self.enter(f));
         match outcome {
             Ok(Ok((flow, value))) => {
                 if flow == Flow::Finished {
@@ -252,12 +253,26 @@ impl Backend {
                 self.finish(Some(error));
                 None
             }
-            Err(payload) => {
+            Err(message) => {
                 self.busy.set(false);
-                self.panicked(window, panic_message(payload.as_ref()));
+                self.panicked(window, message);
                 None
             }
         }
+    }
+
+    /// Whether the panic policy keeps the application running after a
+    /// panic in `window`: decided before the work runs, so crash capture
+    /// records a panic once, as contained or not (L3-F6).
+    pub(crate) fn contains_panics_in(&self, window: WindowId) -> bool {
+        if self.busy.get() {
+            return false;
+        }
+        let report = PanicReport { message: String::new(), window };
+        let action = self.enter(|registry| {
+            registry.with_application(|application| application.handle_component_panic(&report))
+        });
+        action != PanicAction::Terminate
     }
 
     /// Applies the application's panic policy to a caught panic.
@@ -296,14 +311,21 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 
 /// A panic caught at the JNI boundary outside any work item (in the entry,
 /// say): applied as the application's panic policy would apply it.
-pub(crate) fn panicked(message: String) {
-    if let Some(backend) = current() {
-        if !backend.busy.get() {
-            backend.panicked(WindowId::PRIMARY, message);
-            return;
-        }
+/// `false` when there is no backend to apply it.
+pub(crate) fn panicked(message: String) -> bool {
+    let Some(backend) = current() else { return false };
+    if backend.busy.get() {
         backend.finish(Some(Error::ComponentPanicked { message }));
+    } else {
+        backend.panicked(WindowId::PRIMARY, message);
     }
+    true
+}
+
+/// Whether a panic at the JNI boundary, outside any work item, would be
+/// contained: there is a backend, and its policy keeps running.
+pub(crate) fn contains_panics() -> bool {
+    current().is_some_and(|backend| backend.contains_panics_in(WindowId::PRIMARY))
 }
 
 // ---- What the natives hand over (`jni_host::natives`). ----

@@ -238,6 +238,23 @@ unsafe extern "system" fn subclass_proc(
     _id: usize,
     is_edit: usize,
 ) -> LRESULT {
+    super::super::message_loop::guarded(
+        "padding subclass_proc",
+        hwnd,
+        // SAFETY: forwards the message to the next procedure in the chain,
+        // as a subclass procedure must.
+        || unsafe { DefSubclassProc(hwnd, message, wparam, lparam) },
+        || subclass_proc_impl(hwnd, message, wparam, lparam, is_edit),
+    )
+}
+
+fn subclass_proc_impl(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    is_edit: usize,
+) -> LRESULT {
     // SAFETY: forwards the message to the next procedure in the chain, as a
     // subclass procedure must.
     let next = || unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };

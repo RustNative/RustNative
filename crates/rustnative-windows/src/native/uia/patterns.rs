@@ -106,6 +106,8 @@ mod com {
     };
     use windows::core::implement;
 
+    use crate::native::message_loop::guarded_com;
+
     // `Agile = false`: `#[implement]` objects are agile by default —
     // they answer `IAgileObject` and aggregate the free-threaded marshaler,
     // so COM hands callers in *other* apartments a direct pointer and they
@@ -128,148 +130,196 @@ mod com {
 
     impl IInvokeProvider_Impl for Patterns_Impl {
         fn Invoke(&self) -> Result<()> {
-            perform(&self.target, AccessibleAction::Invoke)
+            guarded_com("IInvokeProvider::Invoke", self.target.window, || {
+                perform(&self.target, AccessibleAction::Invoke)
+            })
         }
     }
 
     impl IValueProvider_Impl for Patterns_Impl {
         fn SetValue(&self, value: &PCWSTR) -> Result<()> {
-            // SAFETY: UI Automation passes a valid NUL-terminated string for
-            // the duration of this call.
-            let value = unsafe { value.to_string() }.map_err(|_| invalid_operation())?;
-            let resolved = self.target.resolve()?;
-            if resolved.info.is_read_only() {
-                return Err(invalid_operation());
-            }
-            perform(&self.target, AccessibleAction::SetValue(value))
+            guarded_com("IValueProvider::SetValue", self.target.window, || {
+                // SAFETY: UI Automation passes a valid NUL-terminated string for
+                // the duration of this call.
+                let value = unsafe { value.to_string() }.map_err(|_| invalid_operation())?;
+                let resolved = self.target.resolve()?;
+                if resolved.info.is_read_only() {
+                    return Err(invalid_operation());
+                }
+                perform(&self.target, AccessibleAction::SetValue(value))
+            })
         }
 
         fn Value(&self) -> Result<BSTR> {
-            let resolved = self.target.resolve()?;
-            Ok(match resolved.info.value() {
-                Some(AccessibleValue::Text(text)) => BSTR::from(text.as_str()),
-                _ => BSTR::new(),
+            guarded_com("IValueProvider::Value", self.target.window, || {
+                let resolved = self.target.resolve()?;
+                Ok(match resolved.info.value() {
+                    Some(AccessibleValue::Text(text)) => BSTR::from(text.as_str()),
+                    _ => BSTR::new(),
+                })
             })
         }
 
         fn IsReadOnly(&self) -> Result<BOOL> {
-            let resolved = self.target.resolve()?;
-            let editable = resolved.info.supports(AccessibleActionKind::SetValue)
-                && !resolved.info.is_read_only()
-                && !resolved.disabled;
-            Ok(BOOL::from(!editable))
+            guarded_com("IValueProvider::IsReadOnly", self.target.window, || {
+                let resolved = self.target.resolve()?;
+                let editable = resolved.info.supports(AccessibleActionKind::SetValue)
+                    && !resolved.info.is_read_only()
+                    && !resolved.disabled;
+                Ok(BOOL::from(!editable))
+            })
         }
     }
 
     impl IRangeValueProvider_Impl for Patterns_Impl {
         fn SetValue(&self, value: f64) -> Result<()> {
-            let resolved = self.target.resolve()?;
-            let (min, max, ..) = range(&resolved)?;
-            if resolved.info.is_read_only() {
-                return Err(invalid_operation());
-            }
-            if !(min..=max).contains(&value) {
-                return Err(windows::core::Error::from_hresult(
-                    windows::Win32::Foundation::E_INVALIDARG,
-                ));
-            }
-            // A range value's precision is `f32` throughout the portable
-            // model; UI Automation's `f64` narrows to it here.
-            #[allow(clippy::cast_possible_truncation)]
-            let narrowed = value as f32;
-            perform(&self.target, AccessibleAction::SetRangeValue(Scalar::new(narrowed)))
+            guarded_com("IRangeValueProvider::SetValue", self.target.window, || {
+                let resolved = self.target.resolve()?;
+                let (min, max, ..) = range(&resolved)?;
+                if resolved.info.is_read_only() {
+                    return Err(invalid_operation());
+                }
+                if !(min..=max).contains(&value) {
+                    return Err(windows::core::Error::from_hresult(
+                        windows::Win32::Foundation::E_INVALIDARG,
+                    ));
+                }
+                // A range value's precision is `f32` throughout the portable
+                // model; UI Automation's `f64` narrows to it here.
+                #[allow(clippy::cast_possible_truncation)]
+                let narrowed = value as f32;
+                perform(&self.target, AccessibleAction::SetRangeValue(Scalar::new(narrowed)))
+            })
         }
 
         fn Value(&self) -> Result<f64> {
-            range(&self.target.resolve()?).map(|(_, _, current, _)| current)
+            guarded_com("IRangeValueProvider::Value", self.target.window, || {
+                range(&self.target.resolve()?).map(|(_, _, current, _)| current)
+            })
         }
 
         fn IsReadOnly(&self) -> Result<BOOL> {
-            let resolved = self.target.resolve()?;
-            Ok(BOOL::from(
-                resolved.info.is_read_only()
-                    || resolved.disabled
-                    || !resolved.info.supports(AccessibleActionKind::SetValue),
-            ))
+            guarded_com("IRangeValueProvider::IsReadOnly", self.target.window, || {
+                let resolved = self.target.resolve()?;
+                Ok(BOOL::from(
+                    resolved.info.is_read_only()
+                        || resolved.disabled
+                        || !resolved.info.supports(AccessibleActionKind::SetValue),
+                ))
+            })
         }
 
         fn Maximum(&self) -> Result<f64> {
-            range(&self.target.resolve()?).map(|(_, max, ..)| max)
+            guarded_com("IRangeValueProvider::Maximum", self.target.window, || {
+                range(&self.target.resolve()?).map(|(_, max, ..)| max)
+            })
         }
 
         fn Minimum(&self) -> Result<f64> {
-            range(&self.target.resolve()?).map(|(min, ..)| min)
+            guarded_com("IRangeValueProvider::Minimum", self.target.window, || {
+                range(&self.target.resolve()?).map(|(min, ..)| min)
+            })
         }
 
         fn LargeChange(&self) -> Result<f64> {
-            // The model has one step size; a "large" change is ten of them,
-            // the proportion native Windows sliders use by default.
-            range(&self.target.resolve()?).map(|(.., step)| step * 10.0)
+            guarded_com("IRangeValueProvider::LargeChange", self.target.window, || {
+                // The model has one step size; a "large" change is ten of them,
+                // the proportion native Windows sliders use by default.
+                range(&self.target.resolve()?).map(|(.., step)| step * 10.0)
+            })
         }
 
         fn SmallChange(&self) -> Result<f64> {
-            range(&self.target.resolve()?).map(|(.., step)| step)
+            guarded_com("IRangeValueProvider::SmallChange", self.target.window, || {
+                range(&self.target.resolve()?).map(|(.., step)| step)
+            })
         }
     }
 
     impl IToggleProvider_Impl for Patterns_Impl {
         fn Toggle(&self) -> Result<()> {
-            perform(&self.target, AccessibleAction::Toggle)
+            guarded_com("IToggleProvider::Toggle", self.target.window, || {
+                perform(&self.target, AccessibleAction::Toggle)
+            })
         }
 
         fn ToggleState(&self) -> Result<ToggleState> {
-            let resolved = self.target.resolve()?;
-            resolved.info.checked_state().map(toggle_state).ok_or_else(invalid_operation)
+            guarded_com("IToggleProvider::ToggleState", self.target.window, || {
+                let resolved = self.target.resolve()?;
+                resolved.info.checked_state().map(toggle_state).ok_or_else(invalid_operation)
+            })
         }
     }
 
     impl IExpandCollapseProvider_Impl for Patterns_Impl {
         fn Expand(&self) -> Result<()> {
-            perform(&self.target, AccessibleAction::Expand)
+            guarded_com("IExpandCollapseProvider::Expand", self.target.window, || {
+                perform(&self.target, AccessibleAction::Expand)
+            })
         }
 
         fn Collapse(&self) -> Result<()> {
-            perform(&self.target, AccessibleAction::Collapse)
+            guarded_com("IExpandCollapseProvider::Collapse", self.target.window, || {
+                perform(&self.target, AccessibleAction::Collapse)
+            })
         }
 
         fn ExpandCollapseState(&self) -> Result<ExpandCollapseState> {
-            let resolved = self.target.resolve()?;
-            resolved.info.expanded_state().map(expand_collapse_state).ok_or_else(invalid_operation)
+            guarded_com("IExpandCollapseProvider::ExpandCollapseState", self.target.window, || {
+                let resolved = self.target.resolve()?;
+                resolved
+                    .info
+                    .expanded_state()
+                    .map(expand_collapse_state)
+                    .ok_or_else(invalid_operation)
+            })
         }
     }
 
     impl ISelectionItemProvider_Impl for Patterns_Impl {
         fn Select(&self) -> Result<()> {
-            perform(&self.target, AccessibleAction::Select)
+            guarded_com("ISelectionItemProvider::Select", self.target.window, || {
+                perform(&self.target, AccessibleAction::Select)
+            })
         }
 
         fn AddToSelection(&self) -> Result<()> {
-            // The portable model has one selection operation; adding to a
-            // multiple selection is the component's decision to make from it.
-            perform(&self.target, AccessibleAction::Select)
+            guarded_com("ISelectionItemProvider::AddToSelection", self.target.window, || {
+                // The portable model has one selection operation; adding to a
+                // multiple selection is the component's decision to make from it.
+                perform(&self.target, AccessibleAction::Select)
+            })
         }
 
         fn RemoveFromSelection(&self) -> Result<()> {
-            // There is no portable "deselect" action; refusing is UI
-            // Automation's documented response for an unsupported change.
-            Err(invalid_operation())
+            guarded_com("ISelectionItemProvider::RemoveFromSelection", self.target.window, || {
+                // There is no portable "deselect" action; refusing is UI
+                // Automation's documented response for an unsupported change.
+                Err(invalid_operation())
+            })
         }
 
         fn IsSelected(&self) -> Result<BOOL> {
-            let resolved = self.target.resolve()?;
-            Ok(BOOL::from(resolved.info.selected_state().unwrap_or(false)))
+            guarded_com("ISelectionItemProvider::IsSelected", self.target.window, || {
+                let resolved = self.target.resolve()?;
+                Ok(BOOL::from(resolved.info.selected_state().unwrap_or(false)))
+            })
         }
 
         fn SelectionContainer(&self) -> Result<IRawElementProviderSimple> {
-            // No portable container relationship exists for selection yet;
-            // `NULL` is the documented answer for "not in a container".
-            Err(windows::core::Error::empty())
+            guarded_com("ISelectionItemProvider::SelectionContainer", self.target.window, || {
+                // No portable container relationship exists for selection yet;
+                // `NULL` is the documented answer for "not in a container".
+                Err(windows::core::Error::empty())
+            })
         }
     }
 
     impl IScrollItemProvider_Impl for Patterns_Impl {
         fn ScrollIntoView(&self) -> Result<()> {
-            perform(&self.target, AccessibleAction::ScrollIntoView)
+            guarded_com("IScrollItemProvider::ScrollIntoView", self.target.window, || {
+                perform(&self.target, AccessibleAction::ScrollIntoView)
+            })
         }
     }
 }

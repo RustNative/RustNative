@@ -143,16 +143,19 @@ pub(crate) fn run_pending() {
 
 /// The looper's callback: drains the pipe and runs what was queued.
 unsafe extern "C" fn woken(fd: c_int, _events: c_int, _data: *mut c_void) -> c_int {
-    let mut sink = [0u8; 64];
-    // SAFETY: `fd` is the pipe's read end and `sink` is writable for its
-    // length; the pipe is non-blocking.
-    while unsafe { libc::read(fd, sink.as_mut_ptr().cast(), sink.len()) } > 0 {}
-    loop {
-        let task = QUEUE.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
-        let Some(task) = task else { break };
-        // Each task in its own boundary: one that panics does not strand
-        // the ones queued behind it.
-        crate::jni_host::guard("looper", task);
-    }
+    // `1` keeps the callback registered, even after a panic.
+    crate::jni_host::guard("looper", || {
+        let mut sink = [0u8; 64];
+        // SAFETY: `fd` is the pipe's read end and `sink` is writable for its
+        // length; the pipe is non-blocking.
+        while unsafe { libc::read(fd, sink.as_mut_ptr().cast(), sink.len()) } > 0 {}
+        loop {
+            let task = QUEUE.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+            let Some(task) = task else { break };
+            // Each task in its own boundary: one that panics does not strand
+            // the ones queued behind it.
+            crate::jni_host::guard("looper task", task);
+        }
+    });
     1
 }

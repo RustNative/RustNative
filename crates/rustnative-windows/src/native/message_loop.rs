@@ -133,7 +133,15 @@ pub(crate) fn handle_message(message: &MSG) -> Result<LoopStep, Error> {
         // top-level hwnd — so this resolves the handle directly rather than
         // walking to an ancestor. A `None` result means the window has
         // since been destroyed and the wake is moot.
-        with_runtime(message.hwnd, Runtime::pump_tasks).transpose()?;
+        // Inside the guard like any callback: a task's result re-renders
+        // components, and the panic policy applies to a panic there too.
+        guarded(
+            "pump_tasks",
+            message.hwnd,
+            || None,
+            || with_runtime(message.hwnd, Runtime::pump_tasks),
+        )
+        .transpose()?;
         return Ok(LoopStep::Continue);
     }
 
@@ -142,8 +150,14 @@ pub(crate) fn handle_message(message: &MSG) -> Result<LoopStep, Error> {
     // window that owns the `Runtime`. Resolve the root once and reuse it
     // for both the pre-dispatch pass and the focus sync after dispatch.
     let root = root_window(message.hwnd);
-    let flow = with_runtime(root, |runtime| pre_dispatch(runtime, message))
-        .unwrap_or(MessageFlow::Dispatch);
+    // A message whose pre-processing panicked is not dispatched as well.
+    let flow = guarded(
+        "pre_dispatch",
+        root,
+        || Some(MessageFlow::Consumed),
+        || with_runtime(root, |runtime| pre_dispatch(runtime, message)),
+    )
+    .unwrap_or(MessageFlow::Dispatch);
     if flow == MessageFlow::Consumed {
         return Ok(LoopStep::Continue);
     }
@@ -478,40 +492,60 @@ fn register_window_class(
         .ok_or_else(|| Error::windows_api_in("GetClassInfoExW", NativeContext::none()))
 }
 
-/// Wraps the body of a Win32 `WNDPROC` callback so a panic inside user
-/// `Component` code cannot unwind across this `extern "system"` FFI
-/// boundary — undefined behavior on stable Rust (standards audit P0.1).
-/// A caught panic poisons the owning `Runtime` with a typed error and
-/// posts `WM_QUIT`, so the message loop still exits, just cleanly and
-/// through `run_application`'s ordinary error path instead of
-/// potentially corrupting Win32's own call stack.
-pub(crate) fn wndproc_boundary<F>(hwnd: HWND, f: F) -> LRESULT
-where
-    F: FnOnce() -> LRESULT + std::panic::UnwindSafe,
-{
-    match std::panic::catch_unwind(f) {
+/// The one entry every host callback into this backend runs its body
+/// through: window and subclass procedures, the UI Automation and
+/// drag-and-drop COM methods ([`guarded_com`]), and the loop's own task
+/// pump. A panic must not unwind across an `extern "system"` frame (it
+/// aborts the process), and the application's [`PanicPolicy`] decides
+/// what happens instead, whichever way the input arrived — a mouse, a
+/// keyboard, a screen reader or a drop (L6-F12, L6-F13, L6-F24).
+///
+/// `hwnd` is any window of the application's; the panic is applied to its
+/// top-level window's `Runtime`. Whether the policy contains a panic is
+/// read before `f` runs (`rustnative_core::panic::guarded`), so crash
+/// capture writes one record, bounded and marked contained when it is
+/// (L3-F6). After a panic the host gets `fallback()`: `DefWindowProcW` for
+/// a window procedure, an error for a COM method.
+///
+/// The `crates/rustnative-conformance/tests/ffi_entries.rs` source test
+/// holds every callback to starting with this.
+///
+/// [`PanicPolicy`]: rustnative_core::PanicPolicy
+pub(crate) fn guarded<R>(
+    entry: &'static str,
+    hwnd: HWND,
+    fallback: impl FnOnce() -> R,
+    f: impl FnOnce() -> R,
+) -> R {
+    let contains = Runtime::contains_panics(super::context::runtime_of(hwnd));
+    match rustnative_core::panic::guarded(entry, contains, f) {
         Ok(result) => result,
-        Err(payload) => {
-            let message = panic_payload_message(payload.as_ref());
-            // `RuntimeSlot::get` on every top-level window this crate
-            // creates returns either null (WM_NCCREATE has not run yet)
-            // or a live `*mut Runtime` set exactly once in WM_NCCREATE
-            // and never reassigned to a dangling value for the window's
-            // lifetime — see WM_NCCREATE below.
-            let runtime_ptr = RuntimeSlot::get(hwnd);
-            poison_runtime_and_quit(runtime_ptr, message);
-            0
+        Err(message) => {
+            // Resolved again: `WM_NCCREATE` may have published the
+            // runtime during `f`.
+            poison_runtime_and_quit(super::context::runtime_of(hwnd), message);
+            fallback()
         }
     }
 }
 
-/// Shared tail of both `wndproc_boundary` variants: records the caught
-/// panic and applies the application's configured [`PanicPolicy`].
-///
-/// Factored out once so the two callback-specific boundaries — which
-/// necessarily resolve `runtime_ptr` differently (see
-/// `container::container_wndproc_boundary`) — do not each re-derive this
-/// SAFETY-critical step independently.
+/// [`guarded`] for a COM method of an object that addresses its window by
+/// handle: a panic answers `E_FAIL`.
+pub(crate) fn guarded_com<T>(
+    entry: &'static str,
+    window: usize,
+    f: impl FnOnce() -> windows::core::Result<T>,
+) -> windows::core::Result<T> {
+    guarded(
+        entry,
+        window as HWND,
+        || Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)),
+        f,
+    )
+}
+
+/// [`guarded`]'s tail: records the caught panic and applies the
+/// application's configured [`PanicPolicy`].
 ///
 /// A panic with no resolvable `Runtime` (a callback that panicked before
 /// `WM_NCCREATE` published one) has no application to consult and nowhere
@@ -649,23 +683,20 @@ fn show_dev_error(owner: HWND, text: &str) {
     unsafe { MessageBoxW(owner, text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
 }
 
-pub(crate) fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        (*message).to_string()
-    } else if let Some(message) = payload.downcast_ref::<String>() {
-        message.clone()
-    } else {
-        "component panicked with a non-string payload".to_string()
-    }
-}
-
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    wndproc_boundary(hwnd, move || window_proc_impl(hwnd, message, wparam, lparam))
+    guarded(
+        "window_proc",
+        hwnd,
+        // SAFETY: exactly what Win32 delivered; the default handling is
+        // valid for any message.
+        || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+        || window_proc_impl(hwnd, message, wparam, lparam),
+    )
 }
 
 #[allow(

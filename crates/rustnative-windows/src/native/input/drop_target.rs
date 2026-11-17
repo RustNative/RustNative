@@ -297,6 +297,7 @@ mod com {
     use windows_sys::Win32::Foundation::HWND;
 
     use super::super::super::context::with_runtime;
+    use super::super::super::message_loop::guarded_com;
     use super::super::super::runtime::Runtime;
     use super::{drop_on, enter, extract, leave, negotiate, over, screen_point};
 
@@ -342,11 +343,13 @@ mod com {
             pt: &POINTL,
             effect: *mut DROPEFFECT,
         ) -> windows::core::Result<()> {
-            let drag = data.as_ref().map(extract).unwrap_or_default();
-            let chosen = self.run(|runtime| enter(runtime, drag, screen_point(*pt)));
-            // SAFETY: `effect` is OLE's `pdwEffect` for this call.
-            unsafe { answer(effect, chosen) };
-            Ok(())
+            guarded_com("IDropTarget::DragEnter", self.window, || {
+                let drag = data.as_ref().map(extract).unwrap_or_default();
+                let chosen = self.run(|runtime| enter(runtime, drag, screen_point(*pt)));
+                // SAFETY: `effect` is OLE's `pdwEffect` for this call.
+                unsafe { answer(effect, chosen) };
+                Ok(())
+            })
         }
 
         fn DragOver(
@@ -355,18 +358,22 @@ mod com {
             pt: &POINTL,
             effect: *mut DROPEFFECT,
         ) -> windows::core::Result<()> {
-            let chosen = self.run(|runtime| over(runtime, screen_point(*pt)));
-            // SAFETY: as above.
-            unsafe { answer(effect, chosen) };
-            Ok(())
+            guarded_com("IDropTarget::DragOver", self.window, || {
+                let chosen = self.run(|runtime| over(runtime, screen_point(*pt)));
+                // SAFETY: as above.
+                unsafe { answer(effect, chosen) };
+                Ok(())
+            })
         }
 
         fn DragLeave(&self) -> windows::core::Result<()> {
-            self.run(|runtime| {
-                leave(runtime);
-                DropEffect::None
-            });
-            Ok(())
+            guarded_com("IDropTarget::DragLeave", self.window, || {
+                self.run(|runtime| {
+                    leave(runtime);
+                    DropEffect::None
+                });
+                Ok(())
+            })
         }
 
         fn Drop(
@@ -376,11 +383,13 @@ mod com {
             pt: &POINTL,
             effect: *mut DROPEFFECT,
         ) -> windows::core::Result<()> {
-            let drag = data.as_ref().map(extract).unwrap_or_default();
-            let chosen = self.run(|runtime| drop_on(runtime, drag, screen_point(*pt)));
-            // SAFETY: as above.
-            unsafe { answer(effect, chosen) };
-            Ok(())
+            guarded_com("IDropTarget::Drop", self.window, || {
+                let drag = data.as_ref().map(extract).unwrap_or_default();
+                let chosen = self.run(|runtime| drop_on(runtime, drag, screen_point(*pt)));
+                // SAFETY: as above.
+                unsafe { answer(effect, chosen) };
+                Ok(())
+            })
         }
     }
 }

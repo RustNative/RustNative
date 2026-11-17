@@ -177,14 +177,15 @@ macro_rules! export_main {
             vm: *mut ::std::ffi::c_void,
             _reserved: *mut ::std::ffi::c_void,
         ) -> i32 {
-            // SAFETY: `vm` is the runtime's own VM pointer, passed to
-            // `JNI_OnLoad` for exactly this.
-            {
+            // A panic answers 0, which fails the load.
+            $crate::__private::guard("JNI_OnLoad", || {
                 fn entry() {
                     $crate::__private::MainResult::report($main());
                 }
+                // SAFETY: `vm` is the runtime's own VM pointer, passed to
+                // `JNI_OnLoad` for exactly this.
                 unsafe { $crate::__private::on_load(vm, ::core::option::Option::Some(entry)) }
-            }
+            })
         }
     };
     ($main:path, work = $work:path) => {
@@ -194,16 +195,16 @@ macro_rules! export_main {
             vm: *mut ::std::ffi::c_void,
             _reserved: *mut ::std::ffi::c_void,
         ) -> i32 {
-            // Every process start registers its background jobs, including
-            // one `JobScheduler` starts with no activity.
-            $work();
-            // SAFETY: as above.
-            {
+            $crate::__private::guard("JNI_OnLoad", || {
+                // Every process start registers its background jobs,
+                // including one `JobScheduler` starts with no activity.
+                $work();
                 fn entry() {
                     $crate::__private::MainResult::report($main());
                 }
+                // SAFETY: as above.
                 unsafe { $crate::__private::on_load(vm, ::core::option::Option::Some(entry)) }
-            }
+            })
         }
     };
     () => {
@@ -213,8 +214,10 @@ macro_rules! export_main {
             vm: *mut ::std::ffi::c_void,
             _reserved: *mut ::std::ffi::c_void,
         ) -> i32 {
-            // SAFETY: as above.
-            unsafe { $crate::__private::on_load(vm, ::core::option::Option::None) }
+            $crate::__private::guard("JNI_OnLoad", || {
+                // SAFETY: as above.
+                unsafe { $crate::__private::on_load(vm, ::core::option::Option::None) }
+            })
         }
     };
 }
@@ -240,6 +243,19 @@ pub mod __private {
                 #[cfg(not(target_os = "android"))]
                 let _ = error;
             }
+        }
+    }
+
+    /// Runs `JNI_OnLoad`'s body through the guarded entry; a panic
+    /// returns 0.
+    pub fn guard(entry: &'static str, body: impl FnOnce() -> i32) -> i32 {
+        #[cfg(target_os = "android")]
+        {
+            crate::jni_host::guard(entry, body)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            rustnative_core::panic::guarded(entry, false, body).unwrap_or_default()
         }
     }
 

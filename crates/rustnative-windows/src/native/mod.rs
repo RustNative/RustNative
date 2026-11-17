@@ -8,6 +8,8 @@ mod animation;
 mod animation_integration;
 mod app;
 #[cfg(test)]
+mod callback_integration;
+#[cfg(test)]
 mod capture;
 mod commands;
 #[cfg(test)]
@@ -47,7 +49,7 @@ mod lifecycle;
 mod measure;
 mod memory_watch;
 mod menu;
-mod message_loop;
+pub(crate) mod message_loop;
 #[cfg(test)]
 mod navigation_integration;
 mod ownership;

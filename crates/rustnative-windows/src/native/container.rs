@@ -11,9 +11,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::context::{root_window, with_runtime};
 use super::input::ime;
-use super::message_loop::{panic_payload_message, poison_runtime_and_quit};
+use super::message_loop::guarded;
 use super::rendering::styling::background_brush_for;
-use super::user_data::RuntimeSlot;
 use super::win32::best_effort;
 
 pub(crate) unsafe extern "system" fn container_proc(
@@ -22,28 +21,17 @@ pub(crate) unsafe extern "system" fn container_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    container_wndproc_boundary(hwnd, move || container_proc_impl(hwnd, message, wparam, lparam))
-}
-
-/// Same purpose as `message_loop::wndproc_boundary`, for container windows.
-/// A container's own `GWLP_USERDATA` holds a cached background color (see
-/// `WM_ERASEBKGND` in `container_proc_impl`), not a `*mut Runtime` — see
-/// `user_data`'s module docs — so the owning `Runtime` is resolved through
-/// the top-level ancestor window instead, via [`RuntimeSlot::get`] — the
-/// same lookup `WM_COMMAND`/`WM_CTLCOLOR*` forwarding already relies on
-/// below.
-fn container_wndproc_boundary<F>(hwnd: HWND, f: F) -> LRESULT
-where
-    F: FnOnce() -> LRESULT + std::panic::UnwindSafe,
-{
-    match std::panic::catch_unwind(f) {
-        Ok(result) => result,
-        Err(payload) => {
-            let message = panic_payload_message(payload.as_ref());
-            poison_runtime_and_quit(RuntimeSlot::get(root_window(hwnd)), message);
-            0
-        }
-    }
+    // A container's own `GWLP_USERDATA` holds a cached background color
+    // (see `WM_ERASEBKGND` below), not a `*mut Runtime`; the guard
+    // resolves the owning `Runtime` through the top-level ancestor.
+    guarded(
+        "container_proc",
+        hwnd,
+        // SAFETY: exactly what Win32 delivered; the default handling is
+        // valid for any message.
+        || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+        || container_proc_impl(hwnd, message, wparam, lparam),
+    )
 }
 
 fn container_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

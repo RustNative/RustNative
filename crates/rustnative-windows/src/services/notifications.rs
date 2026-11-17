@@ -74,10 +74,15 @@ fn create_notification_host() -> Result<NotificationHost, String> {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        // SAFETY: forwarding every message to the default window
-        // procedure is always valid; this host implements no custom
-        // behavior (see its module-level doc comment).
-        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        crate::native::message_loop::guarded(
+            "notification_host_proc",
+            hwnd,
+            || 0,
+            // SAFETY: forwarding every message to the default window
+            // procedure is always valid; this host implements no custom
+            // behavior (see its module-level doc comment).
+            || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+        )
     }
 
     // SAFETY: a null `lpModuleName` is `GetModuleHandleW`'s documented way

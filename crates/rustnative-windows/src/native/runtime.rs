@@ -60,6 +60,31 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
+    /// Whether the application's panic policy keeps it running after a
+    /// panic in `runtime`'s window — asked by `message_loop::guarded`
+    /// before a callback runs, so crash capture records the panic as what
+    /// it is (L3-F6). `false` for a null `runtime`: with no application to
+    /// consult, a panic ends the loop.
+    ///
+    /// Reads the two fields it needs through the pointer rather than
+    /// borrowing the whole `Runtime`, and the application's borrow ends
+    /// before the callback takes its own.
+    pub(crate) fn contains_panics(runtime: *mut Self) -> bool {
+        if runtime.is_null() {
+            return false;
+        }
+        // SAFETY: non-null, so per `RuntimeSlot`'s invariant a live
+        // `Runtime` (see `native::context`); only two `Copy` fields are
+        // read, without forming a reference to the whole value.
+        let (window, application) = unsafe { ((*runtime).window_id, (*runtime).application) };
+        let report = rustnative_core::PanicReport { message: String::new(), window };
+        // SAFETY: as `with_application`: the borrow is narrow and ends
+        // here, before the guarded callback runs.
+        let action =
+            unsafe { application.with(|application| application.handle_component_panic(&report)) };
+        action != rustnative_core::PanicAction::Terminate
+    }
+
     /// Runs `f` against the `Application` this window renders.
     ///
     /// Every use of the application from a `Runtime` funnels through here

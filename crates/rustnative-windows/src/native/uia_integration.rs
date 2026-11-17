@@ -493,3 +493,67 @@ fn native_uia_live_region_change_is_announced() {
     worker.join().unwrap();
     assert_eq!(announced, "Saved", "the live region is announced with its new text");
 }
+
+/// Panics on any assistive-technology action.
+struct Fragile;
+
+impl Component for Fragile {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [Node::column_with_layout("fragile", [], fixed(120, 24), ColumnStyle::new())
+                .with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::Button)
+                        .name("Fragile")
+                        .action(AccessibleActionKind::Invoke),
+                )],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::AccessibilityAction { .. } = event {
+            panic!("a screen-reader action panicked on purpose");
+        }
+    }
+}
+
+/// A screen reader's action that panics follows the panic policy, as the
+/// same panic from a mouse click does, instead of aborting the process
+/// from inside a COM method (L6-F12).
+#[test]
+fn native_uia_an_action_that_panics_follows_the_panic_policy() {
+    let mut application = Application::new(Fragile, Window::new("fragile", Size::new(320, 200)));
+    application.set_panic_policy(rustnative_core::PanicPolicy::ReportAndContinue);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let fragile = hwnd(&harness, "fragile");
+
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let invoked = with_client(&mut harness, move |automation| {
+        let fragile = element(automation, fragile);
+        // SAFETY: pattern calls on a live element.
+        unsafe {
+            let invoke: IUIAutomationInvokePattern =
+                fragile.GetCurrentPatternAs(UIA_InvokePatternId).expect("an invoke pattern");
+            let first = invoke.Invoke().is_err();
+            // Survivable twice, as `ReportAndContinue` promises.
+            let second = invoke.Invoke().is_err();
+            (first, second, name(&fragile))
+        }
+    });
+    std::panic::set_hook(previous_hook);
+
+    assert_eq!(invoked, (true, true, "Fragile".to_owned()), "each panic answers an error");
+    assert!(!harness.quit_requested(), "the policy kept the application running");
+    assert!(harness.error_for(WindowId::PRIMARY).is_none());
+    assert!(NativeHarness::window_exists(harness.hwnd(WindowId::PRIMARY)));
+}

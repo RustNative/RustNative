@@ -34,40 +34,35 @@ unsafe extern "system" fn subclass_proc(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
-    let handled = std::panic::catch_unwind(|| {
-        if message == WM_GETOBJECT {
-            super::get_object(
-                hwnd,
-                windows::Win32::Foundation::WPARAM(wparam),
-                windows::Win32::Foundation::LPARAM(lparam),
-            )
-            .map(|result| result.0)
-        } else {
-            None
-        }
-    });
+    super::super::message_loop::guarded(
+        "uia subclass_proc",
+        hwnd,
+        // SAFETY: forwards the message unchanged to the next procedure in
+        // the subclass chain, as a subclass procedure must.
+        || unsafe { DefSubclassProc(hwnd, message, wparam, lparam) },
+        || subclass_proc_impl(hwnd, message, wparam, lparam),
+    )
+}
+
+fn subclass_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let handled = if message == WM_GETOBJECT {
+        super::get_object(
+            hwnd,
+            windows::Win32::Foundation::WPARAM(wparam),
+            windows::Win32::Foundation::LPARAM(lparam),
+        )
+        .map(|result| result.0)
+    } else {
+        None
+    };
     if message == WM_NCDESTROY {
         // SAFETY: removes exactly the subclass `install` added, from its own
         // window, during that window's final message, as documented.
         let _ = unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
     }
-    match handled {
-        Ok(Some(result)) => result,
-        Ok(None) => {
-            // SAFETY: forwards the message unchanged to the next procedure
-            // in the subclass chain, as a subclass procedure must.
-            unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
-        }
-        Err(payload) => {
-            // The same boundary every other callback in this crate has: the
-            // panic must not unwind across `extern "system"`, and the
-            // application's `PanicPolicy` decides what happens next.
-            let message = super::super::message_loop::panic_payload_message(payload.as_ref());
-            super::super::message_loop::poison_runtime_and_quit(
-                super::super::user_data::RuntimeSlot::get(super::super::context::root_window(hwnd)),
-                message,
-            );
-            0
-        }
-    }
+    handled.unwrap_or_else(|| {
+        // SAFETY: forwards the message unchanged to the next procedure in
+        // the subclass chain, as a subclass procedure must.
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    })
 }

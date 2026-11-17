@@ -194,6 +194,19 @@ pub(crate) fn with_runtime<R>(hwnd: HWND, f: impl FnOnce(&mut Runtime) -> R) -> 
     Some(f(unsafe { &mut *runtime }))
 }
 
+/// The `Runtime` of `hwnd`'s top-level window, for the panic boundary
+/// (`message_loop::guarded`): null when there is none yet, or when this is
+/// not the window's own thread, which must never touch it (see
+/// [`with_runtime`]).
+pub(crate) fn runtime_of(hwnd: HWND) -> *mut Runtime {
+    let root = root_window(hwnd);
+    if window_thread(root) == current_thread() {
+        RuntimeSlot::get(root)
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
 /// The id of the thread that created `hwnd`, or `0` for a null or
 /// destroyed handle.
 fn window_thread(hwnd: HWND) -> u32 {
@@ -245,14 +258,17 @@ pub(crate) fn root_window(hwnd: HWND) -> HWND {
 
 /// Whether `hwnd` is of this backend's root window class.
 fn is_framework_root(hwnd: HWND) -> bool {
-    let expected: Vec<u16> = super::WINDOW_CLASS_NAME.encode_utf16().collect();
     let mut name = [0_u16; 64];
     // SAFETY: `name` is a writable buffer of the length passed; the call
     // accepts any window handle and returns 0 for an invalid one.
     let length = unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, name.as_mut_ptr(), 64)
     };
-    usize::try_from(length).is_ok_and(|length| name.get(..length) == Some(expected.as_slice()))
+    // Compared without allocating: every callback asks this (`runtime_of`).
+    usize::try_from(length).is_ok_and(|length| {
+        name.get(..length)
+            .is_some_and(|name| name.iter().copied().eq(super::WINDOW_CLASS_NAME.encode_utf16()))
+    })
 }
 
 #[cfg(test)]

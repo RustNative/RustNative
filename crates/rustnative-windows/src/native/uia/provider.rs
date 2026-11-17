@@ -121,6 +121,8 @@ mod com {
     };
     use windows::core::implement;
 
+    use crate::native::message_loop::guarded_com;
+
     // `Agile = false`: `#[implement]` objects are agile by default —
     // they answer `IAgileObject` and aggregate the free-threaded marshaler,
     // so COM hands callers in *other* apartments a direct pointer and they
@@ -134,16 +136,26 @@ mod com {
 
     impl IRawElementProviderSimple_Impl for NodeProvider_Impl {
         fn ProviderOptions(&self) -> Result<ProviderOptions> {
-            Ok(options())
+            guarded_com("IRawElementProviderSimple::ProviderOptions", self.target.window, || {
+                Ok(options())
+            })
         }
         fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {
-            pattern(&self.target, id)
+            guarded_com("IRawElementProviderSimple::GetPatternProvider", self.target.window, || {
+                pattern(&self.target, id)
+            })
         }
         fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> Result<VARIANT> {
-            property(&self.target, id)
+            guarded_com("IRawElementProviderSimple::GetPropertyValue", self.target.window, || {
+                property(&self.target, id)
+            })
         }
         fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
-            host_of(&self.target)
+            guarded_com(
+                "IRawElementProviderSimple::HostRawElementProvider",
+                self.target.window,
+                || host_of(&self.target),
+            )
         }
     }
 
@@ -160,64 +172,100 @@ mod com {
 
     impl IRawElementProviderSimple_Impl for HostProvider_Impl {
         fn ProviderOptions(&self) -> Result<ProviderOptions> {
-            Ok(options())
+            guarded_com("IRawElementProviderSimple::ProviderOptions", self.target.window, || {
+                Ok(options())
+            })
         }
         fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {
-            pattern(&self.target, id)
+            guarded_com("IRawElementProviderSimple::GetPatternProvider", self.target.window, || {
+                pattern(&self.target, id)
+            })
         }
         fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> Result<VARIANT> {
-            property(&self.target, id)
+            guarded_com("IRawElementProviderSimple::GetPropertyValue", self.target.window, || {
+                property(&self.target, id)
+            })
         }
         fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
-            host_of(&self.target)
+            guarded_com(
+                "IRawElementProviderSimple::HostRawElementProvider",
+                self.target.window,
+                || host_of(&self.target),
+            )
         }
     }
 
     impl IRawElementProviderFragment_Impl for HostProvider_Impl {
         fn Navigate(&self, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
-            // A window-hosted fragment root's parent and siblings are its
-            // window's, which UI Automation already knows; only its
-            // fragment children are this provider's to report.
-            match direction {
-                NavigateDirection_FirstChild | NavigateDirection_LastChild => {
-                    let first = direction == NavigateDirection_FirstChild;
-                    super::super::navigate_children(&self.target, None, first)
+            guarded_com("IRawElementProviderFragment::Navigate", self.target.window, || {
+                // A window-hosted fragment root's parent and siblings are its
+                // window's, which UI Automation already knows; only its
+                // fragment children are this provider's to report.
+                match direction {
+                    NavigateDirection_FirstChild | NavigateDirection_LastChild => {
+                        let first = direction == NavigateDirection_FirstChild;
+                        super::super::navigate_children(&self.target, None, first)
+                    }
+                    _ => Err(windows::core::Error::empty()),
                 }
-                _ => Err(windows::core::Error::empty()),
-            }
+            })
         }
         fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
-            // Documented: a window-hosted fragment root returns NULL and UI
-            // Automation derives the id from the window.
-            Ok(std::ptr::null_mut())
+            guarded_com("IRawElementProviderFragment::GetRuntimeId", self.target.window, || {
+                // Documented: a window-hosted fragment root returns NULL and UI
+                // Automation derives the id from the window.
+                Ok(std::ptr::null_mut())
+            })
         }
         fn BoundingRectangle(&self) -> Result<UiaRect> {
-            // Likewise supplied by the host window.
-            Ok(UiaRect::default())
+            guarded_com(
+                "IRawElementProviderFragment::BoundingRectangle",
+                self.target.window,
+                || {
+                    // Likewise supplied by the host window.
+                    Ok(UiaRect::default())
+                },
+            )
         }
         fn GetEmbeddedFragmentRoots(&self) -> Result<*mut SAFEARRAY> {
-            Ok(std::ptr::null_mut())
+            guarded_com(
+                "IRawElementProviderFragment::GetEmbeddedFragmentRoots",
+                self.target.window,
+                || Ok(std::ptr::null_mut()),
+            )
         }
         fn SetFocus(&self) -> Result<()> {
-            // The host window takes focus through its own proxy.
-            Ok(())
+            guarded_com("IRawElementProviderFragment::SetFocus", self.target.window, || {
+                // The host window takes focus through its own proxy.
+                Ok(())
+            })
         }
         fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
-            super::super::host_provider(&self.target)
+            guarded_com("IRawElementProviderFragment::FragmentRoot", self.target.window, || {
+                super::super::host_provider(&self.target)
+            })
         }
     }
 
     impl IRawElementProviderFragmentRoot_Impl for HostProvider_Impl {
         fn ElementProviderFromPoint(&self, x: f64, y: f64) -> Result<IRawElementProviderFragment> {
-            // Screen coordinates arrive as `f64`; pixel positions fit `i32`.
-            #[allow(clippy::cast_possible_truncation)]
-            let point = Point::new(x as i32, y as i32);
-            super::super::element_at(&self.target, point)
+            guarded_com(
+                "IRawElementProviderFragmentRoot::ElementProviderFromPoint",
+                self.target.window,
+                || {
+                    // Screen coordinates arrive as `f64`; pixel positions fit `i32`.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let point = Point::new(x as i32, y as i32);
+                    super::super::element_at(&self.target, point)
+                },
+            )
         }
         fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
-            // Virtual elements do not hold keyboard focus themselves; focus
-            // stays with the host window.
-            Err(windows::core::Error::empty())
+            guarded_com("IRawElementProviderFragmentRoot::GetFocus", self.target.window, || {
+                // Virtual elements do not hold keyboard focus themselves; focus
+                // stays with the host window.
+                Err(windows::core::Error::empty())
+            })
         }
     }
 
@@ -230,23 +278,32 @@ mod com {
 
     impl IRawElementProviderSimple_Impl for StructureProvider_Impl {
         fn ProviderOptions(&self) -> Result<ProviderOptions> {
-            Ok(options())
+            guarded_com("IRawElementProviderSimple::ProviderOptions", self.hwnd, || Ok(options()))
         }
         fn GetPatternProvider(&self, _id: UIA_PATTERN_ID) -> Result<IUnknown> {
-            Err(windows::core::Error::empty())
+            guarded_com("IRawElementProviderSimple::GetPatternProvider", self.hwnd, || {
+                Err(windows::core::Error::empty())
+            })
         }
         fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> Result<VARIANT> {
-            use windows::Win32::UI::Accessibility::{
-                UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId,
-            };
-            Ok(if id == UIA_IsControlElementPropertyId || id == UIA_IsContentElementPropertyId {
-                VARIANT::from(false)
-            } else {
-                VARIANT::default()
+            guarded_com("IRawElementProviderSimple::GetPropertyValue", self.hwnd, || {
+                use windows::Win32::UI::Accessibility::{
+                    UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId,
+                };
+                Ok(
+                    if id == UIA_IsControlElementPropertyId || id == UIA_IsContentElementPropertyId
+                    {
+                        VARIANT::from(false)
+                    } else {
+                        VARIANT::default()
+                    },
+                )
             })
         }
         fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
-            host_for(self.hwnd)
+            guarded_com("IRawElementProviderSimple::HostRawElementProvider", self.hwnd, || {
+                host_for(self.hwnd)
+            })
         }
     }
 
@@ -258,63 +315,96 @@ mod com {
 
     impl IRawElementProviderSimple_Impl for ElementProvider_Impl {
         fn ProviderOptions(&self) -> Result<ProviderOptions> {
-            Ok(options())
+            guarded_com("IRawElementProviderSimple::ProviderOptions", self.target.window, || {
+                Ok(options())
+            })
         }
         fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {
-            pattern(&self.target, id)
+            guarded_com("IRawElementProviderSimple::GetPatternProvider", self.target.window, || {
+                pattern(&self.target, id)
+            })
         }
         fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> Result<VARIANT> {
-            property(&self.target, id)
+            guarded_com("IRawElementProviderSimple::GetPropertyValue", self.target.window, || {
+                property(&self.target, id)
+            })
         }
         fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
-            // A fragment that is not a root has no window of its own.
-            Err(windows::core::Error::empty())
+            guarded_com(
+                "IRawElementProviderSimple::HostRawElementProvider",
+                self.target.window,
+                || {
+                    // A fragment that is not a root has no window of its own.
+                    Err(windows::core::Error::empty())
+                },
+            )
         }
     }
 
     impl IRawElementProviderFragment_Impl for ElementProvider_Impl {
         fn Navigate(&self, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
-            let target = &self.target;
-            match direction {
-                NavigateDirection_Parent => super::super::navigate_parent(target),
-                NavigateDirection_FirstChild => {
-                    super::super::navigate_children(target, target.element, true)
+            guarded_com("IRawElementProviderFragment::Navigate", self.target.window, || {
+                let target = &self.target;
+                match direction {
+                    NavigateDirection_Parent => super::super::navigate_parent(target),
+                    NavigateDirection_FirstChild => {
+                        super::super::navigate_children(target, target.element, true)
+                    }
+                    NavigateDirection_LastChild => {
+                        super::super::navigate_children(target, target.element, false)
+                    }
+                    NavigateDirection_NextSibling => super::super::navigate_sibling(target, true),
+                    NavigateDirection_PreviousSibling => {
+                        super::super::navigate_sibling(target, false)
+                    }
+                    _ => Err(windows::core::Error::empty()),
                 }
-                NavigateDirection_LastChild => {
-                    super::super::navigate_children(target, target.element, false)
-                }
-                NavigateDirection_NextSibling => super::super::navigate_sibling(target, true),
-                NavigateDirection_PreviousSibling => super::super::navigate_sibling(target, false),
-                _ => Err(windows::core::Error::empty()),
-            }
-        }
-        fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
-            let element = self.target.element.ok_or_else(invalid_operation)?;
-            element_runtime_id(element)
-        }
-        fn BoundingRectangle(&self) -> Result<UiaRect> {
-            let resolved = self.target.resolve()?;
-            let bounds = resolved.screen_bounds.unwrap_or(rustnative_core::Rect::new(0, 0, 0, 0));
-            Ok(UiaRect {
-                left: f64::from(bounds.x),
-                top: f64::from(bounds.y),
-                width: f64::from(bounds.width),
-                height: f64::from(bounds.height),
             })
         }
+        fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
+            guarded_com("IRawElementProviderFragment::GetRuntimeId", self.target.window, || {
+                let element = self.target.element.ok_or_else(invalid_operation)?;
+                element_runtime_id(element)
+            })
+        }
+        fn BoundingRectangle(&self) -> Result<UiaRect> {
+            guarded_com(
+                "IRawElementProviderFragment::BoundingRectangle",
+                self.target.window,
+                || {
+                    let resolved = self.target.resolve()?;
+                    let bounds =
+                        resolved.screen_bounds.unwrap_or(rustnative_core::Rect::new(0, 0, 0, 0));
+                    Ok(UiaRect {
+                        left: f64::from(bounds.x),
+                        top: f64::from(bounds.y),
+                        width: f64::from(bounds.width),
+                        height: f64::from(bounds.height),
+                    })
+                },
+            )
+        }
         fn GetEmbeddedFragmentRoots(&self) -> Result<*mut SAFEARRAY> {
-            Ok(std::ptr::null_mut())
+            guarded_com(
+                "IRawElementProviderFragment::GetEmbeddedFragmentRoots",
+                self.target.window,
+                || Ok(std::ptr::null_mut()),
+            )
         }
         fn SetFocus(&self) -> Result<()> {
-            let resolved = self.target.resolve()?;
-            if resolved.info.supports(rustnative_core::AccessibleActionKind::Focus) {
-                self.target.act(rustnative_core::AccessibleAction::Focus)
-            } else {
-                Err(invalid_operation())
-            }
+            guarded_com("IRawElementProviderFragment::SetFocus", self.target.window, || {
+                let resolved = self.target.resolve()?;
+                if resolved.info.supports(rustnative_core::AccessibleActionKind::Focus) {
+                    self.target.act(rustnative_core::AccessibleAction::Focus)
+                } else {
+                    Err(invalid_operation())
+                }
+            })
         }
         fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
-            super::super::host_provider(&self.target)
+            guarded_com("IRawElementProviderFragment::FragmentRoot", self.target.window, || {
+                super::super::host_provider(&self.target)
+            })
         }
     }
 }

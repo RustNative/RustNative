@@ -42,9 +42,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::d2d;
-use crate::native::context::root_window;
-use crate::native::message_loop::{panic_payload_message, poison_runtime_and_quit};
-use crate::native::user_data::RuntimeSlot;
+use crate::native::message_loop::guarded;
 use crate::native::win32::best_effort;
 
 /// The registered class name for canvas windows.
@@ -146,14 +144,14 @@ pub(crate) unsafe extern "system" fn canvas_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match std::panic::catch_unwind(move || canvas_proc_impl(hwnd, message, wparam, lparam)) {
-        Ok(result) => result,
-        Err(payload) => {
-            let message = panic_payload_message(payload.as_ref());
-            poison_runtime_and_quit(RuntimeSlot::get(root_window(hwnd)), message);
-            0
-        }
-    }
+    guarded(
+        "canvas_proc",
+        hwnd,
+        // SAFETY: exactly what Win32 delivered; the default handling is
+        // valid for any message.
+        || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+        || canvas_proc_impl(hwnd, message, wparam, lparam),
+    )
 }
 
 fn canvas_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

@@ -53,6 +53,17 @@ pub(crate) unsafe extern "system" fn surface_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    crate::native::message_loop::guarded(
+        "surface_proc",
+        hwnd,
+        // SAFETY: exactly what Win32 delivered; the default handling is
+        // valid for any message.
+        || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+        || surface_proc_impl(hwnd, message, wparam, lparam),
+    )
+}
+
+fn surface_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: exactly what Win32 delivered; the default handling is valid
     // for any message.
     let default = || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };

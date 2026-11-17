@@ -571,14 +571,24 @@ pub(crate) fn release_native_window(window: *mut std::ffi::c_void) {
     }
 }
 
-/// Runs a native entry's body, catching a panic (rule 6).
-pub(crate) fn guard<R: Default>(entry: &str, body: impl FnOnce() -> R) -> R {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+/// Runs a native entry's body through the guarded entry
+/// (`rustnative_core::panic::guarded`, rule 6). A panic is handed to the
+/// backend's panic policy and the entry returns its type's zero; with no
+/// backend to apply a policy (a panic before one exists), a
+/// `java.lang.Error` describing it is left pending for the Java caller.
+pub(crate) fn guard<R: Default>(entry: &'static str, body: impl FnOnce() -> R) -> R {
+    match rustnative_core::panic::guarded(entry, crate::backend::contains_panics(), body) {
         Ok(value) => value,
-        Err(payload) => {
-            let message = crate::backend::panic_message(payload.as_ref());
-            crate::log::error(&format!("a panic reached the JNI boundary in {entry}: {message}"));
-            crate::backend::panicked(message);
+        Err(message) => {
+            let text = format!("a panic reached the JNI boundary in {entry}: {message}");
+            crate::log::error(&text);
+            if !crate::backend::panicked(message) {
+                let _ = with_env(|env| {
+                    // A failure to throw leaves the log line as the record.
+                    let _ = env.throw_new("java/lang/Error", &text);
+                    Ok(())
+                });
+            }
             R::default()
         }
     }

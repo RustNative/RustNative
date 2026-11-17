@@ -333,7 +333,8 @@ impl Backend {
         window: WindowId,
         f: impl FnOnce(&mut WindowRegistry) -> Result<(Flow, R), Error>,
     ) -> Option<R> {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.enter(f)));
+        let contains = self.contains_panics_in(window);
+        let outcome = rustnative_core::panic::guarded("GTK work", contains, || self.enter(f));
         match outcome {
             Ok(Ok((flow, value))) => {
                 if flow == Flow::Finished {
@@ -345,13 +346,27 @@ impl Backend {
                 self.finish(Some(error));
                 None
             }
-            Err(payload) => {
+            Err(message) => {
                 // The borrow was released by unwinding; the flag was not.
                 self.busy.set(false);
-                self.panicked(window, panic_message(payload.as_ref()));
+                self.panicked(window, message);
                 None
             }
         }
+    }
+
+    /// Whether the panic policy keeps the application running after a
+    /// panic in `window`: decided before the work runs, so crash capture
+    /// records a panic once, as contained or not (L3-F6).
+    pub(crate) fn contains_panics_in(&self, window: WindowId) -> bool {
+        if self.busy.get() {
+            return false;
+        }
+        let report = PanicReport { message: String::new(), window };
+        let action = self.enter(|registry| {
+            registry.with_application(|application| application.handle_component_panic(&report))
+        });
+        action != PanicAction::Terminate
     }
 
     /// Applies the application's panic policy to a caught panic.
@@ -391,6 +406,7 @@ pub(crate) enum Flow {
 }
 
 /// A caught panic's message, when it was a string.
+#[cfg(test)]
 pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     payload
         .downcast_ref::<&str>()

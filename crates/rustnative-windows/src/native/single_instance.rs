@@ -182,6 +182,16 @@ unsafe extern "system" fn listener_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    super::message_loop::guarded(
+        "listener_proc",
+        hwnd,
+        // SAFETY: exactly what Win32 delivered.
+        || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+        || listener_proc_impl(hwnd, message, wparam, lparam),
+    )
+}
+
+fn listener_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if message != WM_COPYDATA {
         // SAFETY: exactly what Win32 delivered.
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
