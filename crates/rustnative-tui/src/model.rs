@@ -157,6 +157,9 @@ pub struct TuiModel {
     scroll: HashMap<NodeId, Point>,
     rendered_selections: HashMap<NodeId, Option<usize>>,
     focused: Option<NodeId>,
+    /// The traversal order when the focused node vanished, and that node:
+    /// where the next Tab continues from (L5-F16).
+    lost_focus: Option<(FocusModel, NodeId)>,
     hovered: Option<NodeId>,
     pressed: Option<NodeId>,
     direction: LayoutDirection,
@@ -275,10 +278,11 @@ impl TuiModel {
         // The terminal does not mirror; this backend places the mirrored
         // rectangles itself.
         let physical = layout.physical_rects(&snapshot, direction);
-        if self
-            .focused
-            .is_some_and(|id| !snapshot.contains(id) || snapshot.is_effectively_hidden(id))
+        if let Some(lost) =
+            self.focused.filter(|id| !snapshot.contains(*id) || snapshot.is_effectively_hidden(*id))
         {
+            // The order still describes the old tree here.
+            self.lost_focus = Some((self.focus_model(), lost));
             self.focused = None;
         }
         for slot in [&mut self.hovered, &mut self.pressed] {
@@ -466,7 +470,22 @@ impl TuiModel {
                 }
             }
         }
+        if id.is_some() {
+            self.lost_focus = None;
+        }
         self.focused = id;
+    }
+
+    /// Where Tab (`backwards` false) or Shift+Tab moves focus: on from the
+    /// focused node, or, when that node vanished, on from where it stood —
+    /// its neighbour, not the first node (L5-F16).
+    #[must_use]
+    pub fn next_focus(&self, backwards: bool) -> Option<NodeId> {
+        let model = self.focus_model();
+        match (self.focused, &self.lost_focus) {
+            (None, Some((previous, lost))) => model.resume(previous, *lost, backwards),
+            (focused, _) => model.next(focused, backwards),
+        }
     }
 
     pub(crate) fn set_hovered(&mut self, id: Option<NodeId>) {
@@ -620,5 +639,43 @@ impl TuiModel {
             out.push('\n');
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::width::Width;
+
+    fn realize(model: &mut TuiModel, keys: &[&str]) {
+        let view = Node::column(
+            "root",
+            keys.iter().map(|key| Node::button(*key, *key)).collect::<Vec<_>>(),
+        );
+        let mapping = GridMapping::new(8, 16);
+        model.realize(
+            &view,
+            &Theme::default(),
+            Size::new(640, 384),
+            &TuiMeasurer::new(mapping, Width::default()),
+            mapping,
+            LayoutDirection::Ltr,
+            EdgeInsets::default(),
+        );
+    }
+
+    // L5-F16: Tab after the focused node went away continues from where it
+    // stood, not from the first node.
+    #[test]
+    fn tab_after_the_focused_button_vanished_moves_to_its_neighbour() {
+        let mut model = TuiModel::default();
+        realize(&mut model, &["a", "b", "c", "d"]);
+        model.set_focused(Some(NodeId::from_key("c")));
+        realize(&mut model, &["a", "b", "d"]);
+        assert_eq!(model.focused(), None);
+        assert_eq!(model.next_focus(false), Some(NodeId::from_key("d")));
+        assert_eq!(model.next_focus(true), Some(NodeId::from_key("b")));
+        model.set_focused(Some(NodeId::from_key("a")));
+        assert_eq!(model.next_focus(false), Some(NodeId::from_key("b")), "plain Tab again");
     }
 }

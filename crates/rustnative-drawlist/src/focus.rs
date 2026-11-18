@@ -73,6 +73,25 @@ impl FocusModel {
         };
         Some(self.order[index])
     }
+
+    /// Where Tab (`backwards` false) or Shift+Tab moves focus when the
+    /// focused node `lost` has gone from the tree since `previous` was the
+    /// order: from where `lost` stood, the nearest node after it (before
+    /// it, backwards) that can still take focus — its neighbour, not the
+    /// first node of the window (L5-F16). Falls back to [`Self::next`] from
+    /// nothing when `previous` did not have `lost` or no neighbour is left.
+    #[must_use]
+    pub fn resume(&self, previous: &Self, lost: NodeId, backwards: bool) -> Option<NodeId> {
+        let Some(at) = previous.order.iter().position(|node| *node == lost) else {
+            return self.next(None, backwards);
+        };
+        let neighbour = if backwards {
+            previous.order[..at].iter().rev().find(|node| self.contains(**node))
+        } else {
+            previous.order[at + 1..].iter().find(|node| self.contains(**node))
+        };
+        neighbour.copied().or_else(|| self.next(None, backwards))
+    }
 }
 
 /// The last of `items` (in drawing order) whose rectangle contains `point`.
@@ -125,6 +144,19 @@ mod tests {
         assert_eq!(model.next(Some(last), false), Some(first), "wraps forward");
         assert_eq!(model.next(Some(first), true), Some(last), "wraps back");
         assert_eq!(FocusModel::default().next(None, false), None);
+    }
+
+    // L5-F16: focus whose node went away continues from its neighbour.
+    #[test]
+    fn tab_after_the_focused_node_vanished_moves_to_its_neighbour() {
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(NodeId::from_key);
+        let previous = FocusModel::from_order(vec![a, b, c, d]);
+        let now = FocusModel::from_order(vec![a, c, d]);
+        assert_eq!(now.resume(&previous, b, false), Some(c), "Tab: the one after it");
+        assert_eq!(now.resume(&previous, b, true), Some(a), "Shift+Tab: the one before it");
+        let last_gone = FocusModel::from_order(vec![a, b, c]);
+        assert_eq!(last_gone.resume(&previous, d, false), Some(a), "wraps past the end");
+        assert_eq!(now.resume(&FocusModel::default(), b, false), Some(a));
     }
 
     #[test]

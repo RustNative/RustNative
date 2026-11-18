@@ -1160,7 +1160,7 @@ impl<T: Terminal> Session<T> {
             let next = self
                 .models
                 .get(&window)
-                .and_then(|model| model.focus_model().next(focused, modifiers.shift));
+                .and_then(|model| model.next_focus(modifiers.shift));
             self.move_focus(window, next);
             return;
         }
