@@ -173,6 +173,7 @@ impl Renderer {
                 rustnative_core::TreeError::DuplicateNodeId(id) => {
                     Error::DuplicateNodeId { node: id }
                 }
+                rustnative_core::TreeError::TooDeep { limit } => Error::TreeTooDeep { limit },
             })?;
         let diff = TreeDiff::between(&self.snapshot, &next);
         // Which item each list is scrolled to, captured against the tree

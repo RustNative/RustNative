@@ -544,6 +544,8 @@ impl ComponentTree {
                     self.mark_used(child, generation);
                 }
             }
+            // A deeper child spliced into a parent that fit can exceed it.
+            self.cut_too_deep(id, &mut view);
             if let Some(entry) = self.components.get_mut(&id) {
                 entry.view = Some(view.clone());
             }
@@ -551,6 +553,15 @@ impl ComponentTree {
         }
         self.mark_used(id, generation);
         self.components.get(&id).and_then(|entry| entry.view.clone()).expect("checked above")
+    }
+
+    /// Cuts `node`, `id`'s output, at [`Node::MAX_DEPTH`], recording
+    /// [`RenderError::TooDeep`] when anything was cut.
+    fn cut_too_deep(&mut self, id: ComponentId, node: &mut Node) {
+        if node.truncate_depth(Node::MAX_DEPTH) {
+            self.pending_render_errors
+                .push(RenderError::TooDeep { component: id, limit: Node::MAX_DEPTH });
+        }
     }
 
     fn mark_used(&mut self, id: ComponentId, generation: u64) {
@@ -1499,6 +1510,8 @@ impl ComponentTree {
         if crate::i18n::leave() {
             let _ = self.read_env(id, &crate::environment::keys::LOCALE);
         }
+        // Before any pass recurses through it (L3-F8).
+        self.cut_too_deep(id, &mut node);
         self.provided_previous.remove(&id);
         let child_node_ids = self
             .pending_children

@@ -1320,8 +1320,71 @@ impl Node {
     /// Walks this node and every descendant depth-first, calling `visitor`
     /// with each node, its parent's id (`None` for the root), and its index
     /// among its siblings.
+    ///
+    /// The walk keeps its own stack, so it visits a tree of any depth
+    /// without recursing (L3-F8).
     pub fn visit(&self, visitor: &mut impl FnMut(&Node, Option<NodeId>, usize)) {
-        self.visit_with_parent(None, 0, visitor);
+        let mut pending: Vec<(&Node, Option<NodeId>, usize)> = vec![(self, None, 0)];
+        while let Some((node, parent, index)) = pending.pop() {
+            visitor(node, parent, index);
+            let id = node.id();
+            pending.extend(
+                node.child_nodes().iter().enumerate().rev().map(|(i, child)| (child, Some(id), i)),
+            );
+        }
+    }
+
+    /// The most levels a tree may nest, counting the root as one. A deeper
+    /// tree is refused — [`crate::TreeSnapshot::from_node`] returns
+    /// [`TreeError::TooDeep`], and a component's output is cut at this
+    /// depth with [`crate::RenderError::TooDeep`] — because most passes over
+    /// a tree (rendering, layout, diffing, realizing it on a backend)
+    /// recurse once per level, and a stack overflow aborts the process
+    /// rather than panicking. (Walking, measuring, copying, and dropping a
+    /// tree do not recurse, so a tree of any depth can be refused safely.)
+    /// In a debug build, rendering a tree this deep takes about half of a
+    /// 1 MiB stack — the default main-thread stack on Windows — and laying
+    /// it out about a third, leaving room for a backend's own frames
+    /// (`docs/performance/core-costs.md`, `tests/depth.rs`). Real screens
+    /// are tens of levels deep.
+    pub const MAX_DEPTH: usize = 128;
+
+    /// How many levels deep this tree is: 1 for a node with no children.
+    /// Counted without recursion, so any depth can be asked.
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        let mut deepest = 0;
+        let mut pending = vec![(self, 1_usize)];
+        while let Some((node, depth)) = pending.pop() {
+            deepest = deepest.max(depth);
+            pending.extend(node.child_nodes().iter().map(|child| (child, depth + 1)));
+        }
+        deepest
+    }
+
+    /// Removes the children of every container at depth `limit`, so the
+    /// tree is at most `limit` deep; returns whether anything was removed.
+    pub(crate) fn truncate_depth(&mut self, limit: usize) -> bool {
+        let mut cut = false;
+        let mut pending = vec![(self, 1_usize)];
+        while let Some((node, depth)) = pending.pop() {
+            let Some(children) = node.child_vec_mut() else { continue };
+            if depth >= limit {
+                cut |= !children.is_empty();
+                children.clear();
+            } else {
+                pending.extend(children.iter_mut().map(|child| (child, depth + 1)));
+            }
+        }
+        cut
+    }
+
+    fn child_vec_mut(&mut self) -> Option<&mut Vec<Node>> {
+        match self {
+            Self::Column(column) => Some(&mut column.children),
+            Self::Row(row) => Some(&mut row.children),
+            _ => None,
+        }
     }
 
     /// Returns whether `target` identifies this node or any descendant.
@@ -1334,29 +1397,6 @@ impl Node {
             }
         });
         found
-    }
-
-    fn visit_with_parent(
-        &self,
-        parent: Option<NodeId>,
-        index: usize,
-        visitor: &mut impl FnMut(&Node, Option<NodeId>, usize),
-    ) {
-        visitor(self, parent, index);
-
-        match self {
-            Self::Column(column) => {
-                for (index, child) in column.children().iter().enumerate() {
-                    child.visit_with_parent(Some(column.id()), index, visitor);
-                }
-            }
-            Self::Row(row) => {
-                for (index, child) in row.children().iter().enumerate() {
-                    child.visit_with_parent(Some(row.id()), index, visitor);
-                }
-            }
-            _ => {}
-        }
     }
 
     /// Fails on the first node, in preorder, whose id an earlier node
@@ -1820,7 +1860,7 @@ impl TextInput {
 macro_rules! container_node {
     ($name:ident, $style:ty) => {
         /// A container UI node (see [`Node`]).
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[derive(Debug, PartialEq, Eq)]
         pub struct $name {
             id: NodeId,
             children: Vec<Node>,
@@ -1915,7 +1955,92 @@ macro_rules! container_node {
                 &self.accessibility
             }
         }
+
+        impl $name {
+            /// This node with no children.
+            fn shallow(&self) -> Self {
+                Self {
+                    id: self.id,
+                    children: Vec::new(),
+                    style: self.style.clone(),
+                    layout: self.layout.clone(),
+                    accessibility: self.accessibility.clone(),
+                    visual_style: self.visual_style.clone(),
+                    disabled: self.disabled,
+                    input: self.input.clone(),
+                    opacity: self.opacity,
+                    transitions: self.transitions.clone(),
+                    item_index: self.item_index,
+                    virtualization: self.virtualization.clone(),
+                    grid: self.grid.clone(),
+                    hidden: self.hidden,
+                    command: self.command.clone(),
+                    cursor: self.cursor.clone(),
+                    shared_id: self.shared_id,
+                    declarations: self.declarations.clone(),
+                    state_styles: self.state_styles.clone(),
+                }
+            }
+        }
+
+        /// Copies the subtree without recursion: a derived `Clone` takes
+        /// kilobytes of stack per level in a debug build (L3-F8).
+        impl Clone for $name {
+            fn clone(&self) -> Self {
+                let mut copy = self.shallow();
+                copy.children = clone_forest(&self.children);
+                copy
+            }
+        }
+
+        /// Dismantles the subtree without recursion, so dropping a tree
+        /// deeper than the stack allows cannot overflow it (L3-F8).
+        impl Drop for $name {
+            fn drop(&mut self) {
+                let mut pending = std::mem::take(&mut self.children);
+                while let Some(mut node) = pending.pop() {
+                    if let Some(children) = node.child_vec_mut() {
+                        pending.append(children);
+                    }
+                }
+            }
+        }
     };
+}
+
+/// Deep copies of `nodes`, made without recursion: every node is copied
+/// without its children in preorder, then each is moved into its parent
+/// from the last to the first, so a node's children are complete (in
+/// reverse) when it is moved.
+fn clone_forest(nodes: &[Node]) -> Vec<Node> {
+    // Index 0 is a stand-in parent for `nodes` themselves.
+    let mut parents: Vec<usize> = vec![0];
+    let mut copies: Vec<Node> = vec![Node::column("", Vec::new())];
+    let mut pending: Vec<(&Node, usize)> = nodes.iter().rev().map(|node| (node, 0)).collect();
+    while let Some((node, parent)) = pending.pop() {
+        let index = copies.len();
+        copies.push(match node {
+            Node::Column(column) => Node::Column(column.shallow()),
+            Node::Row(row) => Node::Row(row.shallow()),
+            leaf => leaf.clone(),
+        });
+        parents.push(parent);
+        pending.extend(node.child_nodes().iter().rev().map(|child| (child, index)));
+    }
+    while copies.len() > 1 {
+        let index = copies.len() - 1;
+        let mut node = copies.pop().unwrap_or_else(|| Node::column("", Vec::new()));
+        if let Some(children) = node.child_vec_mut() {
+            children.reverse();
+        }
+        if let Some(children) = copies[parents[index]].child_vec_mut() {
+            children.push(node);
+        }
+    }
+    let mut root = copies.pop().unwrap_or_else(|| Node::column("", Vec::new()));
+    let mut children = root.child_vec_mut().map(std::mem::take).unwrap_or_default();
+    children.reverse();
+    children
 }
 
 container_node!(Column, ColumnStyle);
@@ -1929,12 +2054,18 @@ container_node!(Row, RowStyle);
 pub enum TreeError {
     /// Two nodes in the same tree share a [`NodeId`].
     DuplicateNodeId(NodeId),
+    /// The tree nests deeper than [`Node::MAX_DEPTH`] levels.
+    TooDeep {
+        /// The most levels a tree may nest.
+        limit: usize,
+    },
 }
 
 impl std::fmt::Display for TreeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::DuplicateNodeId(id) => write!(f, "duplicate UI node id: {}", id.get()),
+            Self::TooDeep { limit } => write!(f, "the UI tree nests deeper than {limit} levels"),
         }
     }
 }

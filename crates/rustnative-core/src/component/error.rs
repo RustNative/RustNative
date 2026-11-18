@@ -48,6 +48,16 @@ pub enum RenderError {
         /// The key that was declared more than once.
         key: String,
     },
+    /// A component's output nested deeper than [`crate::Node::MAX_DEPTH`]
+    /// levels. The output is cut at that depth (containers there keep no
+    /// children), so what fits stays on screen and no later pass recurses
+    /// past the limit.
+    TooDeep {
+        /// The component whose output was cut.
+        component: ComponentId,
+        /// The most levels a tree may nest.
+        limit: usize,
+    },
 }
 
 impl fmt::Display for RenderError {
@@ -62,6 +72,11 @@ impl fmt::Display for RenderError {
                 f,
                 "component {component:?} registered the effect key {key:?} more than once in a \
                  single render; effect keys must be unique within one component's render"
+            ),
+            Self::TooDeep { component, limit } => write!(
+                f,
+                "component {component:?} rendered a tree nested deeper than {limit} levels; it \
+                 was cut at that depth"
             ),
         }
     }

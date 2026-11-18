@@ -25,15 +25,22 @@ the tree's drop complete for a chain of nested columns:
 | Depth | Stack |
 |---|---|
 | 100 | 67 KiB |
-| 1,000 | 579 KiB |
+| 128 (`Node::MAX_DEPTH`) | 67 KiB |
 
-The cost is linear in depth: a real screen is tens of levels deep, well under
-the default 1 MiB main-thread stack on Windows.
+Rendering, layout, and diffing recurse once per level, so a deep
+enough tree would overflow any stack, which aborts the process. The core refuses
+a tree deeper than `Node::MAX_DEPTH`: `TreeSnapshot::from_node` returns
+`TreeError::TooDeep`, and a component's output is cut at that depth with
+`RenderError::TooDeep`. The deepest accepted tree needs the second figure, on top
+of which a backend realizing the tree adds its own frames per level; the limit
+leaves most of the default 1 MiB main-thread stack on Windows for those, and
+`tests/depth.rs` runs every core pass at the limit on a 1 MiB thread in a debug
+build. A real screen is tens of levels deep.
 
 ## Worst-case time
 
 | Path | 1,000 nodes | 10,000 nodes |
 |---|---|---|
-| Snapshot | 8.34 ms | 74.72 ms |
-| Diff (one leaf changed) | 0.68 ms | 9.81 ms |
-| Layout | 2.06 ms | 12.53 ms |
+| Snapshot | 30.44 ms | 331.36 ms |
+| Diff (one leaf changed) | 28.74 ms | 163.05 ms |
+| Layout | 29.32 ms | 127.36 ms |

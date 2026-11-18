@@ -216,8 +216,14 @@ impl TreeSnapshot {
     /// # Errors
     ///
     /// Returns `TreeError::DuplicateNodeId` if two nodes in `root` share the
-    /// same `NodeId` — every node key must be unique within a single view.
+    /// same `NodeId` — every node key must be unique within a single view —
+    /// and `TreeError::TooDeep` if `root` nests deeper than
+    /// [`Node::MAX_DEPTH`], which every pass after this one would recurse
+    /// through.
     pub fn from_node(root: &Node) -> Result<Self, TreeError> {
+        if root.depth() > Node::MAX_DEPTH {
+            return Err(TreeError::TooDeep { limit: Node::MAX_DEPTH });
+        }
         root.validate_unique_ids()?;
 
         let mut nodes = HashMap::new();

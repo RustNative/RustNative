@@ -196,7 +196,9 @@ fn the_documented_costs_hold() {
         return;
     }
     let (small, large) = (timings(1_000), timings(10_000));
-    let (stack_100, stack_1000) = (stack_needed(100), stack_needed(1_000));
+    // `chain(depth)` nests `depth + 1` levels: the second is the deepest
+    // tree the core accepts.
+    let (stack_100, stack_limit) = (stack_needed(99), stack_needed(Node::MAX_DEPTH - 1));
     let document = format!(
         "# Core cost characteristics\n\n\
          `PLAN.md` Milestone 52. Measured by `crates/rustnative-core/tests/core_costs.rs`\n\
@@ -216,16 +218,24 @@ fn the_documented_costs_hold() {
          the tree's drop complete for a chain of nested columns:\n\n\
          | Depth | Stack |\n|---|---|\n\
          | 100 | {} KiB |\n\
-         | 1,000 | {} KiB |\n\n\
-         The cost is linear in depth: a real screen is tens of levels deep, well under\n\
-         the default 1 MiB main-thread stack on Windows.\n\n\
+         | {} (`Node::MAX_DEPTH`) | {} KiB |\n\n\
+         Rendering, layout, and diffing recurse once per level, so a deep\n\
+         enough tree would overflow any stack, which aborts the process. The core refuses\n\
+         a tree deeper than `Node::MAX_DEPTH`: `TreeSnapshot::from_node` returns\n\
+         `TreeError::TooDeep`, and a component's output is cut at that depth with\n\
+         `RenderError::TooDeep`. The deepest accepted tree needs the second figure, on top\n\
+         of which a backend realizing the tree adds its own frames per level; the limit\n\
+         leaves most of the default 1 MiB main-thread stack on Windows for those, and\n\
+         `tests/depth.rs` runs every core pass at the limit on a 1 MiB thread in a debug\n\
+         build. A real screen is tens of levels deep.\n\n\
          ## Worst-case time\n\n\
          | Path | 1,000 nodes | 10,000 nodes |\n|---|---|---|\n\
          | Snapshot | {} | {} |\n\
          | Diff (one leaf changed) | {} | {} |\n\
          | Layout | {} | {} |\n",
         stack_100 / 1024,
-        stack_1000 / 1024,
+        Node::MAX_DEPTH,
+        stack_limit / 1024,
         millis(small[0]),
         millis(large[0]),
         millis(small[1]),

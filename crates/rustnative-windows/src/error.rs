@@ -224,6 +224,11 @@ pub enum Error {
         /// The identity that appeared twice.
         node: NodeId,
     },
+    /// A window's tree nests deeper than `rustnative_core::Node::MAX_DEPTH`.
+    TreeTooDeep {
+        /// The most levels a tree may nest.
+        limit: usize,
+    },
     /// A window's menu declared more items than Win32's 16-bit command-id
     /// space can address.
     MenuCommandExhausted {
@@ -291,7 +296,9 @@ impl Error {
             | Self::MenuCommandExhausted { context }
             | Self::ComponentPanicked { context, .. }
             | Self::ForeignUnavailable { context, .. } => context,
-            Self::DuplicateNodeId { .. } | Self::UnsupportedHost => return self,
+            Self::DuplicateNodeId { .. } | Self::TreeTooDeep { .. } | Self::UnsupportedHost => {
+                return self;
+            }
         };
         if slot.is_empty() {
             *slot = outer;
@@ -329,7 +336,9 @@ impl Error {
             Self::MenuCommandExhausted { context }
             | Self::ComponentPanicked { context, .. }
             | Self::ForeignUnavailable { context, .. } => *context,
-            Self::DuplicateNodeId { .. } | Self::UnsupportedHost => NativeContext::none(),
+            Self::DuplicateNodeId { .. } | Self::TreeTooDeep { .. } | Self::UnsupportedHost => {
+                NativeContext::none()
+            }
         }
     }
 }
@@ -346,6 +355,9 @@ impl fmt::Display for Error {
             }
             Self::DuplicateNodeId { node } => {
                 write!(f, "duplicate UI node id: {}", node.get())
+            }
+            Self::TreeTooDeep { limit } => {
+                write!(f, "a window's tree nests deeper than {limit} levels")
             }
             Self::MenuCommandExhausted { context } => {
                 f.write_str("native menu command ID space exhausted")?;

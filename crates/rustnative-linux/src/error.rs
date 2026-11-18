@@ -94,6 +94,11 @@ pub enum Error {
         /// The duplicated identity.
         node: NodeId,
     },
+    /// A window's tree nests deeper than `rustnative_core::Node::MAX_DEPTH`.
+    TreeTooDeep {
+        /// The most levels a tree may nest.
+        limit: usize,
+    },
     /// A component panicked inside a toolkit callback. The panic was caught
     /// at the callback boundary (unwinding into C is undefined behaviour),
     /// the application's panic policy was applied, and the loop ended.
@@ -128,9 +133,10 @@ impl Error {
         match self {
             Self::Toolkit { context, .. } | Self::ForeignUnavailable { context, .. } => *context,
             Self::DuplicateNodeId { node } => NativeContext::none().with_node(*node),
-            Self::UnsupportedHost | Self::NoDisplay { .. } | Self::ComponentPanicked { .. } => {
-                NativeContext::none()
-            }
+            Self::UnsupportedHost
+            | Self::NoDisplay { .. }
+            | Self::ComponentPanicked { .. }
+            | Self::TreeTooDeep { .. } => NativeContext::none(),
         }
     }
 }
@@ -164,6 +170,9 @@ impl fmt::Display for Error {
             }
             Self::DuplicateNodeId { node } => {
                 write!(f, "two nodes in one window share the identity {node:?}")
+            }
+            Self::TreeTooDeep { limit } => {
+                write!(f, "a window's tree nests deeper than {limit} levels")
             }
             Self::ComponentPanicked { message } => {
                 write!(f, "a component panicked inside a toolkit callback: {message}")

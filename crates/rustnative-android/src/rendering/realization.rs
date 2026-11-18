@@ -157,6 +157,7 @@ impl Renderer {
                 rustnative_core::TreeError::DuplicateNodeId(id) => {
                     Error::DuplicateNodeId { node: id }
                 }
+                rustnative_core::TreeError::TooDeep { limit } => Error::TreeTooDeep { limit },
             })?;
         let diff = TreeDiff::between(&self.snapshot, &next);
         if diff.invalidates_layout() && !self.virtual_lists.is_empty() {
