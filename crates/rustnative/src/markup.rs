@@ -11,7 +11,8 @@ use std::str::FromStr;
 
 use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
-use rustnative_markup::{CompileOptions, Markup, compile, format_markup, lower};
+use rustnative_markup::format::{comments, format_markup_within};
+use rustnative_markup::{CompileOptions, Markup, compile, lower};
 
 use crate::error::{Error, Result};
 
@@ -26,6 +27,8 @@ pub struct MacroSite {
     pub start: usize,
     /// Byte offset just past the closing delimiter.
     pub end: usize,
+    /// Byte offset just past the opening delimiter.
+    pub body_start: usize,
     /// The macro's body.
     pub body: TokenStream,
     /// 1-based line of the call.
@@ -71,6 +74,7 @@ fn find_sites(tokens: TokenStream, name: &str, sites: &mut Vec<MacroSite>) {
                 sites.push(MacroSite {
                     start: start_span.byte_range().start,
                     end: group.span_close().byte_range().end,
+                    body_start: group.span_open().byte_range().end,
                     body: group.stream(),
                     line: start_span.start().line,
                 });
@@ -237,14 +241,50 @@ fn compile_rsx(path: &Path, source: &str, wrapper: Option<&str>) -> Result<Strin
 }
 
 /// Formats one file's markup — and, for a `.rsx` file, its Rust through
-/// `rustfmt` — returning the formatted text.
+/// `rustfmt` — returning the formatted text, in the file's own line
+/// endings (those of its first line, as `rustfmt` decides).
+///
+/// Every comment in the file is in the result: the formatter carries
+/// them, and a result that lost one is refused rather than returned.
 ///
 /// # Errors
 ///
-/// The file does not read, compile, or format.
+/// The file does not read, compile, or format, or formatting would drop
+/// a comment (the error names its line).
 pub fn format_file(path: &Path) -> Result<String> {
-    let source = read(path)?;
-    if is_rsx(path) { format_rsx(path, &source) } else { format_macro_calls(&source, "rsx", false) }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|cause| Error::Io { what: format!("read {}", path.display()), cause })?;
+    let source = raw.replace("\r\n", "\n");
+    let formatted = if is_rsx(path) {
+        format_rsx(path, &source)?
+    } else {
+        format_macro_calls(&source, "rsx", false)?
+    };
+    keeps_comments(path, &source, &formatted)?;
+    let crlf =
+        raw.split('\n').next().is_some_and(|line| line.len() < raw.len() && line.ends_with('\r'));
+    Ok(if crlf { formatted.replace('\n', "\r\n") } else { formatted })
+}
+
+/// Fails, naming the line, when `formatted` lacks a comment `source` has.
+fn keeps_comments(path: &Path, source: &str, formatted: &str) -> Result<()> {
+    // Indentation inside a block comment may change; its words may not.
+    let key = |text: &str| text.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+    let mut kept: Vec<String> =
+        comments(formatted).unwrap_or_default().iter().map(|comment| key(comment.text)).collect();
+    for comment in comments(source).unwrap_or_default() {
+        if let Some(index) = kept.iter().position(|text| *text == key(comment.text)) {
+            kept.swap_remove(index);
+        } else {
+            let line = source.get(..comment.start).unwrap_or_default().matches('\n').count() + 1;
+            return Err(Error::Usage(format!(
+                "{}:{line}: formatting would drop the comment `{}`; the file is left as it is",
+                path.display(),
+                comment.text.lines().next().unwrap_or_default()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Formats every `name!` call's body in `source`. With `unwrap`, a call is
@@ -264,17 +304,25 @@ fn format_macro_calls(source: &str, name: &str, unwrap: bool) -> Result<String> 
         let line_start = source[..site.start].rfind('\n').map_or(0, |index| index + 1);
         let indent = source[line_start..site.start].chars().take_while(|c| *c == ' ').count();
         out.push_str(&source[cursor..site.start]);
+        let body = site.body_start..site.end.saturating_sub(1);
         if unwrap {
             let column = source[line_start..site.start].chars().count();
             let markup = Markup { context: None, root: markup.root };
-            out.push_str(&format_markup(&markup, source, column.max(indent)));
+            out.push_str(&format_markup_within(&markup, source, body, column.max(indent)));
         } else {
             let prefix = &source[site.start
                 ..source[site.start..].find('!').map_or(site.start, |bang| site.start + bang + 1)];
-            let body = format_markup(&markup, source, indent + 4);
+            let text = format_markup_within(&markup, source, body, indent + 4);
+            // The delimiter the developer chose stays: `rsx!(…)` can head
+            // a method chain where `rsx! {…}` cannot (L10-F18).
+            let (open, close) = match source.as_bytes().get(site.end.saturating_sub(1)) {
+                Some(b')') => ("(", ")"),
+                Some(b']') => ("[", "]"),
+                _ => (" {", "}"),
+            };
             let _ = write!(
                 out,
-                "{prefix} {{\n{}{body}\n{}}}",
+                "{prefix}{open}\n{}{text}\n{}{close}",
                 " ".repeat(indent + 4),
                 " ".repeat(indent)
             );
@@ -285,11 +333,39 @@ fn format_macro_calls(source: &str, name: &str, unwrap: bool) -> Result<String> 
     Ok(out)
 }
 
+/// Formats a `.rsx` file to its fixed point. `rustfmt` lays out the Rust
+/// around markup by the markup's length as written, which the markup
+/// formatter then changes (`<A></A>` becomes `<A />`), so one pass can
+/// leave a layout the next pass changes.
 fn format_rsx(path: &Path, source: &str) -> Result<String> {
+    let mut text = format_rsx_once(path, source)?;
+    for _ in 0..3 {
+        let next = format_rsx_once(path, &text)?;
+        if next == text {
+            break;
+        }
+        text = next;
+    }
+    Ok(text)
+}
+
+fn format_rsx_once(path: &Path, source: &str) -> Result<String> {
     let lowered = compile_rsx(path, source, Some(FORMAT_MARKER))?;
     let formatted_rust = rustfmt(&lowered)?;
     let marker_name = FORMAT_MARKER.trim_end_matches('!');
-    let with_markup = format_macro_calls(&formatted_rust, marker_name, true)?;
+    let mut with_markup = format_macro_calls(&formatted_rust, marker_name, true)?;
+    // Markup inside a braced expression of other markup is copied with
+    // that expression, wrapper and all: unwrap again until none is left.
+    while with_markup.contains(FORMAT_MARKER) {
+        let next = format_macro_calls(&with_markup, marker_name, true)?;
+        if next == with_markup {
+            return Err(Error::Usage(format!(
+                "{}: the formatter could not unwrap its own markup wrapper",
+                path.display()
+            )));
+        }
+        with_markup = next;
+    }
     // `rsx!` calls the developer wrote in the `.rsx` file are formatted too.
     format_macro_calls(&with_markup, "rsx", false)
 }
@@ -385,5 +461,209 @@ mod tests {
         // Formatting is idempotent.
         std::fs::write(&rsx, &formatted).expect("write");
         assert_eq!(format_file(&rsx).expect("formats again"), formatted);
+    }
+
+    const COMMENTED: &str = "fn v() -> Node {
+    rsx! {
+        // leading
+        <Column key=\"root\" // after the name
+            /* before gap */ gap=8>
+            // first child
+            <Label key=\"a\" text=\"A\" /> // trailing a
+
+            /* block */
+            <>
+                // in a fragment
+                <Label key=\"f\" text=\"F\" />
+            </>
+            if true {
+                <Label key=\"b\" text=\"B\" />
+                // end of then
+            } else {
+                // only else
+            }
+            {item /* inside the expression */}
+            // before the close
+        </Column>
+        // after the root
+    }
+}
+";
+
+    fn comment_texts(source: &str) -> Vec<String> {
+        let mut texts: Vec<String> = rustnative_markup::format::comments(source)
+            .expect("tokenizes")
+            .into_iter()
+            .map(|comment| comment.text.to_owned())
+            .collect();
+        texts.sort();
+        texts
+    }
+
+    // L2-F3, L10-F1
+    #[test]
+    fn fmt_keeps_every_comment_in_markup() {
+        let rs = scratch("commented.rs", COMMENTED);
+        let formatted = format_file(&rs).expect("formats");
+        assert_eq!(comment_texts(&formatted), comment_texts(COMMENTED), "{formatted}");
+        assert!(formatted.contains("<Label key=\"a\" text=\"A\" /> // trailing a"), "{formatted}");
+        assert!(
+            formatted.contains(
+                "// trailing a
+
+"
+            ),
+            "the blank line stays: {formatted}"
+        );
+        std::fs::write(&rs, &formatted).expect("write");
+        assert_eq!(format_file(&rs).expect("formats again"), formatted);
+    }
+
+    // L2-F3, L10-F1
+    #[test]
+    fn fmt_keeps_comments_in_an_rsx_file() {
+        let source = "fn v() -> Node {
+    // rust comment
+    <Column key=\"root\">
+        // markup comment
+        <Label key=\"a\" text=\"A\" />
+    </Column>
+}
+";
+        let rsx = scratch("commented.rsx", source);
+        let formatted = format_file(&rsx).expect("formats");
+        assert_eq!(comment_texts(&formatted), comment_texts(source), "{formatted}");
+        assert_eq!(formatted, source);
+    }
+
+    // L10-F1
+    #[test]
+    fn fmt_keeps_crlf_line_endings() {
+        let source = "fn v() -> Node {\r\n    rsx! { <Column key=\"root\"><Label key=\"a\" text=\"A\" /></Column> }\r\n}\r\n";
+        let rs = scratch("crlf.rs", source);
+        let formatted = format_file(&rs).expect("formats");
+        assert!(formatted.contains("\r\n"), "{formatted:?}");
+        assert_eq!(
+            formatted.matches('\n').count(),
+            formatted.matches("\r\n").count(),
+            "{formatted:?}"
+        );
+        std::fs::write(&rs, &formatted).expect("write");
+        assert_eq!(
+            format_file(&rs).expect("formats again"),
+            formatted,
+            "a formatted CRLF file is unchanged"
+        );
+    }
+
+    // Found by the formatter laws: the private wrapper leaked into the file.
+    #[test]
+    fn fmt_unwraps_markup_nested_in_an_expression() {
+        let source = "fn v(extra: Option<&str>) -> Node {\n    <Column key=\"root\">\n        {extra.map(|text| <Label key=\"x\" text={text} />)}\n    </Column>\n}\n";
+        let rsx = scratch("nested.rsx", source);
+        let formatted = format_file(&rsx).expect("formats");
+        assert_eq!(formatted, source);
+    }
+
+    // L10-F18 (4)
+    #[test]
+    fn fmt_keeps_the_macro_delimiter() {
+        let rs = scratch(
+            "chain.rs",
+            "fn v() -> Node {
+    rsx!(<Label key=\"a\" text=\"A\" />).with_id(1)
+}
+",
+        );
+        let formatted = format_file(&rs).expect("formats");
+        assert_eq!(
+            formatted,
+            "fn v() -> Node {\n    rsx!(\n        <Label key=\"a\" text=\"A\" />\n    ).with_id(1)\n}\n"
+        );
+    }
+
+    /// What `text` means: its tokens, with every markup site replaced by
+    /// what it lowers to (or the error it lowers to).
+    fn meaning(path: &Path, text: &str) -> String {
+        let text = text.replace("\r\n", "\n");
+        let code =
+            if is_rsx(path) { compile_rsx(path, &text, None).expect("compiles") } else { text };
+        let mut out = String::new();
+        let mut cursor = 0;
+        for site in macro_sites(&code, "rsx").expect("lexes") {
+            out.push_str(code.get(cursor..site.start).unwrap_or_default());
+            let lowered =
+                syn::parse2::<Markup>(site.body).and_then(|markup| lower(&markup)).map_or_else(
+                    |error| format!("compile_error!({:?})", error.to_string()),
+                    |tokens| tokens.to_string(),
+                );
+            out.push_str(&lowered);
+            cursor = site.end;
+        }
+        out.push_str(code.get(cursor..).unwrap_or_default());
+        // `rustfmt` adds or drops a trailing comma in a list it re-wraps.
+        TokenStream::from_str(&out)
+            .expect("lexes")
+            .to_string()
+            .replace(" ,)", ")")
+            .replace(" ,]", "]")
+            .replace(" ,}", "}")
+    }
+
+    // Formatter laws (Task 2.3): over every markup site in the repository,
+    // formatting is idempotent, means the same (the parse lowers to the
+    // same tokens), and keeps every comment.
+    #[test]
+    fn formatting_every_markup_site_in_the_repository_obeys_the_laws() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for top in ["examples", "crates"] {
+            let mut pending = vec![root.join(top)];
+            while let Some(directory) = pending.pop() {
+                let Ok(entries) = std::fs::read_dir(&directory) else { continue };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        if path.file_name().is_some_and(|name| name != "target") {
+                            pending.push(path);
+                        }
+                    } else if is_rsx(&path)
+                        || (path.extension().is_some_and(|extension| extension == "rs")
+                            && std::fs::read_to_string(&path)
+                                .is_ok_and(|text| text.contains("rsx!")))
+                    {
+                        files.push(path);
+                    }
+                }
+            }
+        }
+        let mut checked = 0;
+        for file in &files {
+            // Sites that are meant not to parse (compile-fail cases) are
+            // not formatter input.
+            let Ok(once) = format_file(file) else { continue };
+            let source = std::fs::read_to_string(file).expect("reads");
+            let name = format!(
+                "law-{checked}.{}",
+                file.extension().and_then(|e| e.to_str()).unwrap_or("rs")
+            );
+            let copy = scratch(&name, &once);
+            let twice = format_file(&copy).expect("formats its own output");
+            assert_eq!(twice, once, "idempotent: {}", file.display());
+            assert_eq!(
+                meaning(file, &once),
+                meaning(file, &source),
+                "same parse: {}",
+                file.display()
+            );
+            assert_eq!(
+                comment_texts(&once),
+                comment_texts(&source),
+                "same comments: {}",
+                file.display()
+            );
+            checked += 1;
+        }
+        assert!(checked >= 20, "only {checked} of {} files formatted", files.len());
     }
 }

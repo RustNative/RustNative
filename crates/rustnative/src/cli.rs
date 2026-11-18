@@ -675,25 +675,28 @@ impl Cli {
                 } else {
                     files
                 };
-                let mut unformatted = Vec::new();
+                // Every file is formatted before any is written, so one that
+                // does not format leaves the others as they were; each write
+                // replaces its file whole (temp file, then rename).
+                let mut changed = Vec::new();
                 for file in &files {
                     let formatted = crate::markup::format_file(file)?;
-                    let current = std::fs::read_to_string(file)
-                        .map_err(|cause| Error::Io {
-                            what: format!("read {}", file.display()),
-                            cause,
-                        })?
-                        .replace("\r\n", "\n");
-                    if formatted == current {
-                        continue;
+                    let current = std::fs::read_to_string(file).map_err(|cause| Error::Io {
+                        what: format!("read {}", file.display()),
+                        cause,
+                    })?;
+                    if formatted != current {
+                        changed.push((file, formatted));
                     }
+                }
+                let mut unformatted = Vec::new();
+                for (file, formatted) in changed {
                     if check {
                         unformatted.push(file.display().to_string());
                     } else {
-                        std::fs::write(file, formatted).map_err(|cause| Error::Io {
-                            what: format!("write {}", file.display()),
-                            cause,
-                        })?;
+                        rustnative_core::fs::write_atomic(file, formatted.as_bytes()).map_err(
+                            |cause| Error::Io { what: format!("write {}", file.display()), cause },
+                        )?;
                         println!("Formatted {}", file.display());
                     }
                 }
