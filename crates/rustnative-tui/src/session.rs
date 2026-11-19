@@ -1157,10 +1157,7 @@ impl<T: Terminal> Session<T> {
         }
         let modifiers = key.modifiers;
         if key.code == KeyCode::Tab && !modifiers.ctrl && !modifiers.alt {
-            let next = self
-                .models
-                .get(&window)
-                .and_then(|model| model.next_focus(modifiers.shift));
+            let next = self.models.get(&window).and_then(|model| model.next_focus(modifiers.shift));
             self.move_focus(window, next);
             return;
         }

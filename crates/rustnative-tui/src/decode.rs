@@ -40,7 +40,11 @@ pub const ESCAPE_TIMEOUT: Duration = Duration::from_millis(40);
 /// How long an open bracketed paste waits for more bytes before it ends
 /// with what has arrived: a dropped `ESC[201~` (a disconnect mid-paste, a
 /// multiplexer bug) must not leave the UI deaf to keys (L6-F4). A paste
-/// stalled this long is broken; the bytes after it are input again.
+/// stalled this long is broken; the bytes after it are input again. The
+/// trade-off: over a link that stalls longer than this mid-paste (a poor
+/// SSH connection), the rest of the paste is read as keystrokes, and a
+/// line break in it as Enter. Shorter keeps the UI responsive after a lost
+/// marker; longer keeps slow pastes whole.
 pub const PASTE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// The most bytes one [`InputEvent::Paste`] carries: a longer paste arrives

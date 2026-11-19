@@ -69,7 +69,10 @@ impl GridStyle {
 /// Where a child of a grid goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct GridPlacement {
-    /// The first row it occupies.
+    /// The first row it occupies. A grid has at most 10,000 rows: a later
+    /// row is moved to the last one (where it may overlap what is there),
+    /// and a span is cut to end there, so an index from data cannot decide
+    /// how much memory layout takes.
     pub row: usize,
     /// The first column it occupies.
     pub column: usize,
@@ -80,7 +83,8 @@ pub struct GridPlacement {
 }
 
 impl GridPlacement {
-    /// The cell at `row`, `column`.
+    /// The cell at `row`, `column` (`row` at most 9,999; see
+    /// [`GridPlacement::row`]).
     #[must_use]
     pub const fn at(row: usize, column: usize) -> Self {
         Self { row, column, row_span: 1, column_span: 1 }

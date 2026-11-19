@@ -37,10 +37,21 @@ leaves most of the default 1 MiB main-thread stack on Windows for those, and
 `tests/depth.rs` runs every core pass at the limit on a 1 MiB thread in a debug
 build. A real screen is tens of levels deep.
 
+Both release figures are the floor of the measurement (about the smallest
+thread stack), now that walking, copying, and dropping a tree do not recurse:
+they no longer show a per-level cost. What sets the limit is a debug build,
+measured by bisection at 256 levels: a render needed 1,039 KiB and a layout
+655 KiB, so at 128 levels a render takes about half of 1 MiB and a layout about
+a third.
+
 ## Worst-case time
 
 | Path | 1,000 nodes | 10,000 nodes |
 |---|---|---|
-| Snapshot | 30.44 ms | 331.36 ms |
-| Diff (one leaf changed) | 28.74 ms | 163.05 ms |
-| Layout | 29.32 ms | 127.36 ms |
+| Snapshot | 8.34 ms | 74.72 ms |
+| Diff (one leaf changed) | 0.68 ms | 9.81 ms |
+| Layout | 2.06 ms | 12.53 ms |
+
+These times predate the depth limit: a snapshot now also measures the tree's
+depth first, one more walk over the nodes. Re-measuring is owed on a quiet
+machine (`OWED.md`).

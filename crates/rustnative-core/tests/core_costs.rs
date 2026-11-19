@@ -228,6 +228,12 @@ fn the_documented_costs_hold() {
          leaves most of the default 1 MiB main-thread stack on Windows for those, and\n\
          `tests/depth.rs` runs every core pass at the limit on a 1 MiB thread in a debug\n\
          build. A real screen is tens of levels deep.\n\n\
+         Both release figures are the floor of the measurement (about the smallest\n\
+         thread stack), now that walking, copying, and dropping a tree do not recurse:\n\
+         they no longer show a per-level cost. What sets the limit is a debug build,\n\
+         measured by bisection at 256 levels: a render needed 1,039 KiB and a layout\n\
+         655 KiB, so at 128 levels a render takes about half of 1 MiB and a layout about\n\
+         a third.\n\n\
          ## Worst-case time\n\n\
          | Path | 1,000 nodes | 10,000 nodes |\n|---|---|---|\n\
          | Snapshot | {} | {} |\n\
