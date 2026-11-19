@@ -333,3 +333,133 @@ async fn a_job_holding_the_whole_pool_past_its_lease_keeps_it() {
         let _ = std::fs::remove_file(format!("{path}{suffix}"));
     }
 }
+
+/// A fresh database file for a test, and a way to remove it.
+fn file_database(name: &str) -> (String, impl Fn()) {
+    let path = std::env::temp_dir().join(format!("rustnative-{name}-{}.db", std::process::id()));
+    let path = path.to_str().unwrap().to_owned();
+    let clean = {
+        let path = path.clone();
+        move || {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{path}{suffix}"));
+            }
+        }
+    };
+    clean();
+    (path, clean)
+}
+
+/// Holds a write transaction on `path` for `length`, from another
+/// connection, as a long transaction elsewhere in the application would.
+fn hold_a_write_transaction(path: &str, length: Duration) -> tokio::task::JoinHandle<()> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let connection = rustnative_server::db::rusqlite::Connection::open(&path).unwrap();
+        connection.execute_batch("BEGIN IMMEDIATE; UPDATE _jobs SET kind = kind WHERE 0;").unwrap();
+        std::thread::sleep(length);
+        connection.execute_batch("COMMIT").unwrap();
+    })
+}
+
+static PATIENT_RUNS: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Serialize, Deserialize)]
+struct Patient;
+
+#[async_trait::async_trait]
+impl Job for Patient {
+    const KIND: &'static str = "patient";
+    async fn run(&self, _: &JobContext) -> Result<(), String> {
+        PATIENT_RUNS.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        Ok(())
+    }
+}
+
+// I4 (U14 review round 3): a write transaction held elsewhere across
+// several renewal periods, but for less than the lease, only delays the
+// renewal (retried while the database is busy); the job is not taken by a
+// second worker polling meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renewal_waits_out_a_write_transaction_shorter_than_the_lease() {
+    let (path, clean) = file_database("busy-renewal");
+    let first = Jobs::new(Db::open(&path, 2).unwrap())
+        .unwrap()
+        .lease(Duration::from_secs(6))
+        .register::<Patient>();
+    first.enqueue(&Patient, None).unwrap();
+    let second = Jobs::new(Db::open(&path, 2).unwrap())
+        .unwrap()
+        .lease(Duration::from_secs(6))
+        .register::<Patient>();
+    let working = tokio::spawn(async move { first.work_until_idle().await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let blocking = hold_a_write_transaction(&path, Duration::from_secs(3));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        // Busy while the transaction is held: the poll fails, and is retried.
+        let _ = second.work_until_idle().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    blocking.await.unwrap();
+    working.await.unwrap().unwrap();
+    assert_eq!(PATIENT_RUNS.load(Ordering::SeqCst), 1, "the second worker never took it");
+    clean();
+}
+
+static STUCK_FINISHED: AtomicU32 = AtomicU32::new(0);
+static STUCK_STOPPED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static STUCK_STARTED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Notes when its run is stopped.
+struct StoppedAt;
+
+impl Drop for StoppedAt {
+    fn drop(&mut self) {
+        *STUCK_STOPPED.lock().unwrap() = Some(std::time::Instant::now());
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Stuck;
+
+#[async_trait::async_trait]
+impl Job for Stuck {
+    const KIND: &'static str = "stuck";
+    async fn run(&self, _: &JobContext) -> Result<(), String> {
+        *STUCK_STARTED.lock().unwrap() = Some(std::time::Instant::now());
+        let guard = StoppedAt;
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        STUCK_FINISHED.fetch_add(1, Ordering::SeqCst);
+        drop(guard);
+        Ok(())
+    }
+}
+
+// I4 (U14 review round 3): when a write transaction held elsewhere outlasts
+// the lease, the holder cannot renew; it learns so before the lease runs
+// out, and stops the job rather than working on as if it still owned it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_that_cannot_renew_stops_the_job_before_its_lease_runs_out() {
+    let (path, clean) = file_database("lost-lease");
+    let jobs = Jobs::new(Db::open(&path, 2).unwrap())
+        .unwrap()
+        .lease(Duration::from_secs(6))
+        .register::<Stuck>();
+    jobs.enqueue(&Stuck, None).unwrap();
+    let working = tokio::spawn(async move { jobs.work_until_idle().await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let blocking = hold_a_write_transaction(&path, Duration::from_secs(9));
+    let _ = tokio::time::timeout(Duration::from_secs(20), working).await.unwrap();
+    blocking.await.unwrap();
+    assert_eq!(STUCK_FINISHED.load(Ordering::SeqCst), 0, "the job was stopped");
+    let started = STUCK_STARTED.lock().unwrap().unwrap();
+    let stopped = STUCK_STOPPED.lock().unwrap().expect("the job was stopped");
+    assert!(
+        stopped - started < Duration::from_secs(5),
+        "stopped before the lease (5 s of whole seconds) could run out: {:?}",
+        stopped - started
+    );
+    clean();
+}

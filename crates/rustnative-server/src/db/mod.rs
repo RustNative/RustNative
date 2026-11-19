@@ -148,7 +148,11 @@ impl Db {
             }
             idle.push(connection);
         }
-        let reserved = Mutex::new(idle.pop().ok_or_else(|| DbError::Task("no connection".into()))?);
+        let reserved = idle.pop().ok_or_else(|| DbError::Task("no connection".into()))?;
+        // Short: a renewal that finds the database busy retries soon, and
+        // gives up only when its lease is about to run out.
+        reserved.busy_timeout(std::time::Duration::from_millis(250))?;
+        let reserved = Mutex::new(reserved);
         Ok(Self {
             pool: Arc::new(Pool { idle: Mutex::new(idle), returned: Condvar::new(), reserved }),
         })

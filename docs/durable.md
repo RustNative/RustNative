@@ -63,9 +63,13 @@ engine.signal("order-42", "approve", &true)?;
 - **One runner at a time.** Several runners may share one database: a
   clone of the engine, a second server instance, a timer beside a "run
   now" call. A runner claims an execution with a lease (60 seconds,
-  renewed every quarter of it while it runs, on a connection reserved beside
-  the pool, so a runner whose work holds every pooled connection still
-  renews in time) before replaying it. Every journal write and
+  renewed every quarter of it while it runs, off the async thread, on a
+  connection reserved beside the pool, so a runner whose work holds every
+  pooled connection still renews in time; a renewal that finds the
+  database busy is retried until just before the lease would run out)
+  before replaying it. A runner that cannot renew in time stops the run
+  and records nothing: a write transaction held for longer than the lease
+  causes that, and is an application error. Every journal write and
   status change holds only while the runner holds the lease, so a step
   never runs in two runners at once, and a runner that lost the lease
   stops with `WorkflowError::Interrupted` instead of failing the

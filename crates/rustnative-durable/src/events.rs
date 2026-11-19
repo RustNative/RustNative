@@ -283,24 +283,34 @@ impl EventRunner {
     ) -> Result<(), DbError> {
         let scope = RequestScope::default();
         // On the reserved connection: the handler may hold the whole pool.
-        let renew = || {
-            let until = now_ms().saturating_add(ms(self.lease));
-            self.db.reserved(|connection| {
-                for id in held {
-                    let renewed = connection.execute(
+        // Every event claimed in this run is renewed; the answer counts
+        // those still held, which include this batch's.
+        let (db, token, length, ids) =
+            (self.db.clone(), lease.to_owned(), ms(self.lease), held.to_vec());
+        let renew = move || {
+            let until = now_ms().saturating_add(length);
+            db.reserved(|connection| {
+                let mut renewed: usize = 0;
+                for id in &ids {
+                    renewed += connection.execute(
                         "UPDATE _events SET next_at = ?3 WHERE id = ?1 AND lease = ?2 AND status = 'ready'",
-                        rusqlite::params![id, lease, until],
-                    );
-                    if let Err(error) = renewed {
-                        eprintln!("rustnative-durable: events: renewing a lease: {error}");
-                    }
+                        rusqlite::params![id, token, until],
+                    )?;
                 }
-            });
+                Ok::<_, rusqlite::Error>(renewed)
+            })
+            .map_err(DbError::from)
         };
         let handled =
             std::panic::AssertUnwindSafe(self.handler.handle(batch, &scope)).catch_unwind();
-        let result = heartbeat(handled, self.lease / 4, renew).await;
+        let result = heartbeat(handled, self.lease, renew).await;
         scope.cancel();
+        // The lease could not be renewed in time: the handler was stopped,
+        // and the events are another runner's to settle.
+        let Ok(result) = result else {
+            eprintln!("rustnative-durable: events: a batch's lease ran out; stopped its handler");
+            return Ok(());
+        };
         let failed = match result {
             Ok(result) => result.failed,
             Err(_) => batch

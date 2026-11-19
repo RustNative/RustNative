@@ -623,12 +623,15 @@ impl LocalEngine {
     }
 
     /// How long a runner holds an execution it claimed (default a minute,
-    /// renewed while it runs). A runner that dies holds it that long, so
-    /// a process restarted after a crash resumes its executions once their
-    /// leases expire.
+    /// renewed every quarter of it while it runs; at least a second). A
+    /// runner that dies holds it that long, so a process restarted after a
+    /// crash resumes its executions once their leases expire. A runner
+    /// that cannot renew in time stops the run (see
+    /// [`rustnative_server::jobs::heartbeat`]); a write transaction held
+    /// elsewhere for longer than the lease causes that, and is an error.
     #[must_use]
     pub fn with_lease(mut self, lease: Duration) -> Self {
-        self.lease = lease.max(Duration::from_millis(3));
+        self.lease = lease.max(Duration::from_secs(1));
         self
     }
 
@@ -754,21 +757,31 @@ impl LocalEngine {
             now: self.now(),
         };
         // On the reserved connection: the workflow may hold the whole pool.
-        let renew = || {
-            let until = as_i64(self.now().saturating_add(ms(self.lease)));
-            let renewed = self.db.reserved(|connection| {
+        let (db, clock, renewing, token, length) =
+            (self.db.clone(), self.clock.clone(), id.clone(), lease.clone(), ms(self.lease));
+        let renew = move || {
+            let now = clock.as_ref().map_or_else(epoch_ms, |clock| clock.load(Ordering::SeqCst));
+            db.reserved(|connection| {
                 connection.execute(
                     "UPDATE _workflows SET lease_until = ?3 WHERE id = ?1 AND lease = ?2",
-                    rusqlite::params![id, lease, until],
+                    rusqlite::params![renewing, token, as_i64(now.saturating_add(length))],
                 )
-            });
-            if let Err(error) = renewed {
-                eprintln!("rustnative-durable: workflows: renewing a lease: {error}");
-            }
+            })
+            .map_err(DbError::from)
         };
         let run = std::panic::AssertUnwindSafe(workflow(context, input)).catch_unwind();
-        let ended = heartbeat(run, self.lease / 4, renew).await;
+        let ended = heartbeat(run, self.lease, renew).await;
         let retry = as_i64(self.now().saturating_add(ms(Jobs::backoff(attempt))));
+        // The lease could not be renewed in time: the run was stopped, and
+        // whoever holds the execution now decides it (the retry below is
+        // compare-and-set on this runner's lease).
+        let Ok(ended) = ended else {
+            eprintln!(
+                "rustnative-durable: workflows: {id}: the lease ran out before it could be renewed; stopped its run"
+            );
+            self.settle(RETRY, rusqlite::params![id, lease, retry])?;
+            return Ok(());
+        };
         match ended {
             Ok((_, Ok(output))) => {
                 if !self.settle(COMPLETE, rusqlite::params![id, lease, output, now])? {

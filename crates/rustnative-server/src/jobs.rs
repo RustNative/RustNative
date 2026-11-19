@@ -376,26 +376,87 @@ fn as_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-/// Runs `work`, calling `renew` every `period` until it finishes: how a
-/// queue keeps its lease on an item that a worker is still working on, so
-/// that only an item whose worker died is claimed again. `renew` runs in
-/// the task it protects, so it must not wait for the pool that task may
-/// hold: the queues renew on [`Db::reserved`], every quarter of the lease,
-/// so even a renewal that fails leaves two more before the lease runs out.
+/// Its lease ran out before it could be renewed: another worker may now
+/// hold the item, so the work was stopped and nothing of its outcome is
+/// recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseLost;
+
+impl std::fmt::Display for LeaseLost {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the lease ran out before it could be renewed")
+    }
+}
+
+impl std::error::Error for LeaseLost {}
+
+/// Runs `work` while keeping its lease, which holds for `hold` after each
+/// successful renewal: how a queue keeps an item that a worker is still
+/// working on, so that only an item whose worker died is claimed again.
+///
+/// Every quarter of `hold`, `renew` runs on the blocking pool (never on
+/// the task it protects), and retries while the database is busy until
+/// shortly before the lease would run out. `renew` answers how many rows
+/// it renewed: 0 means the item is no longer this worker's. If the lease
+/// cannot be renewed in time, or is gone, `work` is dropped (stopped at
+/// its next await) and the answer is [`LeaseLost`]: the worker no longer
+/// owns the item and must record nothing for it. The queues renew on
+/// [`Db::reserved`], so a busy pool does not delay a renewal; a write
+/// transaction held elsewhere for longer than the lease does, and is an
+/// application error.
+///
+/// # Errors
+///
+/// [`LeaseLost`].
 pub async fn heartbeat<T>(
     work: impl Future<Output = T>,
-    period: Duration,
-    mut renew: impl FnMut(),
-) -> T {
+    hold: Duration,
+    renew: impl Fn() -> Result<usize, DbError> + Send + Sync + 'static,
+) -> Result<T, LeaseLost> {
+    let hold = hold.max(Duration::from_millis(4));
+    // Give up this long before the lease would run out, so a worker never
+    // works on past the moment another may claim the item.
+    let margin = hold / 8;
+    let renew = Arc::new(renew);
+    let (results, mut renewed) = tokio::sync::mpsc::unbounded_channel();
     let mut work = std::pin::pin!(work);
-    let mut ticks = tokio::time::interval(period.max(Duration::from_millis(1)));
+    let mut ticks = tokio::time::interval(hold / 4);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // The first tick is immediate; the claim has just set the lease.
     ticks.tick().await;
+    let mut held_until = tokio::time::Instant::now() + hold;
+    let mut in_flight = false;
     loop {
         tokio::select! {
-            output = &mut work => return output,
-            _ = ticks.tick() => renew(),
+            output = &mut work => return Ok(output),
+            () = tokio::time::sleep_until(held_until - margin) => return Err(LeaseLost),
+            _ = ticks.tick(), if !in_flight => {
+                in_flight = true;
+                let (renew, results) = (Arc::clone(&renew), results.clone());
+                let (started, deadline) = (tokio::time::Instant::now(), held_until - margin);
+                tokio::task::spawn_blocking(move || {
+                    let answer = loop {
+                        match renew() {
+                            // Busy (a write transaction elsewhere): retry
+                            // until the lease is about to run out.
+                            Err(error) if tokio::time::Instant::now() < deadline => {
+                                eprintln!("rustnative-server: renewing a lease: {error}; retrying");
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            other => break other,
+                        }
+                    };
+                    let _ = results.send((started, answer));
+                });
+            }
+            Some((started, answer)) = renewed.recv() => {
+                in_flight = false;
+                match answer {
+                    Ok(0) => return Err(LeaseLost),
+                    Ok(_) => held_until = started + hold,
+                    Err(_) => {}
+                }
+            }
         }
     }
 }
@@ -493,9 +554,13 @@ impl Jobs {
     }
 
     /// How long a claimed job is held for its worker (default a minute,
-    /// renewed every quarter of it while it runs). At least six seconds:
-    /// the queue keeps whole seconds, so a lease must outlast two renewal
-    /// periods plus the second it is rounded down by.
+    /// renewed while it runs). At least six seconds: the queue keeps whole
+    /// seconds, so a renewal holds the job for at least the lease less one
+    /// second (5 s at the floor), and renewals come every quarter of that
+    /// (1.25 s at the floor), each retried while the database is busy. A
+    /// worker that cannot renew in time stops the job (see [`heartbeat`]).
+    /// A write transaction held for longer than the lease blocks renewals:
+    /// keep transactions short.
     #[must_use]
     pub fn lease(mut self, lease: Duration) -> Self {
         self.lease = lease.max(Duration::from_secs(6));
@@ -688,21 +753,29 @@ impl Jobs {
                 Some((runner, _)) => {
                     let run =
                         catch_panic(runner(payload, JobContext { db: self.db.clone(), attempt }));
-                    let renew = || {
-                        let until = as_i64(self.now() + lease_secs);
-                        let renewed = self.db.reserved(|connection| {
+                    let (db, clock, token) = (self.db.clone(), self.clock.clone(), lease.clone());
+                    let renew = move || {
+                        let now = clock
+                            .as_ref()
+                            .map_or_else(system_now, |clock| clock.load(Ordering::SeqCst));
+                        db.reserved(|connection| {
                             connection.execute(
                                 "UPDATE _jobs SET run_at = ?3 WHERE id = ?1 AND lease = ?2",
-                                rusqlite::params![id, lease, until],
+                                rusqlite::params![id, token, as_i64(now + lease_secs)],
                             )
-                        });
-                        if let Err(error) = renewed {
-                            eprintln!("rustnative-server: jobs: renewing a lease: {error}");
-                        }
+                        })
+                        .map_err(DbError::from)
                     };
-                    heartbeat(run, self.lease / 4, renew)
-                        .await
-                        .unwrap_or_else(|()| Err("the job panicked".to_owned()))
+                    // Whole seconds: a renewal at r holds until floor(r) +
+                    // lease_secs, at least lease_secs - 1 s of real time.
+                    let hold = Duration::from_secs(lease_secs - 1);
+                    let Ok(result) = heartbeat(run, hold, renew).await else {
+                        eprintln!(
+                            "rustnative-server: jobs: job {id}: the lease ran out before it could be renewed; stopped it"
+                        );
+                        return Ok(true);
+                    };
+                    result.unwrap_or_else(|()| Err("the job panicked".to_owned()))
                 }
                 None => Err(format!("no job kind {kind:?} is registered")),
             }

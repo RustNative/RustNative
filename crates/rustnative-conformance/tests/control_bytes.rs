@@ -4,7 +4,9 @@
 //! the documentation built from it.
 //!
 //! Every file git tracks is read; one that is not UTF-8 is binary (the
-//! golden bitmaps) and is not text to hold to this. Tab and newline are the
+//! golden bitmaps) and is not text to hold to this, and neither is one that
+//! `.gitattributes` declares `binary` (byte-exact fixtures, such as the
+//! persisted-state formats whose separators are NUL). Tab and newline are the
 //! only control characters text has; a carriage return before a newline is
 //! allowed too, for a checkout that converts line endings.
 
@@ -40,13 +42,24 @@ fn tracked_text_has_no_control_characters() {
         // A published copy of this crate has no repository to read.
         return;
     }
-    let output =
-        Command::new("git").args(["ls-files", "-z"]).current_dir(&root).output().expect("git runs");
+    // `--eol` gives each file's attributes before a tab, then its name.
+    let output = Command::new("git")
+        .args(["ls-files", "-z", "--eol"])
+        .current_dir(&root)
+        .output()
+        .expect("git runs");
     assert!(output.status.success(), "git ls-files failed");
     let mut offenders = Vec::new();
-    for name in output.stdout.split(|&byte| byte == 0).filter(|name| !name.is_empty()) {
-        let name = String::from_utf8_lossy(name);
-        let Ok(bytes) = std::fs::read(root.join(name.as_ref())) else { continue };
+    for entry in output.stdout.split(|&byte| byte == 0).filter(|entry| !entry.is_empty()) {
+        let entry = String::from_utf8_lossy(entry);
+        let Some((info, name)) = entry.split_once('\t') else { continue };
+        let declared_binary = info.split_whitespace().any(|field| {
+            field.strip_prefix("attr/").is_some_and(|attributes| attributes.contains("-text"))
+        });
+        if declared_binary {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(root.join(name)) else { continue };
         let Ok(text) = String::from_utf8(bytes) else { continue };
         for (line, column, character) in control_characters(&text) {
             offenders.push(format!("{name}:{line}:{column}: U+{:04X}", u32::from(character)));
