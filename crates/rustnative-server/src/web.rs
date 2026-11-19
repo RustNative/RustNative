@@ -414,6 +414,7 @@ pub(crate) async fn render_pending(
             let mut html = String::new();
             let rendered = page::render_streamed(page, &cx, shell.as_deref(), &mut |chunk| {
                 html.push_str(&chunk);
+                true
             });
             web.remember(&rendered.modules);
             let mut response = Response::new(Bytes::from(html));
@@ -427,7 +428,8 @@ pub(crate) async fn render_pending(
         let (response, chunks) = crate::body::streamed(head);
         tokio::task::spawn_blocking(move || {
             let rendered = page::render_streamed(page, &cx, shell.as_deref(), &mut |chunk| {
-                let _ = chunks.send(chunk);
+                // A client that left stops the render (`L9-F8`).
+                chunks.send(chunk)
             });
             web.remember(&rendered.modules);
         });

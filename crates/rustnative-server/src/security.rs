@@ -34,6 +34,8 @@ pub struct Security {
     /// The largest request body accepted (default 1 MiB); larger is `413`.
     pub body_limit: usize,
     /// Requests per client per window before `429` (default 120 a minute).
+    /// An IPv6 client counts by its /64. Past 100 000 clients all being
+    /// limited at once, new clients share one bucket until some refill.
     pub rate_limit: Option<(u32, Duration)>,
     /// Unsafe methods need the request-forgery token (default on).
     pub csrf: bool,
@@ -63,7 +65,8 @@ pub struct Security {
     /// application's own listener and the deploy proxy (default 30 s): one
     /// deadline for the whole head, however slowly it trickles. A kept-alive
     /// connection that sends no next request within the same time is closed
-    /// and its slot freed.
+    /// and its slot freed, and so is one whose client reads nothing of its
+    /// response for that long.
     pub header_timeout: Duration,
     /// How long a client has to send a request's body, on the
     /// application's own listener (default 30 s); slower is `408`.
@@ -398,7 +401,14 @@ const OVERFLOW: &str = "(new clients)";
 /// A token bucket per client.
 #[derive(Debug, Default)]
 pub(crate) struct RateLimiter {
-    buckets: Mutex<HashMap<String, (f64, Instant)>>,
+    buckets: Mutex<Buckets>,
+}
+
+#[derive(Debug, Default)]
+struct Buckets {
+    by_client: HashMap<String, (f64, Instant)>,
+    /// When a full table was last swept for refilled buckets.
+    swept: Option<Instant>,
 }
 
 impl RateLimiter {
@@ -408,14 +418,21 @@ impl RateLimiter {
         let capacity = f64::from(capacity.max(1));
         let rate = capacity / window.as_secs_f64().max(f64::EPSILON);
         let now = Instant::now();
-        let mut buckets = self.buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Buckets { by_client: buckets, swept } = &mut *guard;
         let mut client = client;
         if buckets.len() >= MAX_BUCKETS && !buckets.contains_key(client) {
             // A bucket that has refilled says nothing a fresh one would not:
-            // drop those, and keep every client still being limited.
-            buckets.retain(|_, (tokens, last)| {
-                *tokens + now.duration_since(*last).as_secs_f64() * rate < capacity
-            });
+            // drop those, and keep every client still being limited. A full
+            // table is swept at most once per token's refill time, not on
+            // every new client's request.
+            let refill = Duration::from_secs_f64(1.0 / rate);
+            if swept.is_none_or(|at| now.duration_since(at) >= refill) {
+                *swept = Some(now);
+                buckets.retain(|_, (tokens, last)| {
+                    *tokens + now.duration_since(*last).as_secs_f64() * rate < capacity
+                });
+            }
             if buckets.len() >= MAX_BUCKETS {
                 // Past this many clients all mid-limit, a new client shares
                 // one bucket with every other new client; nobody already
@@ -497,7 +514,8 @@ mod tests {
         assert!(limiter.take("busy", limit).is_ok());
         assert!(limiter.take("busy", limit).is_err());
         {
-            let mut buckets = limiter.buckets.lock().unwrap();
+            let mut guard = limiter.buckets.lock().unwrap();
+            let buckets = &mut guard.by_client;
             for index in 0..100_001 {
                 buckets.insert(format!("idle-{index}"), (1.0, Instant::now()));
             }
@@ -513,15 +531,23 @@ mod tests {
         let limit = (1, Duration::from_secs(3600));
         assert!(limiter.take("busy", limit).is_ok());
         {
-            let mut buckets = limiter.buckets.lock().unwrap();
+            let mut guard = limiter.buckets.lock().unwrap();
+            let buckets = &mut guard.by_client;
             for index in 0..MAX_BUCKETS {
                 buckets.insert(format!("limited-{index}"), (0.0, Instant::now()));
             }
         }
         assert!(limiter.take("new-1", limit).is_ok(), "new clients share one bucket");
+        let swept = limiter.buckets.lock().unwrap().swept;
+        assert!(swept.is_some());
         assert!(limiter.take("new-2", limit).is_err());
+        assert_eq!(
+            limiter.buckets.lock().unwrap().swept,
+            swept,
+            "a full table is not swept again for every new client"
+        );
         assert!(limiter.take("busy", limit).is_err(), "nobody limited is let off");
-        assert!(limiter.buckets.lock().unwrap().len() <= MAX_BUCKETS + 2);
+        assert!(limiter.buckets.lock().unwrap().by_client.len() <= MAX_BUCKETS + 2);
     }
 
     // L9-F54

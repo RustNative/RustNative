@@ -88,8 +88,10 @@ impl RequestInfo {
 }
 
 /// The most fields a form body or a query string may have
-/// ([`form_pairs`]): more is refused before any is decoded, so the work a
-/// request causes is bounded by this and its size (`L7-F11`).
+/// ([`form_pairs`]): past it the text is refused before the rest is
+/// decoded, so the work a request causes is bounded by this and its size
+/// (`L7-F11`; migration, 2026-11: there was no bound). A larger form must
+/// be sent as JSON.
 pub const MAX_FIELDS: usize = 1000;
 
 /// Decodes `application/x-www-form-urlencoded` text (a query string, a

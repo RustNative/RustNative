@@ -303,8 +303,12 @@ impl TrafficSplitter {
             let splitter = self.clone();
             tokio::spawn(async move {
                 let _slot = slot;
-                let io = hyper_util::rt::TokioIo::new(stream);
                 let header_timeout = splitter.limits.header_timeout;
+                // A peer that stops reading its answer gives its slot back.
+                let io = hyper_util::rt::TokioIo::new(crate::stall::WriteDeadline::new(
+                    stream,
+                    header_timeout,
+                ));
                 let service = hyper::service::service_fn(
                     move |request: http::Request<hyper::body::Incoming>| {
                         let splitter = splitter.clone();

@@ -50,6 +50,8 @@ pub mod head;
 #[cfg(feature = "db")]
 pub mod jobs;
 #[cfg(feature = "serve")]
+mod stall;
+#[cfg(feature = "serve")]
 use rustnative_core::listen;
 pub mod local;
 pub mod openapi;

@@ -339,8 +339,19 @@ impl AppService {
         request: http::Request<Bytes>,
         client: Option<SocketAddr>,
     ) -> Response {
+        self.handle_within(request, client, None).await
+    }
+
+    /// [`Self::handle`] with the handler's `deadline`: every path that
+    /// answers a request comes through here, so the metrics count it.
+    async fn handle_within(
+        &self,
+        request: http::Request<Bytes>,
+        client: Option<SocketAddr>,
+        deadline: Option<std::time::Duration>,
+    ) -> Response {
         let started = Instant::now();
-        let response = self.contained(request, client, None).await;
+        let response = self.contained(request, client, deadline).await;
         let inner = &self.0;
         inner.requests.fetch_add(1, Ordering::Relaxed);
         if response.status().is_server_error() {
@@ -695,9 +706,12 @@ impl AppService {
             let mut stop = stop.clone();
             connections.spawn(async move {
                 let _slot = slot;
-                let io = hyper_util::rt::TokioIo::new(stream);
                 let deadline = service.0.app.security.body_timeout;
                 let header_timeout = service.0.app.security.header_timeout;
+                let io = hyper_util::rt::TokioIo::new(crate::stall::WriteDeadline::new(
+                    stream,
+                    header_timeout,
+                ));
                 let answer = move |request: http::Request<hyper::body::Incoming>| {
                     let service = service.clone();
                     async move {
@@ -736,7 +750,8 @@ impl AppService {
                 };
                 // hyper's header deadline is one deadline for each request's
                 // whole head, the first or the next on a kept-alive
-                // connection, so a quiet connection gives its slot back.
+                // connection, and a write that makes no progress for as
+                // long fails: a quiet connection gives its slot back.
                 let connection = hyper::server::conn::http1::Builder::new()
                     .timer(hyper_util::rt::TokioTimer::new())
                     .header_read_timeout(header_timeout)
@@ -795,7 +810,7 @@ impl AppService {
                     // deadline too.
                     Some(_) => {
                         let handler = self.0.app.security.handler_timeout;
-                        self.contained(request, client, Some(handler)).await
+                        self.handle_within(request, client, Some(handler)).await
                     }
                     None => self.handle(request, client).await,
                 }

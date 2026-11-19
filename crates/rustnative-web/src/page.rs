@@ -690,12 +690,14 @@ pub fn prerender_shell(page: &Page, cx: &PageContext) -> Shell {
 /// Renders `page` streamed: `emit` receives the shell at once, then each
 /// boundary as its data arrives, then the document's end. With `shell`, a
 /// partially prerendered route's cached shell is sent instead of rendering
-/// one, and the request's render fills its holes.
+/// one, and the request's render fills its holes. `emit` returns whether
+/// the reader is still there: once it says no, rendering stops (migration,
+/// 2026-11: `emit` returned nothing).
 pub fn render_streamed(
     page: Page,
     cx: &PageContext,
     shell: Option<&Shell>,
-    emit: &mut dyn FnMut(String),
+    emit: &mut dyn FnMut(String) -> bool,
 ) -> RenderedPage {
     let Page { head, lang, rtl, build, theme, strategy, budget, status, .. } = page;
     let document = Document { head, lang, rtl };
@@ -725,7 +727,17 @@ pub fn render_streamed(
     if !open.is_empty() {
         fill_script(&mut first, &nonce);
     }
-    emit(first);
+    let gone = |status| RenderedPage {
+        html: String::new(),
+        status,
+        modules: Vec::new(),
+        dynamic: false,
+        wasm: false,
+        stylesheet: None,
+    };
+    if !emit(first) {
+        return gone(status);
+    }
 
     // Each boundary, as it resolves.
     while !open.is_empty() {
@@ -764,7 +776,9 @@ pub fn render_streamed(
                     chunk.push_str(")</script>");
                 }
             }
-            emit(chunk);
+            if !emit(chunk) {
+                return gone(status);
+            }
             open.retain(|id| !ready.contains(id));
         }
         // Idle with boundaries still open (nothing left that could fill

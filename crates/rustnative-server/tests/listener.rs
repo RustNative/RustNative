@@ -253,8 +253,10 @@ async fn headers_sent_a_byte_at_a_time_still_meet_one_deadline() {
     );
 }
 
-// L9-F43 guard: a client that asks for a large response and never reads it
-// stalls the server's write; that connection gives its slot back too.
+// L9-F43: a client that asks for a large response and never reads it
+// stalls the server's write (its receive buffer is made small, so the
+// response cannot fit the buffers on any system); the write deadline gives
+// that slot back too.
 #[tokio::test]
 async fn a_client_that_never_reads_its_response_gives_its_slot_back() {
     let timeout = Duration::from_millis(500);
@@ -263,7 +265,9 @@ async fn a_client_that_never_reads_its_response_gives_its_slot_back() {
             .await;
     let mut held = Vec::new();
     for _ in 0..2 {
-        let mut stream = TcpStream::connect(address).await.unwrap();
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(4096).unwrap();
+        let mut stream = socket.connect(address).await.unwrap();
         stream.write_all(b"GET /big HTTP/1.1\r\nHost: test\r\n\r\n").await.unwrap();
         held.push(stream);
     }
@@ -298,4 +302,13 @@ async fn a_panicking_or_stuck_handler_is_answered() {
     assert!(response.starts_with("HTTP/1.1 503"), "{response}");
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(fetch(address, "/ping").await.contains("pong"));
+}
+
+// Requests on the application's own listener count in its metrics.
+#[tokio::test]
+async fn listener_requests_count_in_the_metrics() {
+    let address = listen(Security::default()).await;
+    assert!(fetch(address, "/ping").await.contains("pong"));
+    let metrics = fetch(address, "/metrics").await;
+    assert!(metrics.contains("http_requests_total 1"), "{metrics}");
 }

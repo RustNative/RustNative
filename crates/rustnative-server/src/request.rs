@@ -148,7 +148,8 @@ impl RequestContext {
     }
 
     /// The peer's address — the client, or the proxy in front of it — when
-    /// the host reported one. Reading it makes the response personal.
+    /// the host reported one. Reading it makes the response personal
+    /// (migration, 2026-11: no longer `const`).
     #[must_use]
     pub fn client(&self) -> Option<SocketAddr> {
         self.personal.note();
@@ -158,7 +159,7 @@ impl RequestContext {
     /// The client's address as [`crate::Security::client_address`] decides
     /// it: the peer, or the nearest untrusted address a trusted proxy
     /// forwarded. What the rate limit is keyed by. Reading it makes the
-    /// response personal.
+    /// response personal (migration, 2026-11: no longer `const`).
     #[must_use]
     pub fn client_address(&self) -> Option<std::net::IpAddr> {
         self.personal.note();
@@ -247,7 +248,8 @@ fn pairs_to<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> Result<T, Serv
         .map_err(|error| ServerError::bad_request(format!("Invalid input: {error}")))
 }
 
-/// The query string, parsed.
+/// The query string, parsed; more than
+/// [`rustnative_web::request::MAX_FIELDS`] fields is a `400`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query<T>(pub T);
 
@@ -257,7 +259,8 @@ impl<T: DeserializeOwned> FromRequest for Query<T> {
     }
 }
 
-/// A URL-encoded form body, parsed.
+/// A URL-encoded form body, parsed; more than
+/// [`rustnative_web::request::MAX_FIELDS`] fields is a `400`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Form<T>(pub T);
 

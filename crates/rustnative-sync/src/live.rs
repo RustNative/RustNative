@@ -1745,6 +1745,11 @@ impl Component for Subtree {
 
 #[cfg(test)]
 mod tests {
+    use rustnative_core::environment::{SizeClass, keys};
+    use rustnative_core::{Component, ComponentContext, ComponentTree, EdgeInsets, Event, Node};
+
+    use super::{HostFacts, apply_host};
+
     // L9-F54: IPv4 clients behind a dual-stack socket keep their own bucket.
     #[test]
     fn a_mapped_ipv4_client_counts_as_itself() {
@@ -1755,11 +1760,6 @@ mod tests {
         let neighbour: std::net::IpAddr = "2001:db8::2".parse().unwrap();
         assert_eq!(super::client_bucket(host), super::client_bucket(neighbour));
     }
-
-    use rustnative_core::environment::{SizeClass, keys};
-    use rustnative_core::{Component, ComponentContext, ComponentTree, EdgeInsets, Event, Node};
-
-    use super::{HostFacts, apply_host};
 
     /// Chooses its arrangement from its own container's width.
     struct Adaptive;

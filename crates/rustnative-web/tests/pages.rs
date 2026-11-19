@@ -220,7 +220,10 @@ fn a_render_waits_for_its_data_the_same_way_every_time() {
 fn a_streamed_page_sends_the_fallback_first_and_fills_it_in_place() {
     let mut chunks = Vec::new();
     let page = Page::new::<Loads>(head(), 30).strategy(Strategy::Streamed);
-    render_streamed(page, &cx("/"), None, &mut |chunk| chunks.push(chunk));
+    render_streamed(page, &cx("/"), None, &mut |chunk| {
+        chunks.push(chunk);
+        true
+    });
     assert!(chunks.len() >= 3, "{chunks:#?}");
     let shell = &chunks[0];
     assert!(shell.contains(">Loading…</span>") && shell.contains("aria-busy=\"true\""), "{shell}");
@@ -241,7 +244,10 @@ fn a_boundary_past_the_budget_stays_its_fallback() {
     let page = Page::new::<Loads>(head(), 5_000)
         .strategy(Strategy::Streamed)
         .budget(Duration::from_millis(50));
-    render_streamed(page, &cx("/"), None, &mut |chunk| chunks.push(chunk));
+    render_streamed(page, &cx("/"), None, &mut |chunk| {
+        chunks.push(chunk);
+        true
+    });
     let all = chunks.concat();
     assert!(all.contains("Loading…") && !all.contains("second"), "{all}");
     assert!(all.ends_with("</body></html>"));
@@ -308,6 +314,7 @@ fn a_partial_page_caches_its_shell_and_streams_its_hole() {
     let mut chunks = Vec::new();
     let rendered = render_streamed(page, &cx("/greet?name=Ada"), Some(&shell), &mut |chunk| {
         chunks.push(chunk);
+        true
     });
     assert!(
         chunks[0].starts_with(&shell.html.replace(page::SHELL_NONCE, "n0nce")),
@@ -428,4 +435,16 @@ fn a_document_carries_its_language_direction_and_alternates() {
     assert!(
         html.contains("<link rel=\"alternate\" hreflang=\"fr\" href=\"https://example.com/fr/\">")
     );
+}
+
+// L9-F8: a reader that left stops the render after the chunk it refused.
+#[test]
+fn a_streamed_render_stops_when_its_reader_leaves() {
+    let page = Page::new::<Loads>(head(), 30).strategy(Strategy::Streamed);
+    let mut chunks = 0;
+    render_streamed(page, &cx("/"), None, &mut |_| {
+        chunks += 1;
+        false
+    });
+    assert_eq!(chunks, 1, "nothing is rendered after the shell was refused");
 }

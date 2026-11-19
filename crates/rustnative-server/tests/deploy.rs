@@ -579,3 +579,46 @@ async fn the_splitter_refuses_oversized_and_slow_bodies_and_keeps_serving() {
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.contains("x-served-by: r1"), "{response}");
 }
+
+// L9-F43 guard for the splitter: quiet keep-alive connections, each after
+// one request, hold every slot; they are closed after the header deadline
+// and a new client is served.
+#[tokio::test]
+async fn the_splitter_gives_idle_slots_back() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let timeout = Duration::from_millis(500);
+    let limits = Security { max_connections: 2, header_timeout: timeout, ..Security::default() };
+    let adapter = LocalAdapter::new(TrafficSplitter::new().with_limits(&limits));
+    adapter.deploy(revision("r1").await).await.unwrap();
+    adapter.promote("r1", 100).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(adapter.splitter().serve(listener));
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream.write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n").await.unwrap();
+        let mut buffer = [0u8; 1024];
+        let read = stream.read(&mut buffer).await.unwrap();
+        assert!(String::from_utf8_lossy(&buffer[..read]).starts_with("HTTP/1.1 200"));
+        held.push(stream);
+    }
+    let deadline = std::time::Instant::now() + timeout * 6;
+    loop {
+        let mut response = String::new();
+        if let Ok(mut stream) = tokio::net::TcpStream::connect(address).await {
+            let request = b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+            if stream.write_all(request).await.is_ok() {
+                let read = stream.read_to_string(&mut response);
+                let _ = tokio::time::timeout(Duration::from_secs(1), read).await;
+            }
+        }
+        if response.starts_with("HTTP/1.1 200") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "a new client is served");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(held);
+}

@@ -161,7 +161,10 @@ impl Config {
     /// The process environment's variables starting with `prefix`
     /// (`APP_DATABASE__URL` sets `database.url`). A value is text until
     /// [`Self::build`] reads it as its field's type, so `123456` is a number
-    /// for a number and text for a password (`L9-F21`).
+    /// for a number and text for a password (`L9-F21`). A field that takes
+    /// any type (`serde_json::Value`, an untagged enum, a flattened map)
+    /// gets the text (migration, 2026-11: it got a number when the text
+    /// looked like one).
     #[must_use]
     pub fn env(self, prefix: &str) -> Self {
         self.pairs(std::env::vars(), prefix)
