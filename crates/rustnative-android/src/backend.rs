@@ -265,13 +265,14 @@ impl Backend {
     /// panic in `window`: decided before the work runs, so crash capture
     /// records a panic once, as contained or not (L3-F6).
     pub(crate) fn contains_panics_in(&self, window: WindowId) -> bool {
+        // Never panics: it runs outside the catch it decides for.
+        let Ok(registry) = self.registry.try_borrow() else { return false };
         if self.busy.get() {
             return false;
         }
         let report = PanicReport { message: String::new(), window };
-        let action = self.enter(|registry| {
-            registry.with_application(|application| application.handle_component_panic(&report))
-        });
+        let action =
+            registry.with_application(|application| application.handle_component_panic(&report));
         action != PanicAction::Terminate
     }
 
@@ -298,15 +299,6 @@ impl Backend {
             _ => {}
         }
     }
-}
-
-/// A caught panic's message, when it was a string.
-pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "a component panicked with a non-string payload".to_owned())
 }
 
 /// A panic caught at the JNI boundary outside any work item (in the entry,

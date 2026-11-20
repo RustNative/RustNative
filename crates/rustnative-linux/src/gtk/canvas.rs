@@ -41,18 +41,28 @@ mod imp {
 
     impl WidgetImpl for RnCanvas {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            let widget = self.obj();
-            #[allow(
-                clippy::cast_precision_loss,
-                reason = "a widget's size, far inside f32's range"
-            )]
-            let bounds =
-                graphene::Rect::new(0.0, 0.0, widget.width() as f32, widget.height() as f32);
-            let cr = snapshot.append_cairo(&bounds);
-            let pango = widget.pango_context();
-            super::paint(&cr, &self.list.borrow(), &pango);
-            // Children (a canvas has none of its own) after the drawing.
-            self.parent_snapshot(snapshot);
+            crate::gtk::backend::guarded(
+                "RnCanvas::snapshot",
+                || (),
+                || {
+                    let widget = self.obj();
+                    #[allow(
+                        clippy::cast_precision_loss,
+                        reason = "a widget's size, far inside f32's range"
+                    )]
+                    let bounds = graphene::Rect::new(
+                        0.0,
+                        0.0,
+                        widget.width() as f32,
+                        widget.height() as f32,
+                    );
+                    let cr = snapshot.append_cairo(&bounds);
+                    let pango = widget.pango_context();
+                    super::paint(&cr, &self.list.borrow(), &pango);
+                    // Children (a canvas has none of its own) after the drawing.
+                    self.parent_snapshot(snapshot);
+                },
+            );
         }
     }
 

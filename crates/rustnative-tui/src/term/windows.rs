@@ -86,6 +86,18 @@ pub(crate) fn restore_now() {
 }
 
 unsafe extern "system" fn on_control(event: u32) -> windows_sys::core::BOOL {
+    guarded(|| control(event))
+}
+
+/// Runs the console control handler's body on the thread Windows starts
+/// for it: an ordinary thread, so a panic (in `restore_now`, say) is caught
+/// rather than unwinding into Windows' frame; the event still counts as
+/// handled.
+fn guarded(body: impl FnOnce() -> windows_sys::core::BOOL) -> windows_sys::core::BOOL {
+    rustnative_core::panic::guarded("on_control", false, body).unwrap_or(1)
+}
+
+fn control(event: u32) -> windows_sys::core::BOOL {
     let bit = match event {
         // With processed input off Ctrl+C arrives as a key; this is only
         // reached through `GenerateConsoleCtrlEvent`.

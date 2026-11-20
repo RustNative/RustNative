@@ -140,14 +140,23 @@ pub(crate) fn create(node: &TreeNode, window: WindowId) -> Result<HostObject, cr
                     );
                 });
                 control.connect_value_requested(move |value| {
-                    #[allow(clippy::cast_possible_truncation, reason = "an accessible range value")]
-                    let value = Scalar::new(value as f32);
-                    report(
-                        window,
-                        Event::AccessibilityAction {
-                            target: id,
-                            element: None,
-                            action: AccessibleAction::SetRangeValue(value),
+                    crate::gtk::backend::guarded(
+                        "control set value",
+                        || (),
+                        || {
+                            #[allow(
+                                clippy::cast_possible_truncation,
+                                reason = "an accessible range value"
+                            )]
+                            let value = Scalar::new(value as f32);
+                            report(
+                                window,
+                                Event::AccessibilityAction {
+                                    target: id,
+                                    element: None,
+                                    action: AccessibleAction::SetRangeValue(value),
+                                },
+                            );
                         },
                     );
                 });
@@ -205,9 +214,15 @@ pub(crate) fn create(node: &TreeNode, window: WindowId) -> Result<HostObject, cr
                     first = Some(tab.clone());
                 }
                 let handler = tab.connect_toggled(move |tab| {
-                    if tab.is_active() {
-                        report(window, Event::TabSelected { target: id, index });
-                    }
+                    crate::gtk::backend::guarded(
+                        "tab toggled",
+                        || (),
+                        || {
+                            if tab.is_active() {
+                                report(window, Event::TabSelected { target: id, index });
+                            }
+                        },
+                    );
                 });
                 signals.push((tab.clone().upcast(), handler));
                 bar.append(&tab);
@@ -275,13 +290,19 @@ fn create_control(
             let radio = matches!(control, Control::Radio { .. });
             let check = gtk::CheckButton::new();
             let handler = check.connect_toggled(move |check| {
-                // Radios share a GTK group (`realization::group_radios`) so
-                // they look and read as radios; choosing one also turns its
-                // sibling off, which is GTK's bookkeeping, not the person's
-                // choice, and is not reported.
-                if !radio || check.is_active() {
-                    report(window, Event::Toggled { target: id, on: check.is_active() });
-                }
+                crate::gtk::backend::guarded(
+                    "check toggled",
+                    || (),
+                    || {
+                        // Radios share a GTK group (`realization::group_radios`) so
+                        // they look and read as radios; choosing one also turns its
+                        // sibling off, which is GTK's bookkeeping, not the person's
+                        // choice, and is not reported.
+                        if !radio || check.is_active() {
+                            report(window, Event::Toggled { target: id, on: check.is_active() });
+                        }
+                    },
+                );
             });
             signals.push((check.clone().upcast(), handler));
             check.upcast()
@@ -334,8 +355,14 @@ fn create_control(
             let list = gtk::ListBox::new();
             list.set_selection_mode(gtk::SelectionMode::Single);
             let handler = list.connect_row_selected(move |_, row| {
-                let index = row.and_then(|row| usize::try_from(row.index()).ok());
-                report(window, Event::SelectionChanged { target: id, index });
+                crate::gtk::backend::guarded(
+                    "row selected",
+                    || (),
+                    || {
+                        let index = row.and_then(|row| usize::try_from(row.index()).ok());
+                        report(window, Event::SelectionChanged { target: id, index });
+                    },
+                );
             });
             signals.push((list.clone().upcast(), handler));
             list.upcast()
@@ -347,9 +374,15 @@ fn create_control(
             let button = gtk::MenuButton::new();
             button.set_popover(Some(&popover));
             let handler = calendar.connect_day_selected(move |calendar| {
-                if let Some(date) = calendar_date(&calendar.date()) {
-                    report(window, Event::DateChanged { target: id, date });
-                }
+                crate::gtk::backend::guarded(
+                    "day selected",
+                    || (),
+                    || {
+                        if let Some(date) = calendar_date(&calendar.date()) {
+                            report(window, Event::DateChanged { target: id, date });
+                        }
+                    },
+                );
             });
             signals.push((calendar.upcast(), handler));
             button.upcast()
@@ -374,21 +407,27 @@ fn create_control(
             // made one change, so one is reported, once the buffer settles.
             let pending = std::rc::Rc::new(std::cell::Cell::new(false));
             let handler = buffer.connect_changed(move |buffer| {
-                if pending.replace(true) {
-                    return;
-                }
-                let buffer = buffer.downgrade();
-                let pending = std::rc::Rc::clone(&pending);
-                glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
-                    pending.set(false);
-                    if let Some(buffer) = buffer.upgrade() {
-                        let value = buffer
-                            .text(&buffer.start_iter(), &buffer.end_iter(), false)
-                            .to_string();
-                        report(window, Event::TextChanged { target: id, value });
-                    }
-                    glib::ControlFlow::Break
-                });
+                crate::gtk::backend::guarded(
+                    "text buffer changed",
+                    || (),
+                    || {
+                        if pending.replace(true) {
+                            return;
+                        }
+                        let buffer = buffer.downgrade();
+                        let pending = std::rc::Rc::clone(&pending);
+                        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+                            pending.set(false);
+                            if let Some(buffer) = buffer.upgrade() {
+                                let value = buffer
+                                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                                    .to_string();
+                                report(window, Event::TextChanged { target: id, value });
+                            }
+                            glib::ControlFlow::Break
+                        });
+                    },
+                );
             });
             signals.push((buffer.upcast(), handler));
             let scrolled = gtk::ScrolledWindow::new();

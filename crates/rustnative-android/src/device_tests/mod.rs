@@ -210,7 +210,7 @@ pub(crate) fn run(instrumentation: &JavaRef, filter: &str) {
         match outcome {
             Ok(()) => report(instrumentation, name, 0, None),
             Err(payload) => {
-                let message = crate::backend::panic_message(payload.as_ref());
+                let message = rustnative_core::scheduler::panic_message(payload.as_ref());
                 crate::log::error(&format!("device test {name} failed: {message}"));
                 report(instrumentation, name, -2, Some(&message));
             }

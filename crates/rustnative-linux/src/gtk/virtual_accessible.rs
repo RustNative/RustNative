@@ -53,77 +53,117 @@ mod imp {
         }
 
         fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
-            if pspec.name() == "accessible-role" {
-                self.role.set(value.get().ok());
-            }
+            crate::gtk::backend::guarded(
+                "RnVirtual::set_property",
+                || (),
+                || {
+                    if pspec.name() == "accessible-role" {
+                        self.role.set(value.get().ok());
+                    }
+                },
+            );
         }
 
         fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
-            match pspec.name() {
-                "accessible-role" => {
-                    self.role.get().unwrap_or(gtk::AccessibleRole::Generic).to_value()
-                }
-                _ => glib::Value::from_type(pspec.value_type()),
-            }
+            crate::gtk::backend::guarded(
+                "RnVirtual::property",
+                || glib::Value::from_type(pspec.value_type()),
+                || match pspec.name() {
+                    "accessible-role" => {
+                        self.role.get().unwrap_or(gtk::AccessibleRole::Generic).to_value()
+                    }
+                    _ => glib::Value::from_type(pspec.value_type()),
+                },
+            )
         }
 
         fn dispose(&self) {
-            self.on_set_value.borrow_mut().take();
-            self.next.borrow_mut().take();
+            crate::gtk::backend::guarded(
+                "RnVirtual::dispose",
+                || (),
+                || {
+                    self.on_set_value.borrow_mut().take();
+                    self.next.borrow_mut().take();
+                },
+            );
         }
     }
 
     impl AccessibleImpl for RnVirtual {
         fn platform_state(&self, _state: gtk::AccessiblePlatformState) -> bool {
-            false
+            crate::gtk::backend::guarded("RnVirtual::platform_state", || false, || false)
         }
 
         fn bounds(&self) -> Option<(i32, i32, i32, i32)> {
-            let rect = self.bounds.get();
-            Some((rect.x, rect.y, rect.width, rect.height))
+            crate::gtk::backend::guarded(
+                "RnVirtual::bounds",
+                || None,
+                || {
+                    let rect = self.bounds.get();
+                    Some((rect.x, rect.y, rect.width, rect.height))
+                },
+            )
         }
 
         fn at_context(&self) -> Option<gtk::ATContext> {
-            // GTK can ask during finalization, when `obj()` must not be
-            // touched; by then the context exists.
-            let context = self.context.get_or_init(|| {
-                let obj = self.obj();
-                let display = self
-                    .host
-                    .upgrade()
-                    .map(|host| host.display())
-                    .or_else(gtk::gdk::Display::default)?;
-                gtk::ATContext::create(
-                    self.role.get().unwrap_or(gtk::AccessibleRole::Generic),
-                    obj.upcast_ref::<gtk::Accessible>(),
-                    &display,
-                )
-            });
-            context.clone()
+            crate::gtk::backend::guarded(
+                "RnVirtual::at_context",
+                || None,
+                || {
+                    // GTK can ask during finalization, when `obj()` must not be
+                    // touched; by then the context exists.
+                    let context = self.context.get_or_init(|| {
+                        let obj = self.obj();
+                        let display = self
+                            .host
+                            .upgrade()
+                            .map(|host| host.display())
+                            .or_else(gtk::gdk::Display::default)?;
+                        gtk::ATContext::create(
+                            self.role.get().unwrap_or(gtk::AccessibleRole::Generic),
+                            obj.upcast_ref::<gtk::Accessible>(),
+                            &display,
+                        )
+                    });
+                    context.clone()
+                },
+            )
         }
 
         fn accessible_parent(&self) -> Option<gtk::Accessible> {
-            self.host.upgrade().map(glib::object::Cast::upcast)
+            crate::gtk::backend::guarded(
+                "RnVirtual::accessible_parent",
+                || None,
+                || self.host.upgrade().map(glib::object::Cast::upcast),
+            )
         }
 
         fn first_accessible_child(&self) -> Option<gtk::Accessible> {
-            None
+            crate::gtk::backend::guarded("RnVirtual::first_accessible_child", || None, || None)
         }
 
         fn next_accessible_sibling(&self) -> Option<gtk::Accessible> {
-            self.next.borrow().clone()
+            crate::gtk::backend::guarded(
+                "RnVirtual::next_accessible_sibling",
+                || None,
+                || self.next.borrow().clone(),
+            )
         }
     }
 
     impl AccessibleRangeImpl for RnVirtual {
         fn set_current_value(&self, value: f64) -> bool {
-            match self.on_set_value.borrow().as_ref() {
-                Some(callback) => {
-                    callback(value);
-                    true
-                }
-                None => false,
-            }
+            crate::gtk::backend::guarded(
+                "RnVirtual::set_current_value",
+                || false,
+                || match self.on_set_value.borrow().as_ref() {
+                    Some(callback) => {
+                        callback(value);
+                        true
+                    }
+                    None => false,
+                },
+            )
         }
     }
 }

@@ -45,8 +45,8 @@ use crate::identity::WindowId;
 thread_local! {
     /// How many containing [`catch`]es this thread is inside.
     static CONTAINING: Cell<usize> = const { Cell::new(0) };
-    /// How many of those leave the report to whoever receives the panic
-    /// ([`catch_deferred`]).
+    /// Whether the innermost catch leaves the report to whoever receives
+    /// the panic ([`catch_deferred`]): 1 or 0.
     static DEFERRING: Cell<usize> = const { Cell::new(0) };
     /// The innermost host callback this thread is running ([`guarded`]).
     static ENTRY: Cell<Option<&'static str>> = const { Cell::new(None) };
@@ -70,12 +70,22 @@ thread_local! {
 ///
 /// The panic's payload, when `f` panicked.
 pub fn catch<R>(contains: bool, f: impl FnOnce() -> R) -> std::thread::Result<R> {
-    if !contains {
-        return catch_unwind(AssertUnwindSafe(f));
+    catch_as(contains, false, f)
+}
+
+/// [`catch`], with this catch's own report mode: a catch nested in a task's
+/// poll (a boundary, a host callback) owns the report of a panic it
+/// catches, so it is never left waiting for a delivery that will not come.
+fn catch_as<R>(contains: bool, deferred: bool, f: impl FnOnce() -> R) -> std::thread::Result<R> {
+    let outer = DEFERRING.with(|depth| depth.replace(usize::from(deferred)));
+    if contains {
+        CONTAINING.with(|depth| depth.set(depth.get() + 1));
     }
-    CONTAINING.with(|depth| depth.set(depth.get() + 1));
     let outcome = catch_unwind(AssertUnwindSafe(f));
-    CONTAINING.with(|depth| depth.set(depth.get() - 1));
+    if contains {
+        CONTAINING.with(|depth| depth.set(depth.get() - 1));
+    }
+    DEFERRING.with(|depth| depth.set(outer));
     outcome
 }
 
@@ -94,10 +104,7 @@ pub fn is_contained() -> bool {
 /// crash capture only prepares its report, and the receiver writes it
 /// once, contained or not ([`crate::crash`]).
 pub(crate) fn catch_deferred<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
-    DEFERRING.with(|depth| depth.set(depth.get() + 1));
-    let outcome = catch(true, f);
-    DEFERRING.with(|depth| depth.set(depth.get() - 1));
-    outcome
+    catch_as(true, true, f)
 }
 
 /// Whether a panic raised on this thread now is reported where it is

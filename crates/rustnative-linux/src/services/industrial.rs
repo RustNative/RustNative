@@ -58,20 +58,26 @@ impl PrintService for LinuxPrinting {
             }
             let pages = job.pages.clone();
             operation.connect_draw_page(move |_, context, page| {
-                let cr = context.cairo_context();
-                let layout = context.create_pango_layout();
-                let lines = usize::try_from(page)
-                    .ok()
-                    .and_then(|page| pages.get(page))
-                    .cloned()
-                    .unwrap_or_default();
-                let mut y = MARGIN_POINTS;
-                for line in lines {
-                    layout.set_text(&line);
-                    cr.move_to(MARGIN_POINTS, y);
-                    pangocairo::functions::show_layout(&cr, &layout);
-                    y += f64::from(layout.pixel_size().1).max(1.0);
-                }
+                crate::gtk::backend::guarded(
+                    "print draw page",
+                    || (),
+                    || {
+                        let cr = context.cairo_context();
+                        let layout = context.create_pango_layout();
+                        let lines = usize::try_from(page)
+                            .ok()
+                            .and_then(|page| pages.get(page))
+                            .cloned()
+                            .unwrap_or_default();
+                        let mut y = MARGIN_POINTS;
+                        for line in lines {
+                            layout.set_text(&line);
+                            cr.move_to(MARGIN_POINTS, y);
+                            pangocairo::functions::show_layout(&cr, &layout);
+                            y += f64::from(layout.pixel_size().1).max(1.0);
+                        }
+                    },
+                );
             });
             let action = if let Some(output) = &job.output {
                 // A file instead of paper: GTK writes PDF.

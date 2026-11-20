@@ -517,7 +517,14 @@ pub(crate) fn guarded<R>(
     fallback: impl FnOnce() -> R,
     f: impl FnOnce() -> R,
 ) -> R {
-    let contains = Runtime::contains_panics(super::context::runtime_of(hwnd));
+    // A callback nested in another (a modal loop, a sent message) inherits
+    // the outer one's decision: asking the application again would borrow
+    // it while the outer callback may hold it.
+    let contains = if rustnative_core::panic::entry().is_some() {
+        rustnative_core::panic::is_contained()
+    } else {
+        Runtime::contains_panics(super::context::runtime_of(hwnd))
+    };
     match rustnative_core::panic::guarded(entry, contains, f) {
         Ok(result) => result,
         Err(message) => {

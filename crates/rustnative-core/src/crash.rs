@@ -285,6 +285,10 @@ pub fn write_report(message: &str, dump: Option<impl FnOnce(&Path) -> bool>) -> 
 /// panic policy kept the application running, or nothing did and it ends
 /// the run (with the host's dump). One report per panic, either way
 /// (L3-F6). Nothing when no report is waiting under that message.
+///
+/// Reports are matched by the payload's text, oldest first: two waiting
+/// panics with the same message (every non-string payload reads alike) may
+/// each be written with the other's backtrace.
 pub(crate) fn settle_deferred(payload: &str, contained: bool) {
     let deferred = {
         let mut waiting = DEFERRED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

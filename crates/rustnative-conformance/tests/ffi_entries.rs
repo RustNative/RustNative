@@ -4,14 +4,23 @@
 //!
 //! A panic that unwinds out of an `extern "C"` or `extern "system"`
 //! function aborts the process, whatever the application's panic policy
-//! says, so the first statement of every such function in a backend's
-//! sources — and of every COM method a `#[implement]` object answers —
-//! is a call to the backend's guarded entry: `guarded` (or `guarded_com`)
-//! on Windows, which routes into `rustnative_core::panic::guarded`; `guard`
-//! for JNI natives
-//! and the interop runtime. A function that must not be wrapped is on
-//! [`ALLOWED`] with the reason; a signal handler there must also contain no
-//! call that can panic, since it cannot allocate to catch one.
+//! says. So the whole body of every such function in a backend's sources,
+//! of every COM method a `#[implement]` object answers, of every virtual
+//! function a GLib subclass overrides, and of every GLib signal closure
+//! (`.connect_…`) is one call to the backend's guarded entry: `guarded` (or
+//! `guarded_com`) on Windows and GTK, which route into
+//! `rustnative_core::panic::guarded`; `guard` for JNI natives and the
+//! interop runtime. A signal closure may instead be one call that only
+//! queues work ([`QUEUEING`]). Nothing that calls anything may follow the
+//! guard call. A function that must not be wrapped is on [`ALLOWED`] with
+//! the reason; a signal handler there must also contain no call that can
+//! panic, since it cannot allocate to catch one. That check reads the
+//! handler's own text, not the functions it calls.
+
+#![allow(
+    clippy::string_slice,
+    reason = "every index is the position of an ASCII byte found in text whose literals and               comments are blanked to spaces, so it is always a character boundary"
+)]
 
 use std::path::{Path, PathBuf};
 
@@ -39,20 +48,13 @@ const ENTRIES: [&str; 3] = ["guarded", "guarded_com", "guard"];
 /// Host callbacks that are not wrapped: file (relative to `crates/`),
 /// function, whether it is a signal handler (and so must contain no
 /// panicking call), and why.
-const ALLOWED: [(&str, &str, bool, &str); 16] = [
+const ALLOWED: [(&str, &str, bool, &str); 15] = [
     (
         "rustnative-tui/src/term/unix.rs",
         "on_signal",
         true,
         "a signal handler: catching a panic allocates, which is not async-signal-safe; it only \
          stores atomics and writes a byte",
-    ),
-    (
-        "rustnative-tui/src/term/windows.rs",
-        "on_control",
-        true,
-        "the console control handler, run on a thread Windows starts while the process may be \
-         ending: it only sets atomics, signals an event and restores the console",
     ),
     (
         "rustnative-windows/src/crash.rs",
@@ -128,13 +130,24 @@ const PANICKING: [&str; 9] = [
     "to_string(",
 ];
 
+/// What a host callback's body may consist of besides one of
+/// [`ENTRIES`]: a GLib signal closure may also be a single call that only
+/// queues work (`post`, `post_later`, `report`) or answers through the
+/// guarded work loop (`answer`). Their arguments are evaluated outside the
+/// guard, so they must stay plain values.
+const QUEUEING: [&str; 4] = ["post", "post_later", "report", "answer"];
+
 /// A host callback found in a source file.
 struct Callback {
     file: String,
     name: String,
     line: usize,
-    first_statement: String,
+    /// The body's text, comments and literals blanked.
     body: String,
+    /// Whether the body is one call to an entry (or, for a signal closure,
+    /// to a queueing function) with nothing after it that can call
+    /// anything.
+    guarded: bool,
 }
 
 fn rust_files(directory: &Path, found: &mut Vec<PathBuf>) {
@@ -149,6 +162,149 @@ fn rust_files(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
+fn blank_range(out: &mut [u8], from: usize, to: usize) {
+    let to = to.min(out.len());
+    for byte in out.iter_mut().take(to).skip(from) {
+        if *byte != b'\n' {
+            *byte = b' ';
+        }
+    }
+}
+
+const fn ident(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// `text` with comments and the insides of string and character literals
+/// replaced by spaces (newlines kept), so brackets and keywords in them
+/// are not read as code. Byte offsets and lines are unchanged.
+fn blank(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
+    let find = |from: usize, what: &str| text.get(from..).and_then(|rest| rest.find(what));
+    let mut index = 0;
+    while index < bytes.len() {
+        let rest = &bytes[index..];
+        if rest.starts_with(b"//") {
+            let end = rest.iter().position(|&b| b == b'\n').map_or(bytes.len(), |n| index + n);
+            blank_range(&mut out, index, end);
+            index = end;
+        } else if rest.starts_with(b"/*") {
+            let end = find(index + 2, "*/").map_or(bytes.len(), |n| index + 4 + n);
+            blank_range(&mut out, index, end);
+            index = end;
+        } else if bytes[index] == b'r'
+            && (index == 0 || !ident(bytes[index - 1]))
+            && matches!(rest.get(1), Some(b'"' | b'#'))
+        {
+            let hashes = rest.iter().skip(1).take_while(|&&b| b == b'#').count();
+            if rest.get(1 + hashes) == Some(&b'"') {
+                let close = format!("\"{}", "#".repeat(hashes));
+                let from = index + 2 + hashes;
+                let end = find(from, &close).map_or(bytes.len(), |n| from + n);
+                blank_range(&mut out, from, end);
+                index = end + close.len();
+            } else {
+                index += 1;
+            }
+        } else if bytes[index] == b'"' {
+            let mut end = index + 1;
+            while end < bytes.len() && bytes[end] != b'"' {
+                end += if bytes[end] == b'\\' { 2 } else { 1 };
+            }
+            blank_range(&mut out, index + 1, end);
+            index = end + 1;
+        } else if bytes[index] == b'\'' {
+            // A character literal (`'x'`, `'\n'`, `'{'`), or a lifetime.
+            let width = text
+                .get(index + 1..)
+                .and_then(|rest| rest.chars().next())
+                .map_or(1, char::len_utf8);
+            if rest.get(1) == Some(&b'\\') {
+                let end = find(index + 2, "'").map_or(bytes.len(), |n| index + 2 + n);
+                blank_range(&mut out, index + 1, end);
+                index = end + 1;
+            } else if bytes.get(index + 1 + width) == Some(&b'\'') {
+                blank_range(&mut out, index + 1, index + 1 + width);
+                index += 2 + width;
+            } else {
+                index += 1;
+            }
+        } else {
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The index of the bracket that closes the one at `open`.
+fn matching(code: &[u8], open: usize) -> Option<usize> {
+    let (opening, closing) = match code.get(open)? {
+        b'(' => (b'(', b')'),
+        b'[' => (b'[', b']'),
+        _ => (b'{', b'}'),
+    };
+    let mut depth = 0_usize;
+    for (index, &byte) in code.iter().enumerate().skip(open) {
+        if byte == opening {
+            depth += 1;
+        } else if byte == closing {
+            depth -= 1;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+/// Whether `code` (blanked) is one call to a function named in `names`
+/// (through any path, its result possibly bound with `let`), followed by
+/// nothing that can call anything: a literal, a binding's name, an `if`
+/// over it.
+fn is_one_call(code: &str, names: &[&str]) -> bool {
+    let code = code.trim();
+    let code = code.strip_prefix("let ").map_or(code, |rest| {
+        rest.split_once(" = ").map_or(rest, |(binding, value)| {
+            if binding.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                value
+            } else {
+                rest
+            }
+        })
+    });
+    let Some(open) = code.find('(') else { return false };
+    let callee = code[..open].trim_end();
+    let path_like =
+        callee.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '$'));
+    let is_entry =
+        names.iter().any(|name| callee == *name || callee.ends_with(&format!("::{name}")));
+    let Some(end) = matching(code.as_bytes(), open) else { return false };
+    let rest = &code[end + 1..];
+    path_like && is_entry && !rest.contains(['(', '[', '!', '.', '?'])
+}
+
+fn line_of(code: &str, offset: usize) -> usize {
+    code[..offset].matches('\n').count() + 1
+}
+
+/// The function declared at `offset` in `code` (blanked): its body's
+/// braces, or `None` for a declaration without a body.
+fn body_of(code: &str, offset: usize) -> Option<(usize, usize)> {
+    let bytes = code.as_bytes();
+    let mut depth = 0_isize;
+    for (index, &byte) in bytes.iter().enumerate().skip(offset) {
+        match byte {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            b';' if depth == 0 => return None,
+            b'{' if depth == 0 => return matching(bytes, index).map(|close| (index, close)),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The name of the function `line` declares, if it does.
 fn declared(line: &str) -> Option<String> {
     let after = line.split_once("fn ")?.1;
@@ -157,101 +313,106 @@ fn declared(line: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Whether `line` declares a host callback: an `extern "C"` or
-/// `extern "system"` function with a body (not a function-pointer type).
-fn is_extern_callback(line: &str) -> bool {
-    let code = line.trim_start();
-    !code.starts_with("//")
-        && (code.contains("extern \"C\" fn ") || code.contains("extern \"system\" fn "))
+fn function(file: &str, code: &str, offset: usize) -> Option<Callback> {
+    let line_end = code[offset..].find('\n').map_or(code.len(), |n| offset + n);
+    let name = declared(&code[offset..line_end])?;
+    let (open, close) = body_of(code, offset)?;
+    let body = &code[open + 1..close];
+    Some(Callback {
+        file: file.to_owned(),
+        name,
+        line: line_of(code, offset),
+        body: body.to_owned(),
+        guarded: is_one_call(body, &ENTRIES),
+    })
 }
 
-/// How many more `open` than `close` characters `line` has.
-fn balance(line: &str, open: char, close: char) -> isize {
-    let count = |c: char| isize::try_from(line.matches(c).count()).unwrap_or(isize::MAX);
-    count(open) - count(close)
-}
-
-/// The callback declared at `lines[start]`: its first statement and body.
-fn callback(file: &str, lines: &[&str], start: usize) -> Option<Callback> {
-    let name = declared(lines[start])?;
-    // The body opens at the first line ending in `{` once the signature's
-    // parentheses are closed.
-    let mut depth = 0_isize;
-    let mut open = None;
-    for (index, line) in lines.iter().enumerate().skip(start) {
-        depth += balance(line, '(', ')');
-        if depth <= 0 && line.trim_end().ends_with('{') {
-            open = Some(index);
-            break;
-        }
-        if line.trim_end().ends_with(';') && depth <= 0 {
-            return None;
-        }
-    }
-    let open = open?;
-    let mut braces = 0_isize;
-    let mut body = String::new();
-    for line in &lines[open..] {
-        braces += balance(line, '{', '}');
-        body.push_str(line);
-        body.push('\n');
-        if braces <= 0 {
-            break;
-        }
-    }
-    let first_statement = lines[open + 1..]
-        .iter()
-        .map(|line| line.trim())
-        .find(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with("#["))
-        .unwrap_or_default()
-        .to_owned();
-    Some(Callback { file: file.to_owned(), name, line: start + 1, first_statement, body })
-}
-
-/// Every host callback in `text`: the extern functions, and the methods of
-/// every `impl …_Impl for …` block (the COM vtable methods `#[implement]`
-/// generates extern shims for).
+/// Every host callback in `text`:
+/// - every `extern "C"`, `extern "system"` or plain `extern` function;
+/// - every method taking `self` of an `impl …Impl for …` block: the COM
+///   vtable methods `#[implement]` generates extern shims for
+///   (`IFoo_Impl`), and the virtual functions of a GLib subclass
+///   (`WidgetImpl`, `AccessibleImpl`), which GLib calls through extern
+///   trampolines that do not catch;
+/// - the closure handed to every `.connect_…(` call: a GLib signal
+///   handler, called the same way.
 fn callbacks(file: &str, text: &str) -> Vec<Callback> {
-    let lines: Vec<&str> = text.lines().collect();
+    let code = blank(text);
     let mut found = Vec::new();
-    let mut index = 0;
-    while index < lines.len() {
-        let line = lines[index];
-        let code = line.trim_start();
-        if is_extern_callback(line) {
-            found.extend(callback(file, &lines, index));
-        } else if code.starts_with("impl ") && code.contains("_Impl for ") {
-            // Each method of the block.
-            let mut braces = 0_isize;
-            let mut cursor = index;
-            loop {
-                let inner = lines[cursor];
-                if cursor > index && inner.trim_start().starts_with("fn ") && braces == 1 {
-                    found.extend(callback(file, &lines, cursor));
-                }
-                braces += balance(inner, '{', '}');
-                cursor += 1;
-                if (braces <= 0 && cursor > index + 1) || cursor >= lines.len() {
-                    break;
-                }
+    let mut offset = 0;
+    let mut impl_end = 0;
+    for line in code.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let start = offset + (line.len() - trimmed.len());
+        let words: Vec<&str> = trimmed.split_whitespace().collect();
+        if let Some(at) = words.iter().position(|word| *word == "fn") {
+            let before = &words[..at];
+            let qualifiers = before.iter().all(|word| {
+                matches!(*word, "pub" | "pub(crate)" | "unsafe" | "extern") || word.starts_with('"')
+            });
+            let external = before.contains(&"extern");
+            let method = start < impl_end
+                && body_of(&code, start)
+                    .is_some_and(|(open, _)| code[start..open].contains("self"));
+            if qualifiers && (external || method) {
+                found.extend(function(file, &code, start));
             }
         }
-        index += 1;
+        if words.first() == Some(&"impl")
+            && words.windows(2).any(|pair| pair[0].ends_with("Impl") && pair[1] == "for")
+        {
+            if let Some(open) = code[start..].find('{').map(|n| start + n) {
+                impl_end = matching(code.as_bytes(), open).unwrap_or(open);
+            }
+        }
+        offset += line.len();
+    }
+    found.extend(signal_closures(file, &code));
+    found
+}
+
+/// The closure argument of every `.connect_…(` call in `code` (blanked).
+fn signal_closures(file: &str, code: &str) -> Vec<Callback> {
+    let bytes = code.as_bytes();
+    let entries: Vec<&str> = ENTRIES.iter().chain(QUEUEING.iter()).copied().collect();
+    let mut found = Vec::new();
+    let mut search = 0;
+    while let Some(at) = code[search..].find(".connect_").map(|n| search + n) {
+        search = at + 1;
+        let name: String =
+            code[at + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        let open = at + 1 + name.len();
+        if bytes.get(open) != Some(&b'(') {
+            continue;
+        }
+        let Some(close) = matching(bytes, open) else { continue };
+        let arguments = &code[open + 1..close];
+        let guarded = arguments.find('|').is_some_and(|bar| {
+            let after_parameters =
+                arguments[bar + 1..].find('|').map_or(arguments.len(), |n| bar + 2 + n);
+            let body = arguments[after_parameters..].trim_start();
+            if body.starts_with('{') {
+                let end = matching(body.as_bytes(), 0).unwrap_or(body.len());
+                let inner = body.get(1..end).unwrap_or_default();
+                inner.trim().is_empty() || is_one_call(inner, &entries)
+            } else {
+                is_one_call(body, &entries)
+            }
+        });
+        found.push(Callback {
+            file: file.to_owned(),
+            name,
+            line: line_of(code, at),
+            body: arguments.to_owned(),
+            guarded,
+        });
     }
     found
 }
 
-/// Whether `statement` calls one of [`ENTRIES`] (possibly through a path,
-/// possibly binding its result).
-fn calls_an_entry(statement: &str) -> bool {
-    let statement = statement
-        .strip_prefix("let ")
-        .map_or(statement, |rest| rest.split_once(" = ").map_or(rest, |(_, value)| value));
-    let Some((callee, _)) = statement.split_once('(') else { return false };
-    let path_like =
-        callee.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '$'));
-    path_like
-        && ENTRIES.iter().any(|entry| callee == *entry || callee.ends_with(&format!("::{entry}")))
+/// The first words of `body`, for a message.
+fn summary(body: &str) -> String {
+    body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect()
 }
 
 fn all_callbacks() -> Vec<Callback> {
@@ -293,9 +454,12 @@ fn every_host_callback_enters_through_the_guard() {
                     }
                 }
             }
-            None if !calls_an_entry(&callback.first_statement) => offenders.push(format!(
-                "{}:{} `{}` starts with `{}`",
-                callback.file, callback.line, callback.name, callback.first_statement
+            None if !callback.guarded => offenders.push(format!(
+                "{}:{} `{}` is not one guarded call: `{}`",
+                callback.file,
+                callback.line,
+                callback.name,
+                summary(&callback.body)
             )),
             None => {}
         }
@@ -345,14 +509,36 @@ fn every_generated_interop_shim_enters_through_the_guard() {
 
 #[test]
 fn the_scan_reads_signatures_bodies_and_entries() {
-    let source = "unsafe extern \"system\" fn proc(\n    hwnd: HWND,\n) -> LRESULT {\n    // why\n    guarded(\"proc\", hwnd, || 0, || 1)\n}\n\nimpl IFoo_Impl for Foo_Impl {\n    fn Bar(&self) -> Result<()> {\n        perform()\n    }\n}\nlet pointer: unsafe extern \"system\" fn(u32);\n";
+    let source = concat!(
+        "unsafe extern \"system\" fn proc(\n    hwnd: HWND,\n) -> LRESULT {\n",
+        "    // why {\n    guarded(\"proc\", hwnd, || 0, || { let c = '{'; 1 })\n}\n\n",
+        "impl IFoo_Impl for Foo_Impl {\n    unsafe fn Bar(&self) -> Result<()> {\n",
+        "        perform()\n    }\n}\n",
+        "impl WidgetImpl for RnCanvas {\n    fn snapshot(&self, s: &Snapshot) {\n",
+        "        guarded(\"snapshot\", || (), || paint(s));\n        risky();\n    }\n}\n",
+        "let pointer: unsafe extern \"system\" fn(u32);\n",
+        "extern fn bare() { guard(\"bare\", || ()) }\n",
+        "fn helper(&self) { other() }\n",
+        "widget.connect_clicked(move |_| post(Work::Click));\n",
+        "widget.connect_changed(move |entry| { let text = entry.text(); post(text) });\n",
+    );
     let found = callbacks("x.rs", source);
-    assert_eq!(found.len(), 2);
-    assert_eq!(found[0].name, "proc");
-    assert!(calls_an_entry(&found[0].first_statement));
-    assert_eq!(found[1].name, "Bar");
-    assert!(!calls_an_entry(&found[1].first_statement));
-    assert!(calls_an_entry("let taken = super::guard(\"nativeKey\", || {"));
-    assert!(calls_an_entry("$crate::__private::guard(\"JNI_OnLoad\", || {"));
-    assert!(!calls_an_entry("let guard = lock();"));
+    let names: Vec<(&str, bool)> =
+        found.iter().map(|callback| (callback.name.as_str(), callback.guarded)).collect();
+    assert_eq!(
+        names,
+        [
+            ("proc", true),
+            ("Bar", false),
+            ("snapshot", false),
+            ("bare", true),
+            ("connect_clicked", true),
+            ("connect_changed", false),
+        ]
+    );
+    let bound = "let taken = super::guard(\"k\", || { x() });\n if taken { 1 } else { 0 }";
+    assert!(is_one_call(bound, &ENTRIES));
+    assert!(is_one_call("$crate::__private::guard(\"JNI_OnLoad\", || 0)", &ENTRIES));
+    assert!(!is_one_call("let guard = lock();", &ENTRIES));
+    assert!(!is_one_call("guard(\"a\", || ()); risky()", &ENTRIES));
 }

@@ -115,22 +115,34 @@ pub(crate) fn watch_startup(window: &gtk::Window) {
         return;
     }
     window.connect_map(|window| {
-        let Some(clock) = window.frame_clock() else { return };
-        clock.connect_after_paint(|_| {
-            if !perf::mark(StartupPhase::FirstContent) {
-                return;
-            }
-            // The lowest priority: runs once nothing else is waiting.
-            gtk::glib::idle_add_local_full(gtk::glib::Priority::LOW, || {
-                let exit =
-                    std::env::var("RUSTNATIVE_EXIT_AT").is_ok_and(|value| value == "interactive");
-                if perf::mark(StartupPhase::Interactive) && exit {
-                    if let Some(backend) = super::backend::current() {
-                        backend.quit();
-                    }
-                }
-                gtk::glib::ControlFlow::Break
-            });
-        });
+        crate::gtk::backend::guarded(
+            "window map",
+            || (),
+            || {
+                let Some(clock) = window.frame_clock() else { return };
+                clock.connect_after_paint(|_| {
+                    crate::gtk::backend::guarded(
+                        "after-paint",
+                        || (),
+                        || {
+                            if !perf::mark(StartupPhase::FirstContent) {
+                                return;
+                            }
+                            // The lowest priority: runs once nothing else is waiting.
+                            gtk::glib::idle_add_local_full(gtk::glib::Priority::LOW, || {
+                                let exit = std::env::var("RUSTNATIVE_EXIT_AT")
+                                    .is_ok_and(|value| value == "interactive");
+                                if perf::mark(StartupPhase::Interactive) && exit {
+                                    if let Some(backend) = super::backend::current() {
+                                        backend.quit();
+                                    }
+                                }
+                                gtk::glib::ControlFlow::Break
+                            });
+                        },
+                    );
+                });
+            },
+        );
     });
 }

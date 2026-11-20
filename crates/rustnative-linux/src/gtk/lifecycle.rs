@@ -103,10 +103,16 @@ impl Watchers {
         }
         let monitor = gio::MemoryMonitor::dup_default();
         let handler = monitor.connect_low_memory_warning(|_, level| {
-            use glib::translate::IntoGlib as _;
-            if level.into_glib() >= gio::MemoryMonitorWarningLevel::Low.into_glib() {
-                report(Lifecycle::LowMemory);
-            }
+            crate::gtk::backend::guarded(
+                "low memory warning",
+                || (),
+                || {
+                    use glib::translate::IntoGlib as _;
+                    if level.into_glib() >= gio::MemoryMonitorWarningLevel::Low.into_glib() {
+                        report(Lifecycle::LowMemory);
+                    }
+                },
+            );
         });
         watchers.memory = Some((monitor, handler));
         watchers
@@ -256,15 +262,21 @@ pub(crate) fn restore_placement(window: &gtk::Window, placement: Placement) {
         return;
     }
     window.connect_map(move |window| {
-        if let Some((display, xid)) = x11(window) {
-            // The window manager may offset this by its frame, as it does
-            // for any client-requested position.
-            // SAFETY: a live display and the mapped window.
-            unsafe {
-                x11::xlib::XMoveWindow(display, xid, x, y);
-                x11::xlib::XFlush(display);
-            }
-        }
+        crate::gtk::backend::guarded(
+            "window map",
+            || (),
+            || {
+                if let Some((display, xid)) = x11(window) {
+                    // The window manager may offset this by its frame, as it does
+                    // for any client-requested position.
+                    // SAFETY: a live display and the mapped window.
+                    unsafe {
+                        x11::xlib::XMoveWindow(display, xid, x, y);
+                        x11::xlib::XFlush(display);
+                    }
+                }
+            },
+        );
     });
 }
 

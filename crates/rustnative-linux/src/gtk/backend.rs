@@ -175,6 +175,47 @@ pub(crate) fn answer<R>(
     value
 }
 
+/// Runs the body of a GLib virtual function or signal handler: a host
+/// callback GLib calls through an `extern "C"` trampoline that does not
+/// catch, so a panic would abort the process whatever the panic policy
+/// says. A panic is applied as the policy says and the host gets
+/// `fallback()` (the virtual function's default answer).
+///
+/// Inside a piece of work the work's own decision stands (and its policy
+/// is applied when the work ends); otherwise the policy decides before the
+/// body runs, so crash capture records the panic once (L3-F6). The
+/// `ffi_entries` source test holds every such callback to this.
+pub(crate) fn guarded<R>(
+    entry: &'static str,
+    fallback: impl FnOnce() -> R,
+    f: impl FnOnce() -> R,
+) -> R {
+    let backend = current();
+    let nested = rustnative_core::panic::entry().is_some();
+    let contains = if nested {
+        rustnative_core::panic::is_contained()
+    } else {
+        backend.as_ref().is_some_and(|backend| backend.contains_panics_in(WindowId::PRIMARY))
+    };
+    match rustnative_core::panic::guarded(entry, contains, f) {
+        Ok(value) => value,
+        Err(message) => {
+            if let Some(backend) = backend {
+                if backend.busy.get() || nested {
+                    // The work this runs inside cannot be interrupted: a
+                    // panic its policy would not contain ends the run.
+                    if !contains {
+                        backend.finish(Some(Error::ComponentPanicked { message }));
+                    }
+                } else {
+                    backend.panicked(WindowId::PRIMARY, message);
+                }
+            }
+            fallback()
+        }
+    }
+}
+
 /// The running backend, if any.
 pub(crate) fn current() -> Option<Rc<Backend>> {
     CURRENT.with(|current| current.borrow().clone())
@@ -359,13 +400,14 @@ impl Backend {
     /// panic in `window`: decided before the work runs, so crash capture
     /// records a panic once, as contained or not (L3-F6).
     pub(crate) fn contains_panics_in(&self, window: WindowId) -> bool {
+        // Never panics: it runs outside the catch it decides for.
+        let Ok(registry) = self.registry.try_borrow() else { return false };
         if self.busy.get() {
             return false;
         }
         let report = PanicReport { message: String::new(), window };
-        let action = self.enter(|registry| {
-            registry.with_application(|application| application.handle_component_panic(&report))
-        });
+        let action =
+            registry.with_application(|application| application.handle_component_panic(&report));
         action != PanicAction::Terminate
     }
 
@@ -403,14 +445,4 @@ pub(crate) enum Flow {
     Continue,
     /// The application has no windows left: end the loop.
     Finished,
-}
-
-/// A caught panic's message, when it was a string.
-#[cfg(test)]
-pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "a component panicked with a non-string payload".to_owned())
 }

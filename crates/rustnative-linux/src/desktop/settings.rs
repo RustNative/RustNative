@@ -115,11 +115,17 @@ impl SettingsPortal {
     pub fn connect_changed(&self, changed: impl Fn() + 'static) {
         let Some(proxy) = &self.proxy else { return };
         proxy.connect_local("g-signal", false, move |values| {
-            let signal = values.get(2).and_then(|value| value.get::<String>().ok());
-            if signal.as_deref() == Some("SettingChanged") {
-                changed();
-            }
-            None
+            crate::gtk::backend::guarded(
+                "settings g-signal",
+                || None,
+                || {
+                    let signal = values.get(2).and_then(|value| value.get::<String>().ok());
+                    if signal.as_deref() == Some("SettingChanged") {
+                        changed();
+                    }
+                    None
+                },
+            )
         });
     }
 

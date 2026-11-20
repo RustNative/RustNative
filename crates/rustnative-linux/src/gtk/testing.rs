@@ -79,7 +79,7 @@ pub(crate) fn on_gtk<R: Send + 'static>(body: impl FnOnce() -> R + Send + 'stati
             // would otherwise be lost with the GTK thread's output.
             eprintln!(
                 "panicked on the GTK thread: {}",
-                super::backend::panic_message(panic.as_ref())
+                rustnative_core::scheduler::panic_message(panic.as_ref())
             );
             std::panic::resume_unwind(panic)
         }

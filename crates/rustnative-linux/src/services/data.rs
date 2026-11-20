@@ -55,16 +55,23 @@ impl ImageDecoder for PixbufDecoder {
         let loader = gdk_pixbuf::PixbufLoader::new();
         // The loader decodes straight to the fitted size.
         loader.connect_size_prepared(move |loader, width, height| {
-            let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
-                return;
-            };
-            let (out_width, out_height) = fitted(width, height, fit);
-            if (out_width, out_height) != (width, height) {
-                loader.set_size(
-                    i32::try_from(out_width).unwrap_or(1),
-                    i32::try_from(out_height).unwrap_or(1),
-                );
-            }
+            crate::gtk::backend::guarded(
+                "pixbuf size prepared",
+                || (),
+                || {
+                    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height))
+                    else {
+                        return;
+                    };
+                    let (out_width, out_height) = fitted(width, height, fit);
+                    if (out_width, out_height) != (width, height) {
+                        loader.set_size(
+                            i32::try_from(out_width).unwrap_or(1),
+                            i32::try_from(out_height).unwrap_or(1),
+                        );
+                    }
+                },
+            );
         });
         loader.write(bytes).map_err(|error| error.to_string())?;
         loader.close().map_err(|error| error.to_string())?;

@@ -114,38 +114,51 @@ pub(crate) fn attach(
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let display = WidgetExt::display(window);
     keys.connect_key_pressed(move |controller, keyval, keycode, modifier| {
-        let group = controller
-            .current_event()
-            .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
-            .map_or(0, |event| event.layout());
-        let key = keys::key_code(keyval, keys::unshifted(&display, keycode, group));
-        let held = keys::modifiers(modifier);
-        if key == KeyCode::Tab {
-            // GTK's own focus traversal.
-            return glib::Propagation::Proceed;
-        }
-        let shortcut = answer(id, |registry| registry.shortcut(id, key, held)).unwrap_or(false);
-        if shortcut {
-            return glib::Propagation::Stop;
-        }
-        post(Work::Key { window: id, key, modifiers: held, pressed: true });
-        glib::Propagation::Proceed
+        crate::gtk::backend::guarded(
+            "key pressed",
+            || glib::Propagation::Proceed,
+            || {
+                let group = controller
+                    .current_event()
+                    .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
+                    .map_or(0, |event| event.layout());
+                let key = keys::key_code(keyval, keys::unshifted(&display, keycode, group));
+                let held = keys::modifiers(modifier);
+                if key == KeyCode::Tab {
+                    // GTK's own focus traversal.
+                    return glib::Propagation::Proceed;
+                }
+                let shortcut =
+                    answer(id, |registry| registry.shortcut(id, key, held)).unwrap_or(false);
+                if shortcut {
+                    return glib::Propagation::Stop;
+                }
+                post(Work::Key { window: id, key, modifiers: held, pressed: true });
+                glib::Propagation::Proceed
+            },
+        )
     });
     let display = WidgetExt::display(window);
     keys.connect_key_released(move |controller, keyval, keycode, modifier| {
-        let group = controller
-            .current_event()
-            .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
-            .map_or(0, |event| event.layout());
-        let key = keys::key_code(keyval, keys::unshifted(&display, keycode, group));
-        if key != KeyCode::Tab {
-            post(Work::Key {
-                window: id,
-                key,
-                modifiers: keys::modifiers(modifier),
-                pressed: false,
-            });
-        }
+        crate::gtk::backend::guarded(
+            "key released",
+            || (),
+            || {
+                let group = controller
+                    .current_event()
+                    .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
+                    .map_or(0, |event| event.layout());
+                let key = keys::key_code(keyval, keys::unshifted(&display, keycode, group));
+                if key != KeyCode::Tab {
+                    post(Work::Key {
+                        window: id,
+                        key,
+                        modifiers: keys::modifiers(modifier),
+                        pressed: false,
+                    });
+                }
+            },
+        );
     });
     let im = gtk::IMMulticontext::new();
     im.set_client_widget(Some(window));
@@ -154,12 +167,18 @@ pub(crate) fn attach(
         post(Work::Composition { window: id, composition: Composition::Started });
     });
     im.connect_preedit_changed(move |im| {
-        let (text, _, cursor) = im.preedit_string();
-        let cursor = usize::try_from(cursor.max(0)).unwrap_or(0);
-        post(Work::Composition {
-            window: id,
-            composition: Composition::Updated { text: text.to_string(), cursor },
-        });
+        crate::gtk::backend::guarded(
+            "preedit changed",
+            || (),
+            || {
+                let (text, _, cursor) = im.preedit_string();
+                let cursor = usize::try_from(cursor.max(0)).unwrap_or(0);
+                post(Work::Composition {
+                    window: id,
+                    composition: Composition::Updated { text: text.to_string(), cursor },
+                });
+            },
+        );
     });
     im.connect_preedit_end(move |_| {
         post(Work::Composition { window: id, composition: Composition::Cancelled });
@@ -172,12 +191,18 @@ pub(crate) fn attach(
     pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
     let origin = root.clone();
     pointer.connect_event(move |controller, event| {
-        // The surface the event's coordinates are in: the window's, wherever
-        // the host put the root.
-        let Some(native) = controller.widget().and_then(|widget| widget.native()) else {
-            return glib::Propagation::Proceed;
-        };
-        pointer::legacy_event(id, &native, &origin, event)
+        crate::gtk::backend::guarded(
+            "pointer event",
+            || glib::Propagation::Proceed,
+            || {
+                // The surface the event's coordinates are in: the window's, wherever
+                // the host put the root.
+                let Some(native) = controller.widget().and_then(|widget| widget.native()) else {
+                    return glib::Propagation::Proceed;
+                };
+                pointer::legacy_event(id, &native, &origin, event)
+            },
+        )
     });
     window.add_controller(pointer);
 
@@ -189,9 +214,16 @@ pub(crate) fn attach(
         }
         None => {
             window.connect_realize(move |widget| {
-                if let Some(toplevel) = widget.root().and_downcast::<gtk::Window>() {
-                    toplevel.connect_focus_widget_notify(move |_| post(Work::FocusChanged(id)));
-                }
+                crate::gtk::backend::guarded(
+                    "root realize",
+                    || (),
+                    || {
+                        if let Some(toplevel) = widget.root().and_downcast::<gtk::Window>() {
+                            toplevel
+                                .connect_focus_widget_notify(move |_| post(Work::FocusChanged(id)));
+                        }
+                    },
+                );
             });
         }
     }

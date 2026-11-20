@@ -634,13 +634,19 @@ impl WindowRegistry {
         };
         let root = RnLayout::default();
         root.connect_resized(move |width, height| {
-            // GTK is allocating: the tree must not change under it, so the
-            // relayout runs right after, before the frame is painted.
-            let size = Size::new(
-                u32::try_from(width.max(0)).unwrap_or(0),
-                u32::try_from(height.max(0)).unwrap_or(0),
+            crate::gtk::backend::guarded(
+                "root resized",
+                || (),
+                || {
+                    // GTK is allocating: the tree must not change under it, so the
+                    // relayout runs right after, before the frame is painted.
+                    let size = Size::new(
+                        u32::try_from(width.max(0)).unwrap_or(0),
+                        u32::try_from(height.max(0)).unwrap_or(0),
+                    );
+                    post_later(Work::Resized(id, size));
+                },
             );
-            post_later(Work::Resized(id, size));
         });
         let embedded = id == WindowId::PRIMARY && self.embedded;
         let mut menus = None;

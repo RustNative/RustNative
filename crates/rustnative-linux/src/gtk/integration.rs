@@ -590,3 +590,80 @@ fn a_right_to_left_locale_mirrors_the_window() {
         assert!(left("first") < left("second"), "left-to-right again");
     });
 }
+
+// ---------------------------------------------------------------------
+// L3-F6, L6-F12: one guarded entry, one crash record (Task 6.1 step 3).
+// Crash capture is process-wide, so each case runs in a child copy of
+// this test binary.
+// ---------------------------------------------------------------------
+
+const CRASH_DIRECTORY: &str = "RUSTNATIVE_GTK_CRASH_DIRECTORY";
+
+/// Under `policy`, with crash capture on: a component panics twice from a
+/// click, and a virtual function's body panics once.
+fn panic_in_callbacks_under(policy: rustnative_core::PanicPolicy) {
+    let Some(directory) = std::env::var_os(CRASH_DIRECTORY) else { return };
+    rustnative_core::crash::install_in(directory.into(), "1.0.0");
+    on_gtk(move || {
+        let mut application =
+            Application::new(Exploder::new(()), Window::new("Panic", Size::new(200, 100)));
+        application.set_panic_policy(policy);
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        harness.click("boom");
+        if !harness.finished() {
+            harness.click("boom");
+            let answered = super::backend::guarded(
+                "a virtual function",
+                || 7,
+                || -> i32 { panic!("a virtual function panicked on purpose") },
+            );
+            assert_eq!(answered, 7, "the host gets the fallback");
+            assert!(!harness.finished(), "the policy kept the run going");
+        }
+    });
+}
+
+#[test]
+fn child_contains_gtk_callback_panics() {
+    panic_in_callbacks_under(rustnative_core::PanicPolicy::ReportAndContinue);
+}
+
+#[test]
+fn child_ends_on_a_gtk_callback_panic() {
+    panic_in_callbacks_under(rustnative_core::PanicPolicy::Terminate);
+}
+
+fn reports_of(child: &str) -> Vec<rustnative_core::crash::CrashReport> {
+    let directory =
+        std::env::temp_dir().join(format!("rustnative-gtk-crashes-{child}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args([&format!("gtk::integration::{child}"), "--exact", "--test-threads=1"])
+        .env(CRASH_DIRECTORY, &directory)
+        .output()
+        .expect("the child runs");
+    assert!(
+        output.status.success(),
+        "the child survived its panics: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reports = rustnative_core::crash::reports(&directory);
+    let _ = std::fs::remove_dir_all(&directory);
+    reports
+}
+
+#[test]
+fn contained_gtk_callback_panics_leave_one_bounded_report() {
+    let reports = reports_of("child_contains_gtk_callback_panics");
+    assert_eq!(reports.len(), 1, "three panics within the interval, one report: {reports:#?}");
+    assert!(reports[0].contained, "{:#?}", reports[0]);
+    assert!(reports[0].message.contains("component panicked on purpose"), "{:#?}", reports[0]);
+}
+
+#[test]
+fn a_gtk_callback_panic_that_ends_the_run_leaves_one_crash_report() {
+    let reports = reports_of("child_ends_on_a_gtk_callback_panic");
+    assert_eq!(reports.len(), 1, "{reports:#?}");
+    assert!(!reports[0].contained, "{:#?}", reports[0]);
+}

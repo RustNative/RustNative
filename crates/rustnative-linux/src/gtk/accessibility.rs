@@ -243,16 +243,25 @@ impl AccessibilityBridge {
                 let created = RnVirtual::new(&host_widget, role, element.bounds());
                 let (target, id) = (node.id, element.id());
                 created.connect_value_requested(move |value| {
-                    #[allow(clippy::cast_possible_truncation, reason = "an accessible range value")]
-                    let value = Scalar::new(value as f32);
-                    post(Work::Event(
-                        window,
-                        Event::AccessibilityAction {
-                            target,
-                            element: Some(id),
-                            action: AccessibleAction::SetRangeValue(value),
+                    crate::gtk::backend::guarded(
+                        "virtual element set value",
+                        || (),
+                        || {
+                            #[allow(
+                                clippy::cast_possible_truncation,
+                                reason = "an accessible range value"
+                            )]
+                            let value = Scalar::new(value as f32);
+                            post(Work::Event(
+                                window,
+                                Event::AccessibilityAction {
+                                    target,
+                                    element: Some(id),
+                                    action: AccessibleAction::SetRangeValue(value),
+                                },
+                            ));
                         },
-                    ));
+                    );
                 });
                 created
             });

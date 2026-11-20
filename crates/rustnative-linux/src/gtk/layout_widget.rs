@@ -66,64 +66,97 @@ mod imp {
 
     impl ObjectImpl for RnLayout {
         fn dispose(&self) {
-            // The map holds its children strongly; a disposed container
-            // must not keep them alive.
-            self.placements.borrow_mut().clear();
-            self.on_resize.borrow_mut().take();
-            self.on_allocate.borrow_mut().take();
-            self.virtual_children.borrow_mut().clear();
-            while let Some(child) = self.obj().first_child() {
-                child.unparent();
-            }
+            crate::gtk::backend::guarded(
+                "RnLayout::dispose",
+                || (),
+                || {
+                    // The map holds its children strongly; a disposed container
+                    // must not keep them alive.
+                    self.placements.borrow_mut().clear();
+                    self.on_resize.borrow_mut().take();
+                    self.on_allocate.borrow_mut().take();
+                    self.virtual_children.borrow_mut().clear();
+                    while let Some(child) = self.obj().first_child() {
+                        child.unparent();
+                    }
+                },
+            );
         }
     }
 
     impl AccessibleImpl for RnLayout {
         fn first_accessible_child(&self) -> Option<gtk::Accessible> {
-            self.virtual_children
-                .borrow()
-                .first()
-                .map(|element| element.clone().upcast())
-                .or_else(|| self.parent_first_accessible_child())
+            crate::gtk::backend::guarded(
+                "RnLayout::first_accessible_child",
+                || None,
+                || {
+                    self.virtual_children
+                        .borrow()
+                        .first()
+                        .map(|element| element.clone().upcast())
+                        .or_else(|| self.parent_first_accessible_child())
+                },
+            )
         }
     }
 
     impl WidgetImpl for RnLayout {
         fn request_mode(&self) -> gtk::SizeRequestMode {
-            gtk::SizeRequestMode::ConstantSize
+            crate::gtk::backend::guarded(
+                "RnLayout::request_mode",
+                || gtk::SizeRequestMode::ConstantSize,
+                || gtk::SizeRequestMode::ConstantSize,
+            )
         }
 
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
-            let size = self.content_size.get().map_or(0, |(width, height)| {
-                if orientation == gtk::Orientation::Horizontal { width } else { height }
-            });
-            (size, size, -1, -1)
+            crate::gtk::backend::guarded(
+                "RnLayout::measure",
+                || (0, 0, -1, -1),
+                || {
+                    let size = self.content_size.get().map_or(0, |(width, height)| {
+                        if orientation == gtk::Orientation::Horizontal { width } else { height }
+                    });
+                    (size, size, -1, -1)
+                },
+            )
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
-            if self.last_size.replace((width, height)) != (width, height) {
-                if let Some(callback) = self.on_resize.borrow().as_ref() {
-                    callback(width, height);
-                }
-            }
-            if let Some(callback) = self.on_allocate.borrow().as_ref() {
-                callback(width, height);
-            }
-            let placements = self.placements.borrow();
-            let mut child = self.obj().first_child();
-            while let Some(widget) = child {
-                child = widget.next_sibling();
-                let rect = placements.get(&widget).copied().unwrap_or_default();
-                // GTK requires a measure before every allocation; the
-                // result is not used, because the framework's layout has
-                // already decided the size.
-                let _ = widget.measure(gtk::Orientation::Horizontal, -1);
-                let _ = widget.measure(gtk::Orientation::Vertical, rect.width.max(0));
-                widget.size_allocate(
-                    &gtk::Allocation::new(rect.x, rect.y, rect.width.max(0), rect.height.max(0)),
-                    -1,
-                );
-            }
+            crate::gtk::backend::guarded(
+                "RnLayout::size_allocate",
+                || (),
+                || {
+                    if self.last_size.replace((width, height)) != (width, height) {
+                        if let Some(callback) = self.on_resize.borrow().as_ref() {
+                            callback(width, height);
+                        }
+                    }
+                    if let Some(callback) = self.on_allocate.borrow().as_ref() {
+                        callback(width, height);
+                    }
+                    let placements = self.placements.borrow();
+                    let mut child = self.obj().first_child();
+                    while let Some(widget) = child {
+                        child = widget.next_sibling();
+                        let rect = placements.get(&widget).copied().unwrap_or_default();
+                        // GTK requires a measure before every allocation; the
+                        // result is not used, because the framework's layout has
+                        // already decided the size.
+                        let _ = widget.measure(gtk::Orientation::Horizontal, -1);
+                        let _ = widget.measure(gtk::Orientation::Vertical, rect.width.max(0));
+                        widget.size_allocate(
+                            &gtk::Allocation::new(
+                                rect.x,
+                                rect.y,
+                                rect.width.max(0),
+                                rect.height.max(0),
+                            ),
+                            -1,
+                        );
+                    }
+                },
+            );
         }
     }
 }
@@ -267,7 +300,13 @@ mod control_imp {
         }
 
         fn dispose(&self) {
-            self.on_set_value.borrow_mut().take();
+            crate::gtk::backend::guarded(
+                "RnControl::dispose",
+                || (),
+                || {
+                    self.on_set_value.borrow_mut().take();
+                },
+            );
         }
     }
 
@@ -277,13 +316,17 @@ mod control_imp {
 
     impl AccessibleRangeImpl for RnControl {
         fn set_current_value(&self, value: f64) -> bool {
-            match self.on_set_value.borrow().as_ref() {
-                Some(callback) => {
-                    callback(value);
-                    true
-                }
-                None => false,
-            }
+            crate::gtk::backend::guarded(
+                "RnControl::set_current_value",
+                || false,
+                || match self.on_set_value.borrow().as_ref() {
+                    Some(callback) => {
+                        callback(value);
+                        true
+                    }
+                    None => false,
+                },
+            )
         }
     }
 }
@@ -304,8 +347,14 @@ impl RnControl {
     /// Calls `callback` when assistive technology activates the control.
     pub(crate) fn connect_activated(&self, callback: impl Fn() + 'static) {
         self.connect_local("activate", false, move |_| {
-            callback();
-            None
+            crate::gtk::backend::guarded(
+                "RnControl activate",
+                || None,
+                || {
+                    callback();
+                    None
+                },
+            )
         });
     }
 
