@@ -7,8 +7,14 @@
 //! hold. The host answers the constraints through [`Conditions`] — on
 //! Windows, `rustnative_windows::WindowsConditions` asks the power and
 //! network APIs.
+//!
+//! Jobs live in memory only: a job still waiting when the application exits
+//! is gone (its closure cannot be saved). Work that must survive an exit,
+//! or run while the application does not, goes to the host's scheduler,
+//! `rustnative_core::services::WorkScheduler`, which names jobs instead.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -79,7 +85,7 @@ pub struct BackgroundWork {
     background: Background,
     conditions: Arc<dyn Conditions>,
     waiting: Rc<RefCell<Vec<Waiting>>>,
-    ran: Rc<RefCell<Vec<String>>>,
+    ran: Rc<RefCell<VecDeque<String>>>,
     poller: RefCell<Option<TaskHandle>>,
 }
 
@@ -92,6 +98,8 @@ impl fmt::Debug for BackgroundWork {
 }
 
 impl BackgroundWork {
+    /// How many of the latest started jobs' names [`Self::started`] keeps.
+    pub const STARTED_KEPT: usize = 64;
     /// A work queue asking `conditions`, checked every `every`.
     pub fn new(
         background: &Background,
@@ -102,7 +110,7 @@ impl BackgroundWork {
             background: background.clone(),
             conditions,
             waiting: Rc::new(RefCell::new(Vec::new())),
-            ran: Rc::new(RefCell::new(Vec::new())),
+            ran: Rc::new(RefCell::new(VecDeque::new())),
             poller: RefCell::new(None),
         });
         let weak = Rc::downgrade(&work);
@@ -150,15 +158,21 @@ impl BackgroundWork {
             ready
         };
         for job in ready {
-            self.ran.borrow_mut().push(job.name);
+            let mut ran = self.ran.borrow_mut();
+            if ran.len() == Self::STARTED_KEPT {
+                ran.pop_front();
+            }
+            ran.push_back(job.name);
+            drop(ran);
             self.background.spawn_local((job.job)());
         }
     }
 
-    /// The names of the jobs started so far, in order.
+    /// The names of the latest jobs started (at most
+    /// [`Self::STARTED_KEPT`]), oldest first.
     #[must_use]
     pub fn started(&self) -> Vec<String> {
-        self.ran.borrow().clone()
+        self.ran.borrow().iter().cloned().collect()
     }
 
     /// How many jobs are waiting.

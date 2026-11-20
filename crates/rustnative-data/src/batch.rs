@@ -90,6 +90,10 @@ where
     K: Clone + Eq + Hash + Send + 'static,
     V: Clone + Send + 'static,
 {
+    /// The most keys one request carries; more asked for at once go out
+    /// as several requests, one after another (L8-F10).
+    pub const MAX_BATCH: usize = 100;
+
     /// A loader whose `load` fetches every key of a batch, off the UI thread.
     pub fn new<F, Fut>(background: &Background, load: F) -> Self
     where
@@ -126,15 +130,23 @@ where
                 let mut keys = batch.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
                 let mut seen = std::collections::HashSet::new();
                 keys.retain(|key| seen.insert(key.clone()));
-                inner.batches.set(inner.batches.get() + 1);
-                let loaded = (inner.load)(keys).await;
+                let mut loaded = HashMap::new();
+                for chunk in keys.chunks(Self::MAX_BATCH) {
+                    inner.batches.set(inner.batches.get() + 1);
+                    match (inner.load)(chunk.to_vec()).await {
+                        Ok(mut values) => loaded.extend(
+                            chunk.iter().map(|key| (key.clone(), values.remove(key).ok_or(None))),
+                        ),
+                        Err(error) => loaded.extend(
+                            chunk.iter().map(|key| (key.clone(), Err(Some(error.clone())))),
+                        ),
+                    }
+                }
                 for (key, answer) in batch {
-                    let result = match &loaded {
-                        Ok(values) => values
-                            .get(&key)
-                            .cloned()
-                            .ok_or_else(|| QueryError::fatal("the batch did not include this key")),
-                        Err(error) => Err(error.clone()),
+                    let result = match loaded.get(&key).cloned() {
+                        Some(Ok(value)) => Ok(value),
+                        Some(Err(Some(error))) => Err(error),
+                        _ => Err(QueryError::fatal("the batch did not include this key")),
                     };
                     let waker = {
                         let mut answer = answer.borrow_mut();

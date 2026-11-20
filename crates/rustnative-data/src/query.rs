@@ -841,24 +841,33 @@ impl QueryClient {
         let sleeper = background.clone();
         let handle = background.spawn_local(async move {
             sleeper.sleep(retain).await;
-            let remove = client
-                .inner
-                .meta
-                .borrow()
-                .get(&collected)
-                .is_some_and(|entry| !entry.observed() && entry.task.is_none());
-            if remove {
-                client.inner.meta.borrow_mut().remove(&collected);
-                client.inner.cache.update(move |cache| {
-                    cache.slots.remove(&collected);
-                });
-            }
+            client.evict_unobserved(&collected);
         });
         if let Some(entry) = self.inner.meta.borrow_mut().get_mut(key) {
             if let Some(previous) = entry.retention.replace(handle) {
                 previous.cancel();
             }
         }
+    }
+
+    /// Drops the cached query `key` if no component observes it and no
+    /// fetch for it is running; `true` when it did. (Its retention timer, if
+    /// any, then finds nothing to do.)
+    pub(crate) fn evict_unobserved(&self, key: &QueryKey) -> bool {
+        let remove = self
+            .inner
+            .meta
+            .borrow()
+            .get(key)
+            .is_some_and(|entry| !entry.observed() && entry.task.is_none());
+        if remove {
+            self.inner.meta.borrow_mut().remove(key);
+            let key = key.clone();
+            self.inner.cache.update(move |cache| {
+                cache.slots.remove(&key);
+            });
+        }
+        remove
     }
 
     /// Whether a cached query `key` exists.

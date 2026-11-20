@@ -18,7 +18,12 @@
 //!   ([`DocumentController::save_dialog`] with the `FileDialogService`) and
 //!   call [`DocumentController::save_as`] with the answer.
 //! - **Saving never leaves half a file.** The content is written beside the
-//!   target and renamed over it, so a crash mid-save keeps the old file.
+//!   target, flushed, and renamed over it ([`rustnative_core::fs::write_atomic`]),
+//!   so a crash mid-save keeps the old file.
+//! - **Saving never overwrites someone else's change.** [`DocumentController::save`]
+//!   and autosave answer [`DocumentError::Conflict`] when another program
+//!   (or a sync client) changed or removed the file since it was opened or
+//!   saved; `save_as` to a path the person chose writes regardless.
 //!
 //! ```
 //! use rustnative_data::document::{DocumentController, DocumentError, TextDocument};
@@ -91,6 +96,11 @@ pub enum DocumentError {
     Io(io::Error),
     /// The file is not a document of this type.
     Format(String),
+    /// Another program changed or removed the file since it was opened or
+    /// saved, and saving would overwrite that (L8-F9). Offer the choice:
+    /// [`DocumentController::revert`] takes theirs; `save_as` the same path
+    /// keeps this one.
+    Conflict(ExternalChange),
 }
 
 impl fmt::Display for DocumentError {
@@ -99,6 +109,10 @@ impl fmt::Display for DocumentError {
             Self::NeedsPath => formatter.write_str("the document has not been saved yet"),
             Self::Io(error) => write!(formatter, "{error}"),
             Self::Format(reason) => write!(formatter, "not a readable document: {reason}"),
+            Self::Conflict(ExternalChange::Deleted) => {
+                formatter.write_str("the file was removed by another program")
+            }
+            Self::Conflict(_) => formatter.write_str("the file was changed by another program"),
         }
     }
 }
@@ -214,11 +228,15 @@ impl<D: Document> DocumentController<D> {
     ///
     /// # Errors
     ///
-    /// [`DocumentError::NeedsPath`] for a document never saved; an I/O
-    /// failure otherwise, with the old file intact.
+    /// [`DocumentError::NeedsPath`] for a document never saved;
+    /// [`DocumentError::Conflict`] when another program changed or removed
+    /// the file since; an I/O failure otherwise, with the old file intact.
     pub fn save(&mut self) -> Result<(), DocumentError> {
         let path = self.path.clone().ok_or(DocumentError::NeedsPath)?;
-        self.save_as(path)
+        match self.external_change() {
+            ExternalChange::None => self.save_as(path),
+            change => Err(DocumentError::Conflict(change)),
+        }
     }
 
     /// Saves to `path`, which becomes the document's file.
@@ -228,14 +246,7 @@ impl<D: Document> DocumentController<D> {
     /// Writing failed; the file at `path`, if any, is unchanged.
     pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<(), DocumentError> {
         let path = path.as_ref();
-        let mut staging = path.as_os_str().to_owned();
-        staging.push(".saving");
-        let staging = PathBuf::from(staging);
-        std::fs::write(&staging, self.content.present().write())?;
-        if let Err(error) = std::fs::rename(&staging, path) {
-            let _ = std::fs::remove_file(&staging);
-            return Err(error.into());
-        }
+        rustnative_core::fs::write_atomic(path, &self.content.present().write())?;
         self.saved = Some(self.content.present().clone());
         self.path = Some(path.to_path_buf());
         self.modified_at = modified(path);
@@ -265,7 +276,8 @@ impl<D: Document> DocumentController<D> {
     ///
     /// # Errors
     ///
-    /// The save failed.
+    /// The save failed, including [`DocumentError::Conflict`]: autosave
+    /// never writes over a change made outside the application.
     pub fn autosave(&mut self, now: Instant) -> Result<bool, DocumentError> {
         let (Some(delay), Some(edited)) = (self.autosave_after, self.last_edit) else {
             return Ok(false);

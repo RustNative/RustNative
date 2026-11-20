@@ -19,7 +19,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rustnative_core::{Background, ComponentContext, StateStore, Store};
+use rustnative_core::{Background, ComponentContext, ServiceError, StateStore, Store};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -64,22 +64,45 @@ impl<T: Row> LocalTable<T> {
     }
 
     /// A table kept in `store` under `key`, loaded from it now.
-    #[must_use]
-    pub fn persisted(name: &str, store: Arc<dyn StateStore>, key: impl Into<String>) -> Self {
+    ///
+    /// A stored table that no longer decodes (its row type changed shape)
+    /// is set aside with [`StateStore::quarantine`] and the table starts
+    /// empty, so the next save does not destroy it (L8-F7).
+    ///
+    /// # Errors
+    ///
+    /// The store could not be read, or the undecodable value could not be
+    /// set aside: a table that would start empty and then save over the
+    /// stored one is never made.
+    pub fn persisted(
+        name: &str,
+        store: Arc<dyn StateStore>,
+        key: impl Into<String>,
+    ) -> Result<Self, ServiceError> {
         let key = key.into();
-        let rows = store
-            .load(&key)
-            .ok()
-            .flatten()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        Self { rows: Store::new(name, rows), persist: Some((store, key)) }
+        let rows = match store.load(&key)? {
+            None => BTreeMap::new(),
+            Some(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    store.quarantine(&key)?;
+                    eprintln!("rustnative-data: table {key} no longer decodes, set aside: {error}");
+                    BTreeMap::new()
+                }
+            },
+        };
+        Ok(Self { rows: Store::new(name, rows), persist: Some((store, key)) })
     }
 
     fn save(&self) {
         if let Some((store, key)) = &self.persist {
-            let bytes = self.rows.read(|rows| serde_json::to_vec(rows).unwrap_or_default());
-            if let Err(error) = store.save(key, &bytes) {
+            // Never an empty stand-in for rows that did not serialize (L8-F7).
+            let saved = self
+                .rows
+                .read(serde_json::to_vec)
+                .map_err(|error| ServiceError::new(error.to_string()))
+                .and_then(|bytes| store.save(key, &bytes));
+            if let Err(error) = saved {
                 eprintln!("rustnative-data: could not save table {key}: {error}");
             }
         }

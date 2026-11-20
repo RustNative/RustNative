@@ -22,6 +22,19 @@
 //! `rustnative-core` ([`rustnative_core::state`], [`rustnative_core::component::boundary`],
 //! [`rustnative_core::scheduler`]), because every component can use them.
 //! The guide is `docs/data.md`.
+//!
+//! # Migration note (persistence, L8-F1–F3, F6, F7, F9, F10)
+//!
+//! - [`LocalTable::persisted`] returns a `Result`: a store that cannot be
+//!   read is an error instead of an empty table that the next save would
+//!   write over.
+//! - [`VersionedStore`]'s `save` refuses bytes that are not JSON (they used to
+//!   be stored as `null`) and refuses to write over a value of a newer
+//!   version.
+//! - [`document::DocumentError`] has a new variant, `Conflict`: `save` and
+//!   autosave answer it when another program changed the file.
+//! - [`ImageLoader`]'s disk entries have a new format (they record their
+//!   URL). Entries written before it are fetched again and replaced.
 
 #![deny(missing_docs)]
 

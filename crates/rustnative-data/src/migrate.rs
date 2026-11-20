@@ -139,8 +139,10 @@ impl Migrations {
         keys.iter()
             .filter_map(|key| {
                 let bytes = store.load(key).ok().flatten()?;
-                let (from, value) = open(&bytes);
-                let outcome = self.migrate(value, from, to);
+                let (from, outcome) = match open(&bytes) {
+                    Some((from, value)) => (from, self.migrate(value, from, to)),
+                    None => (1, Err(not_json(1))),
+                };
                 Some(Planned { key: (*key).to_owned(), from, to, outcome })
             })
             .collect()
@@ -168,16 +170,35 @@ struct Envelope {
 }
 
 /// A stored value's version and value. A value written before versioning
-/// (no envelope) is version 1.
-fn open(bytes: &[u8]) -> (u32, Value) {
+/// (no envelope) is version 1. `None` for bytes that are not JSON at all,
+/// which no migration can read (L8-F6).
+fn open(bytes: &[u8]) -> Option<(u32, Value)> {
     if let Ok(envelope) = serde_json::from_slice::<Envelope>(bytes) {
-        return (envelope.version, envelope.value);
+        return Some((envelope.version, envelope.value));
     }
-    (1, serde_json::from_slice(bytes).unwrap_or(Value::Null))
+    serde_json::from_slice(bytes).ok().map(|value| (1, value))
+}
+
+fn not_json(version: u32) -> MigrationError {
+    MigrationError { version, message: "the stored value is not JSON".into() }
+}
+
+fn newer(key: &str, version: u32, latest: u32) -> ServiceError {
+    ServiceError::new(format!(
+        "`{key}` was written by a newer version (schema {version}, this one knows {latest})"
+    ))
 }
 
 /// A [`StateStore`] that versions what it stores and migrates what it
 /// loads; see the [module documentation](self).
+///
+/// Values must be JSON: [`StateStore::save`] refuses anything else rather
+/// than store it as `null`. A value written by a *newer* version of the
+/// application (after the person rolls back an update) is neither read nor
+/// overwritten: both `load` and `save` refuse it, so going forward again
+/// finds it intact. A value saved before versioning that is not JSON loads
+/// as it is when there is nothing to migrate (no steps), and is an error
+/// otherwise.
 pub struct VersionedStore {
     inner: Arc<dyn StateStore>,
     migrations: Migrations,
@@ -202,16 +223,19 @@ impl VersionedStore {
 impl StateStore for VersionedStore {
     fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
         let Some(bytes) = self.inner.load(key)? else { return Ok(None) };
-        let (version, value) = open(&bytes);
         let latest = self.migrations.latest();
+        let Some((version, value)) = open(&bytes) else {
+            // Not JSON (L8-F6): with nothing to migrate it is the value as
+            // saved; otherwise no step can read it.
+            if latest == 1 {
+                return Ok(Some(bytes));
+            }
+            return Err(ServiceError::new(format!("`{key}`: {}", not_json(1))));
+        };
         if version > latest {
             // Written by a newer version of the application: not ours to
-            // read, and not ours to overwrite. A failed load keeps the
-            // component on its default and refuses its writes, so going
-            // back to the newer version finds the value intact (L3-F17).
-            return Err(ServiceError::new(format!(
-                "`{key}` was written by a newer version (schema {version}, this one knows {latest})"
-            )));
+            // read, and (in `save`) not ours to overwrite (L3-F17, L8-F6).
+            return Err(newer(key, version, latest));
         }
         let value = self
             .migrations
@@ -221,8 +245,18 @@ impl StateStore for VersionedStore {
     }
 
     fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
-        let value = serde_json::from_slice(value).unwrap_or(Value::Null);
-        let envelope = Envelope { version: self.migrations.latest(), value };
+        let value = serde_json::from_slice(value).map_err(|error| {
+            ServiceError::new(format!("`{key}` is not JSON, so it cannot be versioned: {error}"))
+        })?;
+        let latest = self.migrations.latest();
+        // Never over a newer version's value, whatever the caller did with
+        // the failed load (L8-F6). A failed read refuses too: we cannot know.
+        if let Some((version, _)) = self.inner.load(key)?.as_deref().and_then(open) {
+            if version > latest {
+                return Err(newer(key, version, latest));
+            }
+        }
+        let envelope = Envelope { version: latest, value };
         let bytes =
             serde_json::to_vec(&envelope).map_err(|error| ServiceError::new(error.to_string()))?;
         self.inner.save(key, &bytes)

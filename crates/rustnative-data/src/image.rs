@@ -9,20 +9,29 @@
 //! any more is cancelled. On top of that, fetched bytes are kept on disk
 //! so a later run decodes without fetching.
 //!
+//! Both caches are bounded in bytes ([`ImageLoader::memory_budget`],
+//! [`ImageLoader::disk_budget`]), and no image is decoded larger than
+//! [`ImageLoader::MAX_SIDE`] on either side. A disk entry records the URL it
+//! was fetched from and is only ever served for that URL; one that cannot
+//! be read or decoded is fetched again. (Entries written before that format
+//! are simply fetched again and replaced.)
+//!
 //! Decoding is the host's: `rustnative_windows::WicDecoder` decodes PNG,
 //! JPEG, GIF, BMP, and TIFF with the Windows Imaging Component and
 //! downscales while decoding. [`PortableDecoder`] decodes binary PPM, for
 //! tests and headless runs.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rustnative_core::{ComponentContext, HttpRequest, HttpService, ImageData};
 
-use crate::query::{Query, QueryClient, QueryError, QueryState};
+use crate::query::{Query, QueryClient, QueryError, QueryKey, QueryState};
 
 /// Turns encoded bytes into pixels.
 pub trait ImageDecoder: Send + Sync {
@@ -115,11 +124,83 @@ impl ImageDecoder for PortableDecoder {
 }
 
 /// A stable 64-bit FNV-1a hash — the disk cache's file names, which must
-/// be the same in every run and every build.
+/// be the same in every run and every build. Names may collide: an entry
+/// also records its URL, and is served for that URL only (L8-F3).
 fn fnv(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// The start of a disk-cache entry: this, the URL's length (`u32`, little
+/// endian), the URL, then the fetched bytes.
+const ENTRY_MAGIC: &[u8] = b"RNIMG1\n";
+
+/// The bytes cached in `file` for `url`, when it holds an entry for exactly
+/// that URL. A hit counts as a use, for least-recently-used eviction.
+fn read_entry(file: &Path, url: &str) -> Option<Vec<u8>> {
+    let mut bytes = std::fs::read(file).ok()?;
+    let rest = bytes.strip_prefix(ENTRY_MAGIC)?;
+    let length = usize::try_from(u32::from_le_bytes(rest.get(..4)?.try_into().ok()?)).ok()?;
+    if rest.get(4..)?.get(..length)? != url.as_bytes() {
+        return None;
+    }
+    if let Ok(handle) = std::fs::File::options().write(true).open(file) {
+        let _ = handle.set_modified(SystemTime::now());
+    }
+    let start = ENTRY_MAGIC.len() + 4 + length;
+    Some(bytes.split_off(start))
+}
+
+/// Writes `bytes` fetched from `url` to `file` (whole or not at all, L8-F1),
+/// then evicts the least recently used entries of its directory until it
+/// holds at most `budget` bytes (L8-F2).
+fn write_entry(file: &Path, url: &str, bytes: &[u8], budget: u64) {
+    let Ok(length) = u32::try_from(url.len()) else { return };
+    let mut entry = Vec::with_capacity(ENTRY_MAGIC.len() + 4 + url.len() + bytes.len());
+    entry.extend_from_slice(ENTRY_MAGIC);
+    entry.extend_from_slice(&length.to_le_bytes());
+    entry.extend_from_slice(url.as_bytes());
+    entry.extend_from_slice(bytes);
+    if u64::try_from(entry.len()).map_or(true, |size| size > budget) {
+        return; // would evict everything else and still not fit
+    }
+    let Some(directory) = file.parent() else { return };
+    let written = std::fs::create_dir_all(directory)
+        .and_then(|()| rustnative_core::fs::write_atomic(file, &entry));
+    if let Err(error) = written {
+        eprintln!("rustnative-data: could not cache {url} in {}: {error}", file.display());
+        return;
+    }
+    // ponytail: lists the directory on every write; keep a running index if
+    // caches of many thousands of entries make that slow.
+    let Ok(listing) = std::fs::read_dir(directory) else { return };
+    let mut entries = listing
+        .filter_map(Result::ok)
+        // Not `write_atomic`'s temporary files (dot-prefixed).
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(|entry| {
+            let metadata = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
+            Some((metadata.modified().ok()?, metadata.len(), entry.path()))
+        })
+        .collect::<Vec<_>>();
+    let mut total = entries.iter().map(|(_, size, _)| size).sum::<u64>();
+    entries.sort();
+    for (_, size, path) in entries {
+        if total <= budget {
+            break;
+        }
+        if path != file && std::fs::remove_file(&path).is_ok() {
+            total -= size;
+        }
+    }
+}
+
+/// The decoded images held in memory, for [`ImageLoader::memory_budget`].
+#[derive(Default)]
+struct Resident {
+    clock: u64,
+    images: HashMap<QueryKey, (u64, usize)>,
 }
 
 /// Loads images for components; see the [module documentation](self).
@@ -129,6 +210,9 @@ pub struct ImageLoader {
     http: Arc<dyn HttpService>,
     decoder: Arc<dyn ImageDecoder>,
     disk: Option<PathBuf>,
+    disk_budget: u64,
+    memory_budget: usize,
+    resident: Rc<RefCell<Resident>>,
     retain: Duration,
 }
 
@@ -145,28 +229,61 @@ impl PartialEq for ImageLoader {
 }
 
 impl ImageLoader {
+    /// The largest width or height an image is decoded at: a larger one is
+    /// scaled down to fit, with or without a `fit` of its own, so a small
+    /// file claiming huge dimensions cannot exhaust memory (L8-F2).
+    pub const MAX_SIDE: u32 = 8192;
+
     /// A loader caching in `client`, fetching with `http`, and decoding with
     /// `decoder`. Decoded images stay in memory for a minute after the last
-    /// component showing them goes.
+    /// component showing them goes, within a memory budget of 128 MiB.
     pub fn new(
         client: QueryClient,
         http: Arc<dyn HttpService>,
         decoder: Arc<dyn ImageDecoder>,
     ) -> Self {
-        Self { client, http, decoder, disk: None, retain: Duration::from_secs(60) }
+        Self {
+            client,
+            http,
+            decoder,
+            disk: None,
+            disk_budget: 256 << 20,
+            memory_budget: 128 << 20,
+            resident: Rc::default(),
+            retain: Duration::from_secs(60),
+        }
     }
 
     /// Keeps fetched bytes in `directory` too (on Windows, conventionally
-    /// `%LOCALAPPDATA%\<app>\cache\images`).
+    /// `%LOCALAPPDATA%\<app>\cache\images`), within the
+    /// [disk budget](Self::disk_budget). The directory is the cache's own:
+    /// eviction removes other files in it too.
     #[must_use]
     pub fn with_disk_cache(mut self, directory: impl Into<PathBuf>) -> Self {
         self.disk = Some(directory.into());
         self
     }
 
-    /// How long a decoded image stays in memory once nothing shows it.
-    // ponytail: memory is bounded by time, not bytes; add a byte budget with
-    // least-recently-used eviction if image-heavy screens need one.
+    /// How many bytes the disk cache may hold (default 256 MiB); the least
+    /// recently used entries are removed past it.
+    #[must_use]
+    pub fn disk_budget(mut self, bytes: u64) -> Self {
+        self.disk_budget = bytes;
+        self
+    }
+
+    /// How many bytes of decoded pixels may stay in memory (default
+    /// 128 MiB). Past it, the least recently shown images that nothing
+    /// shows any more are dropped before their retention time; images on
+    /// screen are never dropped, so they alone can exceed the budget.
+    #[must_use]
+    pub fn memory_budget(mut self, bytes: usize) -> Self {
+        self.memory_budget = bytes;
+        self
+    }
+
+    /// How long a decoded image stays in memory once nothing shows it
+    /// (within the [memory budget](Self::memory_budget)).
     #[must_use]
     pub fn retain_time(mut self, retain: Duration) -> Self {
         self.retain = retain;
@@ -182,37 +299,83 @@ impl ImageLoader {
         fit: Option<(u32, u32)>,
     ) -> QueryState<Rc<ImageData>> {
         let size = fit.map_or_else(|| "full".to_owned(), |(w, h)| format!("{w}x{h}"));
+        let key = QueryKey::new(["image", url, size.as_str()]);
+        // Never decoded past `MAX_SIDE` (L8-F2).
+        let limit = Self::MAX_SIDE;
+        let fit = Some(fit.map_or((limit, limit), |(w, h)| (w.min(limit), h.min(limit))));
         let (http, decoder, disk, owned) =
             (Arc::clone(&self.http), Arc::clone(&self.decoder), self.disk.clone(), url.to_owned());
-        let query = Query::new(["image", url, size.as_str()], move || {
+        let budget = self.disk_budget;
+        let query = Query::new(key.clone(), move || {
             let (http, decoder, url) = (Arc::clone(&http), Arc::clone(&decoder), owned.clone());
             let file = disk.as_ref().map(|directory| directory.join(format!("{:016x}", fnv(&url))));
             async move {
-                let cached = file.as_ref().and_then(|file| std::fs::read(file).ok());
-                let bytes = if let Some(bytes) = cached {
-                    bytes
-                } else {
-                    let response = http.execute(HttpRequest::get(url.clone())).await?;
-                    if response.status() != 200 {
-                        return Err(QueryError::fatal(format!(
-                            "{url} answered {}",
-                            response.status()
-                        )));
+                let decode = |bytes: &[u8]| {
+                    let image = decoder.decode(bytes, fit)?;
+                    if image.width() > limit || image.height() > limit {
+                        return Err(format!("the decoder ignored the {limit}-pixel limit"));
                     }
-                    let bytes = response.body_bytes().to_vec();
-                    if let Some(file) = &file {
-                        if let Some(directory) = file.parent() {
-                            let _ = std::fs::create_dir_all(directory);
-                        }
-                        let _ = std::fs::write(file, &bytes);
-                    }
-                    bytes
+                    Ok(image)
                 };
-                decoder.decode(&bytes, fit).map_err(QueryError::fatal)
+                if let Some(file) = &file {
+                    if let Some(bytes) = read_entry(file, &url) {
+                        if let Ok(image) = decode(&bytes) {
+                            return Ok(image);
+                        }
+                        // Damaged: fetch it again rather than fail for ever
+                        // (L8-F1).
+                        let _ = std::fs::remove_file(file);
+                    }
+                }
+                let response = http.execute(HttpRequest::get(url.clone())).await?;
+                if response.status() != 200 {
+                    return Err(QueryError::fatal(format!("{url} answered {}", response.status())));
+                }
+                let bytes = response.body_bytes();
+                let image = decode(bytes).map_err(QueryError::fatal)?;
+                if let Some(file) = &file {
+                    write_entry(file, &url, bytes, budget);
+                }
+                Ok(image)
             }
         })
         .stale_time(Duration::MAX)
         .retain_time(self.retain);
-        self.client.use_query(context, query)
+        let state = self.client.use_query(context, query);
+        if let QueryState::Success(image) | QueryState::Refreshing(image) = &state {
+            self.hold(&key, image.pixels().len());
+        }
+        state
+    }
+
+    /// Records that the image under `key` (`bytes` of pixels) was just
+    /// shown, and drops the least recently shown images nothing shows any
+    /// more while the total is over the memory budget.
+    fn hold(&self, key: &QueryKey, bytes: usize) {
+        let mut resident = self.resident.borrow_mut();
+        resident.clock += 1;
+        let stamp = resident.clock;
+        resident.images.insert(key.clone(), (stamp, bytes));
+        let mut total = resident.images.values().map(|(_, bytes)| bytes).sum::<usize>();
+        if total <= self.memory_budget {
+            return;
+        }
+        let mut oldest = resident
+            .images
+            .iter()
+            .filter(|(held, _)| *held != key)
+            .map(|(held, &(stamp, bytes))| (stamp, bytes, held.clone()))
+            .collect::<Vec<_>>();
+        oldest.sort();
+        for (_, bytes, held) in oldest {
+            if total <= self.memory_budget {
+                break;
+            }
+            // Gone already (its retention ran out), or dropped now.
+            if !self.client.contains(&held) || self.client.evict_unobserved(&held) {
+                resident.images.remove(&held);
+                total -= bytes;
+            }
+        }
     }
 }

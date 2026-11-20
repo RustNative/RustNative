@@ -182,7 +182,7 @@ impl Row for Message {
 fn a_paging_source_fills_only_the_gaps_and_the_table_persists() {
     let (executor, mut tree, background) = host();
     let store = Arc::new(MemoryStateStore::new());
-    let table = LocalTable::<Message>::persisted("inbox", store.clone(), "inbox");
+    let table = LocalTable::<Message>::persisted("inbox", store.clone(), "inbox").unwrap();
     let fetched = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&fetched);
     let source = PagingSource::new(table.clone(), 10, &background, move |page| {
@@ -204,7 +204,7 @@ fn a_paging_source_fills_only_the_gaps_and_the_table_persists() {
     assert_eq!(*fetched.lock(), [0, 1, 2], "each page once");
     assert_eq!(table.len(), 30);
 
-    let reopened = LocalTable::<Message>::persisted("inbox", store, "inbox");
+    let reopened = LocalTable::<Message>::persisted("inbox", store, "inbox").unwrap();
     assert_eq!(reopened.get("000029").unwrap().text, "#29", "read back from the store");
 }
 
