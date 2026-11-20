@@ -65,9 +65,18 @@ pub struct Security {
     /// application's own listener and the deploy proxy (default 30 s): one
     /// deadline for the whole head, however slowly it trickles. A kept-alive
     /// connection that sends no next request within the same time is closed
-    /// and its slot freed, and so is one whose client reads nothing of its
-    /// response for that long.
+    /// and its slot freed. The same time is the window for
+    /// [`Self::min_send_rate`]: both bound how long a peer may keep the
+    /// server waiting on it, so one setting serves both.
     pub header_timeout: Duration,
+    /// The fewest bytes a second a client must take of its response while
+    /// the server waits on it (default 4 KiB), on the application's own
+    /// listener and the deploy proxy. The waiting is counted in windows of
+    /// [`Self::header_timeout`]; a client that takes less in one, including
+    /// one that reads nothing, is disconnected and its slot freed. Time
+    /// with nothing to send, as between the events of a stream, never
+    /// counts. `0` still disconnects a client that takes nothing at all.
+    pub min_send_rate: u64,
     /// How long a client has to send a request's body, on the
     /// application's own listener (default 30 s); slower is `408`.
     pub body_timeout: Duration,
@@ -96,6 +105,7 @@ impl Default for Security {
             ],
             max_connections: 1024,
             header_timeout: Duration::from_secs(30),
+            min_send_rate: 4096,
             body_timeout: Duration::from_secs(30),
             handler_timeout: Duration::from_secs(60),
             shutdown_grace: Duration::from_secs(10),

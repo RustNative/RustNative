@@ -194,7 +194,7 @@ impl TrafficSplitter {
     }
 
     /// Takes the listener's limits from `security`: `body_limit`,
-    /// `max_connections`, `header_timeout`, and `body_timeout`.
+    /// `max_connections`, `header_timeout`, `min_send_rate`, and `body_timeout`.
     #[must_use]
     pub fn with_limits(mut self, security: &crate::Security) -> Self {
         self.limits = Arc::new(security.clone());
@@ -308,6 +308,7 @@ impl TrafficSplitter {
                 let io = hyper_util::rt::TokioIo::new(crate::stall::WriteDeadline::new(
                     stream,
                     header_timeout,
+                    splitter.limits.min_send_rate,
                 ));
                 let service = hyper::service::service_fn(
                     move |request: http::Request<hyper::body::Incoming>| {

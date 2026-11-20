@@ -28,6 +28,7 @@ fn app(security: Security) -> ServerApp {
             .public(),
         )
         .route("/big", get(|| async { "x".repeat(16 << 20) }).public())
+        .route("/huge", get(|| async { "x".repeat(64 << 20) }).public())
         .route(
             "/panics",
             get(|| async {
@@ -288,6 +289,51 @@ async fn a_client_that_never_reads_its_response_gives_its_slot_back() {
     drop(held);
 }
 
+// L9-F43: a client that keeps reading its response, but below
+// `min_send_rate`, is cut off too, and its slot serves another client.
+// Linux only: Windows loopback buffers absorb the whole response, so the
+// server never waits on the reader there.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_client_that_reads_too_slowly_gives_its_slot_back() {
+    let timeout = Duration::from_millis(500);
+    let address = listen(Security {
+        max_connections: 1,
+        header_timeout: timeout,
+        // 32 MiB a window: far above what the reader takes.
+        min_send_rate: 64 * 1024 * 1024,
+        ..Security::default()
+    })
+    .await;
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let mut slow = socket.connect(address).await.unwrap();
+    slow.write_all(b"GET /huge HTTP/1.1\r\nHost: test\r\n\r\n").await.unwrap();
+    // A few MB a second: well under the floor, but fast enough that no
+    // single wait of the server's lasts the window, so a deadline on each
+    // wait alone would never cut it off; the 64 MiB take many seconds.
+    let trickle = tokio::spawn(async move {
+        let mut buffer = [0u8; 8192];
+        loop {
+            match slow.read(&mut buffer).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => tokio::time::sleep(Duration::from_millis(1)).await,
+            }
+        }
+    });
+    let deadline = Instant::now() + timeout * 6;
+    loop {
+        let served =
+            tokio::time::timeout(Duration::from_millis(500), fetch(address, "/ping")).await;
+        if served.is_ok_and(|response| response.contains("\r\npong\r\n")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the slow reader is cut off and its slot freed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    trickle.abort();
+}
+
 // L9-F8: a handler that panics is a 500, not a reset connection, and one
 // slower than its deadline is a 503.
 #[tokio::test]
@@ -310,5 +356,7 @@ async fn listener_requests_count_in_the_metrics() {
     let address = listen(Security::default()).await;
     assert!(fetch(address, "/ping").await.contains("pong"));
     let metrics = fetch(address, "/metrics").await;
-    assert!(metrics.contains("http_requests_total 1"), "{metrics}");
+    let total =
+        metrics.lines().find_map(|line| line.strip_prefix("http_requests_total ")).map(str::trim);
+    assert_eq!(total, Some("1"), "{metrics}");
 }

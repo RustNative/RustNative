@@ -711,6 +711,7 @@ impl AppService {
                 let io = hyper_util::rt::TokioIo::new(crate::stall::WriteDeadline::new(
                     stream,
                     header_timeout,
+                    service.0.app.security.min_send_rate,
                 ));
                 let answer = move |request: http::Request<hyper::body::Incoming>| {
                     let service = service.clone();
@@ -750,8 +751,8 @@ impl AppService {
                 };
                 // hyper's header deadline is one deadline for each request's
                 // whole head, the first or the next on a kept-alive
-                // connection, and a write that makes no progress for as
-                // long fails: a quiet connection gives its slot back.
+                // connection, and a client that takes too little of its
+                // answer is cut off: a quiet connection gives its slot back.
                 let connection = hyper::server::conn::http1::Builder::new()
                     .timer(hyper_util::rt::TokioTimer::new())
                     .header_read_timeout(header_timeout)

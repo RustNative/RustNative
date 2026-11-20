@@ -1,9 +1,12 @@
-//! A socket whose writes must make progress. hyper bounds how long a peer
+//! A socket whose writes must keep moving. hyper bounds how long a peer
 //! takes to send a request's head, but not how long it takes to read the
-//! answer: a client that asks for a large response and never reads it
-//! would hold its connection slot forever (`L9-F43`). Wrapped in
-//! [`WriteDeadline`], a write that accepts no byte for the deadline fails,
-//! and hyper closes the connection.
+//! answer: a client that asks for a large response and never reads it, or
+//! reads a few bytes now and then, would hold its connection slot forever
+//! (`L9-F43`). Wrapped in [`WriteDeadline`], the time writes spend waiting
+//! on the peer is counted in windows of `limit`; a window in which the peer
+//! took fewer than `floor` bytes fails the write, and hyper closes the
+//! connection. Time with nothing to write (an idle kept-alive connection, a
+//! quiet event stream) never counts.
 
 use std::future::Future;
 use std::io;
@@ -12,37 +15,84 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::time::Instant;
 
-/// `io`, with writes that fail once they have waited `limit` without
-/// progress.
+/// `io`, with writes that fail once the peer takes less than `floor` bytes
+/// over `limit` of waiting.
 pub(crate) struct WriteDeadline<T> {
     io: T,
     limit: Duration,
-    /// Running while a write waits on the peer.
-    stalled: Option<Pin<Box<tokio::time::Sleep>>>,
+    floor: u64,
+    /// Bytes the peer took in this window.
+    taken: u64,
+    /// Waiting counted in this window, besides the wait in progress.
+    waited: Duration,
+    /// When the wait in progress began, and the end of the window it is in.
+    waiting: Option<(Instant, Pin<Box<tokio::time::Sleep>>)>,
 }
 
 impl<T> WriteDeadline<T> {
-    pub(crate) const fn new(io: T, limit: Duration) -> Self {
-        Self { io, limit, stalled: None }
+    /// A window of `limit` of waiting must take `rate` bytes a second.
+    pub(crate) fn new(io: T, limit: Duration, rate: u64) -> Self {
+        // At least one byte: a peer that takes nothing is always too slow.
+        let floor =
+            u64::try_from(u128::from(rate) * limit.as_millis() / 1000).unwrap_or(u64::MAX).max(1);
+        Self { io, limit, floor, taken: 0, waited: Duration::ZERO, waiting: None }
     }
 
-    /// What a write that returned `poll` comes to: progress clears the
-    /// deadline, waiting starts it, and waiting past it is an error.
-    fn watch<R>(&mut self, cx: &mut Context<'_>, poll: Poll<io::Result<R>>) -> Poll<io::Result<R>> {
-        if poll.is_ready() {
-            self.stalled = None;
-            return poll;
+    /// What a write that returned `poll` comes to.
+    fn watch(
+        &mut self,
+        cx: &mut Context<'_>,
+        poll: Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<usize>> {
+        match poll {
+            Poll::Ready(Ok(written)) => {
+                self.moved(written);
+                Poll::Ready(Ok(written))
+            }
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Pending => self.wait(cx),
         }
-        let limit = self.limit;
-        let stalled = self.stalled.get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
-        if stalled.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "the peer stopped reading",
-            )));
+    }
+
+    /// The peer took `written` bytes: the wait in progress, if any, ends.
+    fn moved(&mut self, written: usize) {
+        self.taken = self.taken.saturating_add(u64::try_from(written).unwrap_or(u64::MAX));
+        if let Some((since, _)) = self.waiting.take() {
+            self.waited += since.elapsed();
         }
-        Poll::Pending
+        if self.waited >= self.limit {
+            self.next_window();
+        }
+    }
+
+    fn next_window(&mut self) {
+        self.taken = 0;
+        self.waited = Duration::ZERO;
+    }
+
+    /// A write waits on the peer: the window's end is armed, and reaching
+    /// it with too little taken is an error.
+    fn wait<R>(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<R>> {
+        loop {
+            let left = self.limit.saturating_sub(self.waited);
+            let (_, end) = self
+                .waiting
+                .get_or_insert_with(|| (Instant::now(), Box::pin(tokio::time::sleep(left))));
+            if end.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            if self.taken < self.floor {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the peer is not reading its response",
+                )));
+            }
+            // Enough was taken: the wait goes on in a new window.
+            self.waiting = None;
+            self.next_window();
+        }
     }
 }
 
@@ -83,8 +133,10 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for WriteDeadline<T> {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        let poll = Pin::new(&mut this.io).poll_flush(cx);
-        this.watch(cx, poll)
+        match Pin::new(&mut this.io).poll_flush(cx) {
+            Poll::Ready(result) => Poll::Ready(result),
+            Poll::Pending => this.wait(cx),
+        }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
