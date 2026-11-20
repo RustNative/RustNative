@@ -9,7 +9,8 @@
 //!   stores and commands;
 //! - [`chart`]: line, area, bar, scatter, and pie charts on the draw-list
 //!   path, each with an accessible data table;
-//! - [`idioms`]: the per-host idiom table (`C23`);
+//! - [`idioms`]: the per-host idiom table (`C23`) and the text components
+//!   show themselves ([`Strings`]), which an application translates;
 //! - the role tokens every style is written against, and
 //!   [`with_roles`] to supply them.
 //!
@@ -23,7 +24,7 @@ pub mod idioms;
 pub mod widgets;
 
 pub use chart::{Chart, ChartKind, ChartProps, Series};
-pub use idioms::{IDIOMS, Idioms};
+pub use idioms::{IDIOMS, Idioms, STRINGS, Strings};
 pub use widgets::*;
 
 /// The library's role tokens with their default values

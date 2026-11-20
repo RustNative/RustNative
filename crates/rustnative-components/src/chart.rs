@@ -11,11 +11,17 @@
 //! the focused point is shown beside the chart and announced.
 //!
 //! Axis ticks are "nice numbers": 1, 2, or 5 times a power of ten.
+//!
+//! A value that is not a finite number (NaN, ±∞) is a missing point, as is
+//! a category past the end of a shorter series: it is not drawn, does not
+//! stretch the scale, and is announced as having no value (L8-F4, L8-F17).
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Color, Component, DrawList, Event, KeyCode, LayoutStyle,
     LiveRegion, Node, Paint, Path, Rect, RectF, SizeMode, Vec2, VirtualElement,
 };
+
+use crate::idioms::{STRINGS, Strings, fill};
 
 /// What kind of chart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -78,7 +84,8 @@ pub const PALETTE: [Color; 6] = [
 ];
 
 /// Tick values covering `low..=high` in about `count` steps of 1, 2, or 5
-/// times a power of ten.
+/// times a power of ten. A range too wide for a finite step (near the
+/// limits of `f64`) gets its two ends; non-finite ends get no ticks.
 ///
 /// ```
 /// use rustnative_components::chart::nice_ticks;
@@ -98,6 +105,9 @@ pub fn nice_ticks(low: f64, high: f64, count: usize) -> Vec<f64> {
         .find(|step| *step >= rough)
         .unwrap_or(magnitude * 10.0);
     let first = (low / step).floor() * step;
+    if !(step.is_finite() && step > 0.0 && first.is_finite()) {
+        return [low, high].into_iter().filter(|end| end.is_finite()).collect();
+    }
     let mut ticks = Vec::new();
     let mut tick = first;
     while tick <= high + step * 0.5 && ticks.len() < 64 {
@@ -134,11 +144,20 @@ impl Area {
     }
 }
 
+/// Where `value` sits between `low` (0) and `high` (1). Halved first so
+/// that a range spanning most of `f64` does not overflow to infinity.
+#[allow(clippy::cast_possible_truncation, reason = "a fraction of a plot")]
+fn fraction(value: f64, low: f64, high: f64) -> f32 {
+    let fraction = (value * 0.5 - low * 0.5) / (high * 0.5 - low * 0.5);
+    if fraction.is_finite() { fraction as f32 } else { 0.0 }
+}
+
 /// A chart; see the [module documentation](crate::chart).
 #[derive(Debug)]
 pub struct Chart {
     props: ChartProps,
     focused: Option<(usize, usize)>,
+    strings: Strings,
 }
 
 #[allow(
@@ -154,12 +173,28 @@ impl Chart {
         (width as f32, height as f32)
     }
 
+    /// Value `index` of series `series`, if it exists and is finite.
+    fn value(&self, series: usize, index: usize) -> Option<f64> {
+        let value = *self.props.series.get(series)?.values.get(index)?;
+        value.is_finite().then_some(value)
+    }
+
+    /// The value axis: always finite, `low < high`, and including zero.
     fn range(&self) -> (f64, f64) {
-        let values = self.props.series.iter().flat_map(|series| series.values.iter().copied());
-        let (low, high) = values
-            .fold((0.0_f64, f64::MIN), |(low, high), value| (low.min(value), high.max(value)));
-        let ticks = nice_ticks(low, high.max(low + 1.0), 5);
-        (*ticks.first().unwrap_or(&low), *ticks.last().unwrap_or(&high))
+        let values = self
+            .props
+            .series
+            .iter()
+            .flat_map(|series| series.values.iter().copied())
+            .filter(|value| value.is_finite());
+        let (low, high) =
+            values.fold((0.0_f64, 0.0_f64), |(low, high), value| (low.min(value), high.max(value)));
+        let high = high.max(low + 1.0);
+        let ticks = nice_ticks(low, high, 5);
+        match (ticks.first(), ticks.last()) {
+            (Some(first), Some(last)) if first < last => (*first, *last),
+            _ => (low, high),
+        }
     }
 
     /// The plot area: inside the axis labels.
@@ -168,23 +203,24 @@ impl Chart {
         Area::new(40.0, 10.0, width - 50.0, height - 40.0)
     }
 
-    /// Where value `index` of series `series` is drawn.
-    fn point(&self, series: usize, index: usize) -> Area {
+    /// Where value `index` of series `series` is drawn; `None` for a
+    /// missing point.
+    fn point(&self, series: usize, index: usize) -> Option<Area> {
         let plot = self.plot();
         let count = self.props.categories.len().max(1);
         let (low, high) = self.range();
-        let value = self.props.series[series].values.get(index).copied().unwrap_or(0.0);
-        let y = plot.y + plot.height - ((value - low) / (high - low)) as f32 * plot.height;
+        let value = self.value(series, index)?;
+        let y = plot.y + plot.height - fraction(value, low, high) * plot.height;
         let slot = plot.width / count as f32;
         if self.props.kind == ChartKind::Bar {
             let bars = self.props.series.len().max(1) as f32;
             let width = slot * 0.8 / bars;
             let x = plot.x + slot * index as f32 + slot * 0.1 + width * series as f32;
-            let zero = plot.y + plot.height - ((0.0 - low) / (high - low)) as f32 * plot.height;
-            Area::new(x, y.min(zero), width, (zero - y).abs())
+            let zero = plot.y + plot.height - fraction(0.0, low, high) * plot.height;
+            Some(Area::new(x, y.min(zero), width, (zero - y).abs()))
         } else {
             let x = plot.x + slot * (index as f32 + 0.5);
-            Area::new(x - 4.0, y - 4.0, 8.0, 8.0)
+            Some(Area::new(x - 4.0, y - 4.0, 8.0, 8.0))
         }
     }
 
@@ -202,7 +238,7 @@ impl Chart {
         }
         let (low, high) = self.range();
         for tick in nice_ticks(low, high, 5) {
-            let y = plot.y + plot.height - ((tick - low) / (high - low)) as f32 * plot.height;
+            let y = plot.y + plot.height - fraction(tick, low, high) * plot.height;
             list = list
                 .stroke_line(
                     Vec2::new(plot.x, y),
@@ -233,14 +269,21 @@ impl Chart {
                 (0..data.values.len()).map(|index| self.point(series, index)).collect::<Vec<_>>();
             match self.props.kind {
                 ChartKind::Bar => {
-                    for rect in points {
+                    for rect in points.into_iter().flatten() {
                         list = list.fill_rect(rect.rect(), Paint::color(color));
                     }
                 }
                 ChartKind::Line | ChartKind::Area | ChartKind::Scatter => {
-                    let centers =
-                        points.iter().map(|rect| (rect.x + 4.0, rect.y + 4.0)).collect::<Vec<_>>();
-                    if self.props.kind != ChartKind::Scatter && !centers.is_empty() {
+                    // A missing point breaks the line: each run of present
+                    // points is drawn on its own, never joined across a gap.
+                    let runs = points.split(Option::is_none).map(|run| {
+                        run.iter()
+                            .flatten()
+                            .map(|rect| (rect.x + 4.0, rect.y + 4.0))
+                            .collect::<Vec<_>>()
+                    });
+                    let lines = self.props.kind != ChartKind::Scatter;
+                    for centers in runs.filter(|centers| lines && !centers.is_empty()) {
                         let mut path = Path::new().move_to(centers[0].0, centers[0].1);
                         for (x, y) in &centers[1..] {
                             path = path.line_to(*x, *y);
@@ -260,7 +303,7 @@ impl Chart {
                         }
                         list = list.stroke_path(path, Paint::color(color).stroke_width(2.0));
                     }
-                    for rect in points {
+                    for rect in points.into_iter().flatten() {
                         list = list.fill_ellipse(rect.rect(), Paint::color(color));
                     }
                 }
@@ -276,11 +319,17 @@ impl Chart {
         let (cx, cy) = (plot.x + plot.width / 2.0, plot.y + plot.height / 2.0);
         let values =
             self.props.series.first().map(|series| series.values.clone()).unwrap_or_default();
-        let total: f64 = values.iter().map(|value| value.max(0.0)).sum();
+        // A missing or negative value is no wedge. Halved so that a sum of
+        // huge values stays finite.
+        let share = |value: f64| if value.is_finite() { value.max(0.0) * 0.5 } else { 0.0 };
+        let total: f64 = values.iter().map(|value| share(*value)).sum();
         let mut angle = -std::f64::consts::FRAC_PI_2;
         for (index, value) in values.iter().enumerate() {
-            let sweep =
-                if total > 0.0 { value.max(0.0) / total * std::f64::consts::TAU } else { 0.0 };
+            let sweep = if total > 0.0 && total.is_finite() {
+                share(*value) / total * std::f64::consts::TAU
+            } else {
+                0.0
+            };
             let mut path = Path::new().move_to(cx, cy);
             let steps = ((sweep / 0.1).ceil().max(1.0)) as usize;
             for step in 0..=steps {
@@ -296,7 +345,7 @@ impl Chart {
     fn draw_focus(&self, list: DrawList) -> DrawList {
         match self.focused {
             Some((series, index)) if self.props.kind != ChartKind::Pie => {
-                let rect = self.point(series, index);
+                let Some(rect) = self.point(series, index) else { return list };
                 let ring =
                     RectF::new(rect.x - 3.0, rect.y - 3.0, rect.width + 6.0, rect.height + 6.0);
                 list.stroke_rect(ring, Paint::color(Color::rgb(0, 0, 0)).stroke_width(2.0))
@@ -306,39 +355,60 @@ impl Chart {
     }
 
     fn announcement(&self, series: usize, index: usize) -> String {
-        let name = &self.props.series[series].name;
+        let name = self.props.series.get(series).map_or("", |series| series.name.as_str());
         let category = self.props.categories.get(index).map_or("", String::as_str);
-        let value = self.props.series[series].values.get(index).copied().unwrap_or(0.0);
-        format!("{name}, {category}: {}", number(value))
+        match self.value(series, index) {
+            Some(value) => fill(
+                &self.strings.chart_point,
+                &[("series", name), ("category", category), ("value", &number(value))],
+            ),
+            None => fill(&self.strings.chart_no_value, &[("series", name), ("category", category)]),
+        }
+    }
+
+    /// One series' part of the summary: its range over the finite values,
+    /// and how many are missing.
+    fn series_summary(&self, series: &Series) -> String {
+        let strings = &self.strings;
+        let finite = series.values.iter().copied().filter(|value| value.is_finite());
+        let range = finite.fold(None, |range: Option<(f64, f64)>, value| {
+            Some(range.map_or((value, value), |(low, high)| (low.min(value), high.max(value))))
+        });
+        let Some((low, high)) = range else {
+            return fill(&strings.chart_empty, &[("series", &series.name)]);
+        };
+        let mut part = fill(
+            &strings.chart_range,
+            &[("series", &series.name), ("low", &number(low)), ("high", &number(high))],
+        );
+        let missing = series.values.iter().filter(|value| !value.is_finite()).count();
+        if missing > 0 {
+            part += &fill(&strings.chart_missing, &[("count", &missing.to_string())]);
+        }
+        part
     }
 
     /// A one-sentence summary: what a screen reader reads first.
     #[must_use]
     pub fn summary(&self) -> String {
-        let kind = match self.props.kind {
-            ChartKind::Line => "Line chart",
-            ChartKind::Area => "Area chart",
-            ChartKind::Bar => "Bar chart",
-            ChartKind::Scatter => "Scatter chart",
-            ChartKind::Pie => "Pie chart",
-        };
-        let parts = self
-            .props
-            .series
-            .iter()
-            .map(|series| {
-                let (low, high) =
-                    series.values.iter().fold((f64::MAX, f64::MIN), |(low, high), value| {
-                        (low.min(*value), high.max(*value))
-                    });
-                format!("{} from {} to {}", series.name, number(low), number(high))
-            })
-            .collect::<Vec<_>>();
-        format!(
-            "{kind} of {} series over {} categories: {}.",
-            self.props.series.len(),
-            self.props.categories.len(),
-            parts.join("; ")
+        let strings = &self.strings;
+        let kind = &strings.chart_kinds[match self.props.kind {
+            ChartKind::Line => 0,
+            ChartKind::Area => 1,
+            ChartKind::Bar => 2,
+            ChartKind::Scatter => 3,
+            ChartKind::Pie => 4,
+        }];
+        let parts = self.props.series.iter().map(|series| self.series_summary(series));
+        let parts = parts.collect::<Vec<_>>();
+        fill(
+            &strings.chart_summary,
+            &[
+                ("kind", kind),
+                ("series", &self.props.series.len().to_string()),
+                ("categories", &self.props.categories.len().to_string()),
+                ("parts", &parts.join("; ")),
+            ],
         )
     }
 
@@ -352,7 +422,7 @@ impl Chart {
                 let rect = if self.props.kind == ChartKind::Pie {
                     self.plot()
                 } else {
-                    self.point(series, index)
+                    self.point(series, index).unwrap_or_else(|| self.plot())
                 };
                 let bounds = Rect::new(
                     rect.x as i32,
@@ -383,7 +453,7 @@ impl Component for Chart {
     type Message = ();
 
     fn new(props: ChartProps) -> Self {
-        Self { props, focused: None }
+        Self { props, focused: None, strings: Strings::default() }
     }
     fn props(&self) -> &ChartProps {
         &self.props
@@ -400,7 +470,7 @@ impl Component for Chart {
             .width(SizeMode::Fixed(width as i32))
             .height(SizeMode::Fixed(height as i32));
         let focused = self.focused.map_or_else(
-            || "Focus the chart and use the arrow keys to read its points.".to_owned(),
+            || self.strings.chart_hint.clone(),
             |(series, index)| self.announcement(series, index),
         );
         Node::column(
@@ -413,6 +483,11 @@ impl Component for Chart {
                 ),
             ],
         )
+    }
+
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        self.strings = context.env(&STRINGS);
+        self.view()
     }
 
     fn update(&mut self, event: Event) {
@@ -432,5 +507,82 @@ impl Component for Chart {
             KeyCode::End => (series, length.saturating_sub(1)),
             _ => return,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chart(kind: ChartKind, series: Vec<Series>) -> Chart {
+        Chart::new(ChartProps {
+            kind,
+            title: "Returns".into(),
+            categories: vec!["Jan".into(), "Feb".into(), "Mar".into()],
+            series,
+            width: 300,
+            height: 200,
+        })
+    }
+
+    #[test]
+    fn a_missing_point_is_announced_as_missing() {
+        // L8-F17: the announcement read a point past the series' end as 0.
+        let mut chart = chart(
+            ChartKind::Line,
+            vec![Series::new("Revenue", [1.0, 2.0, 3.0]), Series::new("Returns", [1.0, 2.0])],
+        );
+        for key in [KeyCode::End, KeyCode::ArrowDown] {
+            chart.update(Event::KeyDown {
+                target: None,
+                key,
+                modifiers: rustnative_core::KeyModifiers::default(),
+            });
+        }
+        assert_eq!(chart.focused, Some((1, 2)));
+        assert_eq!(chart.announcement(1, 2), "Returns, Mar: no value");
+    }
+
+    #[test]
+    fn an_empty_series_has_no_range_in_the_summary() {
+        // L8-F17: an empty series folded from (MAX, MIN) to a 309-digit range.
+        let chart = chart(ChartKind::Bar, vec![Series::new("Empty", []), Series::new("A", [2.0])]);
+        let summary = chart.summary();
+        assert_eq!(
+            summary,
+            "Bar chart of 2 series over 3 categories: Empty has no values; A from 2 to 2."
+        );
+    }
+
+    #[test]
+    fn non_finite_values_are_missing_points_not_geometry() {
+        // L8-F4, L8-F10 (chart): NaN and ±∞ flowed into the scale and the draw list.
+        let values = [f64::NAN, f64::INFINITY, 3.0];
+        for kind in
+            [ChartKind::Line, ChartKind::Area, ChartKind::Bar, ChartKind::Scatter, ChartKind::Pie]
+        {
+            let mut chart = chart(
+                kind,
+                vec![Series::new("A", values), Series::new("B", [f64::NEG_INFINITY, 1.0, 2.0])],
+            );
+            chart.update(Event::KeyDown {
+                target: None,
+                key: KeyCode::Home,
+                modifiers: rustnative_core::KeyModifiers::default(),
+            });
+            let (low, high) = chart.range();
+            assert!(low.is_finite() && high.is_finite() && low < high, "{kind:?}: {low}..{high}");
+            let drawn = format!("{:?}", chart.draw());
+            assert!(!drawn.contains("NaN") && !drawn.contains("inf"), "{kind:?}: {drawn}");
+            assert_eq!(chart.announcement(0, 1), "A, Feb: no value");
+            assert!(chart.summary().contains("A from 3 to 3, 2 missing"), "{}", chart.summary());
+        }
+    }
+
+    #[test]
+    fn extreme_finite_values_keep_the_geometry_finite() {
+        let chart = chart(ChartKind::Line, vec![Series::new("A", [-f64::MAX, 0.0, f64::MAX])]);
+        let drawn = format!("{:?}", chart.draw());
+        assert!(!drawn.contains("NaN") && !drawn.contains("inf"), "{drawn}");
     }
 }

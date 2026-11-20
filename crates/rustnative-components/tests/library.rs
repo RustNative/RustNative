@@ -32,6 +32,7 @@ const CANCEL: CommandId = CommandId::new("gallery.cancel");
 thread_local! {
     static INVOKED: RefCell<Vec<CommandId>> = const { RefCell::new(Vec::new()) };
     static STORES: RefCell<Option<Stores>> = const { RefCell::new(None) };
+    static TEXT: RefCell<Option<rustnative_components::Strings>> = const { RefCell::new(None) };
 }
 
 #[derive(Clone)]
@@ -73,6 +74,9 @@ impl Component for Gallery {
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         for (id, name) in [(SAVE, "Save"), (OK, "OK"), (CANCEL, "Cancel")] {
             context.command(Command::new(id, name));
+        }
+        if let Some(strings) = TEXT.with(|text| text.borrow().clone()) {
+            context.provide_env(&rustnative_components::STRINGS, strings);
         }
         let s = self.stores.clone();
         let name = s.name.clone();
@@ -435,4 +439,119 @@ fn every_badge_tone_reads_in_a_dark_scheme() {
             assert!(ratio >= 4.5, "{:?}: {text:?} on {fill:?} is {ratio:.2}:1", badge.name);
         }
     }
+}
+
+/// The sort key the table promises: numbers (by value) before text (by
+/// lower-cased text).
+fn table_key(cell: &str) -> (bool, f64, String) {
+    match cell.parse::<f64>() {
+        Ok(number) => (false, number, String::new()),
+        Err(_) => (true, 0.0, cell.to_lowercase()),
+    }
+}
+
+#[test]
+fn sorting_a_column_of_mixed_numbers_and_text_is_a_total_order() {
+    // L8-F11: the comparator mixed numeric and text comparison, which is not a
+    // total order, and `sort_by` panics when it notices.
+    let cells = ["n", "nx", "7n", "N/A", "—", "", "3 kg", "-2.5", "1e3", "NaN", "inf", "Ab", "ab"];
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for _ in 0..300 {
+        let rows = (0..64)
+            .map(|_| {
+                let pick = usize::try_from(next() % 40).unwrap();
+                let cell =
+                    cells.get(pick).map_or_else(|| pick.to_string(), |cell| (*cell).to_owned());
+                vec![cell]
+            })
+            .collect::<Vec<_>>();
+        for ascending in [true, false] {
+            let order = sorted_order(&rows, Some((0, ascending)));
+            let mut rows_shown = order.clone();
+            rows_shown.sort_unstable();
+            assert_eq!(
+                rows_shown,
+                (0..rows.len()).collect::<Vec<_>>(),
+                "a permutation of the rows"
+            );
+            for pair in order.windows(2) {
+                let (a, b) = (table_key(&rows[pair[0]][0]), table_key(&rows[pair[1]][0]));
+                let ordering = a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then_with(|| a.2.cmp(&b.2));
+                let expected = if ascending { ordering.is_le() } else { ordering.is_ge() };
+                assert!(expected, "{:?} then {:?}", rows[pair[0]], rows[pair[1]]);
+            }
+        }
+    }
+    let rows = vec![vec!["N/A".into()], vec!["10".into()], vec!["2".into()]];
+    assert_eq!(sorted_order(&rows, Some((0, true))), vec![2, 1, 0], "numbers before text");
+}
+
+#[test]
+fn a_dismissed_toasts_old_timer_leaves_a_new_toast_with_the_same_text() {
+    // L8-F18: the timer was matched to its toast by text.
+    let mut app = launch();
+    stores().toast.set(Some("Saved".into()));
+    app.settle();
+    app.advance(Duration::from_secs(3));
+    app.click(&Query::key("dismiss")).unwrap();
+    assert_eq!(stores().toast.get(), None);
+    stores().toast.set(Some("Saved".into()));
+    app.settle();
+    app.advance(Duration::from_secs(2));
+    assert_eq!(stores().toast.get().as_deref(), Some("Saved"), "the first timer is stale");
+    app.advance(Duration::from_secs(3));
+    assert_eq!(stores().toast.get(), None, "its own timer dismisses it");
+}
+
+#[test]
+fn showing_the_same_toast_again_restarts_its_timer() {
+    // L8-F18: repeating the text did not extend it.
+    let mut app = launch();
+    stores().toast.set(Some("Saved".into()));
+    app.settle();
+    app.advance(Duration::from_secs(3));
+    stores().toast.set(Some("Saved".into()));
+    app.settle();
+    app.advance(Duration::from_secs(2));
+    assert_eq!(stores().toast.get().as_deref(), Some("Saved"));
+    app.advance(Duration::from_secs(3));
+    assert_eq!(stores().toast.get(), None);
+}
+
+#[test]
+fn a_tree_view_keeps_what_was_expanded_when_an_item_is_added() {
+    // L8-F15 (1): `set_props` rebuilt the navigation and collapsed the tree.
+    let item = |id: &str, parent: Option<&str>| TreeItem {
+        id: id.into(),
+        parent: parent.map(Into::into),
+        label: id.into(),
+    };
+    let mut tree =
+        TreeView::new(TreeViewProps { items: vec![item("src", None), item("main", Some("src"))] });
+    tree.update(Event::Click { target: NodeId::from_key("node-src") });
+    assert!(format!("{:?}", tree.view()).contains("main"), "expanded");
+    tree.set_props(TreeViewProps {
+        items: vec![item("src", None), item("main", Some("src")), item("lib", Some("src"))],
+    });
+    let view = format!("{:?}", tree.view());
+    assert!(view.contains("main") && view.contains("lib"), "still expanded: {view}");
+}
+
+#[test]
+fn component_text_comes_from_the_environment() {
+    // L8-F15 (4): fixed English.
+    use rustnative_components::Strings;
+    TEXT.with(|text| {
+        *text.borrow_mut() = Some(Strings { dismiss: "Schließen".into(), ..Strings::default() });
+    });
+    let mut app = launch();
+    stores().toast.set(Some("Gespeichert".into()));
+    app.settle();
+    assert!(app.find(&Query::text("Schließen")).is_ok(), "{}", app.golden());
 }

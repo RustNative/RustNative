@@ -22,7 +22,7 @@ use rustnative_core::{
 };
 
 use crate::behaviour::{ListSelection, Outcome, TreeItem, TreeNav};
-use crate::idioms::{IDIOMS, Idioms};
+use crate::idioms::{IDIOMS, Idioms, STRINGS, Strings};
 
 fn clicked(event: &Event, key: &str) -> bool {
     matches!(event, Event::Click { target } if *target == NodeId::from_key(key))
@@ -237,7 +237,8 @@ impl Component for SearchField {
                 .name(self.props.label.clone())
                 .focusable(true),
         );
-        Node::row("search", [field, Node::button("clear", "Clear").disabled(empty)])
+        let clear = context.env(&STRINGS).clear;
+        Node::row("search", [field, Node::button("clear", clear).disabled(empty)])
     }
 }
 
@@ -484,6 +485,7 @@ pub struct ProgressIndicatorProps {
 #[derive(Debug)]
 pub struct ProgressIndicator {
     props: ProgressIndicatorProps,
+    working: String,
 }
 
 impl ProgressIndicator {
@@ -491,7 +493,7 @@ impl ProgressIndicator {
         let status = self
             .props
             .percent
-            .map_or_else(|| "Working…".to_owned(), |percent| format!("{percent}%"));
+            .map_or_else(|| self.working.clone(), |percent| format!("{percent}%"));
         Node::column(
             "progress",
             [
@@ -504,7 +506,27 @@ impl ProgressIndicator {
         )
     }
 }
-stateless!(ProgressIndicator, ProgressIndicatorProps);
+impl Component for ProgressIndicator {
+    type Props = ProgressIndicatorProps;
+    type Message = ();
+    fn new(props: ProgressIndicatorProps) -> Self {
+        Self { props, working: Strings::default().working }
+    }
+    fn props(&self) -> &ProgressIndicatorProps {
+        &self.props
+    }
+    fn set_props(&mut self, props: ProgressIndicatorProps) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        self.render_view()
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.working = context.env(&STRINGS).working;
+        self.render_view()
+    }
+}
 
 /// A toolbar.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -619,8 +641,8 @@ impl Component for Dialog {
         self.idioms = context.env(&IDIOMS);
         if self.idioms.escape_dismisses {
             // Escape invokes the cancel command wherever focus is inside.
-            let (cancel, _) = self.props.cancel;
-            context.command(rustnative_core::Command::new(cancel, "Cancel").shortcut(
+            let (cancel, label) = self.props.cancel.clone();
+            context.command(rustnative_core::Command::new(cancel, label).shortcut(
                 rustnative_core::Shortcut::new(
                     KeyCode::Escape,
                     rustnative_core::KeyModifiers::default(),
@@ -647,17 +669,25 @@ impl Default for ToastProps {
 }
 
 /// A brief message that dismisses itself, announced politely.
+///
+/// Every write of a message shows it anew and restarts its timer, even
+/// with the same text. A timer belongs to the write that started it (the
+/// store's version), so an older timer never closes a newer toast (L8-F18).
 #[derive(Debug)]
 pub struct Toast {
     props: ToastProps,
-    shown: Option<String>,
+    /// The store version whose timer is running.
+    timed: Option<u64>,
+    dismiss: String,
 }
 
 impl Component for Toast {
     type Props = ToastProps;
-    type Message = String;
+    /// The store version a timer was started for (the message text until
+    /// L8-F18; an application never sends this message itself).
+    type Message = u64;
     fn new(props: ToastProps) -> Self {
-        Self { props, shown: None }
+        Self { props, timed: None, dismiss: Strings::default().dismiss }
     }
     fn props(&self) -> &ToastProps {
         &self.props
@@ -673,29 +703,32 @@ impl Component for Toast {
             self.props.message.set(None);
         }
     }
-    fn message(&mut self, expired: String) {
-        // Only the message this timer was started for.
-        if self.props.message.get().as_deref() == Some(expired.as_str()) {
+    fn message(&mut self, expired: u64) {
+        // Only if nothing was written since this timer's message.
+        if self.props.message.version() == expired && self.props.message.read(Option::is_some) {
             self.props.message.set(None);
         }
     }
-    fn render(&mut self, context: &mut ComponentContext<'_, String>) -> Node {
-        let message = context.select(&self.props.message, Clone::clone);
-        if message != self.shown {
-            self.shown.clone_from(&message);
-            if let Some(text) = message.clone() {
-                let scheduler = context.task_scope().scheduler().clone();
-                let duration = self.props.duration;
-                context.task_scope().spawn_with(SuspendRule::Defer, async move {
-                    scheduler.sleep(duration).await;
-                    text
-                });
-            }
+    fn render(&mut self, context: &mut ComponentContext<'_, u64>) -> Node {
+        self.dismiss = context.env(&STRINGS).dismiss;
+        // The version is part of the selection so that writing the same
+        // text again renders, and restarts the timer.
+        let store = self.props.message.clone();
+        let (message, version) =
+            context.select(&self.props.message, move |message| (message.clone(), store.version()));
+        if message.is_some() && self.timed != Some(version) {
+            self.timed = Some(version);
+            let scheduler = context.task_scope().scheduler().clone();
+            let duration = self.props.duration;
+            context.task_scope().spawn_with(SuspendRule::Defer, async move {
+                scheduler.sleep(duration).await;
+                version
+            });
         }
         match message {
             Some(text) => Node::row(
                 "toast",
-                [Node::label("message", text), Node::button("dismiss", "Dismiss")],
+                [Node::label("message", text), Node::button("dismiss", self.dismiss.clone())],
             )
             .with_class(classes!("bg-on-surface text-surface rounded p-2"))
             .with_accessibility(
@@ -798,6 +831,8 @@ pub struct ListView {
     props: ListViewProps,
     behaviour: ListSelection,
     range: VirtualRange,
+    /// Headers and items in order, rebuilt only when the props change.
+    rows: Vec<ListRow>,
 }
 
 /// One row of a sectioned list: a header or an item.
@@ -808,10 +843,10 @@ enum ListRow {
 }
 
 impl ListView {
-    fn rows(&self) -> Vec<ListRow> {
-        let mut rows = Vec::with_capacity(self.props.items.len() + self.props.sections.len());
-        let mut sections = self.props.sections.iter().enumerate().peekable();
-        for item in 0..self.props.items.len() {
+    fn rows(props: &ListViewProps) -> Vec<ListRow> {
+        let mut rows = Vec::with_capacity(props.items.len() + props.sections.len());
+        let mut sections = props.sections.iter().enumerate().peekable();
+        for item in 0..props.items.len() {
             while let Some((section, _)) = sections.next_if(|(_, (at, _))| *at <= item) {
                 rows.push(ListRow::Header(section));
             }
@@ -826,13 +861,15 @@ impl Component for ListView {
     type Message = ();
     fn new(props: ListViewProps) -> Self {
         let behaviour = ListSelection::single(props.items.len());
-        Self { props, behaviour, range: VirtualRange::EMPTY }
+        let rows = Self::rows(&props);
+        Self { props, behaviour, range: VirtualRange::EMPTY, rows }
     }
     fn props(&self) -> &ListViewProps {
         &self.props
     }
     fn set_props(&mut self, props: ListViewProps) {
         self.behaviour.set_count(props.items.len());
+        self.rows = Self::rows(&props);
         self.props = props;
     }
     fn view(&self) -> Node {
@@ -847,7 +884,15 @@ impl Component for ListView {
                 }
             }
             Event::Click { target } => {
-                if let Some(index) = (0..self.props.items.len())
+                // Only the rows on screen can be clicked: matching those keeps
+                // a click O(visible), not O(items) (L8-F15).
+                if let Some(index) = self
+                    .range
+                    .indices()
+                    .filter_map(|row| match self.rows.get(row)? {
+                        ListRow::Item(index) => Some(*index),
+                        ListRow::Header(_) => None,
+                    })
                     .find(|index| target == NodeId::from_key(&format!("item-{index}")))
                 {
                     self.behaviour.click(index, rustnative_core::KeyModifiers::default());
@@ -859,7 +904,7 @@ impl Component for ListView {
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let selected = context.select(&self.props.selected, |selected| *selected);
-        let rows = self.rows();
+        let rows = &self.rows;
         let count = u32::try_from(self.props.items.len()).unwrap_or(u32::MAX);
         let visible = self.range.indices().filter_map(|row| {
             let node = match rows.get(row)? {
@@ -1032,20 +1077,52 @@ pub struct DataTable {
     range: VirtualRange,
 }
 
-/// The order `rows` are shown in under `sort`: numbers compare as numbers.
+/// How a cell sorts: every number before any text, numbers by value and
+/// text by its lower-cased form. A total order (L8-F11): comparing a number
+/// with text never falls back to comparing them as text.
+#[derive(Debug, PartialEq)]
+enum CellKey {
+    Number(f64),
+    Text(String),
+}
+
+impl CellKey {
+    fn new(cell: &str) -> Self {
+        cell.parse::<f64>().map_or_else(|_| Self::Text(cell.to_lowercase()), Self::Number)
+    }
+}
+
+impl Eq for CellKey {}
+
+impl PartialOrd for CellKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CellKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => a.total_cmp(b),
+            (Self::Number(_), Self::Text(_)) => std::cmp::Ordering::Less,
+            (Self::Text(_), Self::Number(_)) => std::cmp::Ordering::Greater,
+            (Self::Text(a), Self::Text(b)) => a.cmp(b),
+        }
+    }
+}
+
+/// The order `rows` are shown in under `sort`: numbers (by value) before
+/// text (case-insensitively). Each cell is parsed once.
 #[must_use]
 pub fn sorted_order(rows: &[Vec<String>], sort: Sort) -> Vec<usize> {
     let mut order = (0..rows.len()).collect::<Vec<_>>();
     if let Some((column, ascending)) = sort {
-        let key = |row: usize| rows[row].get(column).map_or("", String::as_str);
-        order.sort_by(|a, b| {
-            let (a, b) = (key(*a), key(*b));
-            let ordering = match (a.parse::<f64>(), b.parse::<f64>()) {
-                (Ok(a), Ok(b)) => a.total_cmp(&b),
-                _ => a.to_lowercase().cmp(&b.to_lowercase()),
-            };
-            if ascending { ordering } else { ordering.reverse() }
-        });
+        let key = |row: &usize| CellKey::new(rows[*row].get(column).map_or("", String::as_str));
+        if ascending {
+            order.sort_by_cached_key(key);
+        } else {
+            order.sort_by_cached_key(|row| std::cmp::Reverse(key(row)));
+        }
     }
     order
 }
@@ -1152,18 +1229,21 @@ impl Component for TreeView {
         &self.props
     }
     fn set_props(&mut self, props: TreeViewProps) {
-        self.nav = TreeNav::new(props.items.clone());
+        // Keeps what was expanded and focused (L8-F15).
+        self.nav.set_items(props.items.clone());
         self.props = props;
     }
     fn view(&self) -> Node {
         let focused = self.nav.focused().map(str::to_owned);
         let expanded: &BTreeSet<String> = self.nav.expanded();
+        let parents = self
+            .props
+            .items
+            .iter()
+            .filter_map(|item| item.parent.as_deref())
+            .collect::<BTreeSet<_>>();
         let rows = self.nav.visible().into_iter().map(|(item, depth)| {
-            let has_children = self
-                .props
-                .items
-                .iter()
-                .any(|child| child.parent.as_deref() == Some(item.id.as_str()));
+            let has_children = parents.contains(item.id.as_str());
             let marker = if !has_children {
                 "  "
             } else if expanded.contains(&item.id) {
@@ -1191,13 +1271,14 @@ impl Component for TreeView {
                 self.nav.key(key);
             }
             Event::Click { target } => {
-                if let Some(item) = self
-                    .props
-                    .items
-                    .iter()
-                    .find(|item| target == NodeId::from_key(&format!("node-{}", item.id)))
+                // Only shown rows can be clicked (L8-F15).
+                if let Some(id) = self
+                    .nav
+                    .visible()
+                    .into_iter()
+                    .find(|(item, _)| target == NodeId::from_key(&format!("node-{}", item.id)))
+                    .map(|(item, _)| item.id.clone())
                 {
-                    let id = item.id.clone();
                     self.nav.toggle(&id);
                 }
             }
@@ -1265,6 +1346,7 @@ impl Component for CommandPalette {
         }
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let strings = context.env(&STRINGS);
         let query = context.select(&self.props.query, String::clone);
         let matches = palette_matches(&self.props.commands, &query);
         let results = matches.iter().map(|index| {
@@ -1276,7 +1358,7 @@ impl Component for CommandPalette {
             [
                 Node::text_input("query", query).with_accessibility(
                     AccessibilityInfo::new(AccessibilityRole::TextInput)
-                        .name("Command")
+                        .name(strings.command)
                         .focusable(true),
                 ),
                 Node::column("results", results.collect::<Vec<_>>())
@@ -1284,7 +1366,7 @@ impl Component for CommandPalette {
             ],
         )
         .with_accessibility(
-            AccessibilityInfo::new(AccessibilityRole::Dialog).name("Command palette"),
+            AccessibilityInfo::new(AccessibilityRole::Dialog).name(strings.command_palette),
         )
     }
 }

@@ -43,3 +43,107 @@ impl Default for Idioms {
 
 /// The environment key components read their host's idioms from.
 pub static IDIOMS: EnvKey<Idioms> = EnvKey::new("rustnative.components.idioms", Idioms::default);
+
+/// The text components show or speak themselves, as opposed to text an
+/// application passes in its props (L8-F15). English by default; an
+/// application that translates provides its own with
+/// `ComponentContext::provide_env(&STRINGS, ..)`.
+///
+/// The `chart_*` templates name their parts in braces; each part is
+/// replaced by its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Strings {
+    /// A progress indicator whose percentage is unknown.
+    pub working: String,
+    /// A toast's dismiss button.
+    pub dismiss: String,
+    /// A search field's clear button.
+    pub clear: String,
+    /// The accessible name of a command palette.
+    pub command_palette: String,
+    /// The accessible name of a command palette's query field.
+    pub command: String,
+    /// A chart's status line before a point is focused.
+    pub chart_hint: String,
+    /// A chart point with no value (missing, or not a finite number):
+    /// `{series}`, `{category}`.
+    pub chart_no_value: String,
+    /// A chart point: `{series}`, `{category}`, `{value}`.
+    pub chart_point: String,
+    /// The names of the chart kinds: line, area, bar, scatter, pie.
+    pub chart_kinds: [String; 5],
+    /// A chart's summary: `{kind}`, `{series}`, `{categories}`, `{parts}`.
+    pub chart_summary: String,
+    /// One series in the summary: `{series}`, `{low}`, `{high}`.
+    pub chart_range: String,
+    /// A series with no finite values: `{series}`.
+    pub chart_empty: String,
+    /// Appended to a series' range when some of its values are missing:
+    /// `{count}`.
+    pub chart_missing: String,
+}
+
+impl Default for Strings {
+    fn default() -> Self {
+        Self {
+            working: "Working…".into(),
+            dismiss: "Dismiss".into(),
+            clear: "Clear".into(),
+            command_palette: "Command palette".into(),
+            command: "Command".into(),
+            chart_hint: "Focus the chart and use the arrow keys to read its points.".into(),
+            chart_no_value: "{series}, {category}: no value".into(),
+            chart_point: "{series}, {category}: {value}".into(),
+            chart_kinds: [
+                "Line chart".into(),
+                "Area chart".into(),
+                "Bar chart".into(),
+                "Scatter chart".into(),
+                "Pie chart".into(),
+            ],
+            chart_summary: "{kind} of {series} series over {categories} categories: {parts}."
+                .into(),
+            chart_range: "{series} from {low} to {high}".into(),
+            chart_empty: "{series} has no values".into(),
+            chart_missing: ", {count} missing".into(),
+        }
+    }
+}
+
+/// The environment key components read their own text from.
+pub static STRINGS: EnvKey<Strings> =
+    EnvKey::new("rustnative.components.strings", Strings::default);
+
+/// `template` with each `{name}` in `parts` replaced by its value, in one
+/// pass: braces inside a value are not expanded again.
+pub(crate) fn fill(template: &str, parts: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once('{') {
+        out.push_str(before);
+        let part = parts
+            .iter()
+            .find_map(|(name, value)| Some((*value, after.strip_prefix(name)?.strip_prefix('}')?)));
+        if let Some((value, tail)) = part {
+            out.push_str(value);
+            rest = tail;
+        } else {
+            out.push('{');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_template_is_filled_once() {
+        let filled = super::fill(
+            "{series}, {category}: {value} {x}",
+            &[("series", "{value}"), ("category", "Mar"), ("value", "4")],
+        );
+        assert_eq!(filled, "{value}, Mar: 4 {x}");
+    }
+}

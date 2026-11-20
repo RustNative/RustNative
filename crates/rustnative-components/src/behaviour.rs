@@ -90,10 +90,13 @@ impl ListSelection {
         self.selected.iter().copied().collect()
     }
 
-    /// Changes the number of items, keeping focus and selection in range.
+    /// Changes the number of items, keeping focus, the Shift-extend
+    /// anchor, and selection in range (L8-F14).
     pub fn set_count(&mut self, count: usize) {
+        let last = count.saturating_sub(1);
         self.count = count;
-        self.focused = self.focused.min(count.saturating_sub(1));
+        self.focused = self.focused.min(last);
+        self.anchor = self.anchor.min(last);
         self.selected.retain(|index| *index < count);
     }
 
@@ -296,6 +299,18 @@ impl TreeNav {
         self.focused.as_deref()
     }
 
+    /// Replaces the items, keeping what is still there expanded and
+    /// focused; focus on an item that is gone moves to the first item
+    /// (L8-F15).
+    pub fn set_items(&mut self, items: Vec<TreeItem>) {
+        let ids = items.iter().map(|item| item.id.as_str()).collect::<BTreeSet<_>>();
+        self.expanded.retain(|id| ids.contains(id.as_str()));
+        if !self.focused.as_deref().is_some_and(|id| ids.contains(id)) {
+            self.focused = items.first().map(|item| item.id.clone());
+        }
+        self.items = items;
+    }
+
     /// Expands or collapses `id`.
     pub fn toggle(&mut self, id: &str) {
         if !self.expanded.remove(id) {
@@ -307,26 +322,32 @@ impl TreeNav {
         self.items.iter().any(|item| item.parent.as_deref() == Some(id))
     }
 
-    /// The items shown, depth-first, with their depth.
+    /// The items shown, depth-first, with their depth. Linear in the
+    /// number of items (L8-F15): children are grouped once, then walked
+    /// with an explicit stack.
     #[must_use]
     pub fn visible(&self) -> Vec<(&TreeItem, usize)> {
+        let mut children = std::collections::HashMap::<Option<&str>, Vec<&TreeItem>>::new();
+        for item in &self.items {
+            children.entry(item.parent.as_deref()).or_default().push(item);
+        }
         let mut out = Vec::new();
-        self.walk(None, 0, &mut out);
-        out
-    }
-
-    fn walk<'a>(
-        &'a self,
-        parent: Option<&str>,
-        depth: usize,
-        out: &mut Vec<(&'a TreeItem, usize)>,
-    ) {
-        for item in self.items.iter().filter(|item| item.parent.as_deref() == parent) {
+        // Pushed in reverse so they pop in order.
+        let mut stack = children
+            .get(&None)
+            .map(|top| top.iter().rev().map(|item| (*item, 0)).collect::<Vec<_>>())
+            .unwrap_or_default();
+        while let Some((item, depth)) = stack.pop() {
             out.push((item, depth));
-            if self.expanded.contains(&item.id) {
-                self.walk(Some(&item.id), depth + 1, out);
+            // A real tree is shallower than its item count; deeper means a
+            // repeated id made a cycle, which would otherwise never end.
+            if self.expanded.contains(&item.id) && depth < self.items.len() {
+                if let Some(below) = children.get(&Some(item.id.as_str())) {
+                    stack.extend(below.iter().rev().map(|child| (*child, depth + 1)));
+                }
             }
         }
+        out
     }
 
     /// Handles a key press.
@@ -613,6 +634,70 @@ mod tests {
         assert_eq!(list.selected(), vec![1, 2, 3]);
         assert_eq!(list.key(KeyCode::End, NONE), Outcome::Moved);
         assert_eq!(list.focused(), 4);
+    }
+
+    #[test]
+    fn shrinking_a_list_keeps_the_anchor_inside_it() {
+        // L8-F14: Shift+arrow after a shrink extended from a row that no longer existed.
+        let mut list = ListSelection::multiple(10);
+        list.click(9, NONE);
+        list.set_count(3);
+        list.key(KeyCode::ArrowUp, SHIFT);
+        assert_eq!(list.selected(), vec![1, 2]);
+        list.set_count(0);
+        assert_eq!(list.key(KeyCode::ArrowDown, SHIFT), Outcome::Ignored);
+        assert_eq!(list.selected(), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_tree_keeps_expansion_and_focus_when_its_items_change() {
+        // L8-F15 (1): replacing the items collapsed the tree and dropped focus.
+        let item = |id: &str, parent: Option<&str>| TreeItem {
+            id: id.into(),
+            parent: parent.map(Into::into),
+            label: id.into(),
+        };
+        let mut tree = TreeNav::new(vec![item("src", None), item("main.rs", Some("src"))]);
+        tree.key(KeyCode::ArrowRight);
+        tree.key(KeyCode::ArrowRight);
+        assert_eq!(tree.focused(), Some("main.rs"));
+        tree.set_items(vec![
+            item("src", None),
+            item("main.rs", Some("src")),
+            item("lib.rs", Some("src")),
+        ]);
+        assert_eq!(tree.focused(), Some("main.rs"));
+        assert_eq!(tree.visible().len(), 3, "src stays expanded");
+        tree.set_items(vec![item("docs", None)]);
+        assert_eq!(tree.focused(), Some("docs"), "a removed item hands focus to the first");
+        assert!(tree.expanded().is_empty(), "removed items are forgotten");
+    }
+
+    #[test]
+    fn a_deep_wide_tree_walks_in_linear_time() {
+        // L8-F15 (2): each visited node scanned every item.
+        let items = (0..20_000)
+            .map(|index| TreeItem {
+                id: index.to_string(),
+                parent: (index > 0).then(|| ((index - 1) / 2).to_string()),
+                label: index.to_string(),
+            })
+            .collect::<Vec<_>>();
+        let mut tree = TreeNav::new(items.clone());
+        for item in &items {
+            tree.expanded.insert(item.id.clone());
+        }
+        let started = std::time::Instant::now();
+        assert_eq!(tree.visible().len(), 20_000);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+
+        // A repeated id is its own child; the walk still ends.
+        let mut looped = TreeNav::new(vec![
+            TreeItem { id: "a".into(), parent: None, label: "a".into() },
+            TreeItem { id: "a".into(), parent: Some("a".into()), label: "a".into() },
+        ]);
+        looped.toggle("a");
+        assert!(looped.visible().len() <= 6);
     }
 
     #[test]
