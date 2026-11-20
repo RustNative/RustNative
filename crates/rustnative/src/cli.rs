@@ -219,6 +219,11 @@ enum Command {
     },
     /// Format `.rsx` files (Rust and markup together) and the `rsx!` calls
     /// in `.rs` files — every such file in the project if none is named.
+    ///
+    /// Every comment and the file's line endings are kept; a comment in a
+    /// tight spot (between `if` and its condition, inside `</Name >`, just
+    /// after `<>`) moves to the next line. Files are written only when
+    /// all of them format, each replaced whole.
     Fmt {
         /// The files to format.
         files: Vec<PathBuf>,

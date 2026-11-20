@@ -266,7 +266,8 @@ pub fn format_file(path: &Path) -> Result<String> {
     Ok(if crlf { formatted.replace('\n', "\r\n") } else { formatted })
 }
 
-/// Fails, naming the line, when `formatted` lacks a comment `source` has.
+/// Fails, naming the line, when `formatted` lacks a comment `source` has,
+/// or has one more often than `source` does.
 fn keeps_comments(path: &Path, source: &str, formatted: &str) -> Result<()> {
     // Indentation inside a block comment may change; its words may not.
     let key = |text: &str| text.lines().map(str::trim).collect::<Vec<_>>().join("\n");
@@ -283,6 +284,13 @@ fn keeps_comments(path: &Path, source: &str, formatted: &str) -> Result<()> {
                 comment.text.lines().next().unwrap_or_default()
             )));
         }
+    }
+    if let Some(extra) = kept.first() {
+        return Err(Error::Usage(format!(
+            "{}: formatting would duplicate the comment `{}`; the file is left as it is",
+            path.display(),
+            extra.lines().next().unwrap_or_default()
+        )));
     }
     Ok(())
 }
@@ -342,11 +350,14 @@ fn format_rsx(path: &Path, source: &str) -> Result<String> {
     for _ in 0..3 {
         let next = format_rsx_once(path, &text)?;
         if next == text {
-            break;
+            return Ok(text);
         }
         text = next;
     }
-    Ok(text)
+    Err(Error::Usage(format!(
+        "{}: formatting does not settle (four passes, each different); the file is left as it is",
+        path.display()
+    )))
 }
 
 fn format_rsx_once(path: &Path, source: &str) -> Result<String> {
@@ -476,6 +487,7 @@ mod tests {
                 // in a fragment
                 <Label key=\"f\" text=\"F\" />
             </>
+
             if true {
                 <Label key=\"b\" text=\"B\" />
                 // end of then
@@ -483,6 +495,8 @@ mod tests {
                 // only else
             }
             {item /* inside the expression */}
+            {other // after the expression
+            }
             // before the close
         </Column>
         // after the root
@@ -515,6 +529,11 @@ mod tests {
             ),
             "the blank line stays: {formatted}"
         );
+        // A blank line before an `if` child stays too (review I3).
+        assert!(formatted.contains("</>\n\n            if true {"), "{formatted}");
+        // A line comment after a braced expression never swallows its `}`
+        // (review I2).
+        assert!(formatted.contains("{other} // after the expression\n"), "{formatted}");
         std::fs::write(&rs, &formatted).expect("write");
         assert_eq!(format_file(&rs).expect("formats again"), formatted);
     }
@@ -554,6 +573,35 @@ mod tests {
             formatted,
             "a formatted CRLF file is unchanged"
         );
+    }
+
+    // L10-F1: the `.rsx` path goes through rustfmt; CRLF survives it.
+    #[test]
+    fn fmt_keeps_crlf_line_endings_in_an_rsx_file() {
+        let source = "fn v() -> Node {\r\n    // note\r\n    <Column key=\"root\">\r\n        <Label key=\"a\" text=\"A\" />\r\n    </Column>\r\n}\r\n";
+        let rsx = scratch("crlf.rsx", source);
+        assert_eq!(format_file(&rsx).expect("formats"), source);
+    }
+
+    // Found by the formatter laws: rustfmt laid out the tuple by the
+    // markup's length before `<Column …></Column>` became `<Column … />`,
+    // so a second run changed the first's output.
+    #[test]
+    fn fmt_of_an_rsx_file_is_a_fixed_point() {
+        let source = "fn cases() -> Vec<(&'static str, Node)> {\n    vec![\n        (\"transition\", <Column key=\"panel\" transition={syntax::slide()}></Column>),\n    ]\n}\n";
+        let rsx = scratch("settle.rsx", source);
+        let once = format_file(&rsx).expect("formats");
+        std::fs::write(&rsx, &once).expect("write");
+        assert_eq!(format_file(&rsx).expect("formats again"), once);
+    }
+
+    // The law's trailing-comma normalisation matches how a group prints.
+    #[test]
+    fn a_trailing_comma_prints_as_the_law_normalises_it() {
+        let printed = |text: &str| TokenStream::from_str(text).expect("lexes").to_string();
+        assert!(printed("(a, b,)").contains(" ,)"));
+        assert!(printed("[a, b,]").contains(" ,]"));
+        assert!(printed("S { a, b, }").contains(" , }"));
     }
 
     // Found by the formatter laws: the private wrapper leaked into the file.
@@ -607,7 +655,7 @@ mod tests {
             .to_string()
             .replace(" ,)", ")")
             .replace(" ,]", "]")
-            .replace(" ,}", "}")
+            .replace(" , }", " }")
     }
 
     // Formatter laws (Task 2.3): over every markup site in the repository,
@@ -638,10 +686,20 @@ mod tests {
             }
         }
         let mut checked = 0;
+        let mut skipped = 0;
         for file in &files {
-            // Sites that are meant not to parse (compile-fail cases) are
-            // not formatter input.
-            let Ok(once) = format_file(file) else { continue };
+            // Only the compile-fail fixtures may fail to format; any other
+            // error (a dropped comment, unlexable output) is a regression.
+            let shown = file.to_string_lossy().replace('\\', "/");
+            let fixture = shown.contains("/tests/ui/") || shown.contains("/tests/style_ui/");
+            let once = match format_file(file) {
+                Ok(once) => once,
+                Err(_) if fixture => {
+                    skipped += 1;
+                    continue;
+                }
+                Err(error) => panic!("{}: {error}", file.display()),
+            };
             let source = std::fs::read_to_string(file).expect("reads");
             let name = format!(
                 "law-{checked}.{}",
@@ -664,6 +722,7 @@ mod tests {
             );
             checked += 1;
         }
+        assert_eq!(checked + skipped, files.len());
         assert!(checked >= 20, "only {checked} of {} files formatted", files.len());
     }
 }

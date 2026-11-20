@@ -229,20 +229,28 @@ impl<'a> Formatter<'a> {
             token.ch == Some('{') && token.start < range.start && token.close >= range.end
         });
         let Some(&brace) = brace else { return self.copy(span) };
-        let inner = brace.end..brace.close;
+        // From the `{` to the expression's end: comments before the
+        // expression stay inside the braces; those after it are left to
+        // `flush`, which writes them after the `}` (a line comment there
+        // would otherwise swallow the brace).
+        let inner = brace.end..range.end;
         for (comment, taken) in self.comments.iter().zip(&mut self.taken) {
             if comment.start >= inner.start && comment.end <= inner.end {
                 *taken = true;
             }
         }
-        self.source.get(inner).map_or_else(|| self.copy(span), |text| text.trim().to_owned())
+        self.source.get(inner).map_or_else(|| self.copy(span), |text| text.trim_start().to_owned())
     }
 
     /// Where a child's own text begins.
     fn start(&self, child: &Child) -> Option<usize> {
         match child {
             Child::Element(element) => Some(start_of(element.open_span)),
-            Child::Expr(expr) | Child::Match { expr, .. } => Some(start_of(expr.span())),
+            // A braced child, `if`, `match`, and `for` begin at the token
+            // before what the tree records: the `{` or the keyword.
+            Child::Expr(expr) | Child::Match { expr, .. } => {
+                Some(self.token_before(start_of(expr.span())))
+            }
             Child::Fragment(children) => {
                 let inner = children.iter().find_map(|child| self.start(child))?;
                 // The fragment's own `<>`: the last `<` before its first
@@ -258,9 +266,14 @@ impl<'a> Formatter<'a> {
                     })
                     .map_or(Some(inner), |pair| Some(pair[0].start))
             }
-            Child::If(branch) => Some(start_of(branch.cond.span())),
-            Child::For { pat, .. } => Some(start_of(pat.span())),
+            Child::If(branch) => Some(self.token_before(start_of(branch.cond.span()))),
+            Child::For { pat, .. } => Some(self.token_before(start_of(pat.span()))),
         }
+    }
+
+    /// The start of the last token before `at` (or `at` when none is).
+    fn token_before(&self, at: usize) -> usize {
+        self.tokens.iter().rev().find(|token| token.start < at).map_or(at, |token| token.start)
     }
 
     fn attr_text(&mut self, name: &str, value: &AttrValue) -> String {
