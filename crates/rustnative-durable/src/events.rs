@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::FutureExt;
 use rustnative_server::RequestScope;
 use rustnative_server::db::{Db, DbError, add_missing_columns};
-use rustnative_server::jobs::heartbeat;
+use rustnative_server::jobs::heartbeat_until;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -165,12 +165,13 @@ impl EventRunner {
     }
 
     /// How long a claimed event is held for its runner (default a minute,
-    /// renewed every quarter of it while the handler runs; at least 100
-    /// ms, a few timer ticks on every platform). An event whose runner
-    /// died is claimed again once its lease expires.
+    /// renewed every quarter of it while the handler runs; at least a
+    /// second, so a renewal that waits out a busy database still ends in
+    /// time). An event whose runner died is claimed again once its lease
+    /// expires.
     #[must_use]
     pub fn lease(mut self, lease: Duration) -> Self {
-        self.lease = lease.max(Duration::from_millis(100));
+        self.lease = lease.max(Duration::from_secs(1));
         self
     }
 
@@ -269,8 +270,15 @@ impl EventRunner {
         // Every event claimed here stays leased while any batch runs, not
         // only the batch being handled.
         let held: Vec<String> = batches.iter().flatten().map(|event| event.id.clone()).collect();
+        // One lease for the whole run: each batch carries on the expiry the
+        // last one left, and a lost lease ends the run, so no batch is
+        // handled after another runner may have reclaimed the events.
+        let mut held_until = tokio::time::Instant::now() + self.lease;
         for batch in batches {
-            self.handle(&batch, &held, &lease).await?;
+            match self.handle(&batch, &held, &lease, held_until).await? {
+                Some(until) => held_until = until,
+                None => break,
+            }
         }
         Ok(taken)
     }
@@ -280,7 +288,8 @@ impl EventRunner {
         batch: &[EventEnvelope],
         held: &[String],
         lease: &str,
-    ) -> Result<(), DbError> {
+        held_until: tokio::time::Instant,
+    ) -> Result<Option<tokio::time::Instant>, DbError> {
         let scope = RequestScope::default();
         // On the reserved connection: the handler may hold the whole pool.
         // Every event claimed in this run is renewed; the answer counts
@@ -303,13 +312,13 @@ impl EventRunner {
         };
         let handled =
             std::panic::AssertUnwindSafe(self.handler.handle(batch, &scope)).catch_unwind();
-        let result = heartbeat(handled, self.lease, renew).await;
+        let result = heartbeat_until(handled, self.lease, held_until, renew).await;
         scope.cancel();
         // The lease could not be renewed in time: the handler was stopped,
         // and the events are another runner's to settle.
-        let Ok(result) = result else {
-            eprintln!("rustnative-durable: events: a batch's lease ran out; stopped its handler");
-            return Ok(());
+        let Ok((result, held_until)) = result else {
+            eprintln!("rustnative-durable: events: the run's lease ran out; stopped its handler");
+            return Ok(None);
         };
         let failed = match result {
             Ok(result) => result.failed,
@@ -341,7 +350,7 @@ impl EventRunner {
                 }
             }
         }
-        Ok(())
+        Ok(Some(held_until))
     }
 
     /// Moves `event` to the dead letters, if `lease` still holds it.

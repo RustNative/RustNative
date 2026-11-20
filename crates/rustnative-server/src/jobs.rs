@@ -413,7 +413,25 @@ pub async fn heartbeat<T>(
     hold: Duration,
     renew: impl Fn() -> Result<usize, DbError> + Send + Sync + 'static,
 ) -> Result<T, LeaseLost> {
+    let held_until = tokio::time::Instant::now() + hold;
+    heartbeat_until(work, hold, held_until, renew).await.map(|(output, _)| output)
+}
+
+/// [`heartbeat`] for a lease already held: `held_until` is when it runs
+/// out as of now (a queue that runs several items on one lease passes on
+/// the expiry the previous item left). Also answers that expiry.
+///
+/// # Errors
+///
+/// [`LeaseLost`].
+pub async fn heartbeat_until<T>(
+    work: impl Future<Output = T>,
+    hold: Duration,
+    held_until: tokio::time::Instant,
+    renew: impl Fn() -> Result<usize, DbError> + Send + Sync + 'static,
+) -> Result<(T, tokio::time::Instant), LeaseLost> {
     let hold = hold.max(Duration::from_millis(4));
+    let mut held_until = held_until;
     // Give up this long before the lease would run out, so a worker never
     // works on past the moment another may claim the item.
     let margin = hold / 8;
@@ -422,30 +440,40 @@ pub async fn heartbeat<T>(
     let mut work = std::pin::pin!(work);
     let mut ticks = tokio::time::interval(hold / 4);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // The first tick is immediate; the claim has just set the lease.
-    ticks.tick().await;
-    let mut held_until = tokio::time::Instant::now() + hold;
+    // The first tick is immediate: renew at once when the lease is
+    // inherited, and not again when the claim has just set it.
+    if held_until + hold / 8 >= tokio::time::Instant::now() + hold {
+        ticks.tick().await;
+    }
     let mut in_flight = false;
     loop {
         tokio::select! {
-            output = &mut work => return Ok(output),
+            output = &mut work => return Ok((output, held_until)),
             () = tokio::time::sleep_until(held_until - margin) => return Err(LeaseLost),
             _ = ticks.tick(), if !in_flight => {
                 in_flight = true;
                 let (renew, results) = (Arc::clone(&renew), results.clone());
                 let (started, deadline) = (tokio::time::Instant::now(), held_until - margin);
                 tokio::task::spawn_blocking(move || {
+                    let mut logged = false;
                     let answer = loop {
                         match renew() {
                             // Busy (a write transaction elsewhere): retry
-                            // until the lease is about to run out.
-                            Err(error) if tokio::time::Instant::now() < deadline => {
-                                eprintln!("rustnative-server: renewing a lease: {error}; retrying");
+                            // until the lease is about to run out. Logged
+                            // once per renewal, not once per retry.
+                            Err(error) if is_busy(&error) && tokio::time::Instant::now() < deadline => {
+                                if !logged {
+                                    eprintln!("rustnative-server: renewing a lease: {error}; retrying");
+                                    logged = true;
+                                }
                                 std::thread::sleep(Duration::from_millis(20));
                             }
                             other => break other,
                         }
                     };
+                    if let Err(error) = &answer {
+                        eprintln!("rustnative-server: renewing a lease: {error}");
+                    }
                     let _ = results.send((started, answer));
                 });
             }
@@ -459,6 +487,16 @@ pub async fn heartbeat<T>(
             }
         }
     }
+}
+
+/// Whether `error` is the database being busy or locked (worth retrying),
+/// rather than a failure that a retry would only repeat.
+fn is_busy(error: &DbError) -> bool {
+    matches!(
+        error,
+        DbError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+            if matches!(failure.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
 }
 
 /// `work`, with a panic caught as `Err`: one job that panics is a failed
