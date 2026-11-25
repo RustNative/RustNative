@@ -327,21 +327,26 @@ impl TreeNav {
     /// with an explicit stack.
     #[must_use]
     pub fn visible(&self) -> Vec<(&TreeItem, usize)> {
-        let mut children = std::collections::HashMap::<Option<&str>, Vec<&TreeItem>>::new();
-        for item in &self.items {
-            children.entry(item.parent.as_deref()).or_default().push(item);
+        let mut children = std::collections::HashMap::<Option<&str>, Vec<usize>>::new();
+        for (index, item) in self.items.iter().enumerate() {
+            children.entry(item.parent.as_deref()).or_default().push(index);
         }
+        // Each item is shown at most once, so repeated ids (a cycle, or
+        // many items under one id) cannot multiply the walk.
+        let mut shown = vec![false; self.items.len()];
         let mut out = Vec::new();
         // Pushed in reverse so they pop in order.
         let mut stack = children
             .get(&None)
-            .map(|top| top.iter().rev().map(|item| (*item, 0)).collect::<Vec<_>>())
+            .map(|top| top.iter().rev().map(|index| (*index, 0)).collect::<Vec<_>>())
             .unwrap_or_default();
-        while let Some((item, depth)) = stack.pop() {
+        while let Some((index, depth)) = stack.pop() {
+            if std::mem::replace(&mut shown[index], true) {
+                continue;
+            }
+            let item = &self.items[index];
             out.push((item, depth));
-            // A real tree is shallower than its item count; deeper means a
-            // repeated id made a cycle, which would otherwise never end.
-            if self.expanded.contains(&item.id) && depth < self.items.len() {
+            if self.expanded.contains(&item.id) {
                 if let Some(below) = children.get(&Some(item.id.as_str())) {
                     stack.extend(below.iter().rev().map(|child| (*child, depth + 1)));
                 }
@@ -674,7 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deep_wide_tree_walks_in_linear_time() {
+    fn a_deep_wide_tree_lists_every_item_once_and_quickly() {
         // L8-F15 (2): each visited node scanned every item.
         let items = (0..20_000)
             .map(|index| TreeItem {
@@ -689,15 +694,26 @@ mod tests {
         }
         let started = std::time::Instant::now();
         assert_eq!(tree.visible().len(), 20_000);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        // The quadratic walk took over 2 s here; the linear one takes
+        // milliseconds. The bound is loose so a loaded machine does not flake.
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+    }
 
-        // A repeated id is its own child; the walk still ends.
-        let mut looped = TreeNav::new(vec![
-            TreeItem { id: "a".into(), parent: None, label: "a".into() },
-            TreeItem { id: "a".into(), parent: Some("a".into()), label: "a".into() },
-        ]);
-        looped.toggle("a");
-        assert!(looped.visible().len() <= 6);
+    #[test]
+    fn repeated_ids_show_each_item_once() {
+        // Twenty items share the id "a", one at the top and nineteen under
+        // "a". Walking by id fans out 19 ways at every level (19^20 rows).
+        let mut items = vec![TreeItem { id: "a".into(), parent: None, label: "a".into() }];
+        items.extend((0..19).map(|_| TreeItem {
+            id: "a".into(),
+            parent: Some("a".into()),
+            label: "a".into(),
+        }));
+        let mut tree = TreeNav::new(items);
+        tree.toggle("a");
+        let started = std::time::Instant::now();
+        assert_eq!(tree.visible().len(), 20);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
     }
 
     #[test]

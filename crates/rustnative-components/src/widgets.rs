@@ -1080,7 +1080,7 @@ pub struct DataTable {
 /// How a cell sorts: every number before any text, numbers by value and
 /// text by its lower-cased form. A total order (L8-F11): comparing a number
 /// with text never falls back to comparing them as text.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum CellKey {
     Number(f64),
     Text(String),
@@ -1089,6 +1089,14 @@ enum CellKey {
 impl CellKey {
     fn new(cell: &str) -> Self {
         cell.parse::<f64>().map_or_else(|_| Self::Text(cell.to_lowercase()), Self::Number)
+    }
+}
+
+// Equality is the order's, so NaN equals NaN and -0 is not 0, as `Ord`
+// requires.
+impl PartialEq for CellKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
     }
 }
 
@@ -1271,7 +1279,8 @@ impl Component for TreeView {
                 self.nav.key(key);
             }
             Event::Click { target } => {
-                // Only shown rows can be clicked (L8-F15).
+                // Only shown rows are matched, so a click interns only keys
+                // that were rendered; finding them is still O(items) (L8-F15).
                 if let Some(id) = self
                     .nav
                     .visible()
@@ -1489,6 +1498,58 @@ impl Component for AdaptiveNavigation {
                 layout,
                 rustnative_core::RowStyle::new(),
             ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cmp::Ordering;
+
+    use proptest::prelude::*;
+
+    use super::CellKey;
+
+    /// Cells a table really mixes, and the edge cases of `f64` parsing.
+    const CELLS: [&str; 18] = [
+        "n", "nx", "7n", "N/A", "—", "", "3 kg", "-2.5", "1e3", "NaN", "-NaN", "inf", "-inf", "Ab",
+        "ab", "-0", "0", "10",
+    ];
+
+    fn laws(a: &str, b: &str, c: &str) {
+        let (a, b, c) = (CellKey::new(a), CellKey::new(b), CellKey::new(c));
+        assert_eq!(a.cmp(&a), Ordering::Equal, "reflexive: {a:?}");
+        assert_eq!(a.cmp(&b), b.cmp(&a).reverse(), "antisymmetric: {a:?} {b:?}");
+        assert_eq!(a == b, a.cmp(&b).is_eq(), "equality agrees with the order: {a:?} {b:?}");
+        if a <= b && b <= c {
+            assert!(a <= c, "transitive: {a:?} {b:?} {c:?}");
+        }
+    }
+
+    // L8-F11, indicator L8.7: the table's comparator is a total order.
+    #[test]
+    fn every_triple_of_sample_cells_obeys_the_order_laws() {
+        for a in CELLS {
+            for b in CELLS {
+                for c in CELLS {
+                    laws(a, b, c);
+                }
+            }
+        }
+    }
+
+    fn cell() -> impl Strategy<Value = String> {
+        prop_oneof![
+            proptest::sample::select(&CELLS[..]).prop_map(str::to_owned),
+            any::<f64>().prop_map(|number| number.to_string()),
+            "[-+0-9a-zA-Z .eE]{0,6}",
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn arbitrary_cells_obey_the_order_laws(a in cell(), b in cell(), c in cell()) {
+            laws(&a, &b, &c);
         }
     }
 }

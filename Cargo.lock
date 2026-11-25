@@ -2355,6 +2355,7 @@ dependencies = [
 name = "rustnative-components"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rustnative-build",
  "rustnative-core",
  "rustnative-headless",

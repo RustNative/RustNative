@@ -453,8 +453,12 @@ fn table_key(cell: &str) -> (bool, f64, String) {
 #[test]
 fn sorting_a_column_of_mixed_numbers_and_text_is_a_total_order() {
     // L8-F11: the comparator mixed numeric and text comparison, which is not a
-    // total order, and `sort_by` panics when it notices.
-    let cells = ["n", "nx", "7n", "N/A", "—", "", "3 kg", "-2.5", "1e3", "NaN", "inf", "Ab", "ab"];
+    // total order, and `sort_by` panics when it notices. Randomised (seeded)
+    // whole-column sorts; the comparator's laws themselves are property-tested
+    // in `widgets::tests`.
+    let cells = [
+        "n", "nx", "7n", "N/A", "—", "", "3 kg", "-2.5", "1e3", "NaN", "inf", "Ab", "ab", "-0", "0",
+    ];
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
     let mut next = move || {
         seed ^= seed << 13;

@@ -188,6 +188,19 @@ path. Its accessible form is a table with a cell for every data point,
 named "series, category: value". The arrow keys move through the points,
 and each one is announced. It is not an image with a label.
 
+A value that is not a finite number (NaN, ±∞) is a missing point, and so
+is a category past the end of a shorter series. A missing point is not
+drawn and does not stretch the scale. It is announced as having no value,
+and the summary counts it as missing.
+
+## Component text
+
+The text a component shows of its own accord, such as "Dismiss", "Clear",
+"Working…", and the chart's announcements and summary, comes from the
+`STRINGS` environment key (`Strings`). The defaults are English. An
+application that translates provides its own table with
+`context.provide_env(&STRINGS, strings)`.
+
 ## Host content
 
 See `docs/guides/host-content-controls.md`. Web content, media, and camera
@@ -201,6 +214,16 @@ with a bitmap font states `TextProfile::new([Script::Latin])`. An
 application checks its catalog strings against it (`check`), so an
 unsupported string is found in a test, before a person sees boxes. Windows
 renders every script (`TextProfile::full()`).
+
+## Migration notes
+
+- `Toast`'s `Component::Message` is now `u64` (it was the message text). A
+  timer belongs to the store write that started it, so an older timer no
+  longer closes a newer toast that has the same text (L8-F18).
+  Applications never send this message, so only code that names the type
+  changes.
+- `DataTable` sorts every number before any text. Before, it compared
+  mixed cells as text, which is not a total order and could panic (L8-F11).
 
 ## Further reading
 

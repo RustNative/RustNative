@@ -85,7 +85,7 @@ pub const PALETTE: [Color; 6] = [
 
 /// Tick values covering `low..=high` in about `count` steps of 1, 2, or 5
 /// times a power of ten. A range too wide for a finite step (near the
-/// limits of `f64`) gets its two ends; non-finite ends get no ticks.
+/// limits of `f64`) gets only its ends that are finite.
 ///
 /// ```
 /// use rustnative_components::chart::nice_ticks;
@@ -121,8 +121,17 @@ pub fn nice_ticks(low: f64, high: f64, count: usize) -> Vec<f64> {
     ticks
 }
 
+/// A value as spoken and labelled: whole numbers without decimals, others
+/// to two places, and magnitudes past 10^15 in scientific notation, so
+/// `f64::MAX` reads as `1.80e308`, not 309 digits.
 fn number(value: f64) -> String {
-    if (value - value.round()).abs() < 1e-9 { format!("{value:.0}") } else { format!("{value:.2}") }
+    if value.abs() >= 1e15 {
+        format!("{value:.2e}")
+    } else if (value - value.round()).abs() < 1e-9 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
+    }
 }
 
 /// A rectangle in plain `f32`s, for the chart's own geometry.
@@ -205,10 +214,10 @@ impl Chart {
 
     /// Where value `index` of series `series` is drawn; `None` for a
     /// missing point.
-    fn point(&self, series: usize, index: usize) -> Option<Area> {
+    /// `range` is [`Self::range`], computed once by the caller.
+    fn point(&self, (low, high): (f64, f64), series: usize, index: usize) -> Option<Area> {
         let plot = self.plot();
         let count = self.props.categories.len().max(1);
-        let (low, high) = self.range();
         let value = self.value(series, index)?;
         let y = plot.y + plot.height - fraction(value, low, high) * plot.height;
         let slot = plot.width / count as f32;
@@ -265,8 +274,9 @@ impl Chart {
         }
         for (series, data) in self.props.series.iter().enumerate() {
             let color = PALETTE[series % PALETTE.len()];
-            let points =
-                (0..data.values.len()).map(|index| self.point(series, index)).collect::<Vec<_>>();
+            let points = (0..data.values.len())
+                .map(|index| self.point((low, high), series, index))
+                .collect::<Vec<_>>();
             match self.props.kind {
                 ChartKind::Bar => {
                     for rect in points.into_iter().flatten() {
@@ -345,7 +355,7 @@ impl Chart {
     fn draw_focus(&self, list: DrawList) -> DrawList {
         match self.focused {
             Some((series, index)) if self.props.kind != ChartKind::Pie => {
-                let Some(rect) = self.point(series, index) else { return list };
+                let Some(rect) = self.point(self.range(), series, index) else { return list };
                 let ring =
                     RectF::new(rect.x - 3.0, rect.y - 3.0, rect.width + 6.0, rect.height + 6.0);
                 list.stroke_rect(ring, Paint::color(Color::rgb(0, 0, 0)).stroke_width(2.0))
@@ -381,7 +391,9 @@ impl Chart {
             &strings.chart_range,
             &[("series", &series.name), ("low", &number(low)), ("high", &number(high))],
         );
-        let missing = series.values.iter().filter(|value| !value.is_finite()).count();
+        // Non-finite values, and the categories past a shorter series' end.
+        let missing = series.values.iter().filter(|value| !value.is_finite()).count()
+            + self.props.categories.len().saturating_sub(series.values.len());
         if missing > 0 {
             part += &fill(&strings.chart_missing, &[("count", &missing.to_string())]);
         }
@@ -417,12 +429,15 @@ impl Chart {
             .name(self.props.title.clone())
             .description(self.summary())
             .focusable(true);
+        let range = self.range();
         for (series, data) in self.props.series.iter().enumerate() {
             for index in 0..data.values.len() {
+                // A missing point has no place of its own; its cell covers
+                // the plot.
                 let rect = if self.props.kind == ChartKind::Pie {
                     self.plot()
                 } else {
-                    self.point(series, index).unwrap_or_else(|| self.plot())
+                    self.point(range, series, index).unwrap_or_else(|| self.plot())
                 };
                 let bounds = Rect::new(
                     rect.x as i32,
@@ -550,7 +565,7 @@ mod tests {
         let summary = chart.summary();
         assert_eq!(
             summary,
-            "Bar chart of 2 series over 3 categories: Empty has no values; A from 2 to 2."
+            "Bar chart of 2 series over 3 categories: Empty has no values; A from 2 to 2, 2 missing."
         );
     }
 
@@ -584,5 +599,10 @@ mod tests {
         let chart = chart(ChartKind::Line, vec![Series::new("A", [-f64::MAX, 0.0, f64::MAX])]);
         let drawn = format!("{:?}", chart.draw());
         assert!(!drawn.contains("NaN") && !drawn.contains("inf"), "{drawn}");
+        // M7 of the U19 review: the same 309 digits L8-F17 removed.
+        assert_eq!(
+            chart.summary(),
+            "Line chart of 1 series over 3 categories: A from -1.80e308 to 1.80e308."
+        );
     }
 }

@@ -23,3 +23,5 @@ rustnative-build.workspace = true
 
 [dev-dependencies]
 rustnative-headless.workspace = true
+# The comparator-law property tests (L8.7).
+proptest = "1"
