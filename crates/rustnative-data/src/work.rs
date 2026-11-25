@@ -100,6 +100,7 @@ impl fmt::Debug for BackgroundWork {
 impl BackgroundWork {
     /// How many of the latest started jobs' names [`Self::started`] keeps.
     pub const STARTED_KEPT: usize = 64;
+
     /// A work queue asking `conditions`, checked every `every`.
     pub fn new(
         background: &Background,

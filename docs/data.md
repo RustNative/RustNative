@@ -184,7 +184,13 @@ version.
   the version, and migrates on load. Milestone 30's persisted component
   state therefore survives an update that changes its shape.
 - A value written before versioning counts as version 1.
-- A value from a newer version is not read.
+- A value from a newer version is neither read nor overwritten: `load`
+  and `save` both refuse it, so rolling an update back and then forward
+  again finds it intact.
+- `save` refuses bytes that are not JSON once there are migrations, and
+  `load` of such bytes is an error, so they are never stored or read as
+  `null`. With no migrations, bytes that are not JSON pass through
+  untouched.
 - `dry_run` reports what a migration would do without writing anything.
 
 ## Navigation state
@@ -249,10 +255,19 @@ Plain HTTP and redirects are refused for a pinned host.
 keyed by URL and size, so it is deduplicated, retained, and cancelled like
 any query.
 
-- Fetched bytes are also kept in a disk cache.
+- Fetched bytes are also kept in a disk cache. Each entry records its URL
+  and is served for that URL only; an entry that cannot be read or decoded
+  is fetched again. Entries are written atomically.
 - On Windows, `WicDecoder` decodes and downscales with the Windows Imaging
   Component. `PortableDecoder` reads PPM for tests.
-- Memory is bounded by retention time rather than bytes.
+- Both caches are bounded in bytes: the disk cache by
+  `ImageLoader::disk_budget` (default 256 MiB, least recently used first),
+  decoded images by `memory_budget` (default 128 MiB). Past the memory
+  budget, images nothing shows are dropped before their retention time;
+  images on screen are never dropped.
+- No image is decoded larger than `ImageLoader::MAX_SIDE` (8192) on a side
+  or `MAX_PIXELS` (4096 × 4096) in all: the limit is in the size the
+  decoder is asked for, so it holds before anything is allocated.
 
 ## Owed
 

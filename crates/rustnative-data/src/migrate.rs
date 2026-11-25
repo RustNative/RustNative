@@ -196,9 +196,13 @@ fn newer(key: &str, version: u32, latest: u32) -> ServiceError {
 /// than store it as `null`. A value written by a *newer* version of the
 /// application (after the person rolls back an update) is neither read nor
 /// overwritten: both `load` and `save` refuse it, so going forward again
-/// finds it intact. A value saved before versioning that is not JSON loads
-/// as it is when there is nothing to migrate (no steps), and is an error
-/// otherwise.
+/// finds it intact.
+///
+/// Bytes that are not JSON (GTK's window placement is the text `800 600 0`)
+/// pass through untouched while there is nothing to migrate (no steps):
+/// `save` stores them as they are and `load` returns them as they are. Once
+/// there are steps, no migration can read them: `load` is an error and
+/// `save` refuses, so they are never lost and never stored as `null`.
 pub struct VersionedStore {
     inner: Arc<dyn StateStore>,
     migrations: Migrations,
@@ -245,10 +249,13 @@ impl StateStore for VersionedStore {
     }
 
     fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
-        let value = serde_json::from_slice(value).map_err(|error| {
-            ServiceError::new(format!("`{key}` is not JSON, so it cannot be versioned: {error}"))
-        })?;
         let latest = self.migrations.latest();
+        let parsed = serde_json::from_slice::<Value>(value);
+        if parsed.is_err() && latest > 1 {
+            return Err(ServiceError::new(format!(
+                "`{key}` is not JSON, so it cannot be versioned"
+            )));
+        }
         // Never over a newer version's value, whatever the caller did with
         // the failed load (L8-F6). A failed read refuses too: we cannot know.
         if let Some((version, _)) = self.inner.load(key)?.as_deref().and_then(open) {
@@ -256,6 +263,8 @@ impl StateStore for VersionedStore {
                 return Err(newer(key, version, latest));
             }
         }
+        // Opaque bytes with nothing to migrate pass through (see above).
+        let Ok(value) = parsed else { return self.inner.save(key, value) };
         let envelope = Envelope { version: latest, value };
         let bytes =
             serde_json::to_vec(&envelope).map_err(|error| ServiceError::new(error.to_string()))?;

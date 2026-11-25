@@ -537,3 +537,118 @@ fn a_table_whose_store_cannot_be_read_is_never_made_to_be_saved_over() {
     );
     assert_eq!(store.0.load("notes").unwrap().unwrap(), br#"{"1":{"id":1}}"#);
 }
+
+// ---------------------------------------------------------------------
+// Review round 1
+// ---------------------------------------------------------------------
+
+#[test]
+fn opaque_bytes_pass_through_untouched_while_there_is_nothing_to_migrate() {
+    // L8-F6: with no steps, `800 600 0` round-trips instead of being refused.
+    let raw = Arc::new(MemoryStateStore::new());
+    let store = VersionedStore::new(raw.clone(), Migrations::new());
+    store.save("placement", b"800 600 0").unwrap();
+    assert_eq!(raw.load("placement").unwrap().unwrap(), b"800 600 0", "stored as it is");
+    assert_eq!(store.load("placement").unwrap().unwrap(), b"800 600 0");
+}
+
+/// A decoder that records the `fit` it is asked for, and knows the
+/// declared size only when told to.
+struct Recording {
+    dimensions: bool,
+    fits: Mutex<Vec<Option<(u32, u32)>>>,
+}
+
+impl rustnative_data::ImageDecoder for Recording {
+    fn decode(
+        &self,
+        bytes: &[u8],
+        fit: Option<(u32, u32)>,
+    ) -> Result<rustnative_core::ImageData, String> {
+        self.fits.lock().push(fit);
+        rustnative_data::ImageDecoder::decode(&PortableDecoder, &ppm(2, 2, 5)[..], fit)
+            .map_err(|error| format!("{error} ({} bytes)", bytes.len()))
+    }
+
+    fn dimensions(&self, bytes: &[u8]) -> Option<(u32, u32)> {
+        if self.dimensions {
+            rustnative_data::ImageDecoder::dimensions(&PortableDecoder, bytes)
+        } else {
+            None
+        }
+    }
+}
+
+/// Declares 100 000 × 100 000 in a few bytes.
+struct Bomb;
+#[async_trait::async_trait]
+impl HttpService for Bomb {
+    async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        Ok(HttpResponse::new(200, vec![], b"P6 100000 100000 255\n".to_vec()))
+    }
+}
+
+#[test]
+fn no_decoder_is_ever_asked_for_more_than_max_pixels() {
+    // L8-F2: 8192 a side alone still allowed 256 MiB for one image.
+    for dimensions in [false, true] {
+        let client = QueryClient::with_seed(3);
+        let decoder = Arc::new(Recording { dimensions, fits: Mutex::new(Vec::new()) });
+        let loader = ImageLoader::new(client, Arc::new(Bomb), decoder.clone());
+        LOADER.with(|slot| *slot.borrow_mut() = Some(loader));
+        let executor = ManualExecutor::new();
+        let mut tree = ComponentTree::with_scheduler(
+            Root,
+            Services::default(),
+            Theme::default(),
+            scheduler(&executor),
+        );
+        SHOWN.with(|slot| *slot.borrow_mut() = vec![("https://img/bomb", None)]);
+        let _ = tree.render();
+        for _ in 0..20 {
+            executor.run_until_stalled();
+            tree.pump_tasks();
+        }
+        let fits = decoder.fits.lock().clone();
+        assert_eq!(fits.len(), 1, "{fits:?}");
+        let (width, height) = fits[0].unwrap();
+        assert!(
+            u64::from(width) * u64::from(height) <= ImageLoader::MAX_PIXELS,
+            "dimensions known: {dimensions}, fit {width}x{height}"
+        );
+    }
+}
+
+#[test]
+fn images_the_retention_timer_dropped_do_not_count_toward_the_budget() {
+    // Review round 1: a stale record made a live image be evicted early.
+    // The budget holds two 16-byte images.
+    let mut screen =
+        Screen::new(|loader| loader.memory_budget(40).retain_time(Duration::from_secs(1)));
+    let key = |url: &str| QueryKey::new(["image", url, "full"]);
+    screen.show(&[("https://img/1", None)]);
+    screen.show(&[]);
+    screen.executor.advance(Duration::from_secs(2));
+    screen.show(&[]);
+    assert!(!screen.client.contains(&key("https://img/1")), "retention dropped it");
+    screen.show(&[("https://img/2", None)]);
+    screen.show(&[("https://img/3", None)]);
+    assert!(screen.client.contains(&key("https://img/2")), "two images fit the budget");
+}
+
+#[test]
+fn a_disk_entry_in_the_old_format_is_fetched_again_and_replaced() {
+    // L8-F3 migration: entries without the URL record are a miss.
+    let disk = scratch("old-format");
+    let mut first = Screen::new(|loader| loader.with_disk_cache(&disk));
+    assert_eq!(first.show(&[("https://img/7", None)]), ["2x2 7"]);
+    for file in cache_files(&disk) {
+        std::fs::write(&file, ppm(2, 2, 99)).unwrap(); // the old format: bytes alone
+    }
+    let mut next_run = Screen::new(|loader| loader.with_disk_cache(&disk));
+    assert_eq!(next_run.show(&[("https://img/7", None)]), ["2x2 7"]);
+    assert_eq!(next_run.fetches(), 1);
+    let mut third_run = Screen::new(|loader| loader.with_disk_cache(&disk));
+    assert_eq!(third_run.show(&[("https://img/7", None)]), ["2x2 7"]);
+    assert_eq!(third_run.fetches(), 0, "replaced in the new format");
+}

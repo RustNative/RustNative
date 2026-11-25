@@ -11,7 +11,8 @@
 //!
 //! Both caches are bounded in bytes ([`ImageLoader::memory_budget`],
 //! [`ImageLoader::disk_budget`]), and no image is decoded larger than
-//! [`ImageLoader::MAX_SIDE`] on either side. A disk entry records the URL it
+//! [`ImageLoader::MAX_SIDE`] on either side or past [`ImageLoader::MAX_PIXELS`]
+//! in all. A disk entry records the URL it
 //! was fetched from and is only ever served for that URL; one that cannot
 //! be read or decoded is fetched again. (Entries written before that format
 //! are simply fetched again and replaced.)
@@ -42,6 +43,14 @@ pub trait ImageDecoder: Send + Sync {
     ///
     /// The bytes are not an image this decoder reads.
     fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, String>;
+
+    /// The width and height `bytes` declare, when the decoder can read them
+    /// without decoding. The loader then sizes `fit` from the real image;
+    /// without them it assumes the worst (a square of
+    /// [`ImageLoader::MAX_PIXELS`]).
+    fn dimensions(&self, _bytes: &[u8]) -> Option<(u32, u32)> {
+        None
+    }
 }
 
 /// The size `width`×`height` scaled down to fit `fit`, keeping its aspect
@@ -73,29 +82,38 @@ pub fn fitted(width: u32, height: u32, fit: Option<(u32, u32)>) -> (u32, u32) {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PortableDecoder;
 
+/// A PPM's width, height, and where its pixels start.
+fn ppm_header(bytes: &[u8]) -> Result<(u32, u32, usize), String> {
+    let mut fields = Vec::new();
+    let mut at = 0;
+    while fields.len() < 4 {
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        let start = at;
+        while bytes.get(at).is_some_and(|byte| !byte.is_ascii_whitespace()) {
+            at += 1;
+        }
+        if start == at {
+            return Err("not a PPM image".into());
+        }
+        fields.push(String::from_utf8_lossy(&bytes[start..at]).into_owned());
+    }
+    at += 1; // the single whitespace byte before the pixels
+    let number = |field: &str| field.parse::<u32>().map_err(|_| "a bad PPM header".to_owned());
+    if fields[0] != "P6" || number(&fields[3])? != 255 {
+        return Err("only 8-bit binary PPM is supported".into());
+    }
+    Ok((number(&fields[1])?, number(&fields[2])?, at))
+}
+
 impl ImageDecoder for PortableDecoder {
+    fn dimensions(&self, bytes: &[u8]) -> Option<(u32, u32)> {
+        ppm_header(bytes).ok().map(|(width, height, _)| (width, height))
+    }
+
     fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, String> {
-        let mut fields = Vec::new();
-        let mut at = 0;
-        while fields.len() < 4 {
-            while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
-                at += 1;
-            }
-            let start = at;
-            while bytes.get(at).is_some_and(|byte| !byte.is_ascii_whitespace()) {
-                at += 1;
-            }
-            if start == at {
-                return Err("not a PPM image".into());
-            }
-            fields.push(String::from_utf8_lossy(&bytes[start..at]).into_owned());
-        }
-        at += 1; // the single whitespace byte before the pixels
-        let number = |field: &str| field.parse::<u32>().map_err(|_| "a bad PPM header".to_owned());
-        if fields[0] != "P6" || number(&fields[3])? != 255 {
-            return Err("only 8-bit binary PPM is supported".into());
-        }
-        let (width, height) = (number(&fields[1])?, number(&fields[2])?);
+        let (width, height, at) = ppm_header(bytes)?;
         let pixels = bytes.get(at..).ok_or("a truncated PPM image")?;
         let index = |x: u32, y: u32| {
             usize::try_from(u64::from(y) * u64::from(width) + u64::from(x)).unwrap_or(usize::MAX)
@@ -196,6 +214,31 @@ fn write_entry(file: &Path, url: &str, bytes: &[u8], budget: u64) {
     }
 }
 
+/// The `fit` to decode with: the caller's, within [`ImageLoader::MAX_SIDE`]
+/// a side and [`ImageLoader::MAX_PIXELS`] in all, for an image of
+/// `dimensions` (the worst case when they are not known).
+fn bounded(fit: Option<(u32, u32)>, dimensions: Option<(u32, u32)>) -> (u32, u32) {
+    let side = ImageLoader::MAX_SIDE;
+    let fit = fit.map_or((side, side), |(w, h)| (w.min(side), h.min(side)));
+    let (width, height) = dimensions.map_or(fit, |(w, h)| fitted(w, h, Some(fit)));
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels <= ImageLoader::MAX_PIXELS {
+        return fit;
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a ratio of pixel counts")]
+    let scale = (ImageLoader::MAX_PIXELS as f64 / pixels as f64).sqrt();
+    let shrink = |value: u32| {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "in range: `scale` is below 1 and `value` is a `u32`"
+        )]
+        let shrunk = (f64::from(value) * scale).floor() as u32;
+        shrunk.max(1)
+    };
+    (shrink(width), shrink(height))
+}
+
 /// The decoded images held in memory, for [`ImageLoader::memory_budget`].
 #[derive(Default)]
 struct Resident {
@@ -233,6 +276,11 @@ impl ImageLoader {
     /// scaled down to fit, with or without a `fit` of its own, so a small
     /// file claiming huge dimensions cannot exhaust memory (L8-F2).
     pub const MAX_SIDE: u32 = 8192;
+
+    /// The most pixels an image is decoded at (16 Mi, 64 MiB of RGBA): a
+    /// larger one is scaled down to fit. The bound is in the `fit` the
+    /// decoder is given, so it holds before anything is allocated (L8-F2).
+    pub const MAX_PIXELS: u64 = 4096 * 4096;
 
     /// A loader caching in `client`, fetching with `http`, and decoding with
     /// `decoder`. Decoded images stay in memory for a minute after the last
@@ -300,9 +348,7 @@ impl ImageLoader {
     ) -> QueryState<Rc<ImageData>> {
         let size = fit.map_or_else(|| "full".to_owned(), |(w, h)| format!("{w}x{h}"));
         let key = QueryKey::new(["image", url, size.as_str()]);
-        // Never decoded past `MAX_SIDE` (L8-F2).
         let limit = Self::MAX_SIDE;
-        let fit = Some(fit.map_or((limit, limit), |(w, h)| (w.min(limit), h.min(limit))));
         let (http, decoder, disk, owned) =
             (Arc::clone(&self.http), Arc::clone(&self.decoder), self.disk.clone(), url.to_owned());
         let budget = self.disk_budget;
@@ -311,9 +357,12 @@ impl ImageLoader {
             let file = disk.as_ref().map(|directory| directory.join(format!("{:016x}", fnv(&url))));
             async move {
                 let decode = |bytes: &[u8]| {
-                    let image = decoder.decode(bytes, fit)?;
-                    if image.width() > limit || image.height() > limit {
-                        return Err(format!("the decoder ignored the {limit}-pixel limit"));
+                    let image =
+                        decoder.decode(bytes, Some(bounded(fit, decoder.dimensions(bytes))))?;
+                    let pixels = u64::from(image.width()) * u64::from(image.height());
+                    if image.width() > limit || image.height() > limit || pixels > Self::MAX_PIXELS
+                    {
+                        return Err("the decoder ignored the size it was given".to_owned());
                     }
                     Ok(image)
                 };
@@ -353,6 +402,9 @@ impl ImageLoader {
     /// more while the total is over the memory budget.
     fn hold(&self, key: &QueryKey, bytes: usize) {
         let mut resident = self.resident.borrow_mut();
+        // Forget images the retention timer already dropped: they hold no
+        // memory, so they must not count toward the budget.
+        resident.images.retain(|held, _| self.client.contains(held));
         resident.clock += 1;
         let stamp = resident.clock;
         resident.images.insert(key.clone(), (stamp, bytes));
@@ -371,8 +423,7 @@ impl ImageLoader {
             if total <= self.memory_budget {
                 break;
             }
-            // Gone already (its retention ran out), or dropped now.
-            if !self.client.contains(&held) || self.client.evict_unobserved(&held) {
+            if self.client.evict_unobserved(&held) {
                 resident.images.remove(&held);
                 total -= bytes;
             }
