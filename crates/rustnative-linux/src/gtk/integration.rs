@@ -615,6 +615,7 @@ fn panic_in_callbacks_under(policy: rustnative_core::PanicPolicy) {
             harness.click("boom");
             let answered = super::backend::guarded(
                 "a virtual function",
+                None,
                 || 7,
                 || -> i32 { panic!("a virtual function panicked on purpose") },
             );
@@ -666,4 +667,50 @@ fn a_gtk_callback_panic_that_ends_the_run_leaves_one_crash_report() {
     let reports = reports_of("child_ends_on_a_gtk_callback_panic");
     assert_eq!(reports.len(), 1, "{reports:#?}");
     assert!(!reports[0].contained, "{:#?}", reports[0]);
+}
+
+// N1 (U07 re-review): `CloseWindow` closes the window whose widget
+// panicked, and only once GTK's callback has returned.
+#[test]
+fn a_panicking_virtual_function_closes_its_own_window_under_close_window() {
+    on_gtk(|| {
+        let mut application = Application::new(
+            Opener::new(Rc::new(RefCell::new(0))),
+            Window::new("Main", Size::new(200, 120)),
+        );
+        application.set_panic_policy(rustnative_core::PanicPolicy::CloseWindow);
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let second = harness.with_registry(|registry| {
+            registry.with_application(|application| {
+                application.open_window(
+                    Counter::new(()),
+                    Window::new("Second", Size::new(200, 150)),
+                    None,
+                )
+            })
+        });
+        harness.with_registry(super::registry::WindowRegistry::sync).expect("sync");
+        harness.settle();
+        let root = harness.with_registry(|registry| registry.windows[&second].root.clone());
+        let window = super::registry::window_of(&root);
+        assert_eq!(window, Some(second), "a widget knows its window");
+
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let answered = super::backend::guarded(
+            "a virtual function",
+            window,
+            || 0,
+            || -> i32 { panic!("a virtual function panicked on purpose") },
+        );
+        std::panic::set_hook(previous);
+        assert_eq!(answered, 0, "the host gets the fallback");
+        assert_eq!(harness.live_windows().len(), 2, "nothing closes inside GTK's callback");
+
+        harness.pump();
+        harness.settle();
+        assert_eq!(harness.live_windows(), vec![WindowId::PRIMARY], "the panicking window closed");
+        assert!(!harness.finished(), "the other window keeps running");
+    });
 }

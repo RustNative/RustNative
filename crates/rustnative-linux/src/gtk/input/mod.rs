@@ -116,6 +116,7 @@ pub(crate) fn attach(
     keys.connect_key_pressed(move |controller, keyval, keycode, modifier| {
         crate::gtk::backend::guarded(
             "key pressed",
+            Some(id),
             || glib::Propagation::Proceed,
             || {
                 let group = controller
@@ -142,6 +143,7 @@ pub(crate) fn attach(
     keys.connect_key_released(move |controller, keyval, keycode, modifier| {
         crate::gtk::backend::guarded(
             "key released",
+            Some(id),
             || (),
             || {
                 let group = controller
@@ -169,6 +171,7 @@ pub(crate) fn attach(
     im.connect_preedit_changed(move |im| {
         crate::gtk::backend::guarded(
             "preedit changed",
+            Some(id),
             || (),
             || {
                 let (text, _, cursor) = im.preedit_string();
@@ -193,6 +196,7 @@ pub(crate) fn attach(
     pointer.connect_event(move |controller, event| {
         crate::gtk::backend::guarded(
             "pointer event",
+            Some(id),
             || glib::Propagation::Proceed,
             || {
                 // The surface the event's coordinates are in: the window's, wherever
@@ -216,6 +220,7 @@ pub(crate) fn attach(
             window.connect_realize(move |widget| {
                 crate::gtk::backend::guarded(
                     "root realize",
+                    Some(id),
                     || (),
                     || {
                         if let Some(toplevel) = widget.root().and_downcast::<gtk::Window>() {

@@ -55,6 +55,7 @@ mod imp {
         fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
             crate::gtk::backend::guarded(
                 "RnVirtual::set_property",
+                None,
                 || (),
                 || {
                     if pspec.name() == "accessible-role" {
@@ -67,6 +68,7 @@ mod imp {
         fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
             crate::gtk::backend::guarded(
                 "RnVirtual::property",
+                None,
                 || glib::Value::from_type(pspec.value_type()),
                 || match pspec.name() {
                     "accessible-role" => {
@@ -80,6 +82,7 @@ mod imp {
         fn dispose(&self) {
             crate::gtk::backend::guarded(
                 "RnVirtual::dispose",
+                None,
                 || (),
                 || {
                     self.on_set_value.borrow_mut().take();
@@ -91,12 +94,13 @@ mod imp {
 
     impl AccessibleImpl for RnVirtual {
         fn platform_state(&self, _state: gtk::AccessiblePlatformState) -> bool {
-            crate::gtk::backend::guarded("RnVirtual::platform_state", || false, || false)
+            crate::gtk::backend::guarded("RnVirtual::platform_state", None, || false, || false)
         }
 
         fn bounds(&self) -> Option<(i32, i32, i32, i32)> {
             crate::gtk::backend::guarded(
                 "RnVirtual::bounds",
+                self.host.upgrade().and_then(|host| crate::gtk::registry::window_of(&host)),
                 || None,
                 || {
                     let rect = self.bounds.get();
@@ -108,6 +112,7 @@ mod imp {
         fn at_context(&self) -> Option<gtk::ATContext> {
             crate::gtk::backend::guarded(
                 "RnVirtual::at_context",
+                None,
                 || None,
                 || {
                     // GTK can ask during finalization, when `obj()` must not be
@@ -133,18 +138,25 @@ mod imp {
         fn accessible_parent(&self) -> Option<gtk::Accessible> {
             crate::gtk::backend::guarded(
                 "RnVirtual::accessible_parent",
+                None,
                 || None,
                 || self.host.upgrade().map(glib::object::Cast::upcast),
             )
         }
 
         fn first_accessible_child(&self) -> Option<gtk::Accessible> {
-            crate::gtk::backend::guarded("RnVirtual::first_accessible_child", || None, || None)
+            crate::gtk::backend::guarded(
+                "RnVirtual::first_accessible_child",
+                None,
+                || None,
+                || None,
+            )
         }
 
         fn next_accessible_sibling(&self) -> Option<gtk::Accessible> {
             crate::gtk::backend::guarded(
                 "RnVirtual::next_accessible_sibling",
+                None,
                 || None,
                 || self.next.borrow().clone(),
             )
@@ -155,6 +167,7 @@ mod imp {
         fn set_current_value(&self, value: f64) -> bool {
             crate::gtk::backend::guarded(
                 "RnVirtual::set_current_value",
+                self.host.upgrade().and_then(|host| crate::gtk::registry::window_of(&host)),
                 || false,
                 || match self.on_set_value.borrow().as_ref() {
                     Some(callback) => {

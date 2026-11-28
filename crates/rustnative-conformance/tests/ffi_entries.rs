@@ -371,43 +371,59 @@ fn callbacks(file: &str, text: &str) -> Vec<Callback> {
     found
 }
 
-/// The closure argument of every `.connect_…(` call in `code` (blanked).
+/// The functions whose closure argument GLib calls back: a signal's
+/// `connect_…`, and the main loop's `idle_add…` and `timeout_add…`.
+const CALLBACK_REGISTRATIONS: [&str; 3] = ["connect_", "idle_add", "timeout_add"];
+
+/// The closure argument of every call in `code` (blanked) to one of
+/// [`CALLBACK_REGISTRATIONS`], through a method or a path.
 fn signal_closures(file: &str, code: &str) -> Vec<Callback> {
     let bytes = code.as_bytes();
     let entries: Vec<&str> = ENTRIES.iter().chain(QUEUEING.iter()).copied().collect();
     let mut found = Vec::new();
-    let mut search = 0;
-    while let Some(at) = code[search..].find(".connect_").map(|n| search + n) {
-        search = at + 1;
-        let name: String =
-            code[at + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-        let open = at + 1 + name.len();
-        if bytes.get(open) != Some(&b'(') {
-            continue;
-        }
-        let Some(close) = matching(bytes, open) else { continue };
-        let arguments = &code[open + 1..close];
-        let guarded = arguments.find('|').is_some_and(|bar| {
-            let after_parameters =
-                arguments[bar + 1..].find('|').map_or(arguments.len(), |n| bar + 2 + n);
-            let body = arguments[after_parameters..].trim_start();
-            if body.starts_with('{') {
-                let end = matching(body.as_bytes(), 0).unwrap_or(body.len());
-                let inner = body.get(1..end).unwrap_or_default();
-                inner.trim().is_empty() || is_one_call(inner, &entries)
-            } else {
-                is_one_call(body, &entries)
+    for prefix in CALLBACK_REGISTRATIONS {
+        let mut search = 0;
+        while let Some(at) = code[search..].find(prefix).map(|n| search + n) {
+            search = at + 1;
+            if !matches!(at.checked_sub(1).map(|before| bytes[before]), Some(b'.' | b':')) {
+                continue;
             }
-        });
-        found.push(Callback {
-            file: file.to_owned(),
-            name,
-            line: line_of(code, at),
-            body: arguments.to_owned(),
-            guarded,
-        });
+            found.extend(closure_at(file, code, &entries, at));
+        }
     }
     found
+}
+
+/// The registration call whose name starts at `at`, as a callback.
+fn closure_at(file: &str, code: &str, entries: &[&str], at: usize) -> Option<Callback> {
+    let bytes = code.as_bytes();
+    let name: String =
+        code[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+    let open = at + name.len();
+    if bytes.get(open) != Some(&b'(') {
+        return None;
+    }
+    let close = matching(bytes, open)?;
+    let arguments = &code[open + 1..close];
+    let guarded = arguments.find('|').is_some_and(|bar| {
+        let after_parameters =
+            arguments[bar + 1..].find('|').map_or(arguments.len(), |n| bar + 2 + n);
+        let body = arguments[after_parameters..].trim_start();
+        if body.starts_with('{') {
+            let end = matching(body.as_bytes(), 0).unwrap_or(body.len());
+            let inner = body.get(1..end).unwrap_or_default();
+            inner.trim().is_empty() || is_one_call(inner, entries)
+        } else {
+            is_one_call(body, entries)
+        }
+    });
+    Some(Callback {
+        file: file.to_owned(),
+        name,
+        line: line_of(code, at),
+        body: arguments.to_owned(),
+        guarded,
+    })
 }
 
 /// The first words of `body`, for a message.

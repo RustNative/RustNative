@@ -54,22 +54,39 @@ pub(crate) fn sync_drop_target(object: &mut HostObject, node: &TreeNode, window:
             target.set_preload(true);
             let id = node.id;
             target.connect_enter(move |target, x, y| {
-                crate::gtk::backend::guarded("drop enter", gdk::DragAction::empty, || {
-                    let data = drag_data(target.value().as_ref());
-                    negotiate(window, Event::DragEnter { target: id, data, position: point(x, y) })
-                })
+                crate::gtk::backend::guarded(
+                    "drop enter",
+                    Some(window),
+                    gdk::DragAction::empty,
+                    || {
+                        let data = drag_data(target.value().as_ref());
+                        negotiate(
+                            window,
+                            Event::DragEnter { target: id, data, position: point(x, y) },
+                        )
+                    },
+                )
             });
             target.connect_motion(move |target, x, y| {
-                crate::gtk::backend::guarded("drop motion", gdk::DragAction::empty, || {
-                    let data = drag_data(target.value().as_ref());
-                    negotiate(window, Event::DragOver { target: id, data, position: point(x, y) })
-                })
+                crate::gtk::backend::guarded(
+                    "drop motion",
+                    Some(window),
+                    gdk::DragAction::empty,
+                    || {
+                        let data = drag_data(target.value().as_ref());
+                        negotiate(
+                            window,
+                            Event::DragOver { target: id, data, position: point(x, y) },
+                        )
+                    },
+                )
             });
             target
                 .connect_leave(move |_| post(Work::Event(window, Event::DragLeave { target: id })));
             target.connect_drop(move |_, value, x, y| {
                 crate::gtk::backend::guarded(
                     "drop",
+                    Some(window),
                     || false,
                     || {
                         let data = drag_data(Some(value));

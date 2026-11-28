@@ -57,6 +57,7 @@ impl ImageDecoder for PixbufDecoder {
         loader.connect_size_prepared(move |loader, width, height| {
             crate::gtk::backend::guarded(
                 "pixbuf size prepared",
+                None,
                 || (),
                 || {
                     let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height))

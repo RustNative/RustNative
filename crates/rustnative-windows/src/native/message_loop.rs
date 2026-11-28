@@ -520,11 +520,8 @@ pub(crate) fn guarded<R>(
     // A callback nested in another (a modal loop, a sent message) inherits
     // the outer one's decision: asking the application again would borrow
     // it while the outer callback may hold it.
-    let contains = if rustnative_core::panic::entry().is_some() {
-        rustnative_core::panic::is_contained()
-    } else {
-        Runtime::contains_panics(super::context::runtime_of(hwnd))
-    };
+    let contains = rustnative_core::panic::entry_contains()
+        .unwrap_or_else(|| Runtime::contains_panics(super::context::runtime_of(hwnd)));
     match rustnative_core::panic::guarded(entry, contains, f) {
         Ok(result) => result,
         Err(message) => {

@@ -43,6 +43,7 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             crate::gtk::backend::guarded(
                 "RnCanvas::snapshot",
+                crate::gtk::registry::window_of(&*self.obj()),
                 || (),
                 || {
                     let widget = self.obj();

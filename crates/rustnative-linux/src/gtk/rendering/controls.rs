@@ -142,6 +142,7 @@ pub(crate) fn create(node: &TreeNode, window: WindowId) -> Result<HostObject, cr
                 control.connect_value_requested(move |value| {
                     crate::gtk::backend::guarded(
                         "control set value",
+                        Some(window),
                         || (),
                         || {
                             #[allow(
@@ -216,6 +217,7 @@ pub(crate) fn create(node: &TreeNode, window: WindowId) -> Result<HostObject, cr
                 let handler = tab.connect_toggled(move |tab| {
                     crate::gtk::backend::guarded(
                         "tab toggled",
+                        Some(window),
                         || (),
                         || {
                             if tab.is_active() {
@@ -292,6 +294,7 @@ fn create_control(
             let handler = check.connect_toggled(move |check| {
                 crate::gtk::backend::guarded(
                     "check toggled",
+                    Some(window),
                     || (),
                     || {
                         // Radios share a GTK group (`realization::group_radios`) so
@@ -357,6 +360,7 @@ fn create_control(
             let handler = list.connect_row_selected(move |_, row| {
                 crate::gtk::backend::guarded(
                     "row selected",
+                    Some(window),
                     || (),
                     || {
                         let index = row.and_then(|row| usize::try_from(row.index()).ok());
@@ -376,6 +380,7 @@ fn create_control(
             let handler = calendar.connect_day_selected(move |calendar| {
                 crate::gtk::backend::guarded(
                     "day selected",
+                    Some(window),
                     || (),
                     || {
                         if let Some(date) = calendar_date(&calendar.date()) {
@@ -409,6 +414,7 @@ fn create_control(
             let handler = buffer.connect_changed(move |buffer| {
                 crate::gtk::backend::guarded(
                     "text buffer changed",
+                    Some(window),
                     || (),
                     || {
                         if pending.replace(true) {
@@ -417,14 +423,21 @@ fn create_control(
                         let buffer = buffer.downgrade();
                         let pending = std::rc::Rc::clone(&pending);
                         glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
-                            pending.set(false);
-                            if let Some(buffer) = buffer.upgrade() {
-                                let value = buffer
-                                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
-                                    .to_string();
-                                report(window, Event::TextChanged { target: id, value });
-                            }
-                            glib::ControlFlow::Break
+                            crate::gtk::backend::guarded(
+                                "text buffer idle",
+                                Some(window),
+                                || glib::ControlFlow::Break,
+                                || {
+                                    pending.set(false);
+                                    if let Some(buffer) = buffer.upgrade() {
+                                        let value = buffer
+                                            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                                            .to_string();
+                                        report(window, Event::TextChanged { target: id, value });
+                                    }
+                                    glib::ControlFlow::Break
+                                },
+                            )
                         });
                     },
                 );

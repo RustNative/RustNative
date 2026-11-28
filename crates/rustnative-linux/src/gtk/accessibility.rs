@@ -245,6 +245,7 @@ impl AccessibilityBridge {
                 created.connect_value_requested(move |value| {
                     crate::gtk::backend::guarded(
                         "virtual element set value",
+                        Some(window),
                         || (),
                         || {
                             #[allow(

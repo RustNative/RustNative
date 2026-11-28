@@ -117,6 +117,7 @@ impl SettingsPortal {
         proxy.connect_local("g-signal", false, move |values| {
             crate::gtk::backend::guarded(
                 "settings g-signal",
+                None,
                 || None,
                 || {
                     let signal = values.get(2).and_then(|value| value.get::<String>().ok());

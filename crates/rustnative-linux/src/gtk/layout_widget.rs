@@ -68,6 +68,7 @@ mod imp {
         fn dispose(&self) {
             crate::gtk::backend::guarded(
                 "RnLayout::dispose",
+                None,
                 || (),
                 || {
                     // The map holds its children strongly; a disposed container
@@ -88,6 +89,7 @@ mod imp {
         fn first_accessible_child(&self) -> Option<gtk::Accessible> {
             crate::gtk::backend::guarded(
                 "RnLayout::first_accessible_child",
+                None,
                 || None,
                 || {
                     self.virtual_children
@@ -104,6 +106,7 @@ mod imp {
         fn request_mode(&self) -> gtk::SizeRequestMode {
             crate::gtk::backend::guarded(
                 "RnLayout::request_mode",
+                crate::gtk::registry::window_of(&*self.obj()),
                 || gtk::SizeRequestMode::ConstantSize,
                 || gtk::SizeRequestMode::ConstantSize,
             )
@@ -112,6 +115,7 @@ mod imp {
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             crate::gtk::backend::guarded(
                 "RnLayout::measure",
+                crate::gtk::registry::window_of(&*self.obj()),
                 || (0, 0, -1, -1),
                 || {
                     let size = self.content_size.get().map_or(0, |(width, height)| {
@@ -125,6 +129,7 @@ mod imp {
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             crate::gtk::backend::guarded(
                 "RnLayout::size_allocate",
+                crate::gtk::registry::window_of(&*self.obj()),
                 || (),
                 || {
                     if self.last_size.replace((width, height)) != (width, height) {
@@ -302,6 +307,7 @@ mod control_imp {
         fn dispose(&self) {
             crate::gtk::backend::guarded(
                 "RnControl::dispose",
+                None,
                 || (),
                 || {
                     self.on_set_value.borrow_mut().take();
@@ -318,6 +324,7 @@ mod control_imp {
         fn set_current_value(&self, value: f64) -> bool {
             crate::gtk::backend::guarded(
                 "RnControl::set_current_value",
+                crate::gtk::registry::window_of(&*self.obj()),
                 || false,
                 || match self.on_set_value.borrow().as_ref() {
                     Some(callback) => {
@@ -349,6 +356,7 @@ impl RnControl {
         self.connect_local("activate", false, move |_| {
             crate::gtk::backend::guarded(
                 "RnControl activate",
+                None,
                 || None,
                 || {
                     callback();

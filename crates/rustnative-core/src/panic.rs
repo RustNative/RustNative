@@ -48,8 +48,9 @@ thread_local! {
     /// Whether the innermost catch leaves the report to whoever receives
     /// the panic ([`catch_deferred`]): 1 or 0.
     static DEFERRING: Cell<usize> = const { Cell::new(0) };
-    /// The innermost host callback this thread is running ([`guarded`]).
-    static ENTRY: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// The innermost host callback this thread is running ([`guarded`]),
+    /// and whether it contains a panic.
+    static ENTRY: Cell<Option<(&'static str, bool)>> = const { Cell::new(None) };
 }
 
 /// Runs `f`, catching a panic it raises.
@@ -129,9 +130,15 @@ pub(crate) fn is_deferred() -> bool {
 /// The panic's message, when `f` panicked; the caller applies its policy
 /// and returns the host's fallback (`DefWindowProcW`, a COM error, a JNI
 /// zero).
+///
+/// The decision is final for the callback's extent: a containing catch
+/// around it (a task's poll that sent the message) does not make a panic
+/// it will not contain look contained.
 pub fn guarded<R>(entry: &'static str, contains: bool, f: impl FnOnce() -> R) -> Result<R, String> {
-    let outer = ENTRY.with(|current| current.replace(Some(entry)));
+    let outer = ENTRY.with(|current| current.replace(Some((entry, contains))));
+    let containing = CONTAINING.with(|depth| depth.replace(0));
     let outcome = catch(contains, f);
+    CONTAINING.with(|depth| depth.set(containing));
     ENTRY.with(|current| current.set(outer));
     outcome.map_err(|payload| crate::scheduler::panic_message(payload.as_ref()))
 }
@@ -140,7 +147,16 @@ pub fn guarded<R>(entry: &'static str, contains: bool, f: impl FnOnce() -> R) ->
 /// it runs inside [`guarded`] — for crash capture's report.
 #[must_use]
 pub fn entry() -> Option<&'static str> {
-    ENTRY.with(Cell::get)
+    ENTRY.with(Cell::get).map(|(entry, _)| entry)
+}
+
+/// Whether the innermost [`guarded`] host callback this thread is running
+/// contains a panic — what a callback nested in it (a message sent from
+/// inside it) inherits instead of asking its policy again. `None` outside
+/// every host callback.
+#[must_use]
+pub fn entry_contains() -> Option<bool> {
+    ENTRY.with(Cell::get).map(|(_, contains)| contains)
 }
 
 /// How an application responds to a component panic caught at a platform

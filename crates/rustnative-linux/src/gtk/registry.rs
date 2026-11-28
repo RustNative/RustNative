@@ -30,6 +30,17 @@ pub(crate) fn gtk_window(id: WindowId) -> Option<gtk::Window> {
     GTK_WINDOWS.with(|windows| windows.borrow().get(&id).cloned())
 }
 
+/// The window `widget` is in, if it is in one of this backend's
+/// `GtkWindow`s (on the GTK thread): the window a panic in its virtual
+/// functions is the panic of.
+pub(crate) fn window_of(widget: &impl IsA<gtk::Widget>) -> Option<WindowId> {
+    let root = widget.as_ref().root()?.downcast::<gtk::Window>().ok()?;
+    GTK_WINDOWS.with(|windows| {
+        let windows = windows.try_borrow().ok()?;
+        windows.iter().find(|(_, window)| **window == root).map(|(id, _)| *id)
+    })
+}
+
 /// One top-level window's native state.
 pub(crate) struct WindowRuntime {
     pub(crate) id: WindowId,
@@ -340,6 +351,10 @@ impl WindowRegistry {
                 }
                 self.report_ranges(window)?;
             }
+            Work::ClosePanicked(window) => {
+                self.with_application(|application| application.close_window(window));
+                self.sync()?;
+            }
             Work::Call(call) => call(self),
         }
         Ok(self.flow())
@@ -636,6 +651,7 @@ impl WindowRegistry {
         root.connect_resized(move |width, height| {
             crate::gtk::backend::guarded(
                 "root resized",
+                Some(id),
                 || (),
                 || {
                     // GTK is allocating: the tree must not change under it, so the

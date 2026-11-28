@@ -60,6 +60,7 @@ impl PrintService for LinuxPrinting {
             operation.connect_draw_page(move |_, context, page| {
                 crate::gtk::backend::guarded(
                     "print draw page",
+                    None,
                     || (),
                     || {
                         let cr = context.cairo_context();

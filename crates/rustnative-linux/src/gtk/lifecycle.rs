@@ -105,6 +105,7 @@ impl Watchers {
         let handler = monitor.connect_low_memory_warning(|_, level| {
             crate::gtk::backend::guarded(
                 "low memory warning",
+                None,
                 || (),
                 || {
                     use glib::translate::IntoGlib as _;
@@ -264,6 +265,7 @@ pub(crate) fn restore_placement(window: &gtk::Window, placement: Placement) {
     window.connect_map(move |window| {
         crate::gtk::backend::guarded(
             "window map",
+            None,
             || (),
             || {
                 if let Some((display, xid)) = x11(window) {

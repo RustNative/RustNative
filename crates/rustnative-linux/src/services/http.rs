@@ -174,6 +174,7 @@ async fn send(
         message.connect_restarted(move |message| {
             crate::gtk::backend::guarded(
                 "http restarted",
+                None,
                 || (),
                 || {
                     followed.set(followed.get() + 1);
@@ -244,6 +245,7 @@ async fn exchange(
         message.connect_local("network-event", false, move |values| {
             crate::gtk::backend::guarded(
                 "http network event",
+                None,
                 || None,
                 || {
                     let event =
