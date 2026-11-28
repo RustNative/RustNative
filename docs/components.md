@@ -190,8 +190,10 @@ and each one is announced. It is not an image with a label.
 
 A value that is not a finite number (NaN, ±∞) is a missing point, and so
 is a category past the end of a shorter series. A missing point is not
-drawn and does not stretch the scale. It is announced as having no value,
-and the summary counts it as missing.
+drawn and does not stretch the scale. It still has a cell, the arrow keys
+reach it, it is announced as having no value, and the summary counts it
+as missing. Values past the last category belong to no category, so the
+chart ignores them: they are not drawn, scaled, read out, or summarized.
 
 ## Component text
 

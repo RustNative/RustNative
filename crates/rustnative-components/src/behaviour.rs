@@ -323,32 +323,30 @@ impl TreeNav {
     }
 
     /// The items shown, depth-first, with their depth. Linear in the
-    /// number of items (L8-F15): children are grouped once, then walked
-    /// with an explicit stack.
+    /// number of items (L8-F15): children are grouped by parent id once,
+    /// and each group is taken at most once, so every item is pushed at
+    /// most once whatever the ids repeat.
     #[must_use]
     pub fn visible(&self) -> Vec<(&TreeItem, usize)> {
         let mut children = std::collections::HashMap::<Option<&str>, Vec<usize>>::new();
         for (index, item) in self.items.iter().enumerate() {
             children.entry(item.parent.as_deref()).or_default().push(index);
         }
-        // Each item is shown at most once, so repeated ids (a cycle, or
-        // many items under one id) cannot multiply the walk.
-        let mut shown = vec![false; self.items.len()];
         let mut out = Vec::new();
         // Pushed in reverse so they pop in order.
         let mut stack = children
-            .get(&None)
-            .map(|top| top.iter().rev().map(|index| (*index, 0)).collect::<Vec<_>>())
+            .remove(&None)
+            .map(|top| top.into_iter().rev().map(|index| (index, 0)).collect::<Vec<_>>())
             .unwrap_or_default();
         while let Some((index, depth)) = stack.pop() {
-            if std::mem::replace(&mut shown[index], true) {
-                continue;
-            }
             let item = &self.items[index];
             out.push((item, depth));
+            // Each child list is taken once: items sharing an id share one
+            // list, walked under the first of them only, so a cycle or a
+            // repeated id cannot multiply the walk.
             if self.expanded.contains(&item.id) {
-                if let Some(below) = children.get(&Some(item.id.as_str())) {
-                    stack.extend(below.iter().rev().map(|child| (*child, depth + 1)));
+                if let Some(below) = children.remove(&Some(item.id.as_str())) {
+                    stack.extend(below.into_iter().rev().map(|child| (child, depth + 1)));
                 }
             }
         }
@@ -714,6 +712,24 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(tree.visible().len(), 20);
         assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn many_items_under_one_shared_id_walk_in_linear_time() {
+        // U19 re-review: every item with the id took the shared child list
+        // again, so N items under one id cost N^2 steps (and memory).
+        const COUNT: usize = 20_000;
+        let mut items = vec![TreeItem { id: "a".into(), parent: None, label: "a".into() }];
+        items.extend((1..COUNT).map(|_| TreeItem {
+            id: "a".into(),
+            parent: Some("a".into()),
+            label: "a".into(),
+        }));
+        let mut tree = TreeNav::new(items);
+        tree.toggle("a");
+        let started = std::time::Instant::now();
+        assert_eq!(tree.visible().len(), COUNT);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
     }
 
     #[test]

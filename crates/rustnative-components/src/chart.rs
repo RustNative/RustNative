@@ -12,9 +12,13 @@
 //!
 //! Axis ticks are "nice numbers": 1, 2, or 5 times a power of ten.
 //!
-//! A value that is not a finite number (NaN, ±∞) is a missing point, as is
-//! a category past the end of a shorter series: it is not drawn, does not
+//! The categories set the points: every series has one per category. A
+//! value that is not a finite number (NaN, ±∞) is a missing point, as is a
+//! category past the end of a shorter series: it is not drawn, does not
 //! stretch the scale, and is announced as having no value (L8-F4, L8-F17).
+//! It still has a cell and the arrow keys reach it. Values past the last
+//! category belong to no category and are ignored everywhere: the scale,
+//! the drawing, the cells, and the summary.
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Color, Component, DrawList, Event, KeyCode, LayoutStyle,
@@ -122,7 +126,7 @@ pub fn nice_ticks(low: f64, high: f64, count: usize) -> Vec<f64> {
 }
 
 /// A value as spoken and labelled: whole numbers without decimals, others
-/// to two places, and magnitudes past 10^15 in scientific notation, so
+/// to two places, and magnitudes from 10^15 in scientific notation, so
 /// `f64::MAX` reads as `1.80e308`, not 309 digits.
 fn number(value: f64) -> String {
     if value.abs() >= 1e15 {
@@ -182,9 +186,16 @@ impl Chart {
         (width as f32, height as f32)
     }
 
-    /// Value `index` of series `series`, if it exists and is finite.
+    /// The values of `series` that have a category; any past the last
+    /// category are ignored.
+    fn values<'a>(&self, series: &'a Series) -> &'a [f64] {
+        &series.values[..series.values.len().min(self.props.categories.len())]
+    }
+
+    /// Value `index` of series `series`, if it exists, has a category, and
+    /// is finite.
     fn value(&self, series: usize, index: usize) -> Option<f64> {
-        let value = *self.props.series.get(series)?.values.get(index)?;
+        let value = *self.values(self.props.series.get(series)?).get(index)?;
         value.is_finite().then_some(value)
     }
 
@@ -194,7 +205,7 @@ impl Chart {
             .props
             .series
             .iter()
-            .flat_map(|series| series.values.iter().copied())
+            .flat_map(|series| self.values(series).iter().copied())
             .filter(|value| value.is_finite());
         let (low, high) =
             values.fold((0.0_f64, 0.0_f64), |(low, high), value| (low.min(value), high.max(value)));
@@ -272,9 +283,9 @@ impl Chart {
                 text,
             );
         }
-        for (series, data) in self.props.series.iter().enumerate() {
+        for series in 0..self.props.series.len() {
             let color = PALETTE[series % PALETTE.len()];
-            let points = (0..data.values.len())
+            let points = (0..self.props.categories.len())
                 .map(|index| self.point((low, high), series, index))
                 .collect::<Vec<_>>();
             match self.props.kind {
@@ -327,8 +338,12 @@ impl Chart {
         let plot = self.plot();
         let radius = plot.width.min(plot.height) / 2.0;
         let (cx, cy) = (plot.x + plot.width / 2.0, plot.y + plot.height / 2.0);
-        let values =
-            self.props.series.first().map(|series| series.values.clone()).unwrap_or_default();
+        let values = self
+            .props
+            .series
+            .first()
+            .map(|series| self.values(series).to_vec())
+            .unwrap_or_default();
         // A missing or negative value is no wedge. Halved so that a sum of
         // huge values stays finite.
         let share = |value: f64| if value.is_finite() { value.max(0.0) * 0.5 } else { 0.0 };
@@ -380,8 +395,9 @@ impl Chart {
     /// and how many are missing.
     fn series_summary(&self, series: &Series) -> String {
         let strings = &self.strings;
-        let finite = series.values.iter().copied().filter(|value| value.is_finite());
-        let range = finite.fold(None, |range: Option<(f64, f64)>, value| {
+        let values = self.values(series);
+        let finite = values.iter().copied().filter(|value| value.is_finite());
+        let range = finite.clone().fold(None, |range: Option<(f64, f64)>, value| {
             Some(range.map_or((value, value), |(low, high)| (low.min(value), high.max(value))))
         });
         let Some((low, high)) = range else {
@@ -392,8 +408,7 @@ impl Chart {
             &[("series", &series.name), ("low", &number(low)), ("high", &number(high))],
         );
         // Non-finite values, and the categories past a shorter series' end.
-        let missing = series.values.iter().filter(|value| !value.is_finite()).count()
-            + self.props.categories.len().saturating_sub(series.values.len());
+        let missing = self.props.categories.len() - finite.count();
         if missing > 0 {
             part += &fill(&strings.chart_missing, &[("count", &missing.to_string())]);
         }
@@ -430,8 +445,10 @@ impl Chart {
             .description(self.summary())
             .focusable(true);
         let range = self.range();
-        for (series, data) in self.props.series.iter().enumerate() {
-            for index in 0..data.values.len() {
+        let count = self.props.categories.len();
+        for series in 0..self.props.series.len() {
+            // Every category has a cell, a missing point's too.
+            for index in 0..count {
                 // A missing point has no place of its own; its cell covers
                 // the plot.
                 let rect = if self.props.kind == ChartKind::Pie {
@@ -450,7 +467,7 @@ impl Chart {
                     .selected(self.focused == Some((series, index)))
                     .position_in_set(
                         u32::try_from(index + 1).unwrap_or(0),
-                        u32::try_from(data.values.len()).unwrap_or(0),
+                        u32::try_from(count).unwrap_or(0),
                     );
                 info = info.element(VirtualElement::new(
                     format!("point-{series}-{index}"),
@@ -512,7 +529,8 @@ impl Component for Chart {
             return;
         }
         let (series, index) = self.focused.unwrap_or((0, 0));
-        let length = self.props.series[series].values.len();
+        // Every category, so a missing point can be reached and heard.
+        let length = self.props.categories.len();
         self.focused = Some(match key {
             KeyCode::ArrowRight => (series, (index + 1).min(length.saturating_sub(1))),
             KeyCode::ArrowLeft => (series, index.saturating_sub(1)),
@@ -604,5 +622,54 @@ mod tests {
             chart.summary(),
             "Line chart of 1 series over 3 categories: A from -1.80e308 to 1.80e308."
         );
+    }
+
+    #[test]
+    fn a_missing_tail_has_cells_and_the_keys_reach_it() {
+        // U19 re-review: the docs say a category past a shorter series' end
+        // is a missing point; it had no cell and End stopped before it.
+        let mut chart = chart(
+            ChartKind::Line,
+            vec![Series::new("A", [1.0, 2.0, 3.0]), Series::new("B", [1.0, 2.0])],
+        );
+        assert_eq!(chart.accessibility().elements().len(), 6, "a cell per category per series");
+        for key in [KeyCode::ArrowDown, KeyCode::End] {
+            chart.update(Event::KeyDown {
+                target: None,
+                key,
+                modifiers: rustnative_core::KeyModifiers::default(),
+            });
+        }
+        assert_eq!(chart.focused, Some((1, 2)));
+        assert_eq!(chart.announcement(1, 2), "B, Mar: no value");
+        assert!(chart.summary().contains("B from 1 to 2, 1 missing"), "{}", chart.summary());
+    }
+
+    #[test]
+    fn values_past_the_last_category_are_ignored() {
+        // U19 re-review: extra values stretched the scale, were drawn past
+        // the plot, and were read out.
+        for kind in [ChartKind::Line, ChartKind::Bar, ChartKind::Pie] {
+            let mut chart = chart(kind, vec![Series::new("A", [1.0, 2.0, 3.0, 1000.0, -50.0])]);
+            assert_eq!(chart.range(), (0.0, 3.0), "{kind:?}");
+            assert_eq!(chart.accessibility().elements().len(), 3, "{kind:?}");
+            assert!(chart.summary().ends_with("A from 1 to 3."), "{kind:?}: {}", chart.summary());
+            chart.update(Event::KeyDown {
+                target: None,
+                key: KeyCode::End,
+                modifiers: rustnative_core::KeyModifiers::default(),
+            });
+            assert_eq!(chart.focused, Some((0, 2)), "{kind:?}");
+            let plot = chart.plot();
+            let right = plot.x + plot.width;
+            for index in 0..5 {
+                if let Some(point) = chart.point(chart.range(), 0, index) {
+                    assert!(
+                        point.x + point.width <= right,
+                        "{kind:?}: {index} drawn past the plot"
+                    );
+                }
+            }
+        }
     }
 }
