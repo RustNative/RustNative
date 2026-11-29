@@ -48,16 +48,28 @@ impl Conditions for LinuxConditions {
     }
 }
 
-/// Decodes PNG, JPEG, GIF, BMP, TIFF, WebP, and whatever else gdk-pixbuf
-/// has loaders for, scaling down while decoding where the loader can. A
-/// loader that cannot (all but JPEG and SVG) decodes at the declared size
-/// first, so an image declaring more than [`ImageLoader::MAX_PIXELS`] is
-/// refused before it allocates (L8-F2).
+/// Decodes the formats of gdk-pixbuf's loaders that report their size
+/// before they allocate ([`SIZE_FIRST`]: PNG, JPEG, GIF, BMP, TIFF, ICO,
+/// TGA, PNM, XPM, XBM, and SVG), scaling down while decoding where the
+/// loader can. Every other loader is refused outright, before it sees the
+/// bytes: it might allocate before it says how large the image is. Of the
+/// listed loaders, those that cannot scale while decoding (all but JPEG and
+/// SVG) decode at the declared size first, so an image declaring more than
+/// [`ImageLoader::MAX_PIXELS`] is refused before it allocates (L8-F2).
+/// JPEG scales by at most 1/8 while decoding, so it can briefly hold up to
+/// 8192 × 8192 (four times `MAX_PIXELS`) whatever size was asked for.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PixbufDecoder;
 
-/// The formats whose gdk-pixbuf loader scales while decoding: JPEG (in
-/// eighths, so briefly up to four times the size asked for) and SVG.
+/// The gdk-pixbuf loaders known to report the image's size (size-prepared)
+/// before they allocate it: gdk-pixbuf's own incremental loaders, and
+/// librsvg's. A format not listed is not decoded at all.
+const SIZE_FIRST: [&str; 11] =
+    ["png", "jpeg", "gif", "bmp", "tiff", "ico", "tga", "pnm", "xpm", "xbm", "svg"];
+
+/// The listed formats whose loader scales while decoding: SVG, and JPEG.
+/// JPEG scales by at most 1/8 while decoding, so it can briefly hold up to
+/// 8192 × 8192 (four times `MAX_PIXELS`) whatever size was asked for.
 const SCALES_WHILE_DECODING: [&str; 2] = ["jpeg", "svg"];
 
 /// What a loader declared: its size, and whether decoding was refused.
@@ -79,7 +91,24 @@ fn load(
 ) -> (Result<gdk_pixbuf::Pixbuf, String>, Declared) {
     let declared = Rc::new(Cell::new(Declared::default()));
     let seen = Rc::clone(&declared);
-    let loader = gdk_pixbuf::PixbufLoader::new();
+    // The loader is chosen from the bytes before it is given any, so one
+    // not known to report its size first never sees them.
+    let (mime, _) = gio::content_type_guess(None::<&std::path::Path>, bytes);
+    let Ok(loader) = gdk_pixbuf::PixbufLoader::with_mime_type(&mime) else {
+        return (Err(format!("not an image gdk-pixbuf reads ({mime})")), Declared::default());
+    };
+    let name = loader.format().and_then(|format| format.name()).unwrap_or_default();
+    if !SIZE_FIRST.contains(&name.as_str()) {
+        // Closed with nothing written: nothing is decoded.
+        let _ = loader.close();
+        return (
+            Err(format!(
+                "{name} images are not decoded: the loader is not known to report its size \
+                 before it allocates"
+            )),
+            Declared::default(),
+        );
+    }
     // The loader decodes straight to the fitted size.
     loader.connect_size_prepared(move |loader, width, height| {
         crate::gtk::backend::guarded(
@@ -236,6 +265,19 @@ mod tests {
         let error = PixbufDecoder.decode(&png_header(100_000, 100_000), Some((64, 64)));
         let error = error.err().unwrap_or_default();
         assert!(error.contains("cannot scale while decoding"), "{error}");
+    }
+
+    #[test]
+    fn pixbuf_refuses_a_format_not_known_to_report_its_size_first() {
+        // L8-F2: a loader not on the list may allocate before it reports
+        // the size, so its images are refused before any loader sees them.
+        // A Windows animated cursor (gdk-pixbuf's `ani` loader).
+        let mut ani = b"RIFF".to_vec();
+        ani.extend_from_slice(&4_u32.to_le_bytes());
+        ani.extend_from_slice(b"ACON");
+        let error = PixbufDecoder.decode(&ani, Some((64, 64))).err().unwrap_or_default();
+        assert!(error.contains("not known to report its size"), "{error}");
+        assert_eq!(PixbufDecoder.dimensions(&ani), None);
     }
 
     #[test]

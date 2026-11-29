@@ -2,6 +2,8 @@
 //! Milestone 47): the device's power and network conditions for
 //! constrained background work, and image decoding for the image loader.
 
+use std::marker::PhantomData;
+
 use rustnative_core::ImageData;
 use rustnative_data::{Conditions, ImageDecoder, fitted};
 use windows::Win32::Graphics::Imaging::{
@@ -41,12 +43,19 @@ impl Conditions for WindowsConditions {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WicDecoder;
 
-/// The imaging factory and the first frame of `bytes`, with its size. WIC
-/// reads only the headers to answer this. The frame reads from `bytes`:
-/// keep them alive while it is used.
-fn first_frame(
-    bytes: &[u8],
-) -> Result<(IWICImagingFactory, IWICBitmapFrameDecode, u32, u32), String> {
+/// The imaging factory and the first frame of some bytes, with its size.
+/// The frame reads from the bytes, so it borrows them: the borrow checker,
+/// not a comment, keeps them alive while it is used.
+struct FirstFrame<'a> {
+    factory: IWICImagingFactory,
+    frame: IWICBitmapFrameDecode,
+    width: u32,
+    height: u32,
+    bytes: PhantomData<&'a [u8]>,
+}
+
+/// The first frame of `bytes`. WIC reads only the headers to answer this.
+fn first_frame(bytes: &[u8]) -> Result<FirstFrame<'_>, String> {
     // The decoder runs on an executor thread; WIC needs COM there. The
     // multithreaded apartment is joined once and kept: "already
     // initialized" (in either model) is fine, since WIC's factory is
@@ -58,8 +67,8 @@ fn first_frame(
     let factory: IWICImagingFactory =
         unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
             .map_err(message)?;
-    // SAFETY: each call is on a live WIC object; `bytes` outlives the
-    // stream, which the caller drops (with the frame) before `bytes`.
+    // SAFETY: each call is on a live WIC object; the stream reads `bytes`,
+    // which the returned `FirstFrame` borrows for as long as it lives.
     unsafe {
         let stream = factory.CreateStream().map_err(message)?;
         stream.InitializeFromMemory(bytes).map_err(message)?;
@@ -69,27 +78,30 @@ fn first_frame(
         let frame = decoder.GetFrame(0).map_err(message)?;
         let (mut width, mut height) = (0, 0);
         frame.GetSize(&raw mut width, &raw mut height).map_err(message)?;
-        Ok((factory, frame, width, height))
+        Ok(FirstFrame { factory, frame, width, height, bytes: PhantomData })
     }
 }
 
 impl ImageDecoder for WicDecoder {
     fn dimensions(&self, bytes: &[u8]) -> Option<(u32, u32)> {
-        first_frame(bytes).ok().map(|(_, _, width, height)| (width, height))
+        first_frame(bytes).ok().map(|first| (first.width, first.height))
     }
 
     fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, String> {
         let error = |error: windows::core::Error| error.message();
-        let (factory, frame, width, height) = first_frame(bytes)?;
-        // SAFETY: each call is on a live WIC object; `bytes` outlives them.
+        let first = first_frame(bytes)?;
+        let (factory, frame, width, height) =
+            (&first.factory, &first.frame, first.width, first.height);
+        // SAFETY: each call is on a live WIC object, which `first` keeps
+        // alive while it borrows `bytes`.
         unsafe {
             let (out_width, out_height) = fitted(width, height, fit);
             let source: IWICBitmapSource = if (out_width, out_height) == (width, height) {
-                frame.into()
+                frame.clone().into()
             } else {
                 let scaler = factory.CreateBitmapScaler().map_err(error)?;
                 scaler
-                    .Initialize(&frame, out_width, out_height, WICBitmapInterpolationModeFant)
+                    .Initialize(frame, out_width, out_height, WICBitmapInterpolationModeFant)
                     .map_err(error)?;
                 scaler.into()
             };

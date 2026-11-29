@@ -272,9 +272,14 @@ any query.
   - `PortableDecoder` allocates the fitted size only.
   - Android's `BitmapDecoder` subsamples while decoding, so the bitmap is
     within `MAX_PIXELS` before it is allocated.
-  - Linux's `PixbufDecoder` refuses an image declaring more than
-    `MAX_PIXELS` unless its loader scales while decoding (JPEG, in eighths,
-    so briefly up to four times the size asked for; SVG).
+  - Linux's `PixbufDecoder` decodes only formats whose gdk-pixbuf loader
+    is known to report its size before it allocates (gdk-pixbuf's own PNG,
+    JPEG, GIF, BMP, TIFF, ICO, TGA, PNM, XPM and XBM loaders, and
+    librsvg's SVG); any other format is refused outright. Of those, it
+    refuses an image declaring more than `MAX_PIXELS` unless its loader
+    scales while decoding (SVG and JPEG). JPEG scales by at most 1/8 while
+    decoding, so it can briefly hold up to 8192 × 8192 (four times
+    `MAX_PIXELS`) whatever size was asked for.
   - Windows's `WicDecoder` scales while it copies pixels; what a WIC codec
     buffers inside is WIC's own.
 
