@@ -88,6 +88,10 @@ fn kits_are_written_in_order_on_the_server_model() {
         text(&run(&root, &["generate", "kit", "admin"])).contains("kit auth"),
         "admin builds on auth"
     );
+    assert!(
+        text(&run(&root, &["generate", "kit", "commerce"])).contains("kit auth"),
+        "commerce sells to the signed-in account, so it builds on auth (L10-F7)"
+    );
     assert!(run(&root, &["generate", "kit", "auth"]).status.success());
     assert!(run(&root, &["generate", "kit", "admin"]).status.success());
     assert!(run(&root, &["generate", "kit", "commerce"]).status.success());

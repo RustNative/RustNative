@@ -3,13 +3,18 @@
 //! portable `CommerceService` contract, validates every receipt on the
 //! server before it records an entitlement, and lists what an account
 //! owns. It starts on `FakeStore`; swap in the store your platform bills
-//! through when it is available.
+//! through when it is available. It builds on the auth kit's `Account`
+//! (generate that first): buying and listing are the signed-in account's,
+//! never an account named in the request.
 
 use std::sync::Arc;
 
 use rustnative_core::product::{CommerceService, FakeStore, Product, Receipt};
+use rustnative_server::auth::Principal;
 use rustnative_server::db::{Db, DbError};
-use rustnative_server::{Json, Path, ServerApp, ServerError, State, get, post};
+use rustnative_server::{Json, ServerApp, ServerError, State, get, post};
+
+use super::auth::Account;
 
 /// The store and how its receipts are checked.
 #[derive(Clone)]
@@ -33,7 +38,7 @@ impl Store {
 pub fn migrate(db: &Db) -> Result<(), DbError> {
     db.get().execute_batch(
         "CREATE TABLE IF NOT EXISTS entitlements (
-            buyer TEXT NOT NULL,
+            account INTEGER NOT NULL,
             product TEXT NOT NULL,
             transaction_id TEXT NOT NULL UNIQUE
         );",
@@ -51,7 +56,7 @@ async fn catalogue(State(store): State<Store>) -> Result<Json<Vec<Product>>, Ser
 }
 
 async fn checkout(
-    Path(buyer): Path<String>,
+    Principal(account): Principal<Account>,
     State(store): State<Store>,
     State(db): State<Db>,
     Json(product): Json<String>,
@@ -66,11 +71,11 @@ async fn checkout(
     if !store.billing.validate(&receipt) {
         return Err(ServerError::bad_request("The receipt did not validate"));
     }
-    let (stored_buyer, stored) = (buyer, receipt.clone());
+    let stored = receipt.clone();
     db.run(move |connection| {
         connection.execute(
-            "INSERT INTO entitlements (buyer, product, transaction_id) VALUES (?1, ?2, ?3)",
-            (&stored_buyer, &stored.product, &stored.transaction),
+            "INSERT INTO entitlements (account, product, transaction_id) VALUES (?1, ?2, ?3)",
+            (account.id, &stored.product, &stored.transaction),
         )?;
         Ok(())
     })
@@ -80,28 +85,28 @@ async fn checkout(
 }
 
 async fn owned(
-    Path(buyer): Path<String>,
+    Principal(account): Principal<Account>,
     State(db): State<Db>,
 ) -> Result<Json<Vec<String>>, ServerError> {
     let connection = db.get();
     let mut statement = connection
-        .prepare("SELECT product FROM entitlements WHERE buyer = ?1 ORDER BY rowid")
+        .prepare("SELECT product FROM entitlements WHERE account = ?1 ORDER BY rowid")
         .map_err(|error| ServerError::internal(error.to_string()))?;
     let products = statement
-        .query_map([&buyer], |row| row.get(0))
+        .query_map([account.id], |row| row.get(0))
         .and_then(Iterator::collect)
         .map_err(|error| ServerError::internal(error.to_string()))?;
     Ok(Json(products))
 }
 
-/// Adds the store's routes to `app`. Put `checkout` and `owned` behind
-/// your sign-in (`.signed_in::<Account>()` with the auth kit) before
-/// shipping: they are public here only so the kit works on its own.
+/// Adds the store's routes to `app`: the catalogue for anyone, checkout
+/// and what is owned for the signed-in account. Call it after the auth
+/// kit's `routes`, which sets up the sessions it reads.
 #[must_use]
 pub fn routes(app: ServerApp, db: &Db, store: Store) -> ServerApp {
     app.state(db.clone())
         .state(store)
         .route("/store/products", get(catalogue).public())
-        .route("/store/:buyer/checkout", post(checkout).public())
-        .route("/store/:buyer/owned", get(owned).public())
+        .route("/store/checkout", post(checkout).signed_in::<Account>())
+        .route("/store/owned", get(owned).signed_in::<Account>())
 }

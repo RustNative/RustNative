@@ -72,11 +72,26 @@ The CLI commands:
 ```sh
 rustnative db diff add_email            # asks about possible renames
 rustnative db diff add_email --rename users.name:display_name
+rustnative db diff add_email --no-prompt --drop users.name
+rustnative db migrate app.db --create   # --create only for a new database
 rustnative db migrate app.db --dry-run
 rustnative db migrate app.db
 rustnative db rollback app.db --to 0001_users
-rustnative db squash baseline
+rustnative db squash
+rustnative db grant-admin app.db ada    # the auth kit's first administrator
 ```
+
+- `migrate`, `rollback`, and `grant-admin` refuse a path that is not a
+  database file, so a typo cannot create an empty one. A new database
+  needs `migrate --create`.
+- `rollback --to` refuses a name that is not an applied migration and
+  reverses nothing.
+- `diff` never drops a column that looks renamed unless told to: answer
+  the question, or pass `--rename` or `--drop`. With `--no-prompt`, an
+  unanswered one is an error.
+- `squash` takes no name. The squashed migration keeps the newest
+  migration's name, so a database already at the newest has nothing to
+  apply. Bring any database that is behind up to date before squashing.
 
 ## Jobs
 

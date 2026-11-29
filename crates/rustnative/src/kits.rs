@@ -13,7 +13,8 @@ pub enum Kit {
     Auth,
     /// The administration surface, for administrators (needs `auth`).
     Admin,
-    /// A catalogue and a checkout with server-side receipt validation.
+    /// A catalogue and a checkout with server-side receipt validation, for
+    /// signed-in accounts (needs `auth`).
     Commerce,
 }
 
@@ -56,10 +57,11 @@ pub fn generate(root: &Path, kit: Kit) -> Result<()> {
         ));
     }
     let kits = root.join("src").join("kits");
-    if kit == Kit::Admin && !kits.join("auth.rs").is_file() {
-        return Err(Error::Usage(
-            "the admin kit builds on accounts: `rustnative generate kit auth` first".into(),
-        ));
+    if kit != Kit::Auth && !kits.join("auth.rs").is_file() {
+        return Err(Error::Usage(format!(
+            "the {} kit builds on accounts: `rustnative generate kit auth` first",
+            kit.module()
+        )));
     }
     let target = kits.join(format!("{}.rs", kit.module()));
     if target.exists() {

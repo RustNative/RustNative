@@ -109,13 +109,19 @@ into the project's `src/kits/`, on the server application model
 - **auth**: sign-up, sign-in, sign-out, and `/auth/me`.
   - Argon2id password hashes, and sealed session cookies.
   - The request-forgery token on every change.
-  - The same answer for an unknown name and a wrong password.
-  - The first account administers.
+  - The same answer, after the same work, for an unknown name and a
+    wrong password.
+  - Signing in issues a new session id. Signing out revokes the session,
+    so a copied cookie stops working too.
+  - Signing up never makes an administrator. Grant the first one once,
+    from the command line: `rustnative db grant-admin <database> <name>`.
 - **admin**: the generated admin surface over the database, for
-  administrators only. It builds on `auth`.
+  administrators only. The policy reads the database on every request,
+  so a grant or a demotion counts at once. It builds on `auth`.
 - **commerce**: a catalogue, and a checkout that validates each receipt
   on the server before recording the entitlement. It sells through the
-  portable `CommerceService`, starting on `FakeStore`.
+  portable `CommerceService`, starting on `FakeStore`. Checkout and
+  `/store/owned` belong to the signed-in account. It builds on `auth`.
 
 The kits' sources are compiled and tested in this repository as
 `examples/kits`, exactly as `generate` writes them.

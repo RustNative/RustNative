@@ -55,6 +55,24 @@ fn migrations_apply_roll_back_and_dry_run() {
     assert_eq!(all.rollback(&mut connection, None).unwrap(), ["0001_users"]);
 }
 
+// L10-F9: a target that is not applied (a typo) reverses nothing, and a
+// history that cannot reverse everything asked is refused before any of it.
+#[test]
+fn rollback_to_a_name_not_applied_reverses_nothing() {
+    let db = database("rollback-typo");
+    let mut connection = db.get();
+    let all = migrations();
+    assert!(all.rollback(&mut connection, Some("0001_user")).is_err(), "a typo is refused");
+    assert_eq!(Migrations::applied(&connection).unwrap(), ["0001_users", "0002_notes"]);
+    let only_second = Migrations(vec![all.0[1].clone()]);
+    assert!(only_second.rollback(&mut connection, None).is_err(), "0001_users is not in this set");
+    assert_eq!(
+        Migrations::applied(&connection).unwrap(),
+        ["0001_users", "0002_notes"],
+        "and nothing was reversed before the refusal"
+    );
+}
+
 #[tokio::test]
 async fn a_transaction_ends_with_its_request() {
     let db = database("transactions");

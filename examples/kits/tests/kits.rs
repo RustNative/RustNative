@@ -1,7 +1,8 @@
 //! The feature kits `rustnative generate kit` writes (`PLAN.md` Milestone
 //! 52, `C57-3`), compiled and exercised as generated: an account signs up,
-//! signs in, and is seen; the first account administers and the second
-//! does not; a purchase is validated before its entitlement is recorded.
+//! signs in, and is seen; no account administers until the command line
+//! grants it; a purchase is validated before its entitlement is recorded,
+//! for the account signed in.
 
 #![allow(
     clippy::unwrap_used,
@@ -74,6 +75,24 @@ impl Browser {
     }
 }
 
+/// What `rustnative db grant-admin` and a demotion on `/admin` do.
+fn set_admin(db: &Db, name: &str, admin: bool) {
+    db.get().execute("UPDATE accounts SET admin = ?1 WHERE name = ?2", (admin, name)).unwrap();
+}
+
+async fn sign_up(service: &AppService, name: &str, password: &str) -> Browser {
+    let mut browser = Browser::new(service.clone()).await;
+    let (status, body) = browser
+        .send(
+            "POST",
+            "/auth/sign-up",
+            Some(serde_json::json!({ "name": name, "password": password })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    browser
+}
+
 fn server(name: &str) -> (AppService, Db) {
     let db = Db::memory(name, 2).unwrap();
     auth::migrate(&db).unwrap();
@@ -110,7 +129,8 @@ async fn an_account_signs_up_signs_in_and_signs_out() {
     );
     let (status, body) = browser.send("POST", "/auth/sign-up", Some(credentials.clone())).await;
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("\"admin\":true"), "the first account administers: {body}");
+    // L10-F6: signing up first grants nothing.
+    assert!(body.contains("\"admin\":false"), "no account administers by signing up: {body}");
     assert_eq!(
         browser.send("POST", "/auth/sign-up", Some(credentials.clone())).await.0,
         400,
@@ -118,8 +138,11 @@ async fn an_account_signs_up_signs_in_and_signs_out() {
     );
     assert!(browser.send("GET", "/auth/me", None).await.1.contains("\"name\":\"ada\""));
 
+    // L10-F6: a copy of the cookie taken before signing out stops working.
+    let mut copy = Browser { service: browser.service.clone(), cookies: browser.cookies.clone() };
     browser.send("POST", "/auth/sign-out", Some(serde_json::json!(null))).await;
     assert_eq!(browser.send("GET", "/auth/me", None).await.0, 401, "signed out");
+    assert_eq!(copy.send("GET", "/auth/me", None).await.0, 401, "the copied cookie is revoked");
     let wrong = serde_json::json!({ "name": "ada", "password": "difference engine" });
     assert_eq!(browser.send("POST", "/auth/sign-in", Some(wrong)).await.0, 401);
     assert_eq!(browser.send("POST", "/auth/sign-in", Some(credentials)).await.0, 200);
@@ -128,42 +151,47 @@ async fn an_account_signs_up_signs_in_and_signs_out() {
 
 #[tokio::test]
 async fn only_administrators_reach_the_admin_surface() {
-    let (service, _) = server("kit-admin");
-    let mut ada = Browser::new(service.clone()).await;
-    ada.send(
-        "POST",
-        "/auth/sign-up",
-        Some(serde_json::json!({ "name": "ada", "password": "analytical engine" })),
-    )
-    .await;
-    let mut grace = Browser::new(service).await;
-    grace
-        .send(
-            "POST",
-            "/auth/sign-up",
-            Some(serde_json::json!({ "name": "grace", "password": "compilers!" })),
-        )
-        .await;
+    let (service, db) = server("kit-admin");
+    let mut ada = sign_up(&service, "ada", "analytical engine").await;
+    let mut grace = sign_up(&service, "grace", "compilers!").await;
+    // L10-F6: the first account to sign up is not an administrator.
+    assert_eq!(ada.send("GET", "/admin", None).await.0, 403);
 
+    set_admin(&db, "ada", true);
+    // The grant counts from the next request: the policy reads the
+    // database, not the session's copy.
     let (status, page) = ada.send("GET", "/admin", None).await;
     assert_eq!(status, 200);
     assert!(page.contains("accounts"), "the admin surface lists the tables");
     assert_eq!(grace.send("GET", "/admin", None).await.0, 403);
+
+    // L10-F6: a demotion takes effect on the next request, not in 12 hours.
+    set_admin(&db, "ada", false);
+    assert_eq!(ada.send("GET", "/admin", None).await.0, 403);
 }
 
 #[tokio::test]
 async fn a_purchase_is_validated_before_it_is_owned() {
     let (service, _) = server("kit-commerce");
-    let mut buyer = Browser::new(service).await;
-    let (_, products) = buyer.send("GET", "/store/products", None).await;
+    let mut stranger = Browser::new(service.clone()).await;
+    let (_, products) = stranger.send("GET", "/store/products", None).await;
     assert!(products.contains("\"pro\""), "{products}");
+    // L10-F7: buying and listing need an account, and are that account's.
+    assert_eq!(
+        stranger.send("POST", "/store/checkout", Some(serde_json::json!("pro"))).await.0,
+        401
+    );
+    assert_eq!(stranger.send("GET", "/store/owned", None).await.0, 401);
+
+    let mut ada = sign_up(&service, "ada", "analytical engine").await;
     let (status, receipt) =
-        buyer.send("POST", "/store/ada/checkout", Some(serde_json::json!("pro"))).await;
+        ada.send("POST", "/store/checkout", Some(serde_json::json!("pro"))).await;
     assert_eq!(status, 200, "{receipt}");
     assert_eq!(
-        buyer.send("POST", "/store/ada/checkout", Some(serde_json::json!("free-lunch"))).await.0,
+        ada.send("POST", "/store/checkout", Some(serde_json::json!("free-lunch"))).await.0,
         400
     );
-    assert_eq!(buyer.send("GET", "/store/ada/owned", None).await.1, "[\"pro\"]");
-    assert_eq!(buyer.send("GET", "/store/grace/owned", None).await.1, "[]");
+    assert_eq!(ada.send("GET", "/store/owned", None).await.1, "[\"pro\"]");
+    let mut grace = sign_up(&service, "grace", "compilers!").await;
+    assert_eq!(grace.send("GET", "/store/owned", None).await.1, "[]");
 }

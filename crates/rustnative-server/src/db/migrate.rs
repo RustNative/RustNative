@@ -105,29 +105,45 @@ impl Migrations {
     ///
     /// # Errors
     ///
-    /// A down migration failed, or one applied is not in this set.
+    /// `target` is not applied, or one to reverse is not in this set (both
+    /// are refused before anything is reversed), or a down migration
+    /// failed.
     pub fn rollback(
         &self,
         connection: &mut Connection,
         target: Option<&str>,
     ) -> Result<Vec<String>, DbError> {
+        let refused =
+            |reason: String| DbError::Sqlite(rusqlite::Error::InvalidParameterName(reason));
         let applied = Self::applied(connection)?;
-        let mut undone = Vec::new();
-        for name in applied.iter().rev() {
-            if Some(name.as_str()) == target {
-                break;
+        // L10-F9: the whole plan is checked before any of it runs, so a
+        // mistyped target reverses nothing rather than everything.
+        let keep = match target {
+            None => 0,
+            Some(target) => {
+                applied.iter().position(|name| name == target).ok_or_else(|| {
+                    refused(format!("{target} is not an applied migration; nothing was reversed"))
+                })? + 1
             }
-            let migration =
+        };
+        let reverse = applied[keep..]
+            .iter()
+            .rev()
+            .map(|name| {
                 self.0.iter().find(|migration| &migration.name == name).ok_or_else(|| {
-                    DbError::Sqlite(rusqlite::Error::InvalidParameterName(format!(
-                        "unknown migration {name}"
-                    )))
-                })?;
+                    refused(format!(
+                        "{name} is applied but not in the migrations; nothing was reversed"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut undone = Vec::new();
+        for migration in reverse {
             let transaction = connection.transaction()?;
             transaction.execute_batch(&migration.down)?;
-            transaction.execute("DELETE FROM _migrations WHERE name = ?1", [name])?;
+            transaction.execute("DELETE FROM _migrations WHERE name = ?1", [&migration.name])?;
             transaction.commit()?;
-            undone.push(name.clone());
+            undone.push(migration.name.clone());
         }
         Ok(undone)
     }
