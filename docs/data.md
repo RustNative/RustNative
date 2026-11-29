@@ -266,8 +266,17 @@ any query.
   budget, images nothing shows are dropped before their retention time;
   images on screen are never dropped.
 - No image is decoded larger than `ImageLoader::MAX_SIDE` (8192) on a side
-  or `MAX_PIXELS` (4096 × 4096) in all: the limit is in the size the
-  decoder is asked for, so it holds before anything is allocated.
+  or `MAX_PIXELS` (4096 × 4096) in all. The limit is in the size each
+  decoder is asked for, sized from the image's declared dimensions, and the
+  decoders keep to it before they allocate:
+  - `PortableDecoder` allocates the fitted size only.
+  - Android's `BitmapDecoder` subsamples while decoding, so the bitmap is
+    within `MAX_PIXELS` before it is allocated.
+  - Linux's `PixbufDecoder` refuses an image declaring more than
+    `MAX_PIXELS` unless its loader scales while decoding (JPEG, in eighths,
+    so briefly up to four times the size asked for; SVG).
+  - Windows's `WicDecoder` scales while it copies pixels; what a WIC codec
+    buffers inside is WIC's own.
 
 ## Owed
 

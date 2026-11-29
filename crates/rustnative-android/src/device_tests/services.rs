@@ -176,6 +176,7 @@ pub(super) fn images_decode_and_downscale(_: &Instrumentation) {
     let image = BitmapDecoder.decode(&bmp(), Some((2, 2))).expect("decoded");
     assert_eq!((image.width(), image.height()), (2, 1));
     assert_eq!(&image.pixels()[..4], &[255, 0, 0, 255], "RGBA red");
+    assert_eq!(BitmapDecoder.dimensions(&bmp()), Some((4, 2)), "read without decoding");
     let whole = BitmapDecoder.decode(&bmp(), None).expect("decoded");
     assert_eq!((whole.width(), whole.height()), (4, 2));
     assert!(BitmapDecoder.decode(b"not an image", None).is_err());

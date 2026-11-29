@@ -5,9 +5,9 @@
 use rustnative_core::ImageData;
 use rustnative_data::{Conditions, ImageDecoder, fitted};
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapSource, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnDemand,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapFrameDecode, IWICBitmapSource,
+    IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
+    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -41,30 +41,48 @@ impl Conditions for WindowsConditions {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WicDecoder;
 
+/// The imaging factory and the first frame of `bytes`, with its size. WIC
+/// reads only the headers to answer this. The frame reads from `bytes`:
+/// keep them alive while it is used.
+fn first_frame(
+    bytes: &[u8],
+) -> Result<(IWICImagingFactory, IWICBitmapFrameDecode, u32, u32), String> {
+    // The decoder runs on an executor thread; WIC needs COM there. The
+    // multithreaded apartment is joined once and kept: "already
+    // initialized" (in either model) is fine, since WIC's factory is
+    // free-threaded.
+    // SAFETY: no reserved argument; a documented apartment constant.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let message = |error: windows::core::Error| error.message();
+    // SAFETY: a documented CLSID and interface; no outer object.
+    let factory: IWICImagingFactory =
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+            .map_err(message)?;
+    // SAFETY: each call is on a live WIC object; `bytes` outlives the
+    // stream, which the caller drops (with the frame) before `bytes`.
+    unsafe {
+        let stream = factory.CreateStream().map_err(message)?;
+        stream.InitializeFromMemory(bytes).map_err(message)?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .map_err(message)?;
+        let frame = decoder.GetFrame(0).map_err(message)?;
+        let (mut width, mut height) = (0, 0);
+        frame.GetSize(&raw mut width, &raw mut height).map_err(message)?;
+        Ok((factory, frame, width, height))
+    }
+}
+
 impl ImageDecoder for WicDecoder {
+    fn dimensions(&self, bytes: &[u8]) -> Option<(u32, u32)> {
+        first_frame(bytes).ok().map(|(_, _, width, height)| (width, height))
+    }
+
     fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, String> {
-        // The decoder runs on an executor thread; WIC needs COM there. The
-        // multithreaded apartment is joined once and kept: "already
-        // initialized" (in either model) is fine, since WIC's factory is
-        // free-threaded.
-        // SAFETY: no reserved argument; a documented apartment constant.
-        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let error = |error: windows::core::Error| error.message();
-        // SAFETY: a documented CLSID and interface; no outer object.
-        let factory: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
-                .map_err(error)?;
-        // SAFETY: each call is on a live WIC object; `bytes` outlives the
-        // stream, which is dropped with this function.
+        let (factory, frame, width, height) = first_frame(bytes)?;
+        // SAFETY: each call is on a live WIC object; `bytes` outlives them.
         unsafe {
-            let stream = factory.CreateStream().map_err(error)?;
-            stream.InitializeFromMemory(bytes).map_err(error)?;
-            let decoder = factory
-                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-                .map_err(error)?;
-            let frame = decoder.GetFrame(0).map_err(error)?;
-            let (mut width, mut height) = (0, 0);
-            frame.GetSize(&raw mut width, &raw mut height).map_err(error)?;
             let (out_width, out_height) = fitted(width, height, fit);
             let source: IWICBitmapSource = if (out_width, out_height) == (width, height) {
                 frame.into()
@@ -130,6 +148,14 @@ mod tests {
         assert_eq!((image.width(), image.height()), (2, 1));
         assert_eq!(&image.pixels()[..4], &[255, 0, 0, 255], "RGBA red");
         assert!(WicDecoder.decode(b"not an image", None).is_err());
+    }
+
+    #[test]
+    fn wic_reads_the_declared_size_without_decoding() {
+        // L8-F2: the loader sizes `fit` from it, so the pixel limit holds
+        // for the real image, not a worst-case square.
+        assert_eq!(WicDecoder.dimensions(&bmp()), Some((4, 2)));
+        assert_eq!(WicDecoder.dimensions(b"not an image"), None);
     }
 
     #[test]

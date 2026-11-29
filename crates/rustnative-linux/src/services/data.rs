@@ -2,11 +2,14 @@
 //! 47): the device's power and network conditions for constrained
 //! background work, and image decoding for the image loader.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gtk::gdk_pixbuf;
 use gtk::gio;
 use gtk::prelude::*;
 use rustnative_core::ImageData;
-use rustnative_data::{Conditions, ImageDecoder, fitted};
+use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 
 /// The device's conditions: the network from GIO's network monitor
 /// (NetworkManager's view where it runs), and external power from UPower.
@@ -46,37 +49,92 @@ impl Conditions for LinuxConditions {
 }
 
 /// Decodes PNG, JPEG, GIF, BMP, TIFF, WebP, and whatever else gdk-pixbuf
-/// has loaders for, scaling down while decoding.
+/// has loaders for, scaling down while decoding where the loader can. A
+/// loader that cannot (all but JPEG and SVG) decodes at the declared size
+/// first, so an image declaring more than [`ImageLoader::MAX_PIXELS`] is
+/// refused before it allocates (L8-F2).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PixbufDecoder;
 
+/// The formats whose gdk-pixbuf loader scales while decoding: JPEG (in
+/// eighths, so briefly up to four times the size asked for) and SVG.
+const SCALES_WHILE_DECODING: [&str; 2] = ["jpeg", "svg"];
+
+/// What a loader declared: its size, and whether decoding was refused.
+#[derive(Debug, Clone, Copy, Default)]
+struct Declared {
+    size: Option<(u32, u32)>,
+    refused: bool,
+}
+
+/// Feeds `bytes` to a loader that decodes straight to `fit`. With `probe`,
+/// it stops at the declared size; otherwise it refuses a declared size over
+/// [`ImageLoader::MAX_PIXELS`] that its loader cannot scale while decoding.
+/// Either way it stops by setting a zero size, before the loader allocates,
+/// as `gdk_pixbuf_get_file_info` does.
+fn load(
+    bytes: &[u8],
+    fit: Option<(u32, u32)>,
+    probe: bool,
+) -> (Result<gdk_pixbuf::Pixbuf, String>, Declared) {
+    let declared = Rc::new(Cell::new(Declared::default()));
+    let seen = Rc::clone(&declared);
+    let loader = gdk_pixbuf::PixbufLoader::new();
+    // The loader decodes straight to the fitted size.
+    loader.connect_size_prepared(move |loader, width, height| {
+        crate::gtk::backend::guarded(
+            "pixbuf size prepared",
+            None,
+            || (),
+            || {
+                let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+                    return;
+                };
+                let scales = loader
+                    .format()
+                    .and_then(|format| format.name())
+                    .is_some_and(|name| SCALES_WHILE_DECODING.contains(&name.as_str()));
+                let huge = u64::from(width) * u64::from(height) > ImageLoader::MAX_PIXELS;
+                let refused = !probe && huge && !scales;
+                seen.set(Declared { size: Some((width, height)), refused });
+                if probe || refused {
+                    loader.set_size(0, 0);
+                    return;
+                }
+                let (out_width, out_height) = fitted(width, height, fit);
+                if (out_width, out_height) != (width, height) {
+                    loader.set_size(
+                        i32::try_from(out_width).unwrap_or(1),
+                        i32::try_from(out_height).unwrap_or(1),
+                    );
+                }
+            },
+        );
+    });
+    let written = loader.write(bytes);
+    let closed = loader.close();
+    let pixbuf = written
+        .and(closed)
+        .map_err(|error| error.to_string())
+        .and_then(|()| loader.pixbuf().ok_or_else(|| "gdk-pixbuf decoded no image".to_owned()));
+    (pixbuf, declared.get())
+}
+
 impl ImageDecoder for PixbufDecoder {
+    fn dimensions(&self, bytes: &[u8]) -> Option<(u32, u32)> {
+        load(bytes, None, true).1.size
+    }
+
     fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, String> {
-        let loader = gdk_pixbuf::PixbufLoader::new();
-        // The loader decodes straight to the fitted size.
-        loader.connect_size_prepared(move |loader, width, height| {
-            crate::gtk::backend::guarded(
-                "pixbuf size prepared",
-                None,
-                || (),
-                || {
-                    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height))
-                    else {
-                        return;
-                    };
-                    let (out_width, out_height) = fitted(width, height, fit);
-                    if (out_width, out_height) != (width, height) {
-                        loader.set_size(
-                            i32::try_from(out_width).unwrap_or(1),
-                            i32::try_from(out_height).unwrap_or(1),
-                        );
-                    }
-                },
-            );
-        });
-        loader.write(bytes).map_err(|error| error.to_string())?;
-        loader.close().map_err(|error| error.to_string())?;
-        let pixbuf = loader.pixbuf().ok_or("gdk-pixbuf decoded no image")?;
+        let (pixbuf, declared) = load(bytes, fit, false);
+        if let (true, Some((width, height))) = (declared.refused, declared.size) {
+            return Err(format!(
+                "the image declares {width}x{height}, more than {} pixels, and its loader \
+                 cannot scale while decoding",
+                ImageLoader::MAX_PIXELS
+            ));
+        }
+        let pixbuf = pixbuf?;
         let pixbuf = if pixbuf.has_alpha() {
             pixbuf
         } else {
@@ -131,6 +189,53 @@ mod tests {
         let whole = PixbufDecoder.decode(&bmp(), None).expect("decoded");
         assert_eq!((whole.width(), whole.height(), whole.pixels().len()), (4, 2, 32));
         assert!(PixbufDecoder.decode(b"not an image", None).is_err());
+    }
+
+    /// A PNG that declares `width`×`height` (RGBA) and holds no pixels: an
+    /// empty data chunk (libpng reports the size when it reaches one) and
+    /// the end.
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let crc = |bytes: &[u8]| {
+            let mut crc = 0xffff_ffff_u32;
+            for byte in bytes {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+                }
+            }
+            !crc
+        };
+        let mut chunk = b"IHDR".to_vec();
+        chunk.extend_from_slice(&width.to_be_bytes());
+        chunk.extend_from_slice(&height.to_be_bytes());
+        chunk.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        for chunk in [chunk, b"IDAT".to_vec(), b"IEND".to_vec()] {
+            out.extend_from_slice(&u32::try_from(chunk.len() - 4).unwrap_or(0).to_be_bytes());
+            out.extend_from_slice(&chunk);
+            out.extend_from_slice(&crc(&chunk).to_be_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn pixbuf_reads_the_declared_size_without_decoding() {
+        // L8-F2: a declared 100 000 × 100 000 is read, never allocated.
+        assert_eq!(PixbufDecoder.dimensions(&bmp()), Some((4, 2)));
+        assert_eq!(
+            PixbufDecoder.dimensions(&png_header(100_000, 100_000)),
+            Some((100_000, 100_000))
+        );
+        assert_eq!(PixbufDecoder.dimensions(b"not an image"), None);
+    }
+
+    #[test]
+    fn pixbuf_refuses_a_huge_image_its_loader_would_decode_at_full_size() {
+        // L8-F2: gdk-pixbuf's PNG loader decodes at the declared size and
+        // only then scales, so the size is refused before it allocates.
+        let error = PixbufDecoder.decode(&png_header(100_000, 100_000), Some((64, 64)));
+        let error = error.err().unwrap_or_default();
+        assert!(error.contains("cannot scale while decoding"), "{error}");
     }
 
     #[test]

@@ -12,8 +12,10 @@
 //! Both caches are bounded in bytes ([`ImageLoader::memory_budget`],
 //! [`ImageLoader::disk_budget`]), and no image is decoded larger than
 //! [`ImageLoader::MAX_SIDE`] on either side or past [`ImageLoader::MAX_PIXELS`]
-//! in all. A disk entry records the URL it
-//! was fetched from and is only ever served for that URL; one that cannot
+//! in all. The limit is in the size each decoder is asked for, and the
+//! decoders keep to it before they allocate: they scale or subsample while
+//! decoding, or refuse an image that declares more (see [`ImageDecoder`]).
+//! A disk entry records the URL it was fetched from and is only ever served for that URL; one that cannot
 //! be read or decoded is fetched again. (Entries written before that format
 //! are simply fetched again and replaced.)
 //!
@@ -35,6 +37,17 @@ use rustnative_core::{ComponentContext, HttpRequest, HttpService, ImageData};
 use crate::query::{Query, QueryClient, QueryError, QueryKey, QueryState};
 
 /// Turns encoded bytes into pixels.
+///
+/// A decoder keeps to the `fit` it is given before it allocates (L8-F2):
+/// it scales while decoding, subsamples to within
+/// [`ImageLoader::MAX_PIXELS`] ([`subsample`]), or refuses an image whose
+/// declared size is over [`ImageLoader::MAX_PIXELS`] when it can only
+/// decode at full size. [`PortableDecoder`] allocates the fitted size only;
+/// `rustnative_android::BitmapDecoder` subsamples; `rustnative_linux::PixbufDecoder`
+/// refuses for every loader but JPEG (scaled in eighths, so briefly up to
+/// four times the size asked for) and SVG; `rustnative_windows::WicDecoder`
+/// scales while it copies pixels (what a WIC codec buffers inside is
+/// WIC's own).
 pub trait ImageDecoder: Send + Sync {
     /// Decodes `bytes`, scaled down (never up, keeping the aspect ratio) to
     /// fit `fit` when given.
@@ -76,6 +89,27 @@ pub fn fitted(width: u32, height: u32, fit: Option<(u32, u32)>) -> (u32, u32) {
         scaled.max(1)
     };
     (scaled(width), scaled(height))
+}
+
+/// The power-of-two subsampling for decoding a `width`×`height` image
+/// toward `target` (its fitted size), for a decoder that subsamples while
+/// decoding (Android's `inSampleSize`): the largest that keeps both sides
+/// at least the target's, raised until the subsampled image (sides rounded
+/// up) is within `max_pixels`.
+#[must_use]
+pub fn subsample(width: u32, height: u32, target: (u32, u32), max_pixels: u64) -> u32 {
+    const LARGEST: u32 = 1 << 30;
+    let mut sample = 1_u32;
+    while sample < LARGEST && width / (sample * 2) >= target.0 && height / (sample * 2) >= target.1
+    {
+        sample *= 2;
+    }
+    let pixels =
+        |sample: u32| u64::from(width.div_ceil(sample)) * u64::from(height.div_ceil(sample));
+    while sample < LARGEST && pixels(sample) > max_pixels {
+        sample *= 2;
+    }
+    sample
 }
 
 /// Decodes binary PPM (`P6`, 8-bit), downscaling by nearest neighbour.
@@ -279,7 +313,8 @@ impl ImageLoader {
 
     /// The most pixels an image is decoded at (16 Mi, 64 MiB of RGBA): a
     /// larger one is scaled down to fit. The bound is in the `fit` the
-    /// decoder is given, so it holds before anything is allocated (L8-F2).
+    /// decoder is given, and each decoder keeps to it before it allocates
+    /// (see [`ImageDecoder`], L8-F2).
     pub const MAX_PIXELS: u64 = 4096 * 4096;
 
     /// A loader caching in `client`, fetching with `http`, and decoding with

@@ -2,7 +2,8 @@
 //! work, and image decoding for the image loader.
 
 use rustnative_core::ImageData;
-use rustnative_data::{Conditions, ImageDecoder};
+use rustnative_data::image::subsample;
+use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 
 use super::java;
 use crate::jni_host::{Arg, Class, Ret};
@@ -22,21 +23,37 @@ impl Conditions for AndroidConditions {
     }
 }
 
-/// `BitmapFactory`: subsampled while decoding (memory stays near the
-/// requested size, not the source's), then scaled to fit.
+/// `BitmapFactory`: subsampled while decoding, then scaled to fit. The
+/// subsampling is chosen from the declared size so the bitmap is within
+/// [`ImageLoader::MAX_PIXELS`] before it is allocated (L8-F2).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BitmapDecoder;
 
 impl ImageDecoder for BitmapDecoder {
+    fn dimensions(&self, bytes: &[u8]) -> Option<(u32, u32)> {
+        let bounds = java(Class::Services, "bounds", "([B)[I", &[Arg::Bytes(bytes)]).ok()?.ints();
+        let [width, height] = bounds.as_slice() else { return None };
+        let side = |value: i32| u32::try_from(value).ok().filter(|value| *value > 0);
+        Some((side(*width)?, side(*height)?))
+    }
+
     fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, String> {
-        let (width, height) = fit.map_or((0, 0), |(width, height)| {
-            (i32::try_from(width).unwrap_or(i32::MAX), i32::try_from(height).unwrap_or(i32::MAX))
-        });
+        let (source_width, source_height) =
+            self.dimensions(bytes).ok_or("BitmapFactory read no image")?;
+        let (width, height) = fitted(source_width, source_height, fit);
+        let sample =
+            subsample(source_width, source_height, (width, height), ImageLoader::MAX_PIXELS);
+        let int = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
         let decoded = java(
             Class::Services,
             "decode",
-            "([BII)[I",
-            &[Arg::Bytes(bytes), Arg::Int(width), Arg::Int(height)],
+            "([BIII)[I",
+            &[
+                Arg::Bytes(bytes),
+                Arg::Int(int(sample)),
+                Arg::Int(int(width)),
+                Arg::Int(int(height)),
+            ],
         )
         .map_err(|error| error.to_string())?
         .ints();

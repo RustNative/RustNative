@@ -652,3 +652,33 @@ fn a_disk_entry_in_the_old_format_is_fetched_again_and_replaced() {
     assert_eq!(third_run.show(&[("https://img/7", None)]), ["2x2 7"]);
     assert_eq!(third_run.fetches(), 0, "replaced in the new format");
 }
+
+// ---------------------------------------------------------------------
+// Review round 2
+// ---------------------------------------------------------------------
+
+#[test]
+fn subsampling_keeps_the_decoded_bitmap_within_max_pixels() {
+    // L8-F2: Android's sample loop stopped while *both* sides were at least
+    // the box, so a 65 536 × 4 096 image was decoded at full size.
+    use rustnative_data::fitted;
+    use rustnative_data::image::subsample;
+    let max = ImageLoader::MAX_PIXELS;
+    let within = |width: u32, height: u32, sample: u32| {
+        u64::from(width.div_ceil(sample)) * u64::from(height.div_ceil(sample)) <= max
+    };
+    for (width, height, fit) in [
+        (65_536, 4_096, (4_096, 4_096)),
+        (100_000, 100_000, (4_096, 4_096)),
+        (1_000_000, 8_191, (4_096, 4_096)),
+        (100_000, 100_000, (100_000, 100_000)),
+    ] {
+        let target = fitted(width, height, Some(fit));
+        let sample = subsample(width, height, target, max);
+        assert!(within(width, height, sample), "{width}x{height} by {sample}");
+    }
+    // Quality: never below the target when the limit allows it.
+    let sample = subsample(4_000, 3_000, (1_000, 750), max);
+    assert_eq!(sample, 4);
+    assert_eq!(subsample(4, 2, (4, 2), max), 1);
+}

@@ -192,8 +192,9 @@ fn newer(key: &str, version: u32, latest: u32) -> ServiceError {
 /// A [`StateStore`] that versions what it stores and migrates what it
 /// loads; see the [module documentation](self).
 ///
-/// Values must be JSON: [`StateStore::save`] refuses anything else rather
-/// than store it as `null`. A value written by a *newer* version of the
+/// Once there are migrations, values must be JSON: [`StateStore::save`]
+/// refuses anything else rather than store it as `null` (with none, see
+/// below). A value written by a *newer* version of the
 /// application (after the person rolls back an update) is neither read nor
 /// overwritten: both `load` and `save` refuse it, so going forward again
 /// finds it intact.

@@ -28,8 +28,9 @@
 //! - [`LocalTable::persisted`] returns a `Result`: a store that cannot be
 //!   read is an error instead of an empty table that the next save would
 //!   write over.
-//! - [`VersionedStore`]'s `save` refuses bytes that are not JSON (they used to
-//!   be stored as `null`) and refuses to write over a value of a newer
+//! - [`VersionedStore`]'s `save` refuses bytes that are not JSON when there
+//!   are migrations (they used to be stored as `null`); with none, they pass
+//!   through unchanged. It also refuses to write over a value of a newer
 //!   version.
 //! - [`document::DocumentError`] has a new variant, `Conflict`: `save` and
 //!   autosave answer it when another program changed the file.

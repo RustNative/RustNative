@@ -946,26 +946,25 @@ final class RnServices {
 
     // ---- Images. ----
 
-    /**
-     * Decodes {@code bytes}, downscaled to fit {@code width}×{@code height}
-     * (0: as is): the width, the height, then ARGB pixels; null when the
-     * bytes are not an image the platform decodes.
-     */
-    static int[] decode(byte[] bytes, int width, int height) {
+    /** The width and height {@code bytes} declare, read without decoding (-1 when unreadable). */
+    static int[] bounds(byte[] bytes) {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            return null;
-        }
+        return new int[] {bounds.outWidth, bounds.outHeight};
+    }
+
+    /**
+     * Decodes {@code bytes} subsampled by {@code sample} (a power of two the
+     * caller chose, so the bitmap stays within its pixel limit before it is
+     * allocated), then scaled down to fit {@code width}×{@code height}: the
+     * width, the height, then ARGB pixels; null when the bytes are not an
+     * image the platform decodes.
+     */
+    static int[] decode(byte[] bytes, int sample, int width, int height) {
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-        int sample = 1;
-        while (width > 0 && height > 0
-            && bounds.outWidth / (sample * 2) >= width && bounds.outHeight / (sample * 2) >= height) {
-            sample *= 2;
-        }
-        options.inSampleSize = sample;
+        options.inSampleSize = Math.max(1, sample);
         Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
         if (bitmap == null) {
             return null;
