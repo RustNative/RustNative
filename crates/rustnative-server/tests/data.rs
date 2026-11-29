@@ -73,6 +73,19 @@ fn rollback_to_a_name_not_applied_reverses_nothing() {
     );
 }
 
+// L10-F9 (review 4): a rollback is one transaction, so a down that fails
+// part-way leaves every step before it unreversed too.
+#[test]
+fn a_rollback_that_fails_part_way_reverses_nothing() {
+    let db = database("rollback-atomic");
+    let mut connection = db.get();
+    let mut broken = migrations();
+    broken.0[0].down = "DROP TABLE no_such_table;".into();
+    assert!(broken.rollback(&mut connection, None).is_err());
+    assert_eq!(Migrations::applied(&connection).unwrap(), ["0001_users", "0002_notes"]);
+    assert!(connection.prepare("SELECT * FROM notes").is_ok(), "0002_notes's down was undone");
+}
+
 #[tokio::test]
 async fn a_transaction_ends_with_its_request() {
     let db = database("transactions");

@@ -195,3 +195,85 @@ async fn a_purchase_is_validated_before_it_is_owned() {
     let mut grace = sign_up(&service, "grace", "compilers!").await;
     assert_eq!(grace.send("GET", "/store/owned", None).await.1, "[]");
 }
+
+fn id_of(body: &str) -> i64 {
+    serde_json::from_str::<serde_json::Value>(body).unwrap()["id"].as_i64().unwrap()
+}
+
+// L10-F6 (review 1): a deleted account's cookie ends, and its id is never
+// given to the next account, so nothing of the old one passes to it.
+#[tokio::test]
+async fn a_deleted_account_is_signed_out_and_its_id_is_never_reused() {
+    let (service, db) = server("kit-deleted");
+    let _ = sign_up(&service, "grace", "compilers!").await;
+    let mut ada = sign_up(&service, "ada", "analytical engine").await;
+    let (_, me) = ada.send("GET", "/auth/me", None).await;
+    let first = id_of(&me);
+    assert_eq!(ada.send("POST", "/store/checkout", Some(serde_json::json!("pro"))).await.0, 200);
+
+    db.get().execute("DELETE FROM accounts WHERE name = 'ada'", []).unwrap();
+    assert_eq!(ada.send("GET", "/auth/me", None).await.0, 401, "the deleted account's cookie ends");
+    let entitlements: i64 =
+        db.get().query_row("SELECT count(*) FROM entitlements", [], |row| row.get(0)).unwrap();
+    assert_eq!(entitlements, 0, "its entitlements go with it");
+
+    let mut next = Browser::new(service.clone()).await;
+    let (status, body) = next
+        .send(
+            "POST",
+            "/auth/sign-up",
+            Some(serde_json::json!({ "name": "lin", "password": "a new account" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_ne!(id_of(&body), first, "a deleted id is not reused");
+    assert_eq!(next.send("GET", "/store/owned", None).await.1, "[]");
+    assert_eq!(ada.send("GET", "/store/owned", None).await.0, 401);
+}
+
+// L10-F6 (review 5): signing in as someone else revokes the session that
+// was signed in before, so a copy of it stops working.
+#[tokio::test]
+async fn signing_in_again_revokes_the_previous_session() {
+    let (service, _) = server("kit-switch");
+    let _ = sign_up(&service, "grace", "compilers!").await;
+    let mut ada = sign_up(&service, "ada", "analytical engine").await;
+    let mut copy = Browser { service: ada.service.clone(), cookies: ada.cookies.clone() };
+    let grace = serde_json::json!({ "name": "grace", "password": "compilers!" });
+    assert_eq!(ada.send("POST", "/auth/sign-in", Some(grace)).await.0, 200);
+    assert!(ada.send("GET", "/auth/me", None).await.1.contains("\"grace\""));
+    assert_eq!(copy.send("GET", "/auth/me", None).await.0, 401, "ada's old session is revoked");
+}
+
+// L10-F6 (review 2): an unknown name is answered after the same Argon2
+// work as a wrong password. Before the fix it was about 1000 times faster;
+// the minimum over several tries keeps scheduling noise out.
+#[tokio::test]
+async fn an_unknown_name_takes_as_long_as_a_wrong_password() {
+    let (service, _) = server("kit-timing");
+    let mut browser = sign_up(&service, "ada", "analytical engine").await;
+    let wrong_password = fastest_refusal(&mut browser, "ada").await;
+    let unknown_name = fastest_refusal(&mut browser, "nobody").await;
+    assert!(
+        unknown_name * 4 >= wrong_password,
+        "unknown name {unknown_name:?}, wrong password {wrong_password:?}"
+    );
+}
+
+/// The shortest of five refused sign-ins as `name`.
+async fn fastest_refusal(browser: &mut Browser, name: &str) -> std::time::Duration {
+    let mut best = std::time::Duration::MAX;
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        let (status, _) = browser
+            .send(
+                "POST",
+                "/auth/sign-in",
+                Some(serde_json::json!({ "name": name, "password": "wrong password" })),
+            )
+            .await;
+        best = best.min(started.elapsed());
+        assert_eq!(status, 401);
+    }
+    best
+}

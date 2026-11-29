@@ -81,17 +81,30 @@ rustnative db squash
 rustnative db grant-admin app.db ada    # the auth kit's first administrator
 ```
 
-- `migrate`, `rollback`, and `grant-admin` refuse a path that is not a
-  database file, so a typo cannot create an empty one. A new database
-  needs `migrate --create`.
-- `rollback --to` refuses a name that is not an applied migration and
-  reverses nothing.
+- `migrate`, `rollback`, and `grant-admin` open only a file that starts
+  with the SQLite header. A missing path, an empty file, or any other
+  file is refused and left as it was, so a typo cannot create an empty
+  database. A new database needs `migrate --create`, which still refuses
+  an existing file that is not a database.
+- `rollback` runs as one transaction. `--to` with a name that is not an
+  applied migration, a migration missing from `migrations/`, or a `down`
+  that fails part-way all leave the database as it was.
 - `diff` never drops a column that looks renamed unless told to: answer
-  the question, or pass `--rename` or `--drop`. With `--no-prompt`, an
-  unanswered one is an error.
+  the question, or pass `--rename table.from:to` or `--drop table.column`.
+  With `--no-prompt` (or with no answer on standard input), an unanswered
+  one is an error. A `--drop` that names no such column is an error too.
 - `squash` takes no name. The squashed migration keeps the newest
   migration's name, so a database already at the newest has nothing to
   apply. Bring any database that is behind up to date before squashing.
+
+**Migration notes** for scripts written before these changes:
+
+- `db diff --no-prompt` used to drop a column that looked renamed. It now
+  fails and writes nothing. Pass `--rename table.from:to` to keep the
+  data, or `--drop table.column` to drop it, in CI as well.
+- `db migrate` on a path that does not exist used to create the database.
+  Add `--create` where a new database is meant.
+- `db squash <name>` is now `db squash`.
 
 ## Jobs
 

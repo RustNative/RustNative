@@ -144,6 +144,18 @@ fn a_database_that_does_not_exist_is_refused_not_created() {
         assert!(arguments[1] != "migrate" || text.contains("--create"), "{arguments:?}: {text}");
         assert!(!project.join("prdo.db").exists(), "{arguments:?} created the file");
     }
+    // L10-F21 (review 7): a file that is not an SQLite database, empty
+    // ones included, is refused and left as it was, even with --create.
+    std::fs::write(project.join("notes.txt"), "not a database").unwrap();
+    std::fs::write(project.join("empty.db"), "").unwrap();
+    for file in ["notes.txt", "empty.db"] {
+        for arguments in [&["db", "migrate", file][..], &["db", "migrate", file, "--create"]] {
+            let (ok, text) = run(arguments);
+            assert!(!ok && text.contains("not an SQLite database"), "{arguments:?}: {text}");
+        }
+    }
+    assert_eq!(std::fs::read_to_string(project.join("notes.txt")).unwrap(), "not a database");
+    assert_eq!(std::fs::metadata(project.join("empty.db")).unwrap().len(), 0);
     assert!(run(&["db", "migrate", "prdo.db", "--create"]).0);
     assert_eq!(applied(&project.join("prdo.db")), ["0001_users", "0002_notes"]);
     let _ = std::fs::remove_dir_all(project);
@@ -158,6 +170,19 @@ fn a_possible_rename_is_never_dropped_unasked() {
     assert!(!ok && text.contains("users.name:display_name") && text.contains("--drop"), "{text}");
     let (ok, text) = run(&["db", "diff", "rename"]);
     assert!(!ok, "no answer on stdin is not a yes or a no: {text}");
+    assert!(!project.join("migrations/0003_rename.up.sql").exists());
+    // Review 6: a --drop that names no column that looks renamed is a typo.
+    let (ok, text) = run(&[
+        "db",
+        "diff",
+        "rename",
+        "--no-prompt",
+        "--drop",
+        "users.nmae",
+        "--drop",
+        "users.name",
+    ]);
+    assert!(!ok && text.contains("users.nmae"), "{text}");
     assert!(!project.join("migrations/0003_rename.up.sql").exists());
     let (ok, text) = run(&["db", "diff", "rename", "--no-prompt", "--drop", "users.name"]);
     assert!(ok, "{text}");

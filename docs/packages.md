@@ -111,8 +111,10 @@ into the project's `src/kits/`, on the server application model
   - The request-forgery token on every change.
   - The same answer, after the same work, for an unknown name and a
     wrong password.
-  - Signing in issues a new session id. Signing out revokes the session,
-    so a copied cookie stops working too.
+  - Signing in issues a new session id. Signing out, or signing in
+    again, revokes the old session, so a copied cookie stops working too.
+  - Every request checks the signed-in account against the database. A
+    deleted account's sessions end at once, and its id is never reused.
   - Signing up never makes an administrator. Grant the first one once,
     from the command line: `rustnative db grant-admin <database> <name>`.
 - **admin**: the generated admin surface over the database, for
@@ -125,3 +127,67 @@ into the project's `src/kits/`, on the server application model
 
 The kits' sources are compiled and tested in this repository as
 `examples/kits`, exactly as `generate` writes them.
+
+### Security advisory and migration notes for kits generated before these changes
+
+`generate` writes a kit once. It never rewrites a file that is already in
+`src/kits/`, so a project that generated a kit earlier still has the old
+code. Either delete `src/kits/auth.rs` (and `admin.rs`, `commerce.rs`)
+and run `rustnative generate kit …` again, or make these edits by hand.
+
+- **Security: the old auth kit makes the first account to sign up an
+  administrator.** Whoever reaches `/auth/sign-up` first on a new
+  deployment can read and change every table through `/admin`. In
+  `src/kits/auth.rs`, `sign_up`, change the insert to
+  `INSERT INTO accounts (name, password_hash) VALUES (?1, ?2)` (drop the
+  `admin` column and its `NOT EXISTS (SELECT 1 FROM accounts)` value), and
+  return `admin: false`. In `src/kits/admin.rs`, make `Admins::allows` read
+  `SELECT admin FROM accounts WHERE id = ?1` from the database instead of
+  `account.admin`. Then check who administers a deployed database:
+  `SELECT name FROM accounts WHERE admin;`. Demote anyone you did not
+  choose (`UPDATE accounts SET admin = 0 WHERE name = '…';`) and grant
+  your administrator with `rustnative db grant-admin <database> <name>`.
+- **Deleted accounts.** The old kit kept a deleted account's sessions
+  valid, and SQLite could give its id to the next account. Regenerate the
+  auth kit for the per-request account check, and recreate `accounts`
+  with `id INTEGER PRIMARY KEY AUTOINCREMENT`:
+
+  ```sql
+  BEGIN;
+  CREATE TABLE accounts_new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      admin INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO accounts_new (id, name, password_hash, admin)
+      SELECT id, name, password_hash, admin FROM accounts;
+  DROP TABLE accounts;
+  ALTER TABLE accounts_new RENAME TO accounts;
+  COMMIT;
+  ```
+
+- **Commerce routes.** `/store/:buyer/checkout` and `/store/:buyer/owned`
+  are now `/store/checkout` and `/store/owned`, for the signed-in
+  account only. Clients drop the buyer from the path and send the
+  session cookie.
+- **Commerce table.** `entitlements.buyer TEXT` is now
+  `entitlements.account INTEGER`, the account's id, deleted with the
+  account. `CREATE TABLE IF NOT EXISTS` keeps an old table as it was, so
+  migrate it before running the new code. Rows whose buyer names no
+  account are dropped:
+
+  ```sql
+  BEGIN;
+  CREATE TABLE entitlements_new (
+      account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+      product TEXT NOT NULL,
+      transaction_id TEXT NOT NULL UNIQUE
+  );
+  INSERT INTO entitlements_new (account, product, transaction_id)
+      SELECT accounts.id, entitlements.product, entitlements.transaction_id
+      FROM entitlements JOIN accounts ON accounts.name = entitlements.buyer;
+  DROP TABLE entitlements;
+  ALTER TABLE entitlements_new RENAME TO entitlements;
+  COMMIT;
+  ```

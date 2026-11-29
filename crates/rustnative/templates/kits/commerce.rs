@@ -30,7 +30,8 @@ impl Store {
     }
 }
 
-/// Creates the entitlements table if it is missing.
+/// Creates the entitlements table if it is missing. An account's
+/// entitlements are deleted with it (`Db` turns foreign keys on).
 ///
 /// # Errors
 ///
@@ -38,7 +39,7 @@ impl Store {
 pub fn migrate(db: &Db) -> Result<(), DbError> {
     db.get().execute_batch(
         "CREATE TABLE IF NOT EXISTS entitlements (
-            account INTEGER NOT NULL,
+            account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
             product TEXT NOT NULL,
             transaction_id TEXT NOT NULL UNIQUE
         );",

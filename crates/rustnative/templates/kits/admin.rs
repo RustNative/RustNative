@@ -21,6 +21,10 @@ impl Policy<Account> for Admins {
     const NAME: &'static str = "admins";
     /// Reads the database on every request, not the session's copy, so a
     /// grant or a demotion counts from the next request.
+    ///
+    /// ponytail: a blocking SQLite read on the async thread per admin
+    /// request; fine for an admin surface, move it into `Db::run` if it
+    /// ever serves heavy traffic.
     fn allows(account: &Account, request: &RequestContext) -> bool {
         request.state::<Db>().is_some_and(|db| {
             db.get()

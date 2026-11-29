@@ -95,14 +95,26 @@ fn history(directory: &Path) -> Result<Migrations> {
     Migrations::from_dir(directory).map_err(io(format!("read {}", directory.display())))
 }
 
+/// What every SQLite database file starts with.
+const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
 /// Opens the database at `path`, which must exist unless `create`
-/// (L10-F21); `hint` ends the refusal.
+/// (L10-F21); `hint` ends the refusal. A file that exists must start with
+/// the SQLite header: an empty file, or any other file, is refused rather
+/// than turned into a database.
 fn open(path: &Path, create: bool, hint: &str) -> Result<Connection> {
-    if !create && !path.is_file() {
-        return Err(usage(format!(
-            "{} is not a database file; nothing was changed{hint}",
-            path.display()
-        )));
+    if path.exists() {
+        let mut header = [0; 16];
+        let read = std::fs::File::open(path)
+            .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut header));
+        if read.is_err() || &header != SQLITE_HEADER {
+            return Err(usage(format!(
+                "{} is not an SQLite database; nothing was changed",
+                path.display()
+            )));
+        }
+    } else if !create {
+        return Err(usage(format!("{} does not exist; nothing was changed{hint}", path.display())));
     }
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_URI
@@ -171,6 +183,18 @@ pub fn run(here: &Path, command: &DbCommand) -> Result<()> {
                 renames.iter().map(|rename| parse_rename(rename)).collect::<Result<Vec<_>>>()?;
             let drops = drops.iter().map(|drop| parse_drop(drop)).collect::<Result<Vec<_>>>()?;
             let plan = diff(&current, &desired, &confirmed);
+            // Review 6: a `--drop` that names no column that looks renamed
+            // is a typo, not a no-op.
+            if let Some((table, column)) = drops.iter().find(|(table, column)| {
+                !plan
+                    .possible_renames
+                    .iter()
+                    .any(|possible| &possible.table == table && &possible.from == column)
+            }) {
+                return Err(usage(format!(
+                    "`--drop {table}.{column}` names no column that looks renamed; nothing was written"
+                )));
+            }
             let stdin = std::io::stdin();
             // L10-F18: a column that may have been renamed is dropped only
             // when someone said so, here or with `--drop`.

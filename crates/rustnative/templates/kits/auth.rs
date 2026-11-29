@@ -5,26 +5,36 @@
 //! - Passwords are hashed with Argon2id; a name is taken once.
 //! - The session lives in a sealed cookie; every change needs the
 //!   request-forgery token, as every unsafe request does. Signing in
-//!   issues a new session id, and signing out revokes the old one, so a
-//!   copy of the cookie stops working too.
+//!   issues a new session id, and signing out (or signing in again)
+//!   revokes the old one, so a copy of the cookie stops working too.
+//! - Every request checks the signed-in account against the database: a
+//!   deleted account's sessions end at once, and account ids are never
+//!   reused, so nothing of a deleted account passes to a new one.
 //! - Signing up never makes an administrator. Grant the first one from
 //!   the command line, once: `rustnative db grant-admin <database> <name>`;
 //!   an administrator grants others on `/admin`.
 //! - `/auth/me` is for signed-in accounts only.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
+use rustnative_server::app::Before;
 use rustnative_server::auth::password;
-use rustnative_server::auth::session::{Session, SessionInfo, Sessions};
+use rustnative_server::auth::session::{Session, Sessions};
 use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Principal};
 use rustnative_server::config::Secret;
 use rustnative_server::db::{Db, DbError, rusqlite};
-use rustnative_server::{Json, ServerApp, ServerError, State, get, post};
+use rustnative_server::{Json, RequestContext, ServerApp, ServerError, State, get, post};
 use serde::{Deserialize, Serialize};
 
 /// How long a session lasts after its last change.
 const LIFETIME: Duration = Duration::from_secs(12 * 3600);
+
+/// A well-formed Argon2id hash with the parameters `password::hash` uses
+/// (m=19456, t=2, p=1) that matches no password. It is verified for an
+/// unknown name, so that answering takes as long as for a known one; keep
+/// its parameters equal to your hashes'.
+const UNKNOWN_NAME_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$bm8gYWNjb3VudCBoYXMgdGhpcw$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 /// A signed-in account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +59,8 @@ pub struct Credentials {
 }
 
 /// Creates the accounts table, and the record of signed-out sessions, if
-/// they are missing.
+/// they are missing. `AUTOINCREMENT` keeps a deleted account's id from
+/// being given to a new one.
 ///
 /// # Errors
 ///
@@ -57,7 +68,7 @@ pub struct Credentials {
 pub fn migrate(db: &Db) -> Result<(), DbError> {
     db.get().execute_batch(
         "CREATE TABLE IF NOT EXISTS accounts (
-            id INTEGER PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL,
             admin INTEGER NOT NULL DEFAULT 0
@@ -70,11 +81,35 @@ pub fn migrate(db: &Db) -> Result<(), DbError> {
     Ok(())
 }
 
-/// A hash that matches no password, verified for an unknown name so that
-/// it takes as long to answer as a known one.
-fn unknown_name_hash() -> &'static str {
-    static HASH: OnceLock<String> = OnceLock::new();
-    HASH.get_or_init(|| password::hash("no account has this password").unwrap_or_default())
+/// Records `session` as signed out for as long as its cookie could last,
+/// so a copy of the cookie is refused too.
+async fn revoke(db: &Db, session: String) -> Result<(), ServerError> {
+    if session.is_empty() {
+        return Ok(());
+    }
+    let until = i64::try_from(LIFETIME.as_secs()).unwrap_or(i64::MAX);
+    db.run(move |connection| {
+        connection.execute("DELETE FROM signed_out WHERE until < unixepoch()", [])?;
+        connection.execute(
+            "INSERT OR REPLACE INTO signed_out (session, until) VALUES (?1, unixepoch() + ?2)",
+            (&session, until),
+        )?;
+        Ok(())
+    })
+    .await
+    .map_err(ServerError::from)
+}
+
+/// Signs `account` in on a new session id, first revoking the old id if
+/// it was already signed in.
+async fn begin(session: &Session, db: &Db, account: &Account) -> Result<(), ServerError> {
+    if session.get::<Account>(PRINCIPAL_KEY).is_some() {
+        revoke(db, session.id()).await?;
+    }
+    // A new id: one seen before signing in is not the one signed in.
+    session.renew();
+    session.set(PRINCIPAL_KEY, account);
+    Ok(())
 }
 
 async fn sign_up(
@@ -110,8 +145,7 @@ async fn sign_up(
             other => ServerError::from(other),
         })?;
     let account = Account { id, name, admin: false };
-    session.renew();
-    session.set(PRINCIPAL_KEY, &account);
+    begin(&session, &db, &account).await?;
     Ok(Json(account))
 }
 
@@ -132,36 +166,19 @@ async fn sign_in(
     // The same answer, after the same work, for an unknown name and a
     // wrong password.
     let Some((id, hash, admin)) = row else {
-        let _ = password::verify(&credentials.password, unknown_name_hash());
+        let _ = password::verify(&credentials.password, UNKNOWN_NAME_HASH);
         return Err(ServerError::unauthorized());
     };
     if !password::verify(&credentials.password, &hash) {
         return Err(ServerError::unauthorized());
     }
     let account = Account { id, name, admin };
-    // A new id: one seen before signing in is not the one signed in.
-    session.renew();
-    session.set(PRINCIPAL_KEY, &account);
+    begin(&session, &db, &account).await?;
     Ok(Json(account))
 }
 
 async fn sign_out(session: Session, State(db): State<Db>) -> Result<Json<bool>, ServerError> {
-    let id = session.id();
-    if !id.is_empty() {
-        // Remembered for as long as the cookie could last, so a copy of
-        // it is refused too.
-        let until = i64::try_from(LIFETIME.as_secs()).unwrap_or(i64::MAX);
-        db.run(move |connection| {
-            connection.execute("DELETE FROM signed_out WHERE until < unixepoch()", [])?;
-            connection.execute(
-                "INSERT OR REPLACE INTO signed_out (session, until) VALUES (?1, unixepoch() + ?2)",
-                (&id, until),
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(ServerError::from)?;
-    }
+    revoke(&db, session.id()).await?;
     session.clear();
     Ok(Json(true))
 }
@@ -170,30 +187,43 @@ async fn me(Principal(account): Principal<Account>) -> Json<Account> {
     Json(account)
 }
 
-/// Whether a session was signed out. A database error counts as yes.
-fn signed_out(db: &Db, session: &SessionInfo) -> bool {
-    session.values.contains_key(PRINCIPAL_KEY)
-        && db
+/// Ends a signed-in session that is no longer good, before anything reads
+/// its account: one that was signed out, or whose account is gone or is
+/// not the one it signed in as. A database error ends it too.
+///
+/// ponytail: one blocking SQLite read per signed-in request on the async
+/// thread (as in the admin kit's `Admins`), a primary-key lookup on the
+/// pool. Past a few thousand signed-in requests a second, cache the answer
+/// per session for a few seconds, or move the read into `Db::run`.
+fn current_sessions(db: Db) -> Before {
+    Arc::new(move |request: &mut RequestContext| {
+        let Some(session) = request.value::<Session>() else { return Ok(()) };
+        let Some(account) = session.get::<Account>(PRINCIPAL_KEY) else { return Ok(()) };
+        let good = db
             .get()
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM signed_out WHERE session = ?1)",
-                [&session.id],
+                "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1 AND name = ?2)
+                    AND NOT EXISTS (SELECT 1 FROM signed_out WHERE session = ?3)",
+                (account.id, &account.name, session.id()),
                 |row| row.get::<_, bool>(0),
             )
-            .unwrap_or(true)
+            .unwrap_or(false);
+        if !good {
+            session.clear();
+        }
+        Ok(())
+    })
 }
 
 /// Adds sessions and the account routes to `app`, sealing sessions with
 /// `key` (32 bytes from your secrets, never from source).
 #[must_use]
 pub fn routes(app: ServerApp, db: &Db, key: [u8; 32]) -> ServerApp {
-    let revocations = db.clone();
-    let (before, after) = Sessions::new(&Secret::new(key), LIFETIME)
-        .with_revocation(Arc::new(move |session: &SessionInfo| signed_out(&revocations, session)))
-        .middleware();
+    let (before, after) = Sessions::new(&Secret::new(key), LIFETIME).middleware();
     app.state(db.clone())
         .before(before)
         .after(after)
+        .before(current_sessions(db.clone()))
         .before(Authentication::<Account>::sessions().middleware())
         .route("/auth/sign-up", post(sign_up).public())
         .route("/auth/sign-in", post(sign_in).public())

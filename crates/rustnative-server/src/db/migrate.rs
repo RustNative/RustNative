@@ -105,9 +105,9 @@ impl Migrations {
     ///
     /// # Errors
     ///
-    /// `target` is not applied, or one to reverse is not in this set (both
-    /// are refused before anything is reversed), or a down migration
-    /// failed.
+    /// `target` is not applied, one to reverse is not in this set, or a
+    /// down migration failed. The rollback is one transaction, so in every
+    /// case nothing is reversed.
     pub fn rollback(
         &self,
         connection: &mut Connection,
@@ -115,7 +115,12 @@ impl Migrations {
     ) -> Result<Vec<String>, DbError> {
         let refused =
             |reason: String| DbError::Sqlite(rusqlite::Error::InvalidParameterName(reason));
-        let applied = Self::applied(connection)?;
+        Self::ensure_table(connection)?;
+        // Immediate: the plan is read under the same write lock that
+        // carries it out, so a concurrent `apply` cannot change it between.
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let applied = Self::applied(&transaction)?;
         // L10-F9: the whole plan is checked before any of it runs, so a
         // mistyped target reverses nothing rather than everything.
         let keep = match target {
@@ -137,14 +142,15 @@ impl Migrations {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        // Review 4: every step in one transaction, so a down that fails
+        // part-way leaves the steps before it unreversed too.
         let mut undone = Vec::new();
         for migration in reverse {
-            let transaction = connection.transaction()?;
             transaction.execute_batch(&migration.down)?;
             transaction.execute("DELETE FROM _migrations WHERE name = ?1", [&migration.name])?;
-            transaction.commit()?;
             undone.push(migration.name.clone());
         }
+        transaction.commit()?;
         Ok(undone)
     }
 }
