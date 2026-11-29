@@ -410,7 +410,12 @@ impl Locale {
         let lower = self.tag.to_ascii_lowercase();
         let mut parts = lower.split(['-', '_']);
         let language = parts.next().unwrap_or("");
-        if let Some(script) = parts.find(|part| part.len() == 4) {
+        // BCP 47: the script comes before the first singleton (`-u-`,
+        // `-t-`, `-x-`), and a four-character variant starts with a digit.
+        if let Some(script) = parts
+            .take_while(|part| part.len() != 1)
+            .find(|part| part.len() == 4 && part.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        {
             return if RTL_SCRIPTS.contains(&script) {
                 LayoutDirection::Rtl
             } else {
@@ -495,6 +500,21 @@ pub fn is_unconstrained(insets: EdgeInsets) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // L3-RP9: only the script subtag decides, never a four-letter value
+    // inside an extension (`-u-nu-latn`) or a variant (`-1996`).
+    #[test]
+    fn a_unicode_extension_does_not_change_a_locales_direction() {
+        for tag in
+            ["ar-EG-u-nu-latn", "he-IL-u-ca-gregory-nu-latn", "fa-IR-u-nu-latn", "ur-PK-u-nu-latn"]
+        {
+            assert_eq!(Locale::new(tag).direction(), LayoutDirection::Rtl, "{tag}");
+        }
+        assert_eq!(Locale::new("en-US-u-nu-arab").direction(), LayoutDirection::Ltr);
+        assert_eq!(Locale::new("az-Arab-IR-u-nu-latn").direction(), LayoutDirection::Rtl);
+        assert_eq!(Locale::new("de-DE-1996").direction(), LayoutDirection::Ltr);
+        assert_eq!(Locale::new("ar-x-latn").direction(), LayoutDirection::Rtl);
+    }
 
     #[test]
     fn locales_know_their_direction() {

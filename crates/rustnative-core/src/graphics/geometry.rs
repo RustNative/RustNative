@@ -179,19 +179,27 @@ impl Transform2D {
     #[must_use]
     pub fn inverse(&self) -> Option<Self> {
         let (m11, m12, m21, m22) = (self.m11.get(), self.m12.get(), self.m21.get(), self.m22.get());
-        let determinant = m11 * m22 - m12 * m21;
-        if determinant.abs() < f32::EPSILON {
+        let (diagonal, cross) = (m11 * m22, m12 * m21);
+        let determinant = diagonal - cross;
+        // Singular when the determinant is lost in the rounding of its own
+        // terms (judged relative to them, so a scale of 1e-4 is still
+        // invertible), or when dividing by it leaves `f32`'s range.
+        if determinant.abs() <= f32::EPSILON * diagonal.abs().max(cross.abs()) {
             return None;
         }
         let (dx, dy) = (self.dx.get(), self.dy.get());
-        Some(Self::from_parts(
+        let parts = [
             m22 / determinant,
             -m12 / determinant,
             -m21 / determinant,
             m11 / determinant,
             (m21 * dy - m22 * dx) / determinant,
             (m12 * dx - m11 * dy) / determinant,
-        ))
+        ];
+        if !parts.iter().all(|part| part.is_finite()) {
+            return None;
+        }
+        Some(Self::from_parts(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]))
     }
 }
 
@@ -232,6 +240,21 @@ mod tests {
     #[test]
     fn a_collapsed_transform_has_no_inverse() {
         assert!(Transform2D::scale(0.0, 1.0).inverse().is_none());
+        // Rows that are multiples of each other collapse the plane too,
+        // however large the entries are.
+        let parallel = Transform2D::from_parts(1000.0, 2000.0, 2000.0, 4000.0, 0.0, 0.0);
+        assert!(parallel.inverse().is_none());
+    }
+
+    // L3-F45: a tiny but valid scale is invertible; singularity is judged
+    // relative to the entries, not against an absolute epsilon.
+    #[test]
+    fn a_small_scale_is_still_invertible() {
+        let tiny = Transform2D::scale(1e-4, 1e-4);
+        let inverse = tiny.inverse().expect("a scale of 1e-4 is invertible");
+        let (x, y) = tiny.apply(500.0, -300.0);
+        let back = inverse.apply(x, y);
+        assert!((back.0 - 500.0).abs() < 0.05 && (back.1 + 300.0).abs() < 0.05, "{back:?}");
     }
 
     #[test]
