@@ -39,7 +39,8 @@ pub enum ChartKind {
     Bar,
     /// Points alone.
     Scatter,
-    /// The first series as wedges of a circle.
+    /// The first series as wedges of a circle. Only that series is read
+    /// out and focused; any others are ignored.
     Pie,
 }
 
@@ -184,6 +185,13 @@ impl Chart {
         let width = if self.props.width == 0 { 360 } else { self.props.width };
         let height = if self.props.height == 0 { 220 } else { self.props.height };
         (width as f32, height as f32)
+    }
+
+    /// The series that are read out: a pie draws only its first, so only
+    /// that one has cells, a summary, and focus.
+    fn read_series(&self) -> &[Series] {
+        let series = &self.props.series;
+        if self.props.kind == ChartKind::Pie { &series[..series.len().min(1)] } else { series }
     }
 
     /// The values of `series` that have a category; any past the last
@@ -426,13 +434,13 @@ impl Chart {
             ChartKind::Scatter => 3,
             ChartKind::Pie => 4,
         }];
-        let parts = self.props.series.iter().map(|series| self.series_summary(series));
+        let parts = self.read_series().iter().map(|series| self.series_summary(series));
         let parts = parts.collect::<Vec<_>>();
         fill(
             &strings.chart_summary,
             &[
                 ("kind", kind),
-                ("series", &self.props.series.len().to_string()),
+                ("series", &self.read_series().len().to_string()),
                 ("categories", &self.props.categories.len().to_string()),
                 ("parts", &parts.join("; ")),
             ],
@@ -446,7 +454,7 @@ impl Chart {
             .focusable(true);
         let range = self.range();
         let count = self.props.categories.len();
-        for series in 0..self.props.series.len() {
+        for series in 0..self.read_series().len() {
             // Every category has a cell, a missing point's too.
             for index in 0..count {
                 // A missing point has no place of its own; its cell covers
@@ -524,13 +532,13 @@ impl Component for Chart {
 
     fn update(&mut self, event: Event) {
         let Event::KeyDown { key, .. } = event else { return };
-        let series_count = self.props.series.len();
-        if series_count == 0 {
+        let series_count = self.read_series().len();
+        // Every category, so a missing point can be reached and heard.
+        let length = self.props.categories.len();
+        if series_count == 0 || length == 0 {
             return;
         }
         let (series, index) = self.focused.unwrap_or((0, 0));
-        // Every category, so a missing point can be reached and heard.
-        let length = self.props.categories.len();
         self.focused = Some(match key {
             KeyCode::ArrowRight => (series, (index + 1).min(length.saturating_sub(1))),
             KeyCode::ArrowLeft => (series, index.saturating_sub(1)),
@@ -660,6 +668,10 @@ mod tests {
                 modifiers: rustnative_core::KeyModifiers::default(),
             });
             assert_eq!(chart.focused, Some((0, 2)), "{kind:?}");
+            if kind == ChartKind::Pie {
+                let wedges = format!("{:?}", chart.draw()).matches("FillPath(").count();
+                assert_eq!(wedges, 3, "a wedge per category, none for the extra values");
+            }
             let plot = chart.plot();
             let right = plot.x + plot.width;
             for index in 0..5 {
@@ -671,5 +683,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn press(chart: &mut Chart, key: KeyCode) {
+        chart.update(Event::KeyDown {
+            target: None,
+            key,
+            modifiers: rustnative_core::KeyModifiers::default(),
+        });
+    }
+
+    #[test]
+    fn a_chart_without_categories_ignores_the_arrow_keys() {
+        // U19 re-review 2: with no categories there is no point to focus.
+        let mut chart = Chart::new(ChartProps {
+            series: vec![Series::new("A", [1.0, 2.0])],
+            ..ChartProps::default()
+        });
+        for key in [KeyCode::ArrowRight, KeyCode::End, KeyCode::ArrowDown, KeyCode::Home] {
+            press(&mut chart, key);
+            assert_eq!(chart.focused, None, "{key:?}");
+        }
+        assert_eq!(chart.accessibility().elements().len(), 0, "no cells");
+    }
+
+    #[test]
+    fn a_pie_reads_only_the_series_it_draws() {
+        // U19 re-review 2: a pie draws its first series only, so the others
+        // have no cells, no announcements, and no focus.
+        let mut chart = chart(
+            ChartKind::Pie,
+            vec![Series::new("A", [1.0, 2.0, 3.0]), Series::new("B", [4.0, 5.0, 6.0])],
+        );
+        for key in [KeyCode::ArrowDown, KeyCode::ArrowUp, KeyCode::ArrowDown] {
+            press(&mut chart, key);
+            assert_eq!(chart.focused.map(|(series, _)| series), Some(0), "{key:?}");
+        }
+        let cells = chart.accessibility();
+        assert_eq!(cells.elements().len(), 3, "the first series' wedges only");
+        assert_eq!(chart.summary(), "Pie chart of 1 series over 3 categories: A from 1 to 3.");
     }
 }
