@@ -568,8 +568,16 @@ pub(crate) fn poison_runtime_and_quit(runtime_ptr: *mut Runtime, message: String
     let runtime = unsafe { &mut *runtime_ptr };
     let window = runtime.window_id;
     let report = PanicReport { message: message.clone(), window };
-    let action =
-        runtime.with_application(|application| application.handle_component_panic(&report));
+    let action = runtime.with_application(|application| {
+        // A close that closes nothing (the primary window) cannot bound
+        // the damage: it ends the run instead.
+        match application.handle_component_panic(&report) {
+            PanicAction::CloseWindow(target) if !application.close_window(target) => {
+                PanicAction::Terminate
+            }
+            action => action,
+        }
+    });
 
     // A development run shows where it happened — in the `.rsx` file when
     // the panicking code was lowered from markup — before the policy acts
@@ -588,7 +596,7 @@ pub(crate) fn poison_runtime_and_quit(runtime_ptr: *mut Runtime, message: String
             runtime.error = Some(Error::ComponentPanicked { message, context });
             quit_message_loop();
         }
-        PanicAction::CloseWindow(target) => {
+        PanicAction::CloseWindow(_) => {
             // Deliberately routed through the same deferred path a normal
             // close uses (`Application::close_window`, picked up by
             // `WindowRegistry::sync`) rather than destroying the window
@@ -600,7 +608,7 @@ pub(crate) fn poison_runtime_and_quit(runtime_ptr: *mut Runtime, message: String
             // The error is not recorded: under this policy the panic is
             // handled, not fatal, and `run_application` returns
             // `Runtime::error` as the failure of `Platform::run`.
-            runtime.with_application(|application| application.close_window(target));
+            // The close was requested with the decision above.
             // A panic unwinds past the `sync_windows` at the tail of
             // `Runtime::dispatch`, so the close request just queued would
             // otherwise sit unapplied forever. Syncing here is what turns it

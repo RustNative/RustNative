@@ -353,10 +353,11 @@ impl RnControl {
 
     /// Calls `callback` when assistive technology activates the control.
     pub(crate) fn connect_activated(&self, callback: impl Fn() + 'static) {
+        let control = self.downgrade();
         self.connect_local("activate", false, move |_| {
             crate::gtk::backend::guarded(
                 "RnControl activate",
-                None,
+                control.upgrade().and_then(|control| crate::gtk::registry::window_of(&control)),
                 || None,
                 || {
                     callback();

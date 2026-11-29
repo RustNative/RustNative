@@ -729,8 +729,11 @@ impl<T: Terminal> Session<T> {
             PanicAction::Terminate => self.fail(SessionError::ComponentPanicked(message)),
             // The run goes on: the next frame is drawn whole, over anything
             // the panic's report printed.
-            PanicAction::CloseWindow(target) => {
-                self.app.close_window(target);
+            // A close that closes nothing (the primary window) ends the run.
+            PanicAction::CloseWindow(target) if !self.app.close_window(target) => {
+                self.fail(SessionError::ComponentPanicked(message));
+            }
+            PanicAction::CloseWindow(_) => {
                 self.sync_windows();
                 self.encoder.invalidate();
                 self.full_redraw = true;

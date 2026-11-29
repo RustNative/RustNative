@@ -30,11 +30,18 @@ impl PrintService for LinuxPrinting {
             // has listed its printers.
             gtk::enumerate_printers(
                 move |printer| {
-                    found
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(printer.name().to_string());
-                    false
+                    crate::gtk::backend::guarded(
+                        "printer found",
+                        None,
+                        || false,
+                        || {
+                            found
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .push(printer.name().to_string());
+                            false
+                        },
+                    )
                 },
                 true,
             );

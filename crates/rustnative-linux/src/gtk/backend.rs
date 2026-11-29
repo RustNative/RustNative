@@ -129,9 +129,10 @@ pub(crate) struct Backend {
     error: RefCell<Option<Error>>,
     /// The main loop `run` is blocked in, if any (a harness has none).
     main_loop: RefCell<Option<glib::MainLoop>>,
-    /// The application's panic policy, read at attach: what a host
-    /// callback's panic does when the state cannot be borrowed to ask.
-    policy: Cell<rustnative_core::PanicPolicy>,
+    /// The action the running piece of work resolved for a panic: what a
+    /// callback nested in it applies, since the state cannot be borrowed
+    /// to ask again.
+    work_action: Cell<PanicAction>,
 }
 
 thread_local! {
@@ -187,18 +188,17 @@ pub(crate) fn answer<R>(
 /// callback GLib calls through an `extern "C"` trampoline that does not
 /// catch, so a panic would abort the process whatever the panic policy
 /// says. The host gets `fallback()` (the virtual function's neutral
-/// answer), and the policy is applied to `window`, the window whose widget
-/// or signal it is:
-/// - not contained (`Terminate`, or `CloseWindow` on the last window, or a
-///   window that cannot be told): the run ends;
-/// - `CloseWindow`: that window closes from the main loop, never inside
-///   GTK's layout or paint (`Work::ClosePanicked`);
-/// - `ReportAndContinue`: nothing more.
+/// answer), and the action the policy resolved before the body ran is
+/// applied to `window`, the window whose widget or signal it is:
+/// - `Terminate` (the policy, or `CloseWindow` for the primary or the last
+///   window, or for a callback that cannot tell its window): the run ends;
+/// - `CloseWindow`: that window closes from its own idle source, never
+///   inside GTK's layout or paint, nor from a synchronous `post`'s drain;
+/// - `Continue`: nothing more.
 ///
-/// Containment is decided before the body runs, so crash capture records
-/// the panic once (L3-F6); inside a piece of work, the work's decision
-/// stands. The `ffi_entries` source test holds every such callback to
-/// this.
+/// Inside a piece of work the work's resolved action stands (for this
+/// callback's window). The `ffi_entries` source test holds every such
+/// callback to this.
 pub(crate) fn guarded<R>(
     entry: &'static str,
     window: Option<WindowId>,
@@ -206,25 +206,28 @@ pub(crate) fn guarded<R>(
     f: impl FnOnce() -> R,
 ) -> R {
     let backend = current();
-    let contains = rustnative_core::panic::entry_contains().unwrap_or_else(|| {
-        backend.as_ref().is_some_and(|backend| backend.contains_panics_for(window))
-    });
+    let action = match (rustnative_core::panic::entry_contains(), &backend) {
+        (Some(false), _) | (None, None) => PanicAction::Terminate,
+        (Some(true), None) => PanicAction::Continue,
+        (Some(true), Some(backend)) => backend.nested_action(window),
+        (None, Some(backend)) => backend.action_for(window),
+    };
+    let contains = action != PanicAction::Terminate;
     match rustnative_core::panic::guarded(entry, contains, f) {
         Ok(value) => value,
         Err(message) => {
             if let Some(backend) = backend {
-                let policy = backend.policy.get();
-                match window {
-                    Some(window)
-                        if contains && policy == rustnative_core::PanicPolicy::CloseWindow =>
-                    {
-                        post_later(Work::ClosePanicked(window));
-                    }
-                    _ if contains && policy != rustnative_core::PanicPolicy::CloseWindow => {}
-                    _ => {
+                match action {
+                    PanicAction::Terminate => {
                         super::teardown::restore();
                         backend.finish(Some(Error::ComponentPanicked { message }));
                     }
+                    PanicAction::CloseWindow(target) => {
+                        // Its own source: a `post` made before the main
+                        // loop runs again cannot drain it.
+                        glib::idle_add_local_once(move || post(Work::ClosePanicked(target)));
+                    }
+                    _ => {}
                 }
             }
             fallback()
@@ -247,7 +250,6 @@ impl Backend {
     /// [`Self::detach`] before the borrow ends (`run` and the test harness
     /// both do, on every path).
     pub(crate) unsafe fn attach(application: &mut Application, embedded: bool) -> Rc<Self> {
-        let policy = application.panic_policy();
         // SAFETY: forwarded from this function's contract.
         let application = unsafe { HostRef::new(application) };
         let backend = Rc::new(Self {
@@ -258,7 +260,7 @@ impl Backend {
             finished: Cell::new(false),
             error: RefCell::new(None),
             main_loop: RefCell::new(None),
-            policy: Cell::new(policy),
+            work_action: Cell::new(PanicAction::Terminate),
         });
         CURRENT.with(|current| *current.borrow_mut() = Some(Rc::clone(&backend)));
         backend
@@ -400,7 +402,9 @@ impl Backend {
         window: WindowId,
         f: impl FnOnce(&mut WindowRegistry) -> Result<(Flow, R), Error>,
     ) -> Option<R> {
-        let contains = self.contains_panics_in(window);
+        let action = self.action_for(Some(window));
+        self.work_action.set(action);
+        let contains = action != PanicAction::Terminate;
         let outcome = rustnative_core::panic::guarded("GTK work", contains, || self.enter(f));
         match outcome {
             Ok(Ok((flow, value))) => {
@@ -422,29 +426,37 @@ impl Backend {
         }
     }
 
-    /// [`Self::contains_panics_in`] for a host callback, which may not know
-    /// its window: then only `ReportAndContinue` contains it, since
-    /// `CloseWindow` would not know what to close.
-    fn contains_panics_for(&self, window: Option<WindowId>) -> bool {
-        match window {
-            Some(window) => self.contains_panics_in(window),
-            None => self.policy.get() == rustnative_core::PanicPolicy::ReportAndContinue,
+    /// What the panic policy does with a panic in a callback for `window`,
+    /// resolved before the callback runs. A callback that cannot tell its
+    /// window is contained only under `ReportAndContinue`: `CloseWindow`
+    /// would not know what to close. Never panics, since it runs outside
+    /// the catch it decides for: `Terminate` when the state cannot be read.
+    fn action_for(&self, window: Option<WindowId>) -> PanicAction {
+        let Ok(registry) = self.registry.try_borrow() else { return PanicAction::Terminate };
+        if self.busy.get() {
+            return PanicAction::Terminate;
         }
+        registry.with_application(|application| match window {
+            Some(window) => {
+                let report = PanicReport { message: String::new(), window };
+                application.handle_component_panic(&report)
+            }
+            None if application.panic_policy()
+                == rustnative_core::PanicPolicy::ReportAndContinue =>
+            {
+                PanicAction::Continue
+            }
+            None => PanicAction::Terminate,
+        })
     }
 
-    /// Whether the panic policy keeps the application running after a
-    /// panic in `window`: decided before the work runs, so crash capture
-    /// records a panic once, as contained or not (L3-F6).
-    pub(crate) fn contains_panics_in(&self, window: WindowId) -> bool {
-        // Never panics: it runs outside the catch it decides for.
-        let Ok(registry) = self.registry.try_borrow() else { return false };
-        if self.busy.get() {
-            return false;
+    /// A contained panic in a callback nested in the running work: the
+    /// work's action, for the callback's own window when it knows it.
+    fn nested_action(&self, window: Option<WindowId>) -> PanicAction {
+        match (self.work_action.get(), window) {
+            (PanicAction::CloseWindow(_), Some(window)) => PanicAction::CloseWindow(window),
+            (action, _) => action,
         }
-        let report = PanicReport { message: String::new(), window };
-        let action =
-            registry.with_application(|application| application.handle_component_panic(&report));
-        action != PanicAction::Terminate
     }
 
     /// Applies the application's panic policy to a caught panic.
@@ -460,11 +472,18 @@ impl Backend {
             }
             PanicAction::CloseWindow(target) => {
                 let synced = self.enter(|registry| {
-                    registry.with_application(|application| application.close_window(target));
-                    registry.sync()
+                    if registry.with_application(|application| application.close_window(target)) {
+                        registry.sync().map(|()| true)
+                    } else {
+                        Ok(false)
+                    }
                 });
-                if let Err(error) = synced {
-                    self.finish(Some(error));
+                match synced {
+                    Ok(true) => {}
+                    // A close that closes nothing (the primary window)
+                    // ends the run.
+                    Ok(false) => self.finish(Some(Error::ComponentPanicked { message })),
+                    Err(error) => self.finish(Some(error)),
                 }
             }
             // `Continue`, and any action a later core adds: the panic was

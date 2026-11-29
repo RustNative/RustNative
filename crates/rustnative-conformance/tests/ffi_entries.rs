@@ -48,7 +48,7 @@ const ENTRIES: [&str; 3] = ["guarded", "guarded_com", "guard"];
 /// Host callbacks that are not wrapped: file (relative to `crates/`),
 /// function, whether it is a signal handler (and so must contain no
 /// panicking call), and why.
-const ALLOWED: [(&str, &str, bool, &str); 15] = [
+const ALLOWED: [(&str, &str, bool, &str); 16] = [
     (
         "rustnative-tui/src/term/unix.rs",
         "on_signal",
@@ -80,6 +80,12 @@ const ALLOWED: [(&str, &str, bool, &str); 15] = [
         "end_sizing",
         false,
         "a test-only timer procedure (cfg(test))",
+    ),
+    (
+        "rustnative-linux/src/desktop/fake_bus.rs",
+        "method_call",
+        false,
+        "a test-only fake D-Bus service (cfg(test))",
     ),
     (
         "rustnative-windows/src/native/test_support.rs",
@@ -371,24 +377,47 @@ fn callbacks(file: &str, text: &str) -> Vec<Callback> {
     found
 }
 
-/// The functions whose closure argument GLib calls back: a signal's
-/// `connect_…`, and the main loop's `idle_add…` and `timeout_add…`.
-const CALLBACK_REGISTRATIONS: [&str; 3] = ["connect_", "idle_add", "timeout_add"];
+/// How a call hands GLib a closure it calls back later, through a
+/// trampoline that does not catch:
+/// - a call through a toolkit path (`glib::…`, `gio::…`, `gtk::…`,
+///   `gdk::…`, `soup::…`) with a closure argument;
+/// - a method whose name says it registers one: a signal's `connect_…`, the
+///   main loop's `idle_add…`, `timeout_add…`, `invoke…` and
+///   `add_tick_callback`, a D-Bus object's `method_call` and `property`,
+///   and any `…_async` call's ready callback.
+const TOOLKIT_PATHS: [&str; 6] = ["glib::", "gio::", "gtk::", "gdk::", "gdk_pixbuf::", "soup::"];
+const REGISTRATION_PREFIXES: [&str; 4] = ["connect_", "idle_add", "timeout_add", "invoke"];
+const REGISTRATION_NAMES: [&str; 3] = ["add_tick_callback", "method_call", "property"];
 
-/// The closure argument of every call in `code` (blanked) to one of
-/// [`CALLBACK_REGISTRATIONS`], through a method or a path.
+fn is_registration(path: &str, name: &str, method: bool) -> bool {
+    // The toolkit's own paths (`gtk::glib::…` included), not this crate's
+    // (`crate::gtk::backend::guarded` is the guard itself).
+    let toolkit = TOOLKIT_PATHS.iter().any(|toolkit| path.starts_with(toolkit));
+    let named = REGISTRATION_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+        || REGISTRATION_NAMES.contains(&name)
+        || name.ends_with("_async");
+    toolkit || (named && (method || path.contains("::")))
+}
+
+/// The closure argument of every call in `code` (blanked) that hands GLib
+/// a callback ([`is_registration`]).
 fn signal_closures(file: &str, code: &str) -> Vec<Callback> {
-    let bytes = code.as_bytes();
     let entries: Vec<&str> = ENTRIES.iter().chain(QUEUEING.iter()).copied().collect();
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut found = Vec::new();
-    for prefix in CALLBACK_REGISTRATIONS {
-        let mut search = 0;
-        while let Some(at) = code[search..].find(prefix).map(|n| search + n) {
-            search = at + 1;
-            if !matches!(at.checked_sub(1).map(|before| bytes[before]), Some(b'.' | b':')) {
-                continue;
-            }
-            found.extend(closure_at(file, code, &entries, at));
+    for (open, _) in code.match_indices('(') {
+        let before = &code[..open];
+        let name_start = before.rfind(|c: char| !ident(c)).map_or(0, |at| at + 1);
+        let name = &before[name_start..];
+        if name.is_empty() || before[..name_start].trim_end().ends_with("fn") {
+            continue;
+        }
+        let path_start =
+            before[..name_start].rfind(|c: char| !(ident(c) || c == ':')).map_or(0, |at| at + 1);
+        let path = &before[path_start..open];
+        let method = before[..name_start].ends_with('.');
+        if is_registration(path, name, method) {
+            found.extend(closure_at(file, code, &entries, name_start));
         }
     }
     found
@@ -405,18 +434,16 @@ fn closure_at(file: &str, code: &str, entries: &[&str], at: usize) -> Option<Cal
     }
     let close = matching(bytes, open)?;
     let arguments = &code[open + 1..close];
-    let guarded = arguments.find('|').is_some_and(|bar| {
-        let after_parameters =
-            arguments[bar + 1..].find('|').map_or(arguments.len(), |n| bar + 2 + n);
-        let body = arguments[after_parameters..].trim_start();
-        if body.starts_with('{') {
-            let end = matching(body.as_bytes(), 0).unwrap_or(body.len());
-            let inner = body.get(1..end).unwrap_or_default();
-            inner.trim().is_empty() || is_one_call(inner, entries)
-        } else {
-            is_one_call(body, entries)
-        }
-    });
+    // The closure argument: an argument that starts with `|` (or `move
+    // |`), not a `|` inside one (a bitwise or of flags).
+    let body = closure_body(arguments)?;
+    let guarded = if body.starts_with('{') {
+        let end = matching(body.as_bytes(), 0).unwrap_or(body.len());
+        let inner = body.get(1..end).unwrap_or_default();
+        inner.trim().is_empty() || is_one_call(inner, entries)
+    } else {
+        is_one_call(body, entries)
+    };
     Some(Callback {
         file: file.to_owned(),
         name,
@@ -424,6 +451,33 @@ fn closure_at(file: &str, code: &str, entries: &[&str], at: usize) -> Option<Cal
         body: arguments.to_owned(),
         guarded,
     })
+}
+
+/// The body of the first closure among `arguments` (blanked), each
+/// argument split at its top-level commas.
+fn closure_body(arguments: &str) -> Option<&str> {
+    let bytes = arguments.as_bytes();
+    let mut depth = 0_usize;
+    let mut start = Some(0);
+    for (index, &byte) in bytes.iter().enumerate() {
+        // At the start of an argument: is it a closure? Its parameters
+        // may hold commas of their own, so it is read from here.
+        if let Some(from) = start.take() {
+            let argument = arguments[from..].trim_start();
+            let argument = argument.strip_prefix("move").map_or(argument, str::trim_start);
+            if let Some(parameters) = argument.strip_prefix('|') {
+                let end = parameters.find('|')?;
+                return Some(parameters[end + 1..].trim_start());
+            }
+        }
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => start = Some(index + 1),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The first words of `body`, for a message.

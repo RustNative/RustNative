@@ -707,10 +707,60 @@ fn a_panicking_virtual_function_closes_its_own_window_under_close_window() {
         std::panic::set_hook(previous);
         assert_eq!(answered, 0, "the host gets the fallback");
         assert_eq!(harness.live_windows().len(), 2, "nothing closes inside GTK's callback");
+        // A synchronous `post` (a signal GTK emits during allocation) drains
+        // the queue: the close is not in it yet (re-review 2, finding 8).
+        super::backend::post(super::backend::Work::ListScrolled(WindowId::PRIMARY));
+        assert_eq!(harness.live_windows().len(), 2, "nor inside a synchronous drain");
 
         harness.pump();
         harness.settle();
         assert_eq!(harness.live_windows(), vec![WindowId::PRIMARY], "the panicking window closed");
         assert!(!harness.finished(), "the other window keeps running");
+    });
+}
+
+// U07 re-review 2, finding 1: the primary window cannot close on its own,
+// so a panic in it under `CloseWindow` ends the run, even with another
+// window open, instead of being answered with a close that closes nothing.
+#[test]
+fn a_panic_in_the_primary_window_ends_the_run_under_close_window() {
+    on_gtk(|| {
+        let mut application = Application::new(
+            Opener::new(Rc::new(RefCell::new(0))),
+            Window::new("Main", Size::new(200, 120)),
+        );
+        application.set_panic_policy(rustnative_core::PanicPolicy::CloseWindow);
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        harness.with_registry(|registry| {
+            registry.with_application(|application| {
+                application.open_window(
+                    Counter::new(()),
+                    Window::new("Second", Size::new(200, 150)),
+                    None,
+                )
+            })
+        });
+        harness.with_registry(super::registry::WindowRegistry::sync).expect("sync");
+        harness.settle();
+        let root =
+            harness.with_registry(|registry| registry.windows[&WindowId::PRIMARY].root.clone());
+        let window = super::registry::window_of(&root);
+        assert_eq!(window, Some(WindowId::PRIMARY));
+
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let answered = super::backend::guarded(
+            "a virtual function",
+            window,
+            || 0,
+            || -> i32 { panic!("a virtual function panicked on purpose") },
+        );
+        std::panic::set_hook(previous);
+        assert_eq!(answered, 0);
+        harness.pump();
+        assert!(harness.finished(), "the primary window's panic ends the run");
+        let error = harness.take_error().expect("the panic is the run's failure").to_string();
+        assert!(error.contains("panicked on purpose"), "{error}");
     });
 }

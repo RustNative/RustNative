@@ -102,9 +102,16 @@ impl HttpService for SoupHttp {
         let worker =
             worker().ok_or_else(|| ServiceError::new("the HTTP thread could not start"))?;
         worker.invoke(move || {
-            glib::MainContext::ref_thread_default().spawn_local(async move {
-                let _ = reply.send(send(&agent, &pins, &request).await);
-            });
+            crate::gtk::backend::guarded(
+                "http invoke",
+                None,
+                || (),
+                || {
+                    glib::MainContext::ref_thread_default().spawn_local(async move {
+                        let _ = reply.send(send(&agent, &pins, &request).await);
+                    });
+                },
+            );
         });
         answer.await.map_err(|_| ServiceError::new("the HTTP thread stopped"))?
     }
@@ -282,7 +289,14 @@ async fn exchange(
         glib::Priority::DEFAULT,
         Some(cancellable),
         move |outcome| {
-            let _ = done.send(outcome);
+            crate::gtk::backend::guarded(
+                "http send",
+                None,
+                || (),
+                || {
+                    let _ = done.send(outcome);
+                },
+            );
         },
     );
     let stream = result.await.map_err(|_| dropped())??;
@@ -294,7 +308,14 @@ async fn exchange(
             glib::Priority::DEFAULT,
             Some(cancellable),
             move |outcome| {
-                let _ = done.send(outcome);
+                crate::gtk::backend::guarded(
+                    "http read",
+                    None,
+                    || (),
+                    || {
+                        let _ = done.send(outcome);
+                    },
+                );
             },
         );
         let chunk = result.await.map_err(|_| dropped())??;

@@ -289,11 +289,18 @@ impl Backend {
             }
             PanicAction::CloseWindow(target) => {
                 let synced = self.enter(|registry| {
-                    registry.with_application(|application| application.close_window(target));
-                    registry.sync()
+                    if registry.with_application(|application| application.close_window(target)) {
+                        registry.sync().map(|()| true)
+                    } else {
+                        Ok(false)
+                    }
                 });
-                if let Err(error) = synced {
-                    self.finish(Some(error));
+                match synced {
+                    Ok(true) => {}
+                    // A close that closes nothing (the primary window)
+                    // ends the run.
+                    Ok(false) => self.finish(Some(Error::ComponentPanicked { message })),
+                    Err(error) => self.finish(Some(error)),
                 }
             }
             _ => {}

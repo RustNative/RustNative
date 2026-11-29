@@ -35,10 +35,13 @@ pub(crate) fn gtk_window(id: WindowId) -> Option<gtk::Window> {
 /// functions is the panic of.
 pub(crate) fn window_of(widget: &impl IsA<gtk::Widget>) -> Option<WindowId> {
     let root = widget.as_ref().root()?.downcast::<gtk::Window>().ok()?;
-    GTK_WINDOWS.with(|windows| {
-        let windows = windows.try_borrow().ok()?;
-        windows.iter().find(|(_, window)| **window == root).map(|(id, _)| *id)
-    })
+    GTK_WINDOWS
+        .try_with(|windows| {
+            let windows = windows.try_borrow().ok()?;
+            windows.iter().find(|(_, window)| **window == root).map(|(id, _)| *id)
+        })
+        .ok()
+        .flatten()
 }
 
 /// One top-level window's native state.
@@ -352,7 +355,14 @@ impl WindowRegistry {
                 self.report_ranges(window)?;
             }
             Work::ClosePanicked(window) => {
-                self.with_application(|application| application.close_window(window));
+                if !self.with_application(|application| application.close_window(window)) {
+                    // A close that closes nothing (the primary window, or
+                    // one already gone) cannot bound the damage.
+                    return Err(Error::ComponentPanicked {
+                        message: "the window whose callback panicked could not be closed"
+                            .to_owned(),
+                    });
+                }
                 self.sync()?;
             }
             Work::Call(call) => call(self),

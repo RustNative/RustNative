@@ -33,6 +33,9 @@ mod imp {
         pub(super) role: Cell<Option<gtk::AccessibleRole>>,
         pub(super) context: OnceCell<Option<gtk::ATContext>>,
         pub(super) on_set_value: RefCell<Option<ValueCallback>>,
+        /// The window the host is in, given at creation: what a panic in
+        /// this element's callbacks is the panic of.
+        pub(super) window: Cell<Option<rustnative_core::WindowId>>,
     }
 
     #[glib::object_subclass]
@@ -55,7 +58,7 @@ mod imp {
         fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
             crate::gtk::backend::guarded(
                 "RnVirtual::set_property",
-                None,
+                self.window.get(),
                 || (),
                 || {
                     if pspec.name() == "accessible-role" {
@@ -68,7 +71,7 @@ mod imp {
         fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
             crate::gtk::backend::guarded(
                 "RnVirtual::property",
-                None,
+                self.window.get(),
                 || glib::Value::from_type(pspec.value_type()),
                 || match pspec.name() {
                     "accessible-role" => {
@@ -82,7 +85,7 @@ mod imp {
         fn dispose(&self) {
             crate::gtk::backend::guarded(
                 "RnVirtual::dispose",
-                None,
+                self.window.get(),
                 || (),
                 || {
                     self.on_set_value.borrow_mut().take();
@@ -94,13 +97,18 @@ mod imp {
 
     impl AccessibleImpl for RnVirtual {
         fn platform_state(&self, _state: gtk::AccessiblePlatformState) -> bool {
-            crate::gtk::backend::guarded("RnVirtual::platform_state", None, || false, || false)
+            crate::gtk::backend::guarded(
+                "RnVirtual::platform_state",
+                self.window.get(),
+                || false,
+                || false,
+            )
         }
 
         fn bounds(&self) -> Option<(i32, i32, i32, i32)> {
             crate::gtk::backend::guarded(
                 "RnVirtual::bounds",
-                self.host.upgrade().and_then(|host| crate::gtk::registry::window_of(&host)),
+                self.window.get(),
                 || None,
                 || {
                     let rect = self.bounds.get();
@@ -112,7 +120,7 @@ mod imp {
         fn at_context(&self) -> Option<gtk::ATContext> {
             crate::gtk::backend::guarded(
                 "RnVirtual::at_context",
-                None,
+                self.window.get(),
                 || None,
                 || {
                     // GTK can ask during finalization, when `obj()` must not be
@@ -138,7 +146,7 @@ mod imp {
         fn accessible_parent(&self) -> Option<gtk::Accessible> {
             crate::gtk::backend::guarded(
                 "RnVirtual::accessible_parent",
-                None,
+                self.window.get(),
                 || None,
                 || self.host.upgrade().map(glib::object::Cast::upcast),
             )
@@ -147,7 +155,7 @@ mod imp {
         fn first_accessible_child(&self) -> Option<gtk::Accessible> {
             crate::gtk::backend::guarded(
                 "RnVirtual::first_accessible_child",
-                None,
+                self.window.get(),
                 || None,
                 || None,
             )
@@ -156,7 +164,7 @@ mod imp {
         fn next_accessible_sibling(&self) -> Option<gtk::Accessible> {
             crate::gtk::backend::guarded(
                 "RnVirtual::next_accessible_sibling",
-                None,
+                self.window.get(),
                 || None,
                 || self.next.borrow().clone(),
             )
@@ -167,7 +175,7 @@ mod imp {
         fn set_current_value(&self, value: f64) -> bool {
             crate::gtk::backend::guarded(
                 "RnVirtual::set_current_value",
-                self.host.upgrade().and_then(|host| crate::gtk::registry::window_of(&host)),
+                self.window.get(),
                 || false,
                 || match self.on_set_value.borrow().as_ref() {
                     Some(callback) => {
@@ -190,10 +198,16 @@ glib::wrapper! {
 impl RnVirtual {
     /// An element of `host`, with `role`, at `bounds` in the host's
     /// coordinates.
-    pub(crate) fn new(host: &gtk::Widget, role: gtk::AccessibleRole, bounds: Rect) -> Self {
+    pub(crate) fn new(
+        host: &gtk::Widget,
+        role: gtk::AccessibleRole,
+        bounds: Rect,
+        window: rustnative_core::WindowId,
+    ) -> Self {
         let element: Self = glib::Object::builder().property("accessible-role", role).build();
         element.imp().host.set(Some(host));
         element.imp().bounds.set(bounds);
+        element.imp().window.set(Some(window));
         element
     }
 

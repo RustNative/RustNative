@@ -240,7 +240,7 @@ impl AccessibilityBridge {
                 .map(|(_, existing)| existing.clone());
             let fresh = existing.is_none();
             let virtual_element = existing.unwrap_or_else(|| {
-                let created = RnVirtual::new(&host_widget, role, element.bounds());
+                let created = RnVirtual::new(&host_widget, role, element.bounds(), window);
                 let (target, id) = (node.id, element.id());
                 created.connect_value_requested(move |value| {
                     crate::gtk::backend::guarded(

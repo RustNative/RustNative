@@ -57,9 +57,16 @@ where
 {
     let (reply, answer) = tokio::sync::oneshot::channel();
     gtk::glib::MainContext::default().invoke(move || {
-        gtk::glib::MainContext::default().spawn_local(async move {
-            let _ = reply.send(work().await);
-        });
+        crate::gtk::backend::guarded(
+            "service invoke",
+            None,
+            || (),
+            || {
+                gtk::glib::MainContext::default().spawn_local(async move {
+                    let _ = reply.send(work().await);
+                });
+            },
+        );
     });
     answer.await.map_err(|_| ServiceError::new("the GTK main loop ended before answering"))?
 }
@@ -77,7 +84,14 @@ where
     }
     let (reply, answer) = std::sync::mpsc::channel();
     context.invoke(move || {
-        let _ = reply.send(work());
+        crate::gtk::backend::guarded(
+            "blocking service invoke",
+            None,
+            || (),
+            || {
+                let _ = reply.send(work());
+            },
+        );
     });
     answer
         .recv_timeout(std::time::Duration::from_secs(60))

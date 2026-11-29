@@ -176,12 +176,10 @@ pub fn entry_contains() -> Option<bool> {
 /// assert_eq!(PanicPolicy::default(), PanicPolicy::Terminate);
 /// assert_eq!(PanicPolicy::Terminate.resolve(&report, true), PanicAction::Terminate);
 ///
-/// // `CloseWindow` bounds the damage to one window...
-/// assert_eq!(
-///     PanicPolicy::CloseWindow.resolve(&report, true),
-///     PanicAction::CloseWindow(WindowId::PRIMARY),
-/// );
-/// // ...but will not close the last one and leave a loop with nothing to show.
+/// // `CloseWindow` bounds the damage to one window, but never to the
+/// // primary one, whose closing ends the application...
+/// assert_eq!(PanicPolicy::CloseWindow.resolve(&report, true), PanicAction::Terminate);
+/// // ...and will not close the last one and leave a loop with nothing to show.
 /// assert_eq!(PanicPolicy::CloseWindow.resolve(&report, false), PanicAction::Terminate);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -200,9 +198,12 @@ pub enum PanicPolicy {
     /// running, provided another window remains open.
     ///
     /// Bounds the damage to one window's component tree, which is discarded
-    /// wholesale rather than resumed. If the panicking window is the last
-    /// one open there is nothing left to run, so this degrades to
-    /// [`Self::Terminate`].
+    /// wholesale rather than resumed. It degrades to [`Self::Terminate`]
+    /// when there is no window to close it for: the panicking window is the
+    /// last one open, it is the primary window (which cannot close on its
+    /// own: closing it ends the application), or the backend cannot tell
+    /// which window the panicking callback served (a service's or a
+    /// toolkit's callback with no window).
     CloseWindow,
     /// Report the panic and continue with the component tree as it stands.
     ///
@@ -256,7 +257,10 @@ impl PanicPolicy {
         match self {
             Self::Terminate => PanicAction::Terminate,
             Self::CloseWindow => {
-                if other_windows_remain {
+                // The primary window cannot be closed on its own
+                // (`Application::close_window`): closing it ends the
+                // application.
+                if other_windows_remain && report.window.get() != WindowId::PRIMARY.get() {
                     PanicAction::CloseWindow(report.window)
                 } else {
                     PanicAction::Terminate
@@ -281,12 +285,58 @@ mod tests {
         assert_eq!(PanicPolicy::default().resolve(&report(), true), PanicAction::Terminate);
     }
 
+    fn secondary() -> WindowId {
+        WindowId::next(&mut 1)
+    }
+
     #[test]
     fn close_window_closes_only_the_panicking_window() {
+        let report = PanicReport { message: "boom".to_owned(), window: secondary() };
         assert_eq!(
-            PanicPolicy::CloseWindow.resolve(&report(), true),
-            PanicAction::CloseWindow(WindowId::PRIMARY)
+            PanicPolicy::CloseWindow.resolve(&report, true),
+            PanicAction::CloseWindow(secondary())
         );
+    }
+
+    // U07 re-review 2, finding 1: the primary window cannot be closed, so
+    // a panic in it under `CloseWindow` ends the application rather than
+    // being answered with a close that does nothing.
+    #[test]
+    fn close_window_terminates_when_the_primary_window_panics() {
+        assert_eq!(PanicPolicy::CloseWindow.resolve(&report(), true), PanicAction::Terminate);
+    }
+
+    // U07 re-review 2, finding 2 (N2): a host callback's own decision
+    // holds for its extent.
+    #[test]
+    fn a_callback_that_will_not_contain_is_not_contained_inside_a_containing_catch() {
+        let inner = catch_deferred(|| guarded("inner", false, is_contained));
+        assert!(matches!(inner, Ok(Ok(false))), "{inner:?}");
+    }
+
+    #[test]
+    fn a_nested_callback_inherits_a_containing_decision() {
+        let nested = guarded("outer", true, || {
+            let inherited = entry_contains().unwrap_or(false);
+            guarded("inner", inherited, is_contained)
+        });
+        assert!(matches!(nested, Ok(Ok(true))), "{nested:?}");
+    }
+
+    #[test]
+    fn a_callback_restores_what_it_masked_even_after_a_panic() {
+        assert_eq!(entry_contains(), None, "outside every callback");
+        assert_eq!(guarded("outer", false, entry_contains), Ok(Some(false)));
+        let around = catch(true, || {
+            let quiet = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            let caught = guarded("inner", false, || -> () { panic!("a panic on purpose") });
+            std::panic::set_hook(quiet);
+            (caught.is_err(), is_contained(), entry_contains())
+        });
+        assert!(matches!(around, Ok((true, true, None))), "{around:?}");
+        assert!(!is_contained());
+        assert_eq!(entry_contains(), None);
     }
 
     #[test]

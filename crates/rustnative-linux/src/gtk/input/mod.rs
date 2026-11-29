@@ -385,11 +385,21 @@ impl WindowRegistry {
                     return;
                 };
                 clipboard.read_text_async(gtk::gio::Cancellable::NONE, move |text| {
-                    let text = text.ok().flatten().map(|text| text.to_string());
-                    post(Work::Event(
-                        window,
-                        Event::Clipboard { target, action: ClipboardAction::Paste { text } },
-                    ));
+                    crate::gtk::backend::guarded(
+                        "clipboard read",
+                        Some(window),
+                        || (),
+                        || {
+                            let text = text.ok().flatten().map(|text| text.to_string());
+                            post(Work::Event(
+                                window,
+                                Event::Clipboard {
+                                    target,
+                                    action: ClipboardAction::Paste { text },
+                                },
+                            ));
+                        },
+                    );
                 });
                 return;
             }
