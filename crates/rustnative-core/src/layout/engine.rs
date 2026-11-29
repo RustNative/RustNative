@@ -33,9 +33,10 @@
 //! module's several dozen casts would be pure noise, not added safety.
 #![allow(clippy::cast_sign_loss, clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::constraints::ResolvedContainerStyle;
+use super::constraints::{Constraints, ResolvedContainerStyle};
 use super::geometry::{Alignment, EdgeInsets, Overflow, Rect, Size, SizeMode};
 use super::measure::{DefaultIntrinsicMeasurer, IntrinsicMeasurer};
 use crate::identity::NodeId;
@@ -319,19 +320,58 @@ impl LayoutEngine {
             size.height.min(i32::MAX as u32) as i32,
         );
 
-        self.layout_node(snapshot, root, root_rect, &mut result, measurer, extents);
+        let pass = Pass::new(snapshot, measurer, extents);
+        pass.layout_node(root, root_rect, &mut result);
         result
     }
+}
 
-    fn layout_node<M: IntrinsicMeasurer>(
-        &self,
-        snapshot: &TreeSnapshot,
-        node: &TreeNode,
-        rect: Rect,
-        result: &mut LayoutResult,
-        measurer: &M,
-        extents: &HashMap<NodeId, ExtentCache>,
-    ) {
+/// One layout pass: its inputs, and what it has already measured.
+///
+/// # Planning and placement are one computation
+///
+/// A container's natural size and its placement of children both come from
+/// the same plan ([`Pass::column_plan`], [`Pass::row_plan`]): each child's
+/// box size along both axes, with `Fixed`, `Auto`, and `Fill` resolved the
+/// same way and the space a `Fill` child shares computed after every
+/// sibling's own size — a fixed one included — is taken out (L3-RP7). A
+/// container measured at a width therefore asks its children for exactly the
+/// widths it later places them at, so measuring and placing can never
+/// disagree, and the memo below answers the second asking (L3-F27).
+///
+/// Sizes here are a node's *box*; its margin is space outside the box,
+/// added once by whoever sums siblings.
+struct Pass<'a, M> {
+    snapshot: &'a TreeSnapshot,
+    measurer: &'a M,
+    extents: &'a HashMap<NodeId, ExtentCache>,
+    /// Each node's natural box width.
+    widths: RefCell<HashMap<NodeId, i32>>,
+    /// Each node's natural box height at a box width.
+    heights: RefCell<HashMap<(NodeId, Option<i32>), i32>>,
+}
+
+impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
+    fn new(
+        snapshot: &'a TreeSnapshot,
+        measurer: &'a M,
+        extents: &'a HashMap<NodeId, ExtentCache>,
+    ) -> Self {
+        Self {
+            snapshot,
+            measurer,
+            extents,
+            widths: RefCell::default(),
+            heights: RefCell::default(),
+        }
+    }
+
+    /// The children that take part in flow: every one that is not hidden.
+    fn visible_children(&self, parent: NodeId) -> Vec<&'a TreeNode> {
+        self.snapshot.children_of(parent).filter(|child| !child.hidden).collect()
+    }
+
+    fn layout_node(&self, node: &TreeNode, rect: Rect, result: &mut LayoutResult) {
         // Rectangles are always expressed in the coordinate space of the
         // node's native parent. Descendants therefore start from (0, 0)
         // inside their own native container instead of inheriting the
@@ -343,95 +383,45 @@ impl LayoutEngine {
         // give up their space: they are laid out at zero size, apart from
         // the flow their visible siblings share.
         let (hidden, children): (Vec<_>, Vec<_>) =
-            snapshot.children_of(node.id).partition(|child| child.hidden);
+            self.snapshot.children_of(node.id).partition(|child| child.hidden);
         for child in hidden {
-            self.layout_node(snapshot, child, Rect::new(0, 0, 0, 0), result, measurer, extents);
+            self.layout_node(child, Rect::new(0, 0, 0, 0), result);
         }
 
-        match node.kind {
+        let (overflow, content_size) = match node.kind {
             NodeKind::Column => {
                 let style = node.column_style.unwrap_or_default();
-                if !matches!(style.overflow, Overflow::Visible) {
-                    result.clips.insert(node.id, Rect::new(0, 0, rect.width, rect.height));
-                }
                 let content_size = if let Some(grid) = &node.grid {
-                    self.layout_grid(
-                        snapshot,
-                        content_rect,
-                        &children,
-                        grid,
-                        result,
-                        measurer,
-                        extents,
-                    )
+                    self.layout_grid(content_rect, &children, grid, result)
                 } else if let Some(virtualization) = node.virtualization {
                     self.layout_virtual(
-                        snapshot,
                         node,
                         content_rect,
                         &children,
                         virtualization,
                         style.align_items,
                         result,
-                        measurer,
-                        extents,
                     )
                 } else {
-                    self.layout_column(
-                        snapshot,
-                        content_rect,
-                        &children,
-                        style.into(),
-                        result,
-                        measurer,
-                        extents,
-                    )
+                    self.layout_column(content_rect, &children, style.into(), result)
                 };
-                result.content_sizes.insert(node.id, content_size);
-                result.scroll_ranges.insert(
-                    node.id,
-                    Size::new(
-                        content_size.width.saturating_sub(rect.width.max(0) as u32),
-                        content_size.height.saturating_sub(rect.height.max(0) as u32),
-                    ),
-                );
+                (style.overflow, content_size)
             }
             NodeKind::Row => {
                 let style = node.row_style.unwrap_or_default();
-                if !matches!(style.overflow, Overflow::Visible) {
-                    result.clips.insert(node.id, Rect::new(0, 0, rect.width, rect.height));
-                }
                 let content_size = if let Some(virtualization) = node.virtualization {
                     self.layout_virtual(
-                        snapshot,
                         node,
                         content_rect,
                         &children,
                         virtualization,
                         style.align_items,
                         result,
-                        measurer,
-                        extents,
                     )
                 } else {
-                    self.layout_row(
-                        snapshot,
-                        content_rect,
-                        &children,
-                        style.into(),
-                        result,
-                        measurer,
-                        extents,
-                    )
+                    self.layout_row(content_rect, &children, style.into(), result)
                 };
-                result.content_sizes.insert(node.id, content_size);
-                result.scroll_ranges.insert(
-                    node.id,
-                    Size::new(
-                        content_size.width.saturating_sub(rect.width.max(0) as u32),
-                        content_size.height.saturating_sub(rect.height.max(0) as u32),
-                    ),
-                );
+                (style.overflow, content_size)
             }
             NodeKind::Label
             | NodeKind::Button
@@ -439,8 +429,19 @@ impl LayoutEngine {
             | NodeKind::TabBar
             | NodeKind::Control
             | NodeKind::Canvas
-            | NodeKind::Surface => {}
+            | NodeKind::Surface => return,
+        };
+        if !matches!(overflow, Overflow::Visible) {
+            result.clips.insert(node.id, Rect::new(0, 0, rect.width, rect.height));
         }
+        result.content_sizes.insert(node.id, content_size);
+        result.scroll_ranges.insert(
+            node.id,
+            Size::new(
+                content_size.width.saturating_sub(rect.width.max(0) as u32),
+                content_size.height.saturating_sub(rect.height.max(0) as u32),
+            ),
+        );
     }
 
     /// Where each visible child of a grid goes, and how many rows there
@@ -466,40 +467,38 @@ impl LayoutEngine {
     /// The tracks' sizes: columns from the children's natural widths within
     /// `width` (none when measuring), then rows from their heights at those
     /// widths within `height`.
-    #[allow(clippy::too_many_arguments, reason = "one grid pass's inputs")]
-    fn grid_tracks<M: IntrinsicMeasurer>(
+    fn grid_tracks(
         &self,
-        snapshot: &TreeSnapshot,
         grid: &super::GridStyle,
         children: &[&TreeNode],
         placements: &[super::GridPlacement],
         rows: usize,
         width: Option<i32>,
         height: Option<i32>,
-        measurer: &M,
     ) -> (Vec<i32>, Vec<i32>) {
         let columns = grid.columns.len().max(1);
         let mut natural_widths = vec![0; columns];
         for (child, placement) in children.iter().zip(placements) {
             if placement.column_span == 1 {
-                let wanted = self.preferred_width(snapshot, child, measurer);
+                let wanted =
+                    self.natural_width(child).saturating_add(child.layout.margin.horizontal());
                 natural_widths[placement.column] = natural_widths[placement.column].max(wanted);
             }
         }
         let widths =
             super::grid::size_tracks(&grid.columns, columns, &natural_widths, grid.gap, width);
-        let span = |sizes: &[i32], start: usize, count: usize| {
-            let end = (start + count).min(sizes.len());
-            sizes[start.min(end)..end].iter().copied().fold(0, i32::saturating_add)
-                + grid.gap.max(0) * i32::try_from(count.saturating_sub(1)).unwrap_or(0)
-        };
         let mut natural_heights = vec![0; rows];
         for (child, placement) in children.iter().zip(placements) {
             if placement.row_span == 1 {
-                let available = span(&widths, placement.column, placement.column_span)
-                    .saturating_sub(child.layout.margin.horizontal());
-                let wanted =
-                    self.preferred_height(snapshot, child, measurer, Some(available.max(0)));
+                let available =
+                    track_span(&widths, grid.gap, placement.column, placement.column_span)
+                        .saturating_sub(child.layout.margin.horizontal())
+                        .max(0);
+                let width =
+                    child.layout.constraints.clamp_width(grid_box(child.layout.width, available));
+                let wanted = self
+                    .natural_height(child, Some(width))
+                    .saturating_add(child.layout.margin.vertical());
                 natural_heights[placement.row] = natural_heights[placement.row].max(wanted);
             }
         }
@@ -508,57 +507,38 @@ impl LayoutEngine {
         (widths, heights)
     }
 
-    /// A grid's natural `(width, height)`.
-    fn grid_natural<M: IntrinsicMeasurer>(
-        &self,
-        snapshot: &TreeSnapshot,
-        node: &TreeNode,
-        measurer: &M,
-    ) -> (i32, i32) {
+    /// A grid's natural `(width, height)`, its rows measured at `width`.
+    fn grid_natural(&self, node: &TreeNode, width: Option<i32>) -> (i32, i32) {
         let Some(grid) = &node.grid else { return (0, 0) };
-        let children = ordered_children(snapshot, node.id)
-            .into_iter()
-            .filter(|child| !child.hidden)
-            .collect::<Vec<_>>();
+        let children = self.visible_children(node.id);
         let (placements, rows) = Self::grid_cells(grid, &children);
-        let (widths, heights) =
-            self.grid_tracks(snapshot, grid, &children, &placements, rows, None, None, measurer);
-        let total = |sizes: &[i32]| {
-            sizes.iter().copied().fold(0, i32::saturating_add)
-                + grid.gap.max(0) * i32::try_from(sizes.len().saturating_sub(1)).unwrap_or(0)
-        };
+        let inner = width.map(|width| width.saturating_sub(grid.padding.horizontal()).max(0));
+        let (widths, heights) = self.grid_tracks(grid, &children, &placements, rows, inner, None);
         (
-            total(&widths).saturating_add(grid.padding.horizontal()),
-            total(&heights).saturating_add(grid.padding.vertical()),
+            track_span(&widths, grid.gap, 0, widths.len())
+                .saturating_add(grid.padding.horizontal()),
+            track_span(&heights, grid.gap, 0, heights.len())
+                .saturating_add(grid.padding.vertical()),
         )
     }
 
     /// Lays a grid's visible children out in its cells (`C18-1`).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one layout pass's inputs, not a decomposable set"
-    )]
-    fn layout_grid<M: IntrinsicMeasurer>(
+    fn layout_grid(
         &self,
-        snapshot: &TreeSnapshot,
         rect: Rect,
         children: &[&TreeNode],
         grid: &super::GridStyle,
         result: &mut LayoutResult,
-        measurer: &M,
-        extents: &HashMap<NodeId, ExtentCache>,
     ) -> Size {
         let content = inner_rect(rect, grid.padding);
         let (placements, rows) = Self::grid_cells(grid, children);
         let (widths, heights) = self.grid_tracks(
-            snapshot,
             grid,
             children,
             &placements,
             rows,
             Some(content.width),
             Some(content.height),
-            measurer,
         );
         let gap = grid.gap.max(0);
         let starts = |sizes: &[i32], origin: i32| {
@@ -573,140 +553,158 @@ impl LayoutEngine {
                 .collect::<Vec<_>>()
         };
         let (xs, ys) = (starts(&widths, content.x), starts(&heights, content.y));
-        let extent = |sizes: &[i32], start: usize, count: usize| {
-            let end = (start + count).min(sizes.len());
-            sizes[start.min(end)..end].iter().copied().fold(0, i32::saturating_add)
-                + gap * i32::try_from(count.saturating_sub(1)).unwrap_or(0)
-        };
         for (child, placement) in children.iter().zip(&placements) {
             let cell = Rect::new(
                 xs.get(placement.column).copied().unwrap_or(content.x),
                 ys.get(placement.row).copied().unwrap_or(content.y),
-                extent(&widths, placement.column, placement.column_span),
-                extent(&heights, placement.row, placement.row_span),
+                track_span(&widths, gap, placement.column, placement.column_span),
+                track_span(&heights, gap, placement.row, placement.row_span),
             );
-            let margin = child.layout.margin;
-            let inner = inner_rect(cell, margin);
-            let width = match child.layout.width {
-                SizeMode::Fixed(value) => value.max(0).min(inner.width),
-                _ => inner.width,
-            };
-            let height = match child.layout.height {
-                SizeMode::Fixed(value) => value.max(0).min(inner.height),
-                _ => inner.height,
-            };
+            let inner = inner_rect(cell, child.layout.margin);
+            let constraints = child.layout.constraints;
             let child_rect = Rect::new(
                 inner.x,
                 inner.y,
-                child.layout.constraints.clamp_width(width),
-                child.layout.constraints.clamp_height(height),
+                constraints.clamp_width(grid_box(child.layout.width, inner.width)),
+                constraints.clamp_height(grid_box(child.layout.height, inner.height)),
             );
-            self.layout_node(snapshot, child, child_rect, result, measurer, extents);
+            self.layout_node(child, child_rect, result);
         }
-        let total = |sizes: &[i32]| {
-            sizes.iter().copied().fold(0, i32::saturating_add)
-                + gap * i32::try_from(sizes.len().saturating_sub(1)).unwrap_or(0)
-        };
         Size::new(
-            u32::try_from(total(&widths).saturating_add(grid.padding.horizontal())).unwrap_or(0),
-            u32::try_from(total(&heights).saturating_add(grid.padding.vertical())).unwrap_or(0),
+            u32::try_from(
+                track_span(&widths, gap, 0, widths.len()).saturating_add(grid.padding.horizontal()),
+            )
+            .unwrap_or(0),
+            u32::try_from(
+                track_span(&heights, gap, 0, heights.len()).saturating_add(grid.padding.vertical()),
+            )
+            .unwrap_or(0),
         )
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one layout pass's inputs, not a decomposable set"
-    )]
-    fn layout_column<M: IntrinsicMeasurer>(
+    /// Each child's box `(width, height)` in a column whose content box is
+    /// `width` wide and, when placing rather than measuring, `height` tall.
+    fn column_plan(
         &self,
-        snapshot: &TreeSnapshot,
+        children: &[&TreeNode],
+        width: i32,
+        height: Option<i32>,
+        style: ResolvedContainerStyle,
+    ) -> Vec<(i32, i32)> {
+        let mut plan = children
+            .iter()
+            .map(|child| {
+                let available = width.saturating_sub(child.layout.margin.horizontal()).max(0);
+                let alignment = child.layout.align_self.unwrap_or(style.align_items);
+                let box_width =
+                    Self::cross_size(child, Axis::Horizontal, alignment, available, || {
+                        self.natural_width(child)
+                    });
+                (box_width, self.natural_height(child, Some(box_width)))
+            })
+            .collect::<Vec<_>>();
+        if let Some(height) = height {
+            let used = children
+                .iter()
+                .zip(&plan)
+                .map(|(child, (_, height))| height.saturating_add(child.layout.margin.vertical()))
+                .fold(gaps(style.gap, children.len()), i32::saturating_add);
+            share(
+                children,
+                plan.iter_mut().map(|(_, height)| height),
+                height.saturating_sub(used),
+                |child| child.layout.height,
+                |child, size| child.layout.constraints.clamp_height(size),
+            );
+        }
+        plan
+    }
+
+    /// Each child's box width in a row whose content box is `width` wide.
+    fn row_plan(
+        &self,
+        children: &[&TreeNode],
+        width: i32,
+        style: ResolvedContainerStyle,
+    ) -> Vec<i32> {
+        let mut widths = children.iter().map(|child| self.natural_width(child)).collect::<Vec<_>>();
+        let used = children
+            .iter()
+            .zip(&widths)
+            .map(|(child, width)| width.saturating_add(child.layout.margin.horizontal()))
+            .fold(gaps(style.gap, children.len()), i32::saturating_add);
+        share(
+            children,
+            widths.iter_mut(),
+            width.saturating_sub(used),
+            |child| child.layout.width,
+            |child, size| child.layout.constraints.clamp_width(size),
+        );
+        widths
+    }
+
+    /// A row child's box height for its planned `width`, within `available`
+    /// when placing.
+    fn row_child_height(
+        &self,
+        child: &TreeNode,
+        width: i32,
+        available: Option<i32>,
+        align_items: Alignment,
+    ) -> i32 {
+        let natural = || self.natural_height(child, Some(width));
+        let Some(available) = available else { return natural() };
+        let alignment = child.layout.align_self.unwrap_or(align_items);
+        Self::cross_size(child, Axis::Vertical, alignment, available, natural)
+    }
+
+    /// A child's box size across its container's axis: what `Stretch`,
+    /// `Fill`, `Auto`, or `Fixed` gives it within `available`, capped there
+    /// before the constraints apply (so a declared minimum survives a
+    /// parent too small to hold it, and the container overflows instead).
+    fn cross_size(
+        child: &TreeNode,
+        axis: Axis,
+        alignment: Alignment,
+        available: i32,
+        natural: impl FnOnce() -> i32,
+    ) -> i32 {
+        let (mode, clamp): (_, fn(Constraints, i32) -> i32) = match axis {
+            Axis::Horizontal => (child.layout.width, Constraints::clamp_width),
+            Axis::Vertical => (child.layout.height, Constraints::clamp_height),
+        };
+        let size = match (alignment, mode) {
+            (Alignment::Stretch, SizeMode::Auto) | (_, SizeMode::Fill) => available,
+            (_, SizeMode::Auto) => natural(),
+            (_, SizeMode::Fixed(value)) => value,
+        };
+        clamp(child.layout.constraints, size.max(0).min(available.max(0)))
+    }
+
+    fn layout_column(
+        &self,
         rect: Rect,
         children: &[&TreeNode],
         style: ResolvedContainerStyle,
         result: &mut LayoutResult,
-        measurer: &M,
-        extents: &HashMap<NodeId, ExtentCache>,
     ) -> Size {
         let ResolvedContainerStyle { padding, gap, align_items } = style;
         let content = inner_rect(rect, padding);
         if children.is_empty() {
             return Size::new(padding.horizontal().max(0) as u32, padding.vertical().max(0) as u32);
         }
-
-        let gap_total = gap.max(0).saturating_mul(child_gap_count(children.len()));
-        let usable_height = content.height.saturating_sub(gap_total).max(0);
-        // The width each child will get, computed exactly as the placement
-        // below computes it: a child's height is measured at that width, so
-        // wrapping text is as tall as it wraps (Milestone 41's layout
-        // conformance found labels measured at one line).
-        let child_width = |child: &TreeNode| {
-            let margin = child.layout.margin;
-            let available_width = content.width.saturating_sub(margin.horizontal()).max(0);
-            let alignment = child.layout.align_self.unwrap_or(align_items);
-            let width = match (alignment, child.layout.width) {
-                (Alignment::Stretch, SizeMode::Auto | SizeMode::Fill) => available_width,
-                (_, SizeMode::Auto) => {
-                    self.preferred_width(snapshot, child, measurer).min(available_width)
-                }
-                (_, mode) => resolve_width(mode, available_width),
-            };
-            child.layout.constraints.clamp_width(width.max(0).min(available_width))
-        };
-        let preferred_height = children
-            .iter()
-            .map(|child| self.preferred_height(snapshot, child, measurer, Some(child_width(child))))
-            .fold(0, i32::saturating_add);
-        let fill_count =
-            children.iter().filter(|child| matches!(child.layout.height, SizeMode::Fill)).count();
-        let distributable = usable_height.saturating_sub(preferred_height).max(0);
-        let fill_count_i32 = fill_count.min(i32::MAX as usize) as i32;
-        let share = if fill_count == 0 { 0 } else { distributable / fill_count_i32 };
-        let remainder = if fill_count == 0 { 0 } else { distributable % fill_count_i32 };
+        let plan = self.column_plan(children, content.width, Some(content.height), style);
 
         let mut y = content.y;
-        let mut fill_index = 0;
-        for (index, child) in children.iter().enumerate() {
+        let mut natural_width = rect.width;
+        for (index, (child, &(width, height))) in children.iter().zip(&plan).enumerate() {
             let margin = child.layout.margin;
             y = y.saturating_add(margin.top);
-            let height = match child.layout.height {
-                SizeMode::Fixed(value) => value.max(0),
-                SizeMode::Auto => {
-                    self.preferred_height(snapshot, child, measurer, Some(child_width(child)))
-                }
-                SizeMode::Fill => {
-                    let extra = if fill_index == 0 { remainder } else { 0 };
-                    fill_index += 1;
-                    (self
-                        .preferred_height(snapshot, child, measurer, Some(child_width(child)))
-                        .saturating_add(share)
-                        .saturating_add(extra))
-                    .max(0)
-                }
-            };
-
             let available_width = content.width.saturating_sub(margin.horizontal()).max(0);
             let alignment = child.layout.align_self.unwrap_or(align_items);
-            let width = match (alignment, child.layout.width) {
-                (Alignment::Stretch, SizeMode::Auto | SizeMode::Fill) => available_width,
-                (_, SizeMode::Auto) => {
-                    self.preferred_width(snapshot, child, measurer).min(available_width)
-                }
-                (_, mode) => resolve_width(mode, available_width),
-            };
-            // The available-space cap is applied *before* the constraint
-            // clamp, never after. Applied after, it would silently override
-            // a declared minimum — a child with `min_width: 150` in a
-            // narrower parent would come out narrower than 150, which is
-            // not "constrained", it is "ignored". Overflowing the parent is
-            // the correct outcome and the one the rest of the engine
-            // already expects: `content_sizes`/`scroll_ranges` below are
-            // computed from exactly this kind of overflow, which is what
-            // makes a scrollable container work at all.
-            let width = child.layout.constraints.clamp_width(width.max(0).min(available_width));
-            let height = child.layout.constraints.clamp_height(height.max(0));
             let x = aligned_start(content.x, margin.start, available_width, width, alignment);
-            let child_rect = Rect::new(x, y, width, height);
-            self.layout_node(snapshot, child, child_rect, result, measurer, extents);
+            self.layout_node(child, Rect::new(x, y, width, height), result);
+            natural_width = natural_width.max(x.saturating_add(width).saturating_add(margin.end));
 
             y = y.saturating_add(height).saturating_add(margin.bottom);
             if index + 1 < children.len() {
@@ -718,88 +716,35 @@ impl LayoutEngine {
         // changes the viewport position of children; it must never change the
         // size of the content itself or the available scroll range.
         let natural_height = y.saturating_add(padding.bottom).max(rect.height);
-        let natural_width = children
-            .iter()
-            .map(|child| {
-                result.rects.get(&child.id).map_or(0, |r| {
-                    r.x.saturating_add(r.width).saturating_add(child.layout.margin.end)
-                })
-            })
-            .max()
-            .unwrap_or(0)
-            .max(rect.width);
-
         Size::new(natural_width.max(0) as u32, natural_height.max(0) as u32)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one layout pass's inputs, not a decomposable set"
-    )]
-    fn layout_row<M: IntrinsicMeasurer>(
+    fn layout_row(
         &self,
-        snapshot: &TreeSnapshot,
         rect: Rect,
         children: &[&TreeNode],
         style: ResolvedContainerStyle,
         result: &mut LayoutResult,
-        measurer: &M,
-        extents: &HashMap<NodeId, ExtentCache>,
     ) -> Size {
         let ResolvedContainerStyle { padding, gap, align_items } = style;
         let content = inner_rect(rect, padding);
         if children.is_empty() {
             return Size::new(padding.horizontal().max(0) as u32, padding.vertical().max(0) as u32);
         }
-
-        let gap_total = gap.max(0).saturating_mul(child_gap_count(children.len()));
-        let usable_width = content.width.saturating_sub(gap_total).max(0);
-        let preferred_width = children
-            .iter()
-            .map(|child| self.preferred_width(snapshot, child, measurer))
-            .fold(0, i32::saturating_add);
-        let fill_count =
-            children.iter().filter(|child| matches!(child.layout.width, SizeMode::Fill)).count();
-        let distributable = usable_width.saturating_sub(preferred_width).max(0);
-        let fill_count_i32 = fill_count.min(i32::MAX as usize) as i32;
-        let share = if fill_count == 0 { 0 } else { distributable / fill_count_i32 };
-        let remainder = if fill_count == 0 { 0 } else { distributable % fill_count_i32 };
+        let widths = self.row_plan(children, content.width, style);
 
         let mut x = content.x;
-        let mut fill_index = 0;
-        for (index, child) in children.iter().enumerate() {
+        let mut natural_height = rect.height;
+        for (index, (child, &width)) in children.iter().zip(&widths).enumerate() {
             let margin = child.layout.margin;
             x = x.saturating_add(margin.start);
-            let width = match child.layout.width {
-                SizeMode::Fixed(value) => value.max(0),
-                SizeMode::Auto => self.preferred_width(snapshot, child, measurer),
-                SizeMode::Fill => {
-                    let extra = if fill_index == 0 { remainder } else { 0 };
-                    fill_index += 1;
-                    self.preferred_width(snapshot, child, measurer)
-                        .saturating_add(share)
-                        .saturating_add(extra)
-                        .max(0)
-                }
-            };
-
             let available_height = content.height.saturating_sub(margin.vertical()).max(0);
+            let height = self.row_child_height(child, width, Some(available_height), align_items);
             let alignment = child.layout.align_self.unwrap_or(align_items);
-            let height = match (alignment, child.layout.height) {
-                (Alignment::Stretch, SizeMode::Auto | SizeMode::Fill) => available_height,
-                (_, SizeMode::Auto) => self
-                    .preferred_height(snapshot, child, measurer, Some(width))
-                    .min(available_height),
-                (_, mode) => resolve_width(mode, available_height),
-            };
-            let width = child.layout.constraints.clamp_width(width.max(0));
-            // Cap before clamp, for the same reason as the column axis
-            // above: a declared minimum must survive a parent too small to
-            // hold it.
-            let height = child.layout.constraints.clamp_height(height.max(0).min(available_height));
             let y = aligned_start(content.y, margin.top, available_height, height, alignment);
-            let child_rect = Rect::new(x, y, width, height);
-            self.layout_node(snapshot, child, child_rect, result, measurer, extents);
+            self.layout_node(child, Rect::new(x, y, width, height), result);
+            natural_height =
+                natural_height.max(y.saturating_add(height).saturating_add(margin.bottom));
 
             x = x.saturating_add(width).saturating_add(margin.end);
             if index + 1 < children.len() {
@@ -811,17 +756,6 @@ impl LayoutEngine {
         // offset is a viewport transform and must not feed back into the
         // intrinsic content size.
         let natural_width = x.saturating_add(padding.end).max(rect.width);
-        let natural_height = children
-            .iter()
-            .map(|child| {
-                result.rects.get(&child.id).map_or(0, |r| {
-                    r.y.saturating_add(r.height).saturating_add(child.layout.margin.bottom)
-                })
-            })
-            .max()
-            .unwrap_or(0)
-            .max(rect.height);
-
         Size::new(natural_width.max(0) as u32, natural_height.max(0) as u32)
     }
 
@@ -836,28 +770,22 @@ impl LayoutEngine {
     ///
     /// Container padding and gap are deliberately not applied here; see
     /// that module for why.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one layout pass's inputs, not a decomposable set"
-    )]
-    fn layout_virtual<M: IntrinsicMeasurer>(
+    fn layout_virtual(
         &self,
-        snapshot: &TreeSnapshot,
         node: &TreeNode,
         rect: Rect,
         children: &[&TreeNode],
         style: VirtualListStyle,
         align_items: Alignment,
         result: &mut LayoutResult,
-        measurer: &M,
-        extents: &HashMap<NodeId, ExtentCache>,
     ) -> Size {
         // The backend's cache when it has one for this list and it still
         // describes a list of this length; otherwise what the style states,
         // so a core-only caller (or a list whose item count just changed)
         // is laid out from the estimate rather than from stale offsets.
+        // Building that fallback costs nothing per item.
         let fallback;
-        let cache = match extents.get(&node.id) {
+        let cache = match self.extents.get(&node.id) {
             Some(cache) if cache.count() == style.item_count => cache,
             _ => {
                 fallback = style.extents();
@@ -873,76 +801,35 @@ impl LayoutEngine {
             let index = child.item_index.unwrap_or(child.index);
             let margin = child.layout.margin;
             let main_start = to_i32(cache.offset_of(index));
-            let available_cross = match style.axis {
-                Axis::Vertical => rect.width.saturating_sub(margin.horizontal()).max(0),
-                Axis::Horizontal => rect.height.saturating_sub(margin.vertical()).max(0),
-            };
             let alignment = child.layout.align_self.unwrap_or(align_items);
-
-            let (main, cross) = match style.axis {
-                Axis::Vertical => {
-                    let width = self.cross_extent(
-                        snapshot,
-                        child,
-                        measurer,
-                        alignment,
-                        child.layout.width,
-                        available_cross,
-                    );
-                    let height = self.item_extent(
-                        snapshot,
-                        child,
-                        measurer,
-                        style.extent,
-                        child.layout.height,
-                        Some(width),
-                        result,
-                        node.id,
-                        index,
-                    );
-                    (height, width)
-                }
-                Axis::Horizontal => {
-                    let width = self.item_extent(
-                        snapshot,
-                        child,
-                        measurer,
-                        style.extent,
-                        child.layout.width,
-                        None,
-                        result,
-                        node.id,
-                        index,
-                    );
-                    let height = self.cross_extent(
-                        snapshot,
-                        child,
-                        measurer,
-                        alignment,
-                        child.layout.height,
-                        available_cross,
-                    );
-                    (width, height)
-                }
-            };
-
             let child_rect = match style.axis {
                 Axis::Vertical => {
-                    let width = child.layout.constraints.clamp_width(cross.max(0));
-                    let height = child.layout.constraints.clamp_height(main.max(0));
-                    let x = aligned_start(rect.x, margin.start, available_cross, width, alignment);
+                    let available = rect.width.saturating_sub(margin.horizontal()).max(0);
+                    let width =
+                        Self::cross_size(child, Axis::Horizontal, alignment, available, || {
+                            self.natural_width(child)
+                        });
+                    let height =
+                        self.item_extent(child, style.extent, Some(width), result, node.id, index);
+                    let height = child.layout.constraints.clamp_height(height);
+                    let x = aligned_start(rect.x, margin.start, available, width, alignment);
                     cross_end = cross_end.max(x.saturating_add(width));
                     Rect::new(x, rect.y.saturating_add(main_start), width, height)
                 }
                 Axis::Horizontal => {
-                    let width = child.layout.constraints.clamp_width(main.max(0));
-                    let height = child.layout.constraints.clamp_height(cross.max(0));
-                    let y = aligned_start(rect.y, margin.top, available_cross, height, alignment);
+                    let available = rect.height.saturating_sub(margin.vertical()).max(0);
+                    let width = self.item_extent(child, style.extent, None, result, node.id, index);
+                    let width = child.layout.constraints.clamp_width(width);
+                    let height =
+                        Self::cross_size(child, Axis::Vertical, alignment, available, || {
+                            self.natural_height(child, Some(width))
+                        });
+                    let y = aligned_start(rect.y, margin.top, available, height, alignment);
                     cross_end = cross_end.max(y.saturating_add(height));
                     Rect::new(rect.x.saturating_add(main_start), y, width, height)
                 }
             };
-            self.layout_node(snapshot, child, child_rect, result, measurer, extents);
+            self.layout_node(child, child_rect, result);
         }
 
         // Every item, not just the realized ones: this is what the
@@ -962,16 +849,12 @@ impl LayoutEngine {
 
     /// How long one virtual-list item is along the list's axis, recording
     /// what it measured when the list's items are estimated rather than
-    /// fixed.
-    #[allow(clippy::too_many_arguments, reason = "one item's inputs, not a decomposable set")]
-    fn item_extent<M: IntrinsicMeasurer>(
+    /// fixed. `width` is the item's box width in a vertical list.
+    fn item_extent(
         &self,
-        snapshot: &TreeSnapshot,
         child: &TreeNode,
-        measurer: &M,
         policy: ItemExtent,
-        mode: SizeMode,
-        width_hint: Option<i32>,
+        width: Option<i32>,
         result: &mut LayoutResult,
         list: NodeId,
         index: usize,
@@ -981,18 +864,13 @@ impl LayoutEngine {
             // item that would rather be another size is given this one.
             ItemExtent::Fixed(extent) => to_i32(extent),
             ItemExtent::Estimated(_) => {
-                // An item that declares its own size along the axis is that
-                // size, exactly as in an ordinary column or row;
-                // `Fill` has nothing to fill in a list whose length is the
-                // sum of its items, so it measures like `Auto`.
-                let natural = match mode {
-                    SizeMode::Fixed(value) => value.max(0),
-                    SizeMode::Auto | SizeMode::Fill => match width_hint {
-                        Some(width) => {
-                            self.preferred_height(snapshot, child, measurer, Some(width))
-                        }
-                        None => self.preferred_width(snapshot, child, measurer),
-                    },
+                // An item's natural size along the axis — its own `Fixed`
+                // size if it declares one, exactly as in an ordinary column
+                // or row; `Fill` has nothing to fill in a list whose length
+                // is the sum of its items, so it measures like `Auto`.
+                let natural = match width {
+                    Some(width) => self.natural_height(child, Some(width)),
+                    None => self.natural_width(child),
                 }
                 .max(0);
                 result.measured_items.push(MeasuredItem { list, index, extent: natural as u32 });
@@ -1005,79 +883,97 @@ impl LayoutEngine {
         }
     }
 
-    /// How long one virtual-list item is across the list's axis.
-    fn cross_extent<M: IntrinsicMeasurer>(
-        &self,
-        snapshot: &TreeSnapshot,
-        child: &TreeNode,
-        measurer: &M,
-        alignment: Alignment,
-        mode: SizeMode,
-        available: i32,
-    ) -> i32 {
-        match (alignment, mode) {
-            (Alignment::Stretch, SizeMode::Auto | SizeMode::Fill) => available,
-            (_, SizeMode::Auto) => self.preferred_width(snapshot, child, measurer).min(available),
-            (_, mode) => resolve_width(mode, available),
+    /// A node's natural box width: its `Fixed` width if it states one,
+    /// else what its content measures, within its constraints.
+    fn natural_width(&self, node: &TreeNode) -> i32 {
+        if let Some(&width) = self.widths.borrow().get(&node.id) {
+            return width;
         }
+        let width = match node.layout.width {
+            SizeMode::Fixed(value) => value.max(0),
+            SizeMode::Auto | SizeMode::Fill => self.content_width(node),
+        };
+        let width = node.layout.constraints.clamp_width(width);
+        self.widths.borrow_mut().insert(node.id, width);
+        width
     }
 
-    fn preferred_width<M: IntrinsicMeasurer>(
-        &self,
-        snapshot: &TreeSnapshot,
-        node: &TreeNode,
-        measurer: &M,
-    ) -> i32 {
-        let base = match node.kind {
-            NodeKind::Label | NodeKind::Button | NodeKind::TextInput | NodeKind::TabBar => {
-                (measurer
-                    .measure_styled(
-                        node.kind,
-                        node.text.as_deref(),
-                        None,
-                        node.visual_style.properties().typography_override(),
-                    )
-                    .width as i32)
-                    .saturating_add(leaf_padding(node).horizontal())
-            }
+    /// A node's natural box height when its box is `width` wide (`None`:
+    /// as wide as it likes): its `Fixed` height if it states one, else what
+    /// its content measures, within its constraints.
+    fn natural_height(&self, node: &TreeNode, width: Option<i32>) -> i32 {
+        let key = (node.id, width);
+        if let Some(&height) = self.heights.borrow().get(&key) {
+            return height;
+        }
+        let height = match node.layout.height {
+            SizeMode::Fixed(value) => value.max(0),
+            SizeMode::Auto | SizeMode::Fill => self.content_height(node, width),
+        };
+        let height = node.layout.constraints.clamp_height(height);
+        self.heights.borrow_mut().insert(key, height);
+        height
+    }
+
+    fn content_width(&self, node: &TreeNode) -> i32 {
+        if node.virtualization.is_some() {
+            // A virtual list is sized by its parent, not by its items (see
+            // `content_height`).
+            return 0;
+        }
+        match node.kind {
+            NodeKind::Label | NodeKind::Button | NodeKind::TextInput | NodeKind::TabBar => (self
+                .measurer
+                .measure_styled(
+                    node.kind,
+                    node.text.as_deref(),
+                    None,
+                    node.visual_style.properties().typography_override(),
+                )
+                .width
+                as i32)
+                .saturating_add(leaf_padding(node).horizontal()),
             NodeKind::Control => node
                 .control
                 .as_ref()
-                .map_or(0, |control| measurer.measure_control(control).width as i32),
+                .map_or(0, |control| self.measurer.measure_control(control).width as i32),
             // A foreign object has the size its factory reports.
             NodeKind::Surface if node.foreign.is_some() => {
-                measurer.measure_foreign(node.foreign.as_deref().unwrap_or_default()).width as i32
+                self.measurer.measure_foreign(node.foreign.as_deref().unwrap_or_default()).width
+                    as i32
             }
             // A picture has no natural size: it is as big as layout makes
             // it, so it must be given one.
             NodeKind::Canvas | NodeKind::Surface => 0,
-            NodeKind::Column | NodeKind::Row => {
-                self.container_preferred_width(snapshot, node, measurer)
+            NodeKind::Column if node.grid.is_some() => self.grid_natural(node, None).0,
+            NodeKind::Column => {
+                let style = node.column_style.unwrap_or_default();
+                style.padding.horizontal().saturating_add(
+                    self.visible_children(node.id)
+                        .iter()
+                        .map(|child| {
+                            self.natural_width(child)
+                                .saturating_add(child.layout.margin.horizontal())
+                        })
+                        .max()
+                        .unwrap_or(0),
+                )
             }
-        };
-        node.layout.constraints.clamp_width(base.saturating_add(node.layout.margin.horizontal()))
+            NodeKind::Row => {
+                let style = node.row_style.unwrap_or_default();
+                let children = self.visible_children(node.id);
+                children
+                    .iter()
+                    .map(|child| {
+                        self.natural_width(child).saturating_add(child.layout.margin.horizontal())
+                    })
+                    .fold(gaps(style.gap, children.len()), i32::saturating_add)
+                    .saturating_add(style.padding.horizontal())
+            }
+        }
     }
 
-    fn preferred_height<M: IntrinsicMeasurer>(
-        &self,
-        snapshot: &TreeSnapshot,
-        node: &TreeNode,
-        measurer: &M,
-        max_width: Option<i32>,
-    ) -> i32 {
-        let height = self
-            .preferred_content_height(snapshot, node, measurer, max_width)
-            .saturating_add(node.layout.margin.vertical());
-        node.layout.constraints.clamp_height(height)
-    }
-
-    fn preferred_content_height<M: IntrinsicMeasurer>(
-        &self,
-        snapshot: &TreeSnapshot,
-        node: &TreeNode,
-        measurer: &M,
-        max_width: Option<i32>,
-    ) -> i32 {
+    fn content_height(&self, node: &TreeNode, width: Option<i32>) -> i32 {
         if node.virtualization.is_some() {
             // A virtual list does not want to be as tall as its content —
             // being *shorter* than its content is the entire point, and
@@ -1090,11 +986,12 @@ impl LayoutEngine {
         match node.kind {
             NodeKind::Label | NodeKind::Button | NodeKind::TextInput | NodeKind::TabBar => {
                 let padding = leaf_padding(node);
-                (measurer
+                (self
+                    .measurer
                     .measure_styled(
                         node.kind,
                         node.text.as_deref(),
-                        max_width.map(|width| width.saturating_sub(padding.horizontal())),
+                        width.map(|width| width.saturating_sub(padding.horizontal())),
                         node.visual_style.properties().typography_override(),
                     )
                     .height as i32)
@@ -1103,96 +1000,94 @@ impl LayoutEngine {
             NodeKind::Control => node
                 .control
                 .as_ref()
-                .map_or(0, |control| measurer.measure_control(control).height as i32),
+                .map_or(0, |control| self.measurer.measure_control(control).height as i32),
             NodeKind::Surface if node.foreign.is_some() => {
-                measurer.measure_foreign(node.foreign.as_deref().unwrap_or_default()).height as i32
+                self.measurer.measure_foreign(node.foreign.as_deref().unwrap_or_default()).height
+                    as i32
             }
             NodeKind::Canvas | NodeKind::Surface => 0,
-            NodeKind::Column if node.grid.is_some() => {
-                self.grid_natural(snapshot, node, measurer).1
-            }
-            NodeKind::Column => {
-                let style = node.column_style.unwrap_or_default();
-                let children = ordered_children(snapshot, node.id);
-                style
-                    .padding
-                    .vertical()
-                    .saturating_add(
-                        children
-                            .iter()
-                            .map(|child| {
-                                self.preferred_height(snapshot, child, measurer, max_width)
-                            })
-                            .fold(0, i32::saturating_add),
-                    )
-                    .saturating_add(
-                        style.gap.max(0).saturating_mul(child_gap_count(children.len())),
-                    )
-            }
-            NodeKind::Row => {
-                let style = node.row_style.unwrap_or_default();
-                let children = ordered_children(snapshot, node.id);
-                style.padding.vertical().saturating_add(
-                    children
-                        .iter()
-                        .map(|child| {
-                            self.preferred_height(
-                                snapshot,
-                                child,
-                                measurer,
-                                preferred_width_hint(child).or(max_width),
-                            )
+            NodeKind::Column if node.grid.is_some() => self.grid_natural(node, width).1,
+            NodeKind::Column | NodeKind::Row => {
+                // Measured with the very plan placement will use, at the
+                // width this container will have.
+                let width = width.unwrap_or_else(|| self.natural_width(node));
+                let (style, is_row): (ResolvedContainerStyle, bool) = match node.kind {
+                    NodeKind::Row => (node.row_style.unwrap_or_default().into(), true),
+                    _ => (node.column_style.unwrap_or_default().into(), false),
+                };
+                let children = self.visible_children(node.id);
+                let inner = width.saturating_sub(style.padding.horizontal()).max(0);
+                let content = if is_row {
+                    self.row_plan(&children, inner, style)
+                        .into_iter()
+                        .zip(&children)
+                        .map(|(width, child)| {
+                            self.row_child_height(child, width, None, style.align_items)
+                                .saturating_add(child.layout.margin.vertical())
                         })
                         .max()
-                        .unwrap_or(0),
-                )
+                        .unwrap_or(0)
+                } else {
+                    self.column_plan(&children, inner, None, style)
+                        .into_iter()
+                        .zip(&children)
+                        .map(|((_, height), child)| {
+                            height.saturating_add(child.layout.margin.vertical())
+                        })
+                        .fold(gaps(style.gap, children.len()), i32::saturating_add)
+                };
+                content.saturating_add(style.padding.vertical())
             }
         }
     }
+}
 
-    fn container_preferred_width<M: IntrinsicMeasurer>(
-        &self,
-        snapshot: &TreeSnapshot,
-        node: &TreeNode,
-        measurer: &M,
-    ) -> i32 {
-        if node.virtualization.is_some() {
-            // As in `preferred_content_height`: a virtual list is sized by
-            // its parent, not by its items.
-            return 0;
+/// Hands `free` space out to the `Fill` children among `children` — an
+/// equal share each, the remainder to the first — on top of the sizes
+/// `sizes` already holds for every child, `Fixed` ones included. Nothing is
+/// taken away when `free` is negative: a container whose children do not
+/// fit overflows, which is what its scroll range is for.
+fn share<'s>(
+    children: &[&TreeNode],
+    sizes: impl Iterator<Item = &'s mut i32>,
+    free: i32,
+    mode: impl Fn(&TreeNode) -> SizeMode,
+    clamp: impl Fn(&TreeNode, i32) -> i32,
+) {
+    let fill = children.iter().filter(|child| matches!(mode(child), SizeMode::Fill)).count();
+    if fill == 0 || free <= 0 {
+        return;
+    }
+    let fill = fill.min(i32::MAX as usize) as i32;
+    let (each, mut remainder) = (free / fill, free % fill);
+    for (child, size) in children.iter().zip(sizes) {
+        if matches!(mode(child), SizeMode::Fill) {
+            *size = clamp(child, size.saturating_add(each).saturating_add(remainder));
+            remainder = 0;
         }
-        let children = ordered_children(snapshot, node.id);
-        match node.kind {
-            NodeKind::Column if node.grid.is_some() => {
-                self.grid_natural(snapshot, node, measurer).0
-            }
-            NodeKind::Column => {
-                let style = node.column_style.unwrap_or_default();
-                style.padding.horizontal().saturating_add(
-                    children
-                        .iter()
-                        .map(|child| self.preferred_width(snapshot, child, measurer))
-                        .max()
-                        .unwrap_or(0),
-                )
-            }
-            NodeKind::Row => {
-                let style = node.row_style.unwrap_or_default();
-                style
-                    .padding
-                    .horizontal()
-                    .saturating_add(
-                        children
-                            .iter()
-                            .map(|child| self.preferred_width(snapshot, child, measurer))
-                            .fold(0, i32::saturating_add),
-                    )
-                    .saturating_add(
-                        style.gap.max(0).saturating_mul(child_gap_count(children.len())),
-                    )
-            }
-            _ => 0,
-        }
+    }
+}
+
+/// The total gap between `count` siblings.
+fn gaps(gap: i32, count: usize) -> i32 {
+    gap.max(0).saturating_mul(child_gap_count(count))
+}
+
+/// The length of `count` tracks from `start`, with the gaps between them.
+fn track_span(sizes: &[i32], gap: i32, start: usize, count: usize) -> i32 {
+    let end = start.saturating_add(count).min(sizes.len());
+    sizes[start.min(end)..end]
+        .iter()
+        .copied()
+        .fold(gap.max(0).saturating_mul(child_gap_count(end - start.min(end))), i32::saturating_add)
+}
+
+/// A grid child's box size along one axis of a cell `available` long,
+/// before its constraints: its fixed size capped at the cell, or the cell.
+fn grid_box(mode: SizeMode, available: i32) -> i32 {
+    match mode {
+        SizeMode::Fixed(value) => value.max(0).min(available),
+        SizeMode::Auto | SizeMode::Fill => available,
     }
 }
 
@@ -1201,17 +1096,6 @@ impl LayoutEngine {
 /// the later `saturating_mul` by itself producing a wrapped *negative* count.
 fn child_gap_count(sibling_count: usize) -> i32 {
     sibling_count.saturating_sub(1).min(i32::MAX as usize) as i32
-}
-
-fn preferred_width_hint(node: &TreeNode) -> Option<i32> {
-    match node.layout.width {
-        SizeMode::Fixed(value) => Some(value.max(0)),
-        SizeMode::Auto | SizeMode::Fill => node.layout.constraints.max_width(),
-    }
-}
-
-fn ordered_children(snapshot: &TreeSnapshot, parent: NodeId) -> Vec<&TreeNode> {
-    snapshot.children_of(parent).collect()
 }
 
 /// A text leaf's own padding (its visual style's): the host insets its text
@@ -1242,13 +1126,6 @@ fn aligned_start(
         Alignment::Center => remaining / 2,
         Alignment::End => remaining,
     })
-}
-
-fn resolve_width(mode: SizeMode, available: i32) -> i32 {
-    match mode {
-        SizeMode::Fixed(value) => value.max(0).min(available.max(0)),
-        SizeMode::Auto | SizeMode::Fill => available.max(0),
-    }
 }
 
 /// Converts an extent or offset from the unsigned representation
@@ -1409,6 +1286,138 @@ mod tests {
         let plain = rects[&NodeId::from_key("plain")];
         let padded = rects[&NodeId::from_key("padded")];
         assert_eq!(padded.width, plain.width + 16);
+    }
+
+    // L3-RP7: a fixed child's size is taken out of the space a `Fill`
+    // sibling shares, and counts toward its container's natural size.
+    #[test]
+    fn a_fixed_child_takes_its_space_from_a_filling_sibling_in_a_row() {
+        let tree = Node::row_with_layout(
+            "root",
+            [
+                Node::button_with_layout(
+                    "fixed",
+                    "Go",
+                    LayoutStyle::new().width(SizeMode::Fixed(300)),
+                ),
+                Node::label_with_layout("fill", "rest", LayoutStyle::new().width(SizeMode::Fill)),
+            ],
+            LayoutStyle::new(),
+            crate::layout::RowStyle::new().padding(EdgeInsets::all(0)).gap(0),
+        );
+        let rects = LayoutEngine::new().layout(&snapshot_of(&tree), Size::new(400, 100));
+        let fill = rects[&NodeId::from_key("fill")];
+        assert_eq!(fill.x, 300);
+        assert_eq!(fill.x + fill.width, 400, "the filling label ends at the row's edge");
+    }
+
+    #[test]
+    fn a_fixed_header_takes_its_space_from_a_filling_body_in_a_column() {
+        let tree = Node::column_with_layout(
+            "root",
+            [
+                Node::label_with_layout(
+                    "header",
+                    "h",
+                    LayoutStyle::new().height(SizeMode::Fixed(200)),
+                ),
+                Node::label_with_layout("body", "b", LayoutStyle::new().height(SizeMode::Fill)),
+            ],
+            LayoutStyle::new(),
+            ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0),
+        );
+        let rects = LayoutEngine::new().layout(&snapshot_of(&tree), Size::new(200, 300));
+        let body = rects[&NodeId::from_key("body")];
+        assert_eq!(body.y, 200);
+        assert_eq!(body.y + body.height, 300, "the filling body ends at the column's edge");
+    }
+
+    #[test]
+    fn an_auto_column_is_as_tall_as_the_fixed_child_it_holds() {
+        let canvas = Node::canvas(
+            "canvas",
+            crate::graphics::DrawList::new(),
+            LayoutStyle::new().height(SizeMode::Fixed(100)),
+        );
+        let tree = Node::column(
+            "root",
+            [
+                Node::column_with_layout(
+                    "holder",
+                    [canvas],
+                    LayoutStyle::new(),
+                    ColumnStyle::new().padding(EdgeInsets::all(0)),
+                ),
+                Node::label("next", "next"),
+            ],
+        );
+        let rects = LayoutEngine::new().layout(&snapshot_of(&tree), Size::new(300, 600));
+        let holder = rects[&NodeId::from_key("holder")];
+        let next = rects[&NodeId::from_key("next")];
+        assert_eq!(holder.height, 100);
+        assert!(next.y >= holder.y + holder.height, "the next label sits below the canvas");
+    }
+
+    // L3-RP7: a margin is space outside a node's box, counted once.
+    #[test]
+    fn a_margin_moves_a_child_and_does_not_grow_it() {
+        let margin = EdgeInsets::all(10);
+        let tree = Node::row_with_layout(
+            "root",
+            [
+                Node::label_with_layout(
+                    "auto",
+                    "abc",
+                    LayoutStyle::new().width(SizeMode::Auto).margin(margin),
+                ),
+                Node::label_with_layout("plain", "abc", LayoutStyle::new().width(SizeMode::Auto)),
+            ],
+            LayoutStyle::new(),
+            crate::layout::RowStyle::new()
+                .padding(EdgeInsets::all(0))
+                .gap(0)
+                .align_items(Alignment::Start),
+        );
+        let rects = LayoutEngine::new().layout(&snapshot_of(&tree), Size::new(400, 100));
+        let auto = rects[&NodeId::from_key("auto")];
+        let plain = rects[&NodeId::from_key("plain")];
+        assert_eq!(auto.width, plain.width);
+        assert_eq!(auto.height, plain.height);
+        assert_eq!(plain.x, auto.x + auto.width + 10);
+    }
+
+    /// Counts every call into the measurer.
+    #[derive(Default)]
+    struct Counting(std::cell::Cell<usize>);
+
+    impl IntrinsicMeasurer for Counting {
+        fn measure(&self, kind: NodeKind, text: Option<&str>, max_width: Option<i32>) -> Size {
+            self.0.set(self.0.get() + 1);
+            DefaultIntrinsicMeasurer.measure(kind, text, max_width)
+        }
+    }
+
+    // L3-F27: a leaf is measured a bounded number of times per pass, however
+    // deep it sits.
+    #[test]
+    fn a_deep_tree_measures_each_leaf_a_bounded_number_of_times() {
+        let mut node = Node::row("leaf-row", (0..4).map(|i| Node::label(format!("l{i}"), "word")));
+        for depth in 0..20 {
+            node = if depth % 2 == 0 {
+                Node::column(format!("c{depth}"), [node, Node::label(format!("x{depth}"), "w")])
+            } else {
+                Node::row(format!("r{depth}"), [node, Node::label(format!("x{depth}"), "w")])
+            };
+        }
+        let snapshot = snapshot_of(&node);
+        let leaves = snapshot.ordered_nodes().iter().filter(|n| n.kind == NodeKind::Label).count();
+        let counting = Counting::default();
+        let _ = LayoutEngine::new().layout_with(&snapshot, Size::new(800, 600), &counting);
+        assert!(
+            counting.0.get() <= 4 * leaves,
+            "{} measure calls for {leaves} leaves",
+            counting.0.get()
+        );
     }
 
     #[test]

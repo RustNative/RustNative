@@ -9,21 +9,28 @@
 //! # Two shapes, because two costs
 //!
 //! A list of uniformly sized items needs no storage at all: every answer is
-//! a multiplication or a division. A list of measured items needs per-item
-//! storage, and a linear scan over it would make scrolling near the end of
-//! a hundred-thousand-item list cost a hundred thousand additions *per
-//! frame*. The measured shape is therefore a [Fenwick tree] (a binary
-//! indexed tree): `O(log n)` to record a measurement, to sum a prefix, and
-//! to find the item at an offset.
-//!
-//! [Fenwick tree]: https://en.wikipedia.org/wiki/Fenwick_tree
+//! a multiplication or a division. A list of estimated items is the
+//! estimate times the item count, corrected by what was measured, so it
+//! stores only the measurements: a sparse sum tree over the item indices
+//! whose nodes exist only on the paths to measured items. Recording a
+//! measurement, summing a prefix, and finding the item at an offset are
+//! `O(log n)`; memory, building a cache, and changing the item count cost
+//! nothing per *unmeasured* item, so a list of a hundred million items
+//! costs what its realized items cost (L3-F43).
 //!
 //! # Saturation
 //!
-//! Extents are summed in `u64` and returned as `u32`, saturating. A list
-//! long enough to overflow a `u32` of pixels cannot be scrolled to its end
-//! by any real backend anyway, and saturating keeps the type honest instead
-//! of wrapping a scroll position around to the top.
+//! Extents are summed exactly (in `i128`) and returned as `u32`,
+//! saturating. A list longer than `u32::MAX` pixels cannot be scrolled to
+//! its end — layout coordinates are `i32`, so the reachable length is
+//! `i32::MAX` pixels, about 89 million rows of 24 pixels — and saturating
+//! keeps the type honest instead of wrapping a scroll position around to
+//! the top.
+
+// Index and width arithmetic runs in `u128`/`i128`, which hold every
+// `usize` index and every exact sum; each cast back is range-checked or
+// clamped first (`saturate`).
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 
 use super::ItemExtent;
 
@@ -56,13 +63,192 @@ enum Kind {
     /// Every item is exactly `extent` long, so nothing is stored per item.
     Uniform { count: usize, extent: u32 },
     /// Items start at `estimate` and are corrected as they are measured.
-    Measured {
-        estimate: u32,
-        extents: Vec<u32>,
-        /// A Fenwick tree over `extents`, one-based: `tree[i]` holds the
-        /// sum of a block of extents ending at `i`.
-        tree: Vec<u64>,
-    },
+    Measured { estimate: u32, count: usize, tree: Sparse },
+}
+
+/// A sum tree over item indices `0..width`, `width` a power of two, that
+/// holds each measured item's difference from the estimate. Node `0` is the
+/// root; a missing child (index `0`, which no child can be) is a range in
+/// which nothing was measured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Sparse {
+    width: u128,
+    nodes: Vec<SumNode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct SumNode {
+    children: [usize; 2],
+    /// The sum of `measured - estimate` over the node's range.
+    delta: i128,
+}
+
+impl Sparse {
+    fn new(count: usize) -> Self {
+        let mut tree = Self { width: 1, nodes: vec![SumNode::default()] };
+        tree.grow_to(count);
+        tree
+    }
+
+    /// Widens the range to hold `count` items: the old root becomes the
+    /// left half of a new one, so nothing measured moves.
+    fn grow_to(&mut self, count: usize) {
+        while self.width < count as u128 {
+            let old = self.nodes[0];
+            let moved = self.push(old);
+            self.nodes[0] = SumNode { children: [moved, 0], delta: old.delta };
+            self.width *= 2;
+        }
+    }
+
+    fn push(&mut self, node: SumNode) -> usize {
+        self.nodes.push(node);
+        self.nodes.len() - 1
+    }
+
+    /// The measured difference at `index`, or `0` where none was recorded.
+    fn delta_at(&self, index: usize) -> i128 {
+        let (mut node, mut low, mut width) = (0usize, 0u128, self.width);
+        while width > 1 {
+            width /= 2;
+            let side = usize::from(index as u128 >= low + width);
+            low += width * side as u128;
+            node = self.nodes[node].children[side];
+            if node == 0 {
+                return 0;
+            }
+        }
+        self.nodes[node].delta
+    }
+
+    /// Adds `change` to `index`'s difference, creating its path.
+    fn add(&mut self, index: usize, change: i128) {
+        let (mut node, mut low, mut width) = (0usize, 0u128, self.width);
+        self.nodes[0].delta += change;
+        while width > 1 {
+            width /= 2;
+            let side = usize::from(index as u128 >= low + width);
+            low += width * side as u128;
+            let mut child = self.nodes[node].children[side];
+            if child == 0 {
+                child = self.push(SumNode::default());
+                self.nodes[node].children[side] = child;
+            }
+            node = child;
+            self.nodes[node].delta += change;
+        }
+    }
+
+    /// The sum of the first `count` items' extents.
+    fn prefix(&self, estimate: u32, count: usize) -> i128 {
+        let count = count as u128;
+        let mut sum = i128::from(estimate) * count as i128;
+        let (mut node, mut width, mut left) = (0usize, self.width, count);
+        // Walk down, adding every whole left subtree the prefix covers.
+        loop {
+            let SumNode { children, delta } = self.nodes[node];
+            if left == width {
+                return sum + delta;
+            }
+            if left == 0 || width == 1 {
+                return sum;
+            }
+            width /= 2;
+            if left > width {
+                sum += self.delta_of(children[0]);
+                left -= width;
+                node = children[1];
+            } else {
+                node = children[0];
+            }
+            if node == 0 {
+                return sum;
+            }
+        }
+    }
+
+    fn delta_of(&self, node: usize) -> i128 {
+        if node == 0 { 0 } else { self.nodes[node].delta }
+    }
+
+    /// The first index whose end lies past `offset`: zero-length items
+    /// are skipped, and an offset past everything gives `width`.
+    fn search(&self, estimate: u32, offset: u128) -> u128 {
+        let estimate = i128::from(estimate);
+        // A range with nothing measured in it: every item is the estimate.
+        let uniform = |low: u128, width: u128, remaining: i128| {
+            if estimate == 0 {
+                low + width
+            } else {
+                low + ((remaining / estimate) as u128).min(width)
+            }
+        };
+        let (mut node, mut low, mut width, mut remaining) =
+            (0usize, 0u128, self.width, offset as i128);
+        loop {
+            let SumNode { children, delta } = self.nodes[node];
+            if width == 1 {
+                return if estimate + delta <= remaining { low + 1 } else { low };
+            }
+            width /= 2;
+            let left_total = estimate * width as i128 + self.delta_of(children[0]);
+            let next = if left_total <= remaining {
+                remaining -= left_total;
+                low += width;
+                children[1]
+            } else {
+                children[0]
+            };
+            if next == 0 {
+                return uniform(low, width, remaining);
+            }
+            node = next;
+        }
+    }
+
+    /// Forgets every measurement at or after `from`, keeping only the
+    /// nodes still on a measured path.
+    fn clear_from(&mut self, from: usize) {
+        /// Clears `node`'s range from `from` on, returning the difference
+        /// it removed.
+        fn clear(nodes: &mut [SumNode], node: usize, width: u128, from: u128) -> i128 {
+            let entry = nodes[node];
+            if from == 0 {
+                nodes[node] = SumNode::default();
+                return entry.delta;
+            }
+            if width == 1 {
+                return 0;
+            }
+            let half = width / 2;
+            let [left, right] = entry.children;
+            let mut removed = 0;
+            if right != 0 {
+                removed += clear(nodes, right, half, from.saturating_sub(half));
+            }
+            if from < half && left != 0 {
+                removed += clear(nodes, left, half, from);
+            }
+            nodes[node].delta -= removed;
+            removed
+        }
+        clear(&mut self.nodes, 0, self.width, from as u128);
+        // Copy out the nodes that still carry a measurement.
+        let mut kept = Self { width: self.width, nodes: vec![SumNode::default()] };
+        let mut pending = vec![(0, 0)];
+        while let Some((old, new)) = pending.pop() {
+            let SumNode { children, delta } = self.nodes[old];
+            kept.nodes[new].delta = delta;
+            for (side, child) in children.into_iter().enumerate() {
+                if child != 0 && self.nodes[child] != SumNode::default() {
+                    let copy = kept.push(SumNode::default());
+                    kept.nodes[new].children[side] = copy;
+                    pending.push((child, copy));
+                }
+            }
+        }
+        *self = kept;
+    }
 }
 
 impl ExtentCache {
@@ -72,9 +258,7 @@ impl ExtentCache {
         let kind = match extent {
             ItemExtent::Fixed(extent) => Kind::Uniform { count, extent },
             ItemExtent::Estimated(estimate) => {
-                let extents = vec![estimate; count];
-                let tree = build(&extents);
-                Kind::Measured { estimate, extents, tree }
+                Kind::Measured { estimate, count, tree: Sparse::new(count) }
             }
         };
         Self { kind }
@@ -84,8 +268,7 @@ impl ExtentCache {
     #[must_use]
     pub fn count(&self) -> usize {
         match &self.kind {
-            Kind::Uniform { count, .. } => *count,
-            Kind::Measured { extents, .. } => extents.len(),
+            Kind::Uniform { count, .. } | Kind::Measured { count, .. } => *count,
         }
     }
 
@@ -98,12 +281,12 @@ impl ExtentCache {
     pub fn set_count(&mut self, count: usize) {
         match &mut self.kind {
             Kind::Uniform { count: current, .. } => *current = count,
-            Kind::Measured { estimate, extents, tree } => {
-                if extents.len() == count {
-                    return;
+            Kind::Measured { count: current, tree, .. } => {
+                if count < *current {
+                    tree.clear_from(count);
                 }
-                extents.resize(count, *estimate);
-                *tree = build(extents);
+                tree.grow_to(count);
+                *current = count;
             }
         }
     }
@@ -115,18 +298,18 @@ impl ExtentCache {
     /// application stated the size, and a control that rounded itself to a
     /// different one must not silently move every item after it.
     pub fn record(&mut self, index: usize, extent: u32) -> bool {
-        let Kind::Measured { extents, tree, .. } = &mut self.kind else {
+        let Kind::Measured { estimate, count, tree } = &mut self.kind else {
             return false;
         };
-        let Some(current) = extents.get_mut(index) else {
-            return false;
-        };
-        if *current == extent {
+        if index >= *count {
             return false;
         }
-        let delta = i64::from(extent) - i64::from(*current);
-        *current = extent;
-        add(tree, index, delta);
+        let current = i128::from(*estimate) + tree.delta_at(index);
+        let change = i128::from(extent) - current;
+        if change == 0 {
+            return false;
+        }
+        tree.add(index, change);
         true
     }
 
@@ -138,10 +321,10 @@ impl ExtentCache {
     pub fn offset_of(&self, index: usize) -> u32 {
         match &self.kind {
             Kind::Uniform { count, extent } => {
-                saturate(u64::from(*extent).saturating_mul(index.min(*count) as u64))
+                saturate(i128::from(*extent) * index.min(*count) as i128)
             }
-            Kind::Measured { extents, tree, .. } => {
-                saturate(prefix(tree, index.min(extents.len())))
+            Kind::Measured { estimate, count, tree } => {
+                saturate(tree.prefix(*estimate, index.min(*count)))
             }
         }
     }
@@ -157,7 +340,13 @@ impl ExtentCache {
                     0
                 }
             }
-            Kind::Measured { extents, .. } => extents.get(index).copied().unwrap_or(0),
+            Kind::Measured { estimate, count, tree } => {
+                if index < *count {
+                    saturate(i128::from(*estimate) + tree.delta_at(index))
+                } else {
+                    0
+                }
+            }
         }
     }
 
@@ -176,7 +365,9 @@ impl ExtentCache {
             Kind::Uniform { extent, .. } => {
                 offset.checked_div(*extent).map_or(0, |index| index as usize)
             }
-            Kind::Measured { tree, .. } => search(tree, u64::from(offset)),
+            Kind::Measured { estimate, tree, .. } => {
+                usize::try_from(tree.search(*estimate, u128::from(offset))).unwrap_or(usize::MAX)
+            }
         };
         index.min(count - 1)
     }
@@ -188,73 +379,9 @@ impl ExtentCache {
     }
 }
 
-/// Saturates a `u64` sum of extents into the `u32` this module exposes.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "clamped to u32::MAX first; the cast cannot truncate"
-)]
-fn saturate(value: u64) -> u32 {
-    value.min(u64::from(u32::MAX)) as u32
-}
-
-/// Builds a Fenwick tree over `extents` in `O(n)`.
-fn build(extents: &[u32]) -> Vec<u64> {
-    let mut tree = vec![0u64; extents.len() + 1];
-    for (index, extent) in extents.iter().enumerate() {
-        let one_based = index + 1;
-        tree[one_based] = tree[one_based].saturating_add(u64::from(*extent));
-        let parent = one_based + lowest_bit(one_based);
-        if parent < tree.len() {
-            let carried = tree[one_based];
-            tree[parent] = tree[parent].saturating_add(carried);
-        }
-    }
-    tree
-}
-
-/// Adds `delta` to item `index`'s extent.
-fn add(tree: &mut [u64], index: usize, delta: i64) {
-    let mut one_based = index + 1;
-    while one_based < tree.len() {
-        tree[one_based] = tree[one_based].saturating_add_signed(delta);
-        one_based += lowest_bit(one_based);
-    }
-}
-
-/// The sum of the first `count` extents.
-fn prefix(tree: &[u64], count: usize) -> u64 {
-    let mut sum = 0u64;
-    let mut one_based = count;
-    while one_based > 0 {
-        sum = sum.saturating_add(tree[one_based]);
-        one_based -= lowest_bit(one_based);
-    }
-    sum
-}
-
-/// The index of the item containing `offset`: the largest `i` whose prefix
-/// sum is still `<= offset`, found by descending the tree's implicit
-/// binary structure rather than by scanning.
-fn search(tree: &[u64], offset: u64) -> usize {
-    let count = tree.len() - 1;
-    let mut index = 0usize;
-    let mut step = count.next_power_of_two();
-    let mut remaining = offset;
-    while step > 0 {
-        let candidate = index + step;
-        if candidate <= count && tree[candidate] <= remaining {
-            remaining -= tree[candidate];
-            index = candidate;
-        }
-        step /= 2;
-    }
-    index
-}
-
-/// The lowest set bit of a one-based Fenwick index — the size of the block
-/// that index summarizes.
-fn lowest_bit(index: usize) -> usize {
-    index & index.wrapping_neg()
+/// Saturates an exact sum of extents into the `u32` this module exposes.
+fn saturate(value: i128) -> u32 {
+    value.clamp(0, i128::from(u32::MAX)) as u32
 }
 
 #[cfg(test)]
@@ -342,6 +469,26 @@ mod tests {
         extents.record(1, 0);
         extents.record(2, 0);
         assert_eq!(extents.index_at(10), 3, "the first item that occupies offset 10");
+    }
+
+    // L3-F43: an estimated list stores only what it measured, so its cost
+    // does not depend on how many items it has.
+    #[test]
+    fn an_estimated_list_of_any_length_stores_only_its_measurements() {
+        let mut extents = ExtentCache::new(usize::MAX, ItemExtent::Estimated(24));
+        assert_eq!(extents.offset_of(1_000_000_000), u32::MAX, "24 billion pixels saturate");
+        assert!(extents.record(usize::MAX - 1, 10));
+        assert_eq!(extents.extent_of(usize::MAX - 1), 10);
+        assert_eq!(extents.index_at(48), 2);
+        extents.set_count(10);
+        assert!(extents.record(3, 50));
+        assert_eq!(extents.offset_of(4), 3 * 24 + 50);
+        assert_eq!(extents.total(), 9 * 24 + 50);
+        assert_eq!(extents.index_at(3 * 24 + 49), 3);
+        assert_eq!(extents.index_at(3 * 24 + 50), 4);
+        extents.set_count(3);
+        extents.set_count(10);
+        assert_eq!(extents.extent_of(3), 24, "a dropped measurement does not come back");
     }
 
     #[test]

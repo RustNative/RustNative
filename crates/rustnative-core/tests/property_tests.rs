@@ -376,6 +376,372 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------
+// Layout properties with an incremental-vs-full oracle (Task 3.3): the
+// sharing pass and placement agree, sizes grow and shrink the way they
+// should, mirroring is exact, and cost and depth have stated bounds.
+// ---------------------------------------------------------------------
+
+#[allow(clippy::expect_used, reason = "a failed expectation in a test is the test failing")]
+mod layout_laws {
+    use std::collections::HashMap;
+
+    use proptest::prelude::*;
+
+    use rustnative_core::{
+        Alignment, ColumnStyle, Constraints, DefaultIntrinsicMeasurer, EdgeInsets,
+        IntrinsicMeasurer, LayoutDirection, LayoutEngine, LayoutResult, LayoutStyle, Node, NodeId,
+        NodeKind, RowStyle, Size, SizeMode, TreeSnapshot,
+    };
+
+    /// A tree's shape; keys are assigned when it is built, so every
+    /// generated tree is valid.
+    #[derive(Debug, Clone)]
+    enum Shape {
+        Leaf {
+            text: usize,
+            layout: LayoutStyle,
+        },
+        Container {
+            row: bool,
+            gap: i32,
+            align: Alignment,
+            layout: LayoutStyle,
+            children: Vec<Shape>,
+        },
+    }
+
+    fn mode() -> impl Strategy<Value = SizeMode> {
+        prop_oneof![
+            Just(SizeMode::Auto),
+            Just(SizeMode::Fill),
+            (0i32..400).prop_map(SizeMode::Fixed)
+        ]
+    }
+
+    fn style() -> impl Strategy<Value = LayoutStyle> {
+        (mode(), mode(), 0i32..12, 0i32..12).prop_map(|(width, height, horizontal, vertical)| {
+            LayoutStyle::new().width(width).height(height).margin(EdgeInsets {
+                top: vertical,
+                end: horizontal,
+                bottom: vertical,
+                start: horizontal,
+            })
+        })
+    }
+
+    fn shape() -> impl Strategy<Value = Shape> {
+        let leaf = (0usize..40, style()).prop_map(|(text, layout)| Shape::Leaf { text, layout });
+        leaf.prop_recursive(4, 40, 5, |inner| {
+            (
+                any::<bool>(),
+                0i32..16,
+                prop_oneof![
+                    Just(Alignment::Start),
+                    Just(Alignment::Center),
+                    Just(Alignment::End),
+                    Just(Alignment::Stretch),
+                ],
+                style(),
+                proptest::collection::vec(inner, 0..5),
+            )
+                .prop_map(|(row, gap, align, layout, children)| Shape::Container {
+                    row,
+                    gap,
+                    align,
+                    layout,
+                    children,
+                })
+        })
+    }
+
+    fn build(shape: &Shape, next: &mut usize) -> Node {
+        *next += 1;
+        let key = format!("n{next}");
+        match shape {
+            Shape::Leaf { text, layout } => {
+                Node::label_with_layout(key, "word ".repeat(*text), *layout)
+            }
+            Shape::Container { row, gap, align, layout, children } => {
+                let children = children.iter().map(|child| build(child, next)).collect::<Vec<_>>();
+                if *row {
+                    Node::row_with_layout(
+                        key,
+                        children,
+                        *layout,
+                        RowStyle::new().gap(*gap).align_items(*align),
+                    )
+                } else {
+                    Node::column_with_layout(
+                        key,
+                        children,
+                        *layout,
+                        ColumnStyle::new().gap(*gap).align_items(*align),
+                    )
+                }
+            }
+        }
+    }
+
+    /// The root is always a filling column, as a window's root is.
+    fn tree(children: &[Shape]) -> TreeSnapshot {
+        let mut next = 0;
+        let root = Node::column("root", children.iter().map(|child| build(child, &mut next)));
+        TreeSnapshot::from_node(&root).expect("generated keys are unique")
+    }
+
+    fn layout(snapshot: &TreeSnapshot, width: u32, height: u32) -> LayoutResult {
+        LayoutEngine::new().layout_result_with(
+            snapshot,
+            Size::new(width, height),
+            &DefaultIntrinsicMeasurer,
+            &HashMap::new(),
+        )
+    }
+
+    /// For each column or row: its padding, gap, and whether it lays out
+    /// along x.
+    fn flow(node: &rustnative_core::TreeNode) -> Option<(EdgeInsets, i32, bool)> {
+        match node.kind {
+            NodeKind::Row => node.row_style.map(|style| (style.padding, style.gap, true)),
+            NodeKind::Column => node.column_style.map(|style| (style.padding, style.gap, false)),
+            _ => None,
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// L3-RP7 / Task 0.30: along a container's main axis, every child
+        /// starts after the previous one ends (margins and gap included):
+        /// what the sharing pass planned is what placement did, so siblings
+        /// never overlap.
+        #[test]
+        fn siblings_never_overlap_along_the_main_axis(
+            children in proptest::collection::vec(shape(), 1..5),
+            width in 0u32..2000,
+            height in 0u32..2000,
+        ) {
+            let snapshot = tree(&children);
+            let output = layout(&snapshot, width, height);
+            for node in snapshot.nodes() {
+                let Some((padding, gap, along_x)) = flow(node) else { continue };
+                let mut end = if along_x { padding.start } else { padding.top };
+                for child in snapshot.children_of(node.id).filter(|child| !child.hidden) {
+                    let rect = output.rects[&child.id];
+                    let margin = child.layout.margin;
+                    let (start, size, before, after) = if along_x {
+                        (rect.x, rect.width, margin.start, margin.end)
+                    } else {
+                        (rect.y, rect.height, margin.top, margin.bottom)
+                    };
+                    prop_assert!(start >= end + before, "{:?} overlaps its previous sibling", child.id);
+                    end = start + size + after + gap;
+                }
+            }
+        }
+
+        /// L3-RP7: in a window large enough for everything, a root whose
+        /// child fills the main axis ends exactly at the window's edge —
+        /// fixed siblings take their space out of the share rather than
+        /// pushing the filling child past the edge.
+        #[test]
+        fn a_filling_child_takes_exactly_what_is_left(
+            fixed in proptest::collection::vec(0i32..300, 0..4),
+            margin in 0i32..12,
+        ) {
+            let mut shapes = fixed
+                .iter()
+                .map(|height| Shape::Leaf {
+                    text: 1,
+                    layout: LayoutStyle::new().height(SizeMode::Fixed(*height)),
+                })
+                .collect::<Vec<_>>();
+            shapes.push(Shape::Leaf {
+                text: 1,
+                layout: LayoutStyle::new().height(SizeMode::Fill).margin(EdgeInsets::all(margin)),
+            });
+            let snapshot = tree(&shapes);
+            let output = layout(&snapshot, 800, 5000);
+            let filling = snapshot.children_of(NodeId::from_key("root")).last().expect("pushed");
+            let rect = output.rects[&filling.id];
+            let padding = ColumnStyle::new().padding;
+            prop_assert_eq!(rect.y + rect.height + margin + padding.bottom, 5000);
+        }
+
+        /// Monotonicity: a wider window never makes wrapped text taller.
+        #[test]
+        fn wider_is_never_taller(words in 0usize..200, narrow in 1u32..1500, extra in 0u32..1500) {
+            let snapshot = tree(&[Shape::Leaf { text: words, layout: LayoutStyle::new() }]);
+            let leaf = snapshot.children_of(NodeId::from_key("root")).next().expect("one").id;
+            let height = |width| layout(&snapshot, width, 400).rects[&leaf].height;
+            prop_assert!(height(narrow + extra) <= height(narrow));
+        }
+
+        /// Idempotence and incremental = full: layout keeps no state across
+        /// passes (its memo lives for one pass), so laying out an edited
+        /// tree is the same as laying out that tree fresh, and laying out
+        /// twice changes nothing. (The state that *is* carried across passes,
+        /// a virtual list's extents, has its own oracle,
+        /// `an_edited_cache_answers_like_a_fresh_one`.)
+        #[test]
+        fn relayout_after_an_edit_equals_a_fresh_layout(
+            children in proptest::collection::vec(shape(), 1..5),
+            edit in shape(),
+            at in 0usize..5,
+            width in 0u32..2000,
+            height in 0u32..2000,
+        ) {
+            let engine = LayoutEngine::new();
+            let before = tree(&children);
+            let _ = layout(&before, width, height);
+            let mut edited = children.clone();
+            let at = at.min(edited.len() - 1);
+            edited[at] = edit;
+            let edited = tree(&edited);
+            let first = layout(&edited, width, height);
+            let again = engine.layout_result_with(
+                &edited,
+                Size::new(width, height),
+                &DefaultIntrinsicMeasurer,
+                &HashMap::new(),
+            );
+            prop_assert_eq!(&first, &again);
+            prop_assert_eq!(first, layout(&edited.clone(), width, height));
+        }
+
+        /// RTL mirror equality: mirroring keeps every size, reflects every
+        /// child within its parent exactly, and mirroring the mirror gives
+        /// back the logical layout.
+        #[test]
+        fn mirroring_is_an_exact_reflection(
+            children in proptest::collection::vec(shape(), 1..5),
+            width in 0u32..2000,
+            height in 0u32..2000,
+        ) {
+            let snapshot = tree(&children);
+            let output = layout(&snapshot, width, height);
+            let mirrored = output.physical_rects(&snapshot, LayoutDirection::Rtl);
+            let twice = LayoutResult { rects: mirrored.clone(), ..output.clone() }
+                .physical_rects(&snapshot, LayoutDirection::Rtl);
+            for node in snapshot.nodes() {
+                let (logical, physical) = (output.rects[&node.id], mirrored[&node.id]);
+                prop_assert_eq!((logical.width, logical.height, logical.y), (physical.width, physical.height, physical.y));
+                prop_assert_eq!(twice[&node.id], logical);
+            }
+        }
+
+        /// Saturation: the extremes of every size and constraint lay out
+        /// without panicking and without negative geometry.
+        #[test]
+        fn extreme_sizes_saturate(
+            pick in proptest::collection::vec(0usize..4, 6),
+            viewport in 0usize..3,
+        ) {
+            const EXTREMES: [i32; 4] = [0, 1, i32::MAX, i32::MAX - 1];
+            let value = |index: usize| EXTREMES[pick[index]];
+            let layout_style = LayoutStyle::new()
+                .width(SizeMode::Fixed(value(0)))
+                .height(SizeMode::Fixed(value(1)))
+                .margin(EdgeInsets::all(value(2)))
+                .constraints(
+                    Constraints::new()
+                        .with_min_width(value(3))
+                        .with_max_width(value(4))
+                        .with_min_height(value(5)),
+                );
+            let shapes = [
+                Shape::Leaf { text: 3, layout: layout_style },
+                Shape::Container {
+                    row: true,
+                    gap: value(2),
+                    align: Alignment::Center,
+                    layout: layout_style,
+                    children: vec![Shape::Leaf { text: 1, layout: LayoutStyle::new() }],
+                },
+            ];
+            let snapshot = tree(&shapes);
+            let side = [0, u32::MAX, i32::MAX as u32][viewport];
+            let output = layout(&snapshot, side, side);
+            for rect in output.rects.values() {
+                prop_assert!(rect.width >= 0 && rect.height >= 0, "{:?}", rect);
+            }
+        }
+    }
+
+    /// Counts calls into the measurer.
+    #[derive(Default)]
+    struct Counting(std::cell::Cell<usize>);
+
+    impl IntrinsicMeasurer for Counting {
+        fn measure(&self, kind: NodeKind, text: Option<&str>, max_width: Option<i32>) -> Size {
+            self.0.set(self.0.get() + 1);
+            DefaultIntrinsicMeasurer.measure(kind, text, max_width)
+        }
+    }
+
+    /// A tree of about `nodes` nodes: rows of labels inside columns inside
+    /// rows, as deep as `Node::MAX_DEPTH` allows for that many.
+    fn wide_tree(nodes: usize) -> TreeSnapshot {
+        let rows = (0..nodes / 10).map(|row| {
+            Node::row(
+                format!("row{row}"),
+                (0..9).map(move |cell| Node::label(format!("c{row}-{cell}"), "cell text")),
+            )
+        });
+        TreeSnapshot::from_node(&Node::column("root", [Node::column("body", rows)]))
+            .expect("unique")
+    }
+
+    fn measure_calls(snapshot: &TreeSnapshot) -> usize {
+        let counting = Counting::default();
+        let _ = LayoutEngine::new().layout_with(snapshot, Size::new(1200, 800), &counting);
+        counting.0.get()
+    }
+
+    /// Cost (L3-F27): measuring is linear in the tree — ten times the
+    /// nodes is at most twelve times the measure calls (counted rather
+    /// than timed, so the bound holds on any machine).
+    #[test]
+    fn ten_times_the_nodes_costs_at_most_twelve_times_the_measuring() {
+        let (small, large) = (measure_calls(&wide_tree(1_000)), measure_calls(&wide_tree(10_000)));
+        assert!(large <= small * 12, "{small} calls at 10^3 nodes, {large} at 10^4");
+    }
+
+    /// Depth: a tree as deep as `Node::MAX_DEPTH` lays out on a 2 MiB
+    /// stack; a deeper one is refused before layout with the documented
+    /// `TreeError::TooDeep`.
+    #[test]
+    fn the_deepest_allowed_tree_lays_out_on_a_two_mib_stack() {
+        // `nest(n)` is `n + 1` levels deep, the leaf included.
+        let nest = |depth: usize| {
+            let mut node = Node::label("leaf", "deep");
+            for level in 0..depth {
+                node = if level % 2 == 0 {
+                    Node::column(format!("c{level}"), [node])
+                } else {
+                    Node::row(format!("r{level}"), [node])
+                };
+            }
+            node
+        };
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let snapshot =
+                    TreeSnapshot::from_node(&nest(Node::MAX_DEPTH - 1)).expect("allowed depth");
+                let rects = LayoutEngine::new().layout(&snapshot, Size::new(800, 600));
+                assert!(rects.contains_key(&NodeId::from_key("leaf")));
+                assert!(matches!(
+                    TreeSnapshot::from_node(&nest(10_000)),
+                    Err(rustnative_core::TreeError::TooDeep { .. })
+                ));
+            })
+            .expect("thread")
+            .join()
+            .expect("laid out within the stack");
+    }
+}
+// ---------------------------------------------------------------------
 // Reconciliation: identity stability and removal ordering (P2.34).
 // ---------------------------------------------------------------------
 
@@ -726,11 +1092,11 @@ mod virtualization {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
 
-        /// The Fenwick tree's offsets are exactly the prefix sums a naive
-        /// scan would compute, after any sequence of measurements — the
+        /// The sparse sum tree's offsets are exactly the prefix sums a
+        /// naive scan would compute, after any sequence of measurements — the
         /// structure is an optimization, never a different answer.
         #[test]
-        fn fenwick_offsets_equal_naive_prefix_sums((cache, plain) in measured()) {
+        fn measured_offsets_equal_naive_prefix_sums((cache, plain) in measured()) {
             let mut sum = 0u32;
             for (index, extent) in plain.iter().enumerate() {
                 prop_assert_eq!(cache.offset_of(index), sum);
@@ -785,6 +1151,46 @@ mod virtualization {
             let after = VirtualRange::compute(offset + delta, viewport, &cache, 2);
             prop_assert!(after.first >= before.first);
             prop_assert!(after.last_exclusive >= before.last_exclusive);
+        }
+
+        /// Incremental = full (Task 3.3, L3-F43): any sequence of
+        /// measurements and count changes leaves a cache that answers
+        /// exactly like one built fresh from the final extents.
+        #[test]
+        fn an_edited_cache_answers_like_a_fresh_one(
+            estimate in 0u32..40,
+            start in 0usize..200,
+            edits in proptest::collection::vec((any::<bool>(), 0usize..400, 0u32..90), 0..80),
+        ) {
+            let mut cache = ExtentCache::new(start, ItemExtent::Estimated(estimate));
+            let mut plain = vec![estimate; start];
+            for (resize, at, extent) in edits {
+                if resize {
+                    cache.set_count(at);
+                    plain.resize(at, estimate);
+                } else if at < plain.len() {
+                    prop_assert_eq!(cache.record(at, extent), plain[at] != extent);
+                    plain[at] = extent;
+                } else {
+                    prop_assert!(!cache.record(at, extent), "an index past the end is ignored");
+                }
+            }
+            let mut fresh = ExtentCache::new(plain.len(), ItemExtent::Estimated(estimate));
+            for (index, extent) in plain.iter().enumerate() {
+                fresh.record(index, *extent);
+            }
+            prop_assert_eq!(cache.count(), plain.len());
+            prop_assert_eq!(cache.total(), fresh.total());
+            let mut sum = 0u32;
+            for index in 0..=plain.len() {
+                prop_assert_eq!(cache.offset_of(index), sum, "the naive prefix sum");
+                prop_assert_eq!(cache.offset_of(index), fresh.offset_of(index));
+                prop_assert_eq!(cache.extent_of(index), fresh.extent_of(index));
+                sum += plain.get(index).copied().unwrap_or(0);
+            }
+            for offset in (0..cache.total().saturating_add(5)).step_by(7) {
+                prop_assert_eq!(cache.index_at(offset), fresh.index_at(offset), "offset {}", offset);
+            }
         }
 
         /// However many items are inserted above the viewport, the
