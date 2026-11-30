@@ -147,12 +147,20 @@ and run `rustnative generate kit …` again, or make these edits by hand.
   `SELECT name FROM accounts WHERE admin;`. Demote anyone you did not
   choose (`UPDATE accounts SET admin = 0 WHERE name = '…';`) and grant
   your administrator with `rustnative db grant-admin <database> <name>`.
+- **Rotate the session key** passed to `auth::routes` after upgrading.
+  Cookies sealed before the upgrade then stop opening, including any that
+  carry an old `admin: true` or an id a new account could reuse before the
+  table is rebuilt below.
 - **Deleted accounts.** The old kit kept a deleted account's sessions
   valid, and SQLite could give its id to the next account. Regenerate the
   auth kit for the per-request account check, and recreate `accounts`
-  with `id INTEGER PRIMARY KEY AUTOINCREMENT`:
+  with `id INTEGER PRIMARY KEY AUTOINCREMENT`. Run this block first, and
+  the entitlements block below after it. Foreign keys stay off while a
+  table is rebuilt; with them on, dropping `accounts` would delete every
+  entitlement through `ON DELETE CASCADE`:
 
   ```sql
+  PRAGMA foreign_keys = OFF;
   BEGIN;
   CREATE TABLE accounts_new (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -165,6 +173,7 @@ and run `rustnative generate kit …` again, or make these edits by hand.
   DROP TABLE accounts;
   ALTER TABLE accounts_new RENAME TO accounts;
   COMMIT;
+  PRAGMA foreign_keys = ON;
   ```
 
 - **Commerce routes.** `/store/:buyer/checkout` and `/store/:buyer/owned`
@@ -175,9 +184,10 @@ and run `rustnative generate kit …` again, or make these edits by hand.
   `entitlements.account INTEGER`, the account's id, deleted with the
   account. `CREATE TABLE IF NOT EXISTS` keeps an old table as it was, so
   migrate it before running the new code. Rows whose buyer names no
-  account are dropped:
+  account are dropped. Run it after the accounts block above:
 
   ```sql
+  PRAGMA foreign_keys = OFF;
   BEGIN;
   CREATE TABLE entitlements_new (
       account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
@@ -190,4 +200,5 @@ and run `rustnative generate kit …` again, or make these edits by hand.
   DROP TABLE entitlements;
   ALTER TABLE entitlements_new RENAME TO entitlements;
   COMMIT;
+  PRAGMA foreign_keys = ON;
   ```

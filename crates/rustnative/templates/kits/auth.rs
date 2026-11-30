@@ -230,3 +230,22 @@ pub fn routes(app: ServerApp, db: &Db, key: [u8; 32]) -> ServerApp {
         .route("/auth/sign-out", post(sign_out).public())
         .route("/auth/me", get(me).signed_in::<Account>())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The algorithm, version, and parameters: everything before the salt.
+    fn parameters(hash: &str) -> String {
+        hash.split('$').take(4).collect::<Vec<_>>().join("$")
+    }
+
+    // L10-F6 (re-review 4): the dummy hash costs what a real one does, so
+    // `password::hash` changing its parameters fails here, not silently.
+    #[test]
+    fn the_unknown_name_hash_has_the_parameters_real_hashes_use() {
+        let real = password::hash("x").unwrap_or_default();
+        assert!(real.starts_with("$argon2id$"), "{real}");
+        assert_eq!(parameters(UNKNOWN_NAME_HASH), parameters(&real));
+    }
+}

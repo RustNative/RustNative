@@ -10,6 +10,8 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+use std::time::{Duration, Instant};
+
 use bytes::Bytes;
 use kits::{admin, auth, commerce};
 use rustnative_core::product::Product;
@@ -246,34 +248,34 @@ async fn signing_in_again_revokes_the_previous_session() {
 }
 
 // L10-F6 (review 2): an unknown name is answered after the same Argon2
-// work as a wrong password. Before the fix it was about 1000 times faster;
-// the minimum over several tries keeps scheduling noise out.
+// work as a wrong password. Before the fix it was about 1000 times faster.
+// The two alternate in one loop, so drift in the machine's load falls on
+// both, and the minimum of each keeps scheduling noise out.
 #[tokio::test]
 async fn an_unknown_name_takes_as_long_as_a_wrong_password() {
     let (service, _) = server("kit-timing");
     let mut browser = sign_up(&service, "ada", "analytical engine").await;
-    let wrong_password = fastest_refusal(&mut browser, "ada").await;
-    let unknown_name = fastest_refusal(&mut browser, "nobody").await;
+    let (mut wrong_password, mut unknown_name) = (Duration::MAX, Duration::MAX);
+    for _ in 0..5 {
+        wrong_password = wrong_password.min(refusal(&mut browser, "ada").await);
+        unknown_name = unknown_name.min(refusal(&mut browser, "nobody").await);
+    }
     assert!(
         unknown_name * 4 >= wrong_password,
         "unknown name {unknown_name:?}, wrong password {wrong_password:?}"
     );
 }
 
-/// The shortest of five refused sign-ins as `name`.
-async fn fastest_refusal(browser: &mut Browser, name: &str) -> std::time::Duration {
-    let mut best = std::time::Duration::MAX;
-    for _ in 0..5 {
-        let started = std::time::Instant::now();
-        let (status, _) = browser
-            .send(
-                "POST",
-                "/auth/sign-in",
-                Some(serde_json::json!({ "name": name, "password": "wrong password" })),
-            )
-            .await;
-        best = best.min(started.elapsed());
-        assert_eq!(status, 401);
-    }
-    best
+/// How long a refused sign-in as `name` takes.
+async fn refusal(browser: &mut Browser, name: &str) -> Duration {
+    let started = Instant::now();
+    let (status, _) = browser
+        .send(
+            "POST",
+            "/auth/sign-in",
+            Some(serde_json::json!({ "name": name, "password": "wrong password" })),
+        )
+        .await;
+    assert_eq!(status, 401);
+    started.elapsed()
 }
