@@ -96,7 +96,12 @@ impl WindowRuntime {
                 continue;
             };
             for adjustment in [scrolled.hadjustment(), scrolled.vadjustment()] {
-                adjustment.connect_value_changed(move |_| post(Work::ListScrolled(window)));
+                adjustment.connect_value_changed(crate::gtk::callbacks::callback!(
+                    "connect_value_changed",
+                    None,
+                    || (),
+                    move |_| post(Work::ListScrolled(window))
+                ));
             }
             self.watched_lists.insert(id);
         }
@@ -140,7 +145,12 @@ pub(crate) struct WindowRegistry {
 impl WindowRegistry {
     pub(crate) fn new(application: HostRef<Application>, embedded: bool) -> Self {
         let portal = SettingsPortal::connect();
-        portal.connect_changed(|| post(Work::HostTraitsChanged));
+        portal.connect_changed(crate::gtk::callbacks::callback!(
+            "connect_changed",
+            None,
+            || (),
+            move || post(Work::HostTraitsChanged)
+        ));
         let mut settings_handlers = Vec::new();
         if let Some(settings) = gtk::Settings::default() {
             for property in [
@@ -149,9 +159,17 @@ impl WindowRegistry {
                 "gtk-xft-dpi",
                 "gtk-enable-animations",
             ] {
-                settings_handlers.push(settings.connect_notify_local(Some(property), |_, _| {
-                    post_later(Work::HostTraitsChanged);
-                }));
+                settings_handlers.push(settings.connect_notify_local(
+                    Some(property),
+                    crate::gtk::callbacks::callback!(
+                        "connect_notify_local",
+                        None,
+                        || (),
+                        move |_, _| {
+                            post_later(Work::HostTraitsChanged);
+                        }
+                    ),
+                ));
             }
         }
         Self {
@@ -355,9 +373,14 @@ impl WindowRegistry {
                 self.report_ranges(window)?;
             }
             Work::ClosePanicked(window) => {
-                if !self.with_application(|application| application.close_window(window)) {
-                    // A close that closes nothing (the primary window, or
-                    // one already gone) cannot bound the damage.
+                let refused = self.with_application(|application| {
+                    // A window already gone is closed: done.
+                    let open = application.window_ids().contains(&window);
+                    open && !application.close_window(window)
+                });
+                if refused {
+                    // Still open and not closable (the primary): the close
+                    // cannot bound the damage.
                     return Err(Error::ComponentPanicked {
                         message: "the window whose callback panicked could not be closed"
                             .to_owned(),
@@ -422,10 +445,18 @@ impl WindowRegistry {
     /// first (Milestone 54).
     fn schedule_deferred(&self, window: WindowId) {
         if self.with_application(|application| application.has_deferred_work(window)) {
-            glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
-                post(Work::Pump(window));
-                glib::ControlFlow::Break
-            });
+            glib::idle_add_local_full(
+                glib::Priority::DEFAULT_IDLE,
+                crate::gtk::callbacks::callback!(
+                    "idle_add_local_full",
+                    None,
+                    || glib::ControlFlow::Break,
+                    move || {
+                        post(Work::Pump(window));
+                        glib::ControlFlow::Break
+                    }
+                ),
+            );
         }
     }
 
@@ -658,7 +689,7 @@ impl WindowRegistry {
             return Ok(());
         };
         let root = RnLayout::default();
-        root.connect_resized(move |width, height| {
+        root.on_resized(move |width, height| {
             crate::gtk::backend::guarded(
                 "root resized",
                 Some(id),
@@ -698,13 +729,28 @@ impl WindowRegistry {
             } else {
                 window.set_child(Some(&root));
             }
-            window.connect_scale_factor_notify(move |_| post_later(Work::ScaleChanged(id)));
-            window.connect_close_request(move |_| {
-                post(Work::CloseRequested(id));
-                // The application decides; `sync` closes the window.
-                glib::Propagation::Stop
-            });
-            window.connect_destroy(move |_| post(Work::Destroyed(id)));
+            window.connect_scale_factor_notify(crate::gtk::callbacks::callback!(
+                "connect_scale_factor_notify",
+                None,
+                || (),
+                move |_| post_later(Work::ScaleChanged(id))
+            ));
+            window.connect_close_request(crate::gtk::callbacks::callback!(
+                "connect_close_request",
+                None,
+                || glib::Propagation::Proceed,
+                move |_| {
+                    post(Work::CloseRequested(id));
+                    // The application decides; `sync` closes the window.
+                    glib::Propagation::Stop
+                }
+            ));
+            window.connect_destroy(crate::gtk::callbacks::callback!(
+                "connect_destroy",
+                None,
+                || (),
+                move |_| post(Work::Destroyed(id))
+            ));
             if let Some(parent) = modal_parent
                 .and_then(|parent| self.windows.get(&parent))
                 .and_then(|runtime| runtime.window.clone())
@@ -748,7 +794,12 @@ impl WindowRegistry {
         let context = glib::MainContext::default();
         let waker = Arc::new(move || {
             if !wake_pending.swap(true, Ordering::AcqRel) {
-                context.invoke(move || post(Work::Pump(id)));
+                context.invoke(crate::gtk::callbacks::callback!(
+                    "invoke",
+                    None,
+                    || (),
+                    move || post(Work::Pump(id))
+                ));
             }
         });
         self.with_application(|application| {

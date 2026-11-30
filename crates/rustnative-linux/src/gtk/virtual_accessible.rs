@@ -228,7 +228,7 @@ impl RnVirtual {
     }
 
     /// Calls `callback` when assistive technology sets the element's value.
-    pub(crate) fn connect_value_requested(&self, callback: impl Fn(f64) + 'static) {
+    pub(crate) fn on_value_requested(&self, callback: impl Fn(f64) + 'static) {
         *self.imp().on_set_value.borrow_mut() = Some(Box::new(callback));
     }
 }

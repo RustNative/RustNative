@@ -181,10 +181,16 @@ impl WindowRegistry {
         let active = runtime.animation.timeline.is_active() && !runtime.destroyed;
         match (active, runtime.animation.tick.is_some()) {
             (true, false) => {
-                runtime.animation.tick = Some(runtime.root.add_tick_callback(move |_, _| {
-                    post(Work::Frame(window));
-                    glib::ControlFlow::Continue
-                }));
+                runtime.animation.tick =
+                    Some(runtime.root.add_tick_callback(crate::gtk::callbacks::callback!(
+                        "add_tick_callback",
+                        None,
+                        || glib::ControlFlow::Break,
+                        move |_, _| {
+                            post(Work::Frame(window));
+                            glib::ControlFlow::Continue
+                        }
+                    )));
             }
             (false, true) => runtime.animation.release(),
             _ => {}

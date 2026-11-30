@@ -56,18 +56,16 @@ where
     R: Send + 'static,
 {
     let (reply, answer) = tokio::sync::oneshot::channel();
-    gtk::glib::MainContext::default().invoke(move || {
-        crate::gtk::backend::guarded(
-            "service invoke",
-            None,
-            || (),
-            || {
-                gtk::glib::MainContext::default().spawn_local(async move {
-                    let _ = reply.send(work().await);
-                });
-            },
-        );
-    });
+    gtk::glib::MainContext::default().invoke(crate::gtk::callbacks::callback!(
+        "service invoke",
+        None,
+        || (),
+        move || {
+            gtk::glib::MainContext::default().spawn_local(async move {
+                let _ = reply.send(work().await);
+            });
+        }
+    ));
     answer.await.map_err(|_| ServiceError::new("the GTK main loop ended before answering"))?
 }
 
@@ -83,16 +81,14 @@ where
         return work();
     }
     let (reply, answer) = std::sync::mpsc::channel();
-    context.invoke(move || {
-        crate::gtk::backend::guarded(
-            "blocking service invoke",
-            None,
-            || (),
-            || {
-                let _ = reply.send(work());
-            },
-        );
-    });
+    context.invoke(crate::gtk::callbacks::callback!(
+        "blocking service invoke",
+        None,
+        || (),
+        move || {
+            let _ = reply.send(work());
+        }
+    ));
     answer
         .recv_timeout(std::time::Duration::from_secs(60))
         .map_err(|_| ServiceError::new("the GTK main loop is not running, or did not answer"))?

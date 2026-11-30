@@ -53,54 +53,46 @@ pub(crate) fn sync_drop_target(object: &mut HostObject, node: &TreeNode, window:
             // being dragged before deciding.
             target.set_preload(true);
             let id = node.id;
-            target.connect_enter(move |target, x, y| {
-                crate::gtk::backend::guarded(
-                    "drop enter",
-                    Some(window),
-                    gdk::DragAction::empty,
-                    || {
-                        let data = drag_data(target.value().as_ref());
-                        negotiate(
-                            window,
-                            Event::DragEnter { target: id, data, position: point(x, y) },
-                        )
-                    },
-                )
-            });
-            target.connect_motion(move |target, x, y| {
-                crate::gtk::backend::guarded(
-                    "drop motion",
-                    Some(window),
-                    gdk::DragAction::empty,
-                    || {
-                        let data = drag_data(target.value().as_ref());
-                        negotiate(
-                            window,
-                            Event::DragOver { target: id, data, position: point(x, y) },
-                        )
-                    },
-                )
-            });
-            target
-                .connect_leave(move |_| post(Work::Event(window, Event::DragLeave { target: id })));
-            target.connect_drop(move |_, value, x, y| {
-                crate::gtk::backend::guarded(
-                    "drop",
-                    Some(window),
-                    || false,
-                    || {
-                        let data = drag_data(Some(value));
-                        if data.is_empty() {
-                            return false;
-                        }
-                        post(Work::Event(
-                            window,
-                            Event::Drop { target: id, data, position: point(x, y) },
-                        ));
-                        true
-                    },
-                )
-            });
+            target.connect_enter(crate::gtk::callbacks::callback!(
+                "drop enter",
+                Some(window),
+                gdk::DragAction::empty,
+                move |target, x, y| {
+                    let data = drag_data(target.value().as_ref());
+                    negotiate(window, Event::DragEnter { target: id, data, position: point(x, y) })
+                }
+            ));
+            target.connect_motion(crate::gtk::callbacks::callback!(
+                "drop motion",
+                Some(window),
+                gdk::DragAction::empty,
+                move |target, x, y| {
+                    let data = drag_data(target.value().as_ref());
+                    negotiate(window, Event::DragOver { target: id, data, position: point(x, y) })
+                }
+            ));
+            target.connect_leave(crate::gtk::callbacks::callback!(
+                "connect_leave",
+                None,
+                || (),
+                move |_| post(Work::Event(window, Event::DragLeave { target: id }))
+            ));
+            target.connect_drop(crate::gtk::callbacks::callback!(
+                "drop",
+                Some(window),
+                || false,
+                move |_, value, x, y| {
+                    let data = drag_data(Some(value));
+                    if data.is_empty() {
+                        return false;
+                    }
+                    post(Work::Event(
+                        window,
+                        Event::Drop { target: id, data, position: point(x, y) },
+                    ));
+                    true
+                }
+            ));
             object.widget.add_controller(target.clone());
             object.drop = Some(target);
         }

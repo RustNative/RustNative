@@ -327,11 +327,10 @@ mod tests {
     fn a_callback_restores_what_it_masked_even_after_a_panic() {
         assert_eq!(entry_contains(), None, "outside every callback");
         assert_eq!(guarded("outer", false, entry_contains), Ok(Some(false)));
+        // The panic prints through the default hook: swapping the hook
+        // would race the other tests of this process.
         let around = catch(true, || {
-            let quiet = std::panic::take_hook();
-            std::panic::set_hook(Box::new(|_| {}));
             let caught = guarded("inner", false, || -> () { panic!("a panic on purpose") });
-            std::panic::set_hook(quiet);
             (caught.is_err(), is_contained(), entry_contains())
         });
         assert!(matches!(around, Ok((true, true, None))), "{around:?}");

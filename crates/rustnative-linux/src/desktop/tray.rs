@@ -167,47 +167,41 @@ impl Tray {
         registrations.push(
             connection
                 .register_object(ITEM_PATH, &item)
-                .method_call(move |_, _, _, _, method, _, invocation| {
-                    crate::gtk::backend::guarded(
-                        "tray item method",
-                        None,
-                        || (),
-                        || {
-                            if method == "Activate" || method == "SecondaryActivate" {
-                                activate(rustnative_core::surfaces::ACTIVATE.to_owned());
-                            }
-                            invocation.return_value(None);
-                        },
-                    );
-                })
-                .property(move |_, _, _, _, property| {
-                    crate::gtk::backend::guarded(
-                        "tray item property",
-                        None,
-                        || ().to_variant(),
-                        || {
-                            let state = properties.borrow();
-                            match property {
-                                "Category" => "ApplicationStatus".to_variant(),
-                                "Id" => state.id.to_variant(),
-                                "Title" => state.tooltip.to_variant(),
-                                "Status" => "Active".to_variant(),
-                                "IconName" => state.icon.to_variant(),
-                                "ToolTip" => (
-                                    String::new(),
-                                    Vec::<(i32, i32, Vec<u8>)>::new(),
-                                    state.tooltip.clone(),
-                                    String::new(),
-                                )
-                                    .to_variant(),
-                                "ItemIsMenu" => false.to_variant(),
-                                "Menu" => glib::variant::ObjectPath::try_from(MENU_PATH)
-                                    .map_or_else(|_| "/".to_variant(), |path| path.to_variant()),
-                                _ => ().to_variant(),
-                            }
-                        },
-                    )
-                })
+                .method_call(crate::gtk::callbacks::dbus_method!(
+                    "tray item method",
+                    move |_, _, _, _, method, _, invocation| {
+                        if method == "Activate" || method == "SecondaryActivate" {
+                            activate(rustnative_core::surfaces::ACTIVATE.to_owned());
+                        }
+                        invocation.return_value(None);
+                    }
+                ))
+                .property(crate::gtk::callbacks::callback!(
+                    "tray item property",
+                    None,
+                    || ().to_variant(),
+                    move |_, _, _, _, property| {
+                        let state = properties.borrow();
+                        match property {
+                            "Category" => "ApplicationStatus".to_variant(),
+                            "Id" => state.id.to_variant(),
+                            "Title" => state.tooltip.to_variant(),
+                            "Status" => "Active".to_variant(),
+                            "IconName" => state.icon.to_variant(),
+                            "ToolTip" => (
+                                String::new(),
+                                Vec::<(i32, i32, Vec<u8>)>::new(),
+                                state.tooltip.clone(),
+                                String::new(),
+                            )
+                                .to_variant(),
+                            "ItemIsMenu" => false.to_variant(),
+                            "Menu" => glib::variant::ObjectPath::try_from(MENU_PATH)
+                                .map_or_else(|_| "/".to_variant(), |path| path.to_variant()),
+                            _ => ().to_variant(),
+                        }
+                    }
+                ))
                 .build()
                 .map_err(|error| error.to_string())?,
         );
@@ -218,95 +212,85 @@ impl Tray {
         registrations.push(
             connection
                 .register_object(MENU_PATH, &menu)
-                .method_call(move |_, _, _, _, method, parameters, invocation| {
-                    crate::gtk::backend::guarded(
-                        "tray menu method",
-                        None,
-                        || (),
-                        || {
-                            let state = calls.borrow();
-                            let reply = match method {
-                                "GetLayout" => Some(glib::Variant::tuple_from_iter([
-                                    state.revision.to_variant(),
-                                    layout(&state),
-                                ])),
-                                "GetGroupProperties" => {
-                                    let ids = parameters
-                                        .child_value(0)
-                                        .get::<Vec<i32>>()
-                                        .unwrap_or_default();
-                                    let groups: Vec<(i32, HashMap<String, glib::Variant>)> = ids
-                                        .into_iter()
-                                        .filter_map(|id| {
-                                            let (_, label) = state
-                                                .menu
-                                                .get(usize::try_from(id).ok()?.checked_sub(1)?)?;
-                                            Some((
-                                                id,
-                                                HashMap::from([(
-                                                    "label".to_owned(),
-                                                    label.to_variant(),
-                                                )]),
-                                            ))
-                                        })
-                                        .collect();
-                                    Some((groups,).to_variant())
-                                }
-                                "GetProperty" => Some(
-                                    (glib::Variant::from_variant(&"".to_variant()),).to_variant(),
-                                ),
-                                "Event" => {
-                                    let (id, event) = (
-                                        parameters.child_value(0).get::<i32>(),
-                                        parameters.child_value(1).get::<String>(),
-                                    );
-                                    if event.as_deref() == Some("clicked") {
-                                        let chosen_id = id
-                                            .and_then(|id| usize::try_from(id).ok()?.checked_sub(1))
-                                            .and_then(|index| state.menu.get(index))
-                                            .map(|(id, _)| id.clone());
-                                        if let Some(item) = chosen_id {
-                                            // Delivered after the call returns, with the
-                                            // state no longer borrowed.
-                                            let chosen = Rc::clone(&chosen);
-                                            glib::MainContext::ref_thread_default().invoke_local(
-                                                move || {
-                                                    crate::gtk::backend::guarded(
-                                                        "tray menu choice",
-                                                        None,
-                                                        || (),
-                                                        || chosen(item),
-                                                    );
-                                                },
-                                            );
-                                        }
+                .method_call(crate::gtk::callbacks::dbus_method!(
+                    "tray menu method",
+                    move |_, _, _, _, method, parameters, invocation| {
+                        let state = calls.borrow();
+                        let reply = match method {
+                            "GetLayout" => Some(glib::Variant::tuple_from_iter([
+                                state.revision.to_variant(),
+                                layout(&state),
+                            ])),
+                            "GetGroupProperties" => {
+                                let ids =
+                                    parameters.child_value(0).get::<Vec<i32>>().unwrap_or_default();
+                                let groups: Vec<(i32, HashMap<String, glib::Variant>)> = ids
+                                    .into_iter()
+                                    .filter_map(|id| {
+                                        let (_, label) = state
+                                            .menu
+                                            .get(usize::try_from(id).ok()?.checked_sub(1)?)?;
+                                        Some((
+                                            id,
+                                            HashMap::from([(
+                                                "label".to_owned(),
+                                                label.to_variant(),
+                                            )]),
+                                        ))
+                                    })
+                                    .collect();
+                                Some((groups,).to_variant())
+                            }
+                            "GetProperty" => {
+                                Some((glib::Variant::from_variant(&"".to_variant()),).to_variant())
+                            }
+                            "Event" => {
+                                let (id, event) = (
+                                    parameters.child_value(0).get::<i32>(),
+                                    parameters.child_value(1).get::<String>(),
+                                );
+                                if event.as_deref() == Some("clicked") {
+                                    let chosen_id = id
+                                        .and_then(|id| usize::try_from(id).ok()?.checked_sub(1))
+                                        .and_then(|index| state.menu.get(index))
+                                        .map(|(id, _)| id.clone());
+                                    if let Some(item) = chosen_id {
+                                        // Delivered after the call returns, with the
+                                        // state no longer borrowed.
+                                        let chosen = Rc::clone(&chosen);
+                                        glib::MainContext::ref_thread_default().invoke_local(
+                                            crate::gtk::callbacks::callback!(
+                                                "tray menu choice",
+                                                None,
+                                                || (),
+                                                move || chosen(item)
+                                            ),
+                                        );
                                     }
-                                    None
                                 }
-                                "EventGroup" => Some((Vec::<i32>::new(),).to_variant()),
-                                "AboutToShow" => Some((false,).to_variant()),
-                                "AboutToShowGroup" => {
-                                    Some((Vec::<i32>::new(), Vec::<i32>::new()).to_variant())
-                                }
-                                _ => None,
-                            };
-                            invocation.return_value(reply.as_ref());
-                        },
-                    );
-                })
-                .property(|_, _, _, _, property| {
-                    crate::gtk::backend::guarded(
-                        "tray menu property",
-                        None,
-                        || Vec::<String>::new().to_variant(),
-                        || match property {
-                            "Version" => 3_u32.to_variant(),
-                            "TextDirection" => "ltr".to_variant(),
-                            "Status" => "normal".to_variant(),
-                            _ => Vec::<String>::new().to_variant(),
-                        },
-                    )
-                })
+                                None
+                            }
+                            "EventGroup" => Some((Vec::<i32>::new(),).to_variant()),
+                            "AboutToShow" => Some((false,).to_variant()),
+                            "AboutToShowGroup" => {
+                                Some((Vec::<i32>::new(), Vec::<i32>::new()).to_variant())
+                            }
+                            _ => None,
+                        };
+                        invocation.return_value(reply.as_ref());
+                    }
+                ))
+                .property(crate::gtk::callbacks::callback!(
+                    "tray menu property",
+                    None,
+                    || Vec::<String>::new().to_variant(),
+                    move |_, _, _, _, property| match property {
+                        "Version" => 3_u32.to_variant(),
+                        "TextDirection" => "ltr".to_variant(),
+                        "Status" => "normal".to_variant(),
+                        _ => Vec::<String>::new().to_variant(),
+                    }
+                ))
                 .build()
                 .map_err(|error| error.to_string())?,
         );

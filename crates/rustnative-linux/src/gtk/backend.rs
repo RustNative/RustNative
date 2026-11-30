@@ -129,13 +129,21 @@ pub(crate) struct Backend {
     error: RefCell<Option<Error>>,
     /// The main loop `run` is blocked in, if any (a harness has none).
     main_loop: RefCell<Option<glib::MainLoop>>,
-    /// The action the running piece of work resolved for a panic: what a
-    /// callback nested in it applies, since the state cannot be borrowed
-    /// to ask again.
-    work_action: Cell<PanicAction>,
+    /// Which backend this is on its thread: callbacks made under another
+    /// one do nothing (`callbacks::run`).
+    generation: u64,
+    /// Windows whose close after a panic is already scheduled: one close
+    /// per window, however often its callbacks panic before it runs.
+    pending_closes: RefCell<std::collections::HashSet<WindowId>>,
 }
 
 thread_local! {
+    /// The action the innermost guarded GTK entry on this thread resolved
+    /// for a panic: what a callback nested in it applies, since the state
+    /// cannot be borrowed to ask again. Set and restored by every entry.
+    static ENTRY_ACTION: Cell<Option<PanicAction>> = const { Cell::new(None) };
+    /// The last backend generation handed out on this thread.
+    static GENERATIONS: Cell<u64> = const { Cell::new(0) };
     /// The backend running on this (the GTK) thread, if any. Callbacks find
     /// it here rather than capturing it, so a widget never keeps the
     /// backend alive and a callback reached after `run` ends finds nothing.
@@ -187,18 +195,22 @@ pub(crate) fn answer<R>(
 /// Runs the body of a GLib virtual function or signal handler: a host
 /// callback GLib calls through an `extern "C"` trampoline that does not
 /// catch, so a panic would abort the process whatever the panic policy
-/// says. The host gets `fallback()` (the virtual function's neutral
-/// answer), and the action the policy resolved before the body ran is
-/// applied to `window`, the window whose widget or signal it is:
+/// says. (Closures reach here through `callbacks::callback!`.) The host
+/// gets `fallback()` (the virtual function's neutral answer), and the
+/// action resolved before the body ran is applied to `window`, the window
+/// whose widget or signal it is:
 /// - `Terminate` (the policy, or `CloseWindow` for the primary or the last
 ///   window, or for a callback that cannot tell its window): the run ends;
 /// - `CloseWindow`: that window closes from its own idle source, never
-///   inside GTK's layout or paint, nor from a synchronous `post`'s drain;
+///   inside GTK's layout or paint, nor from a synchronous `post`'s drain,
+///   and once however often it panics before then;
 /// - `Continue`: nothing more.
 ///
-/// Inside a piece of work the work's resolved action stands (for this
-/// callback's window). The `ffi_entries` source test holds every such
-/// callback to this.
+/// A callback nested in another guarded entry applies that entry's action,
+/// retargeted to its own window only when that window is not the primary
+/// (the primary cannot close on its own): otherwise it ends the run. With
+/// no backend running (a service's callback after the run, a D-Bus call
+/// before it) a panic is contained: nothing is running to end.
 pub(crate) fn guarded<R>(
     entry: &'static str,
     window: Option<WindowId>,
@@ -206,14 +218,18 @@ pub(crate) fn guarded<R>(
     f: impl FnOnce() -> R,
 ) -> R {
     let backend = current();
-    let action = match (rustnative_core::panic::entry_contains(), &backend) {
-        (Some(false), _) | (None, None) => PanicAction::Terminate,
-        (Some(true), None) => PanicAction::Continue,
-        (Some(true), Some(backend)) => backend.nested_action(window),
-        (None, Some(backend)) => backend.action_for(window),
+    let outer = ENTRY_ACTION.with(Cell::get);
+    let action = match (outer, rustnative_core::panic::entry_contains(), &backend) {
+        (Some(outer), ..) => nested_action(outer, window),
+        (None, Some(false), _) => PanicAction::Terminate,
+        (None, Some(true), _) | (None, None, None) => PanicAction::Continue,
+        (None, None, Some(backend)) => backend.action_for(window),
     };
     let contains = action != PanicAction::Terminate;
-    match rustnative_core::panic::guarded(entry, contains, f) {
+    ENTRY_ACTION.with(|slot| slot.set(Some(action)));
+    let outcome = rustnative_core::panic::guarded(entry, contains, f);
+    ENTRY_ACTION.with(|slot| slot.set(outer));
+    match outcome {
         Ok(value) => value,
         Err(message) => {
             if let Some(backend) = backend {
@@ -222,16 +238,24 @@ pub(crate) fn guarded<R>(
                         super::teardown::restore();
                         backend.finish(Some(Error::ComponentPanicked { message }));
                     }
-                    PanicAction::CloseWindow(target) => {
-                        // Its own source: a `post` made before the main
-                        // loop runs again cannot drain it.
-                        glib::idle_add_local_once(move || post(Work::ClosePanicked(target)));
-                    }
+                    PanicAction::CloseWindow(target) => backend.close_after_panic(target),
                     _ => {}
                 }
             }
             fallback()
         }
+    }
+}
+
+/// The action of a panic in a callback for `window` nested in an entry
+/// that resolved `outer`.
+fn nested_action(outer: PanicAction, window: Option<WindowId>) -> PanicAction {
+    match (outer, window) {
+        (PanicAction::CloseWindow(_), Some(window)) if window != WindowId::PRIMARY => {
+            PanicAction::CloseWindow(window)
+        }
+        (PanicAction::CloseWindow(_), _) => PanicAction::Terminate,
+        (action, _) => action,
     }
 }
 
@@ -260,7 +284,11 @@ impl Backend {
             finished: Cell::new(false),
             error: RefCell::new(None),
             main_loop: RefCell::new(None),
-            work_action: Cell::new(PanicAction::Terminate),
+            generation: GENERATIONS.with(|last| {
+                last.set(last.get() + 1);
+                last.get()
+            }),
+            pending_closes: RefCell::new(std::collections::HashSet::new()),
         });
         CURRENT.with(|current| *current.borrow_mut() = Some(Rc::clone(&backend)));
         backend
@@ -337,20 +365,21 @@ impl Backend {
         }
         // Above GTK's redraw priority, so queued work is realized in the
         // frame that follows the input that caused it.
-        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, || {
-            guarded(
+        glib::idle_add_local_full(
+            glib::Priority::HIGH_IDLE,
+            crate::gtk::callbacks::callback!(
                 "drain idle",
                 None,
                 || glib::ControlFlow::Break,
-                || {
+                move || {
                     if let Some(backend) = current() {
                         backend.drain_scheduled.set(false);
                         backend.drain();
                     }
                     glib::ControlFlow::Break
-                },
-            )
-        });
+                }
+            ),
+        );
     }
 
     /// Runs every queued item, unless work is already running (which will
@@ -403,9 +432,10 @@ impl Backend {
         f: impl FnOnce(&mut WindowRegistry) -> Result<(Flow, R), Error>,
     ) -> Option<R> {
         let action = self.action_for(Some(window));
-        self.work_action.set(action);
         let contains = action != PanicAction::Terminate;
+        let outer = ENTRY_ACTION.with(|slot| slot.replace(Some(action)));
         let outcome = rustnative_core::panic::guarded("GTK work", contains, || self.enter(f));
+        ENTRY_ACTION.with(|slot| slot.set(outer));
         match outcome {
             Ok(Ok((flow, value))) => {
                 if flow == Flow::Finished {
@@ -450,13 +480,28 @@ impl Backend {
         })
     }
 
-    /// A contained panic in a callback nested in the running work: the
-    /// work's action, for the callback's own window when it knows it.
-    fn nested_action(&self, window: Option<WindowId>) -> PanicAction {
-        match (self.work_action.get(), window) {
-            (PanicAction::CloseWindow(_), Some(window)) => PanicAction::CloseWindow(window),
-            (action, _) => action,
+    /// This backend's generation on its thread (`callbacks`).
+    pub(crate) const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Closes `window` after a panic in one of its callbacks, from its own
+    /// idle source, once.
+    fn close_after_panic(&self, window: WindowId) {
+        if !self.pending_closes.borrow_mut().insert(window) {
+            return;
         }
+        glib::idle_add_local_once(super::callbacks::callback!(
+            "close after a panic",
+            None,
+            || (),
+            move || {
+                if let Some(backend) = current() {
+                    backend.pending_closes.borrow_mut().remove(&window);
+                }
+                post(Work::ClosePanicked(window));
+            }
+        ));
     }
 
     /// Applies the application's panic policy to a caught panic.

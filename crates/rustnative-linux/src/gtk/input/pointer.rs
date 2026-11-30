@@ -545,10 +545,18 @@ impl WindowRegistry {
             .min();
         if let Some(deadline) = next {
             let wait = deadline.saturating_sub(now).max(std::time::Duration::from_millis(1));
-            runtime.input.long_press = Some(glib::timeout_add_local_once(wait, move || {
-                // The source has fired; forgetting its id is the backend's job.
-                post(Work::LongPress(window));
-            }));
+            runtime.input.long_press = Some(glib::timeout_add_local_once(
+                wait,
+                crate::gtk::callbacks::callback!(
+                    "timeout_add_local_once",
+                    None,
+                    || (),
+                    move || {
+                        // The source has fired; forgetting its id is the backend's job.
+                        post(Work::LongPress(window));
+                    }
+                ),
+            ));
         }
     }
 

@@ -114,44 +114,41 @@ pub(crate) fn watch_startup(window: &gtk::Window) {
     if perf::reached(StartupPhase::FirstContent) {
         return;
     }
-    window.connect_map(|window| {
-        crate::gtk::backend::guarded(
-            "window map",
-            None,
-            || (),
-            || {
-                let Some(clock) = window.frame_clock() else { return };
-                clock.connect_after_paint(|_| {
-                    crate::gtk::backend::guarded(
-                        "after-paint",
-                        None,
-                        || (),
-                        || {
-                            if !perf::mark(StartupPhase::FirstContent) {
-                                return;
+    window.connect_map(crate::gtk::callbacks::callback!(
+        "window map",
+        None,
+        || (),
+        move |window| {
+            let Some(clock) = window.frame_clock() else { return };
+            clock.connect_after_paint(crate::gtk::callbacks::callback!(
+                "after-paint",
+                None,
+                || (),
+                move |_| {
+                    if !perf::mark(StartupPhase::FirstContent) {
+                        return;
+                    }
+                    // The lowest priority: runs once nothing else is waiting.
+                    gtk::glib::idle_add_local_full(
+                        gtk::glib::Priority::LOW,
+                        crate::gtk::callbacks::callback!(
+                            "startup idle",
+                            None,
+                            || gtk::glib::ControlFlow::Break,
+                            move || {
+                                let exit = std::env::var("RUSTNATIVE_EXIT_AT")
+                                    .is_ok_and(|value| value == "interactive");
+                                if perf::mark(StartupPhase::Interactive) && exit {
+                                    if let Some(backend) = super::backend::current() {
+                                        backend.quit();
+                                    }
+                                }
+                                gtk::glib::ControlFlow::Break
                             }
-                            // The lowest priority: runs once nothing else is waiting.
-                            gtk::glib::idle_add_local_full(gtk::glib::Priority::LOW, || {
-                                crate::gtk::backend::guarded(
-                                    "startup idle",
-                                    None,
-                                    || gtk::glib::ControlFlow::Break,
-                                    || {
-                                        let exit = std::env::var("RUSTNATIVE_EXIT_AT")
-                                            .is_ok_and(|value| value == "interactive");
-                                        if perf::mark(StartupPhase::Interactive) && exit {
-                                            if let Some(backend) = super::backend::current() {
-                                                backend.quit();
-                                            }
-                                        }
-                                        gtk::glib::ControlFlow::Break
-                                    },
-                                )
-                            });
-                        },
+                        ),
                     );
-                });
-            },
-        );
-    });
+                }
+            ));
+        }
+    ));
 }

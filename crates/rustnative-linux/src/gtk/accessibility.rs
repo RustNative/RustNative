@@ -242,7 +242,7 @@ impl AccessibilityBridge {
             let virtual_element = existing.unwrap_or_else(|| {
                 let created = RnVirtual::new(&host_widget, role, element.bounds(), window);
                 let (target, id) = (node.id, element.id());
-                created.connect_value_requested(move |value| {
+                created.on_value_requested(move |value| {
                     crate::gtk::backend::guarded(
                         "virtual element set value",
                         Some(window),

@@ -11,6 +11,7 @@ mod app;
 #[cfg(test)]
 mod atspi_reader;
 pub(crate) mod backend;
+pub(crate) mod callbacks;
 pub(crate) mod canvas;
 mod context;
 pub(crate) mod embed;

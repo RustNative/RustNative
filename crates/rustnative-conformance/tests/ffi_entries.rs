@@ -5,17 +5,23 @@
 //! A panic that unwinds out of an `extern "C"` or `extern "system"`
 //! function aborts the process, whatever the application's panic policy
 //! says. So the whole body of every such function in a backend's sources,
-//! of every COM method a `#[implement]` object answers, of every virtual
-//! function a GLib subclass overrides, and of every GLib signal closure
-//! (`.connect_…`) is one call to the backend's guarded entry: `guarded` (or
-//! `guarded_com`) on Windows and GTK, which route into
-//! `rustnative_core::panic::guarded`; `guard` for JNI natives and the
-//! interop runtime. A signal closure may instead be one call that only
-//! queues work ([`QUEUEING`]). Nothing that calls anything may follow the
-//! guard call. A function that must not be wrapped is on [`ALLOWED`] with
-//! the reason; a signal handler there must also contain no call that can
-//! panic, since it cannot allocate to catch one. That check reads the
-//! handler's own text, not the functions it calls.
+//! of every COM method a `#[implement]` object answers, and of every
+//! virtual function a GLib subclass overrides is one call to the backend's
+//! guarded entry: `guarded` (or `guarded_com`) on Windows and GTK, which
+//! route into `rustnative_core::panic::guarded`; `guard` for JNI natives
+//! and the interop runtime. Nothing that calls anything may follow it.
+//!
+//! A closure handed to the toolkit (GLib, GIO, GTK, GDK, libsoup) is made
+//! only by `gtk::callbacks` (`callback!`, `dbus_method!`), which guards it
+//! itself: outside that module, every registration's callback argument is
+//! one of those macros, and a registration with any other argument — a
+//! literal closure, a closure in a variable, a function item, another
+//! macro, a forwarded parameter — fails, so the rule fails closed.
+//!
+//! A function that must not be wrapped is on [`ALLOWED`] with the reason;
+//! a signal handler there must also contain no call that can panic, since
+//! it cannot allocate to catch one. That check reads the handler's own
+//! text, not the functions it calls.
 
 #![allow(
     clippy::string_slice,
@@ -48,7 +54,7 @@ const ENTRIES: [&str; 3] = ["guarded", "guarded_com", "guard"];
 /// Host callbacks that are not wrapped: file (relative to `crates/`),
 /// function, whether it is a signal handler (and so must contain no
 /// panicking call), and why.
-const ALLOWED: [(&str, &str, bool, &str); 16] = [
+const ALLOWED: [(&str, &str, bool, &str); 17] = [
     (
         "rustnative-tui/src/term/unix.rs",
         "on_signal",
@@ -80,6 +86,12 @@ const ALLOWED: [(&str, &str, bool, &str); 16] = [
         "end_sizing",
         false,
         "a test-only timer procedure (cfg(test))",
+    ),
+    (
+        "rustnative-linux/src/services/data.rs",
+        "connect_size_prepared",
+        false,
+        "guarded inside its closure, not yet through `callback!`: the file was another unit's work in progress during U07; moving it is owed (OWED.md)",
     ),
     (
         "rustnative-linux/src/desktop/fake_bus.rs",
@@ -135,13 +147,6 @@ const PANICKING: [&str; 9] = [
     "vec!",
     "to_string(",
 ];
-
-/// What a host callback's body may consist of besides one of
-/// [`ENTRIES`]: a GLib signal closure may also be a single call that only
-/// queues work (`post`, `post_later`, `report`) or answers through the
-/// guarded work loop (`answer`). Their arguments are evaluated outside the
-/// guard, so they must stay plain values.
-const QUEUEING: [&str; 4] = ["post", "post_later", "report", "answer"];
 
 /// A host callback found in a source file.
 struct Callback {
@@ -373,36 +378,72 @@ fn callbacks(file: &str, text: &str) -> Vec<Callback> {
         }
         offset += line.len();
     }
-    found.extend(signal_closures(file, &code));
+    found.extend(registrations(file, &code));
     found
 }
 
-/// How a call hands GLib a closure it calls back later, through a
-/// trampoline that does not catch:
-/// - a call through a toolkit path (`glib::…`, `gio::…`, `gtk::…`,
-///   `gdk::…`, `soup::…`) with a closure argument;
-/// - a method whose name says it registers one: a signal's `connect_…`, the
-///   main loop's `idle_add…`, `timeout_add…`, `invoke…` and
-///   `add_tick_callback`, a D-Bus object's `method_call` and `property`,
-///   and any `…_async` call's ready callback.
-const TOOLKIT_PATHS: [&str; 6] = ["glib::", "gio::", "gtk::", "gdk::", "gdk_pixbuf::", "soup::"];
-const REGISTRATION_PREFIXES: [&str; 4] = ["connect_", "idle_add", "timeout_add", "invoke"];
-const REGISTRATION_NAMES: [&str; 3] = ["add_tick_callback", "method_call", "property"];
+/// The module that alone hands the toolkit closures.
+const REGISTRATION_MODULE: &str = "rustnative-linux/src/gtk/callbacks.rs";
 
-fn is_registration(path: &str, name: &str, method: bool) -> bool {
-    // The toolkit's own paths (`gtk::glib::…` included), not this crate's
-    // (`crate::gtk::backend::guarded` is the guard itself).
+/// How a call hands GLib a closure it calls back later, through a
+/// trampoline that does not catch: any call through a toolkit path
+/// (`glib::…`, `gio::…`, `gtk::…`, `gdk::…`, `soup::…`, not `crate::…`),
+/// and any call, method or not, whose name says it registers one (a
+/// signal's `connect_…`, the main loop's `idle_add…`, `timeout_add…`,
+/// `invoke…` and `add_tick_callback`, a D-Bus object's `method_call` and
+/// `property`, an `…_async` call's ready callback).
+const TOOLKIT_PATHS: [&str; 6] = ["glib::", "gio::", "gtk::", "gdk::", "gdk_pixbuf::", "soup::"];
+const REGISTRATION_PREFIXES: [&str; 3] = ["connect_", "idle_add", "timeout_add"];
+const REGISTRATION_NAMES: [&str; 6] = [
+    "invoke",
+    "invoke_local",
+    "invoke_with_priority",
+    "invoke_local_with_priority",
+    "add_tick_callback",
+    "method_call",
+];
+/// What a registration's callback argument must be.
+const CALLBACK_MACROS: [&str; 2] = ["callback!", "dbus_method!"];
+
+/// Whether a call to `name` through `path` registers a callback: by name
+/// always (so `use glib::idle_add_local_once` cannot hide one), through a
+/// toolkit path when it is handed a closure.
+fn registers(path: &str, name: &str) -> (bool, bool) {
     let toolkit = TOOLKIT_PATHS.iter().any(|toolkit| path.starts_with(toolkit));
     let named = REGISTRATION_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
         || REGISTRATION_NAMES.contains(&name)
         || name.ends_with("_async");
-    toolkit || (named && (method || path.contains("::")))
+    (named, toolkit)
 }
 
-/// The closure argument of every call in `code` (blanked) that hands GLib
-/// a callback ([`is_registration`]).
-fn signal_closures(file: &str, code: &str) -> Vec<Callback> {
-    let entries: Vec<&str> = ENTRIES.iter().chain(QUEUEING.iter()).copied().collect();
+/// The top-level arguments of a call (blanked), trimmed. A closure with
+/// several parameters is split at their commas: its first piece still
+/// starts with `|`, which is all [`registrations`] reads.
+fn arguments_of(arguments: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = 0;
+    for (index, byte) in arguments.bytes().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                found.push(arguments[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    found.push(arguments[start..].trim());
+    found
+}
+
+/// Every toolkit registration in `code` (blanked), as a callback that is
+/// guarded when its callback argument is a [`CALLBACK_MACROS`] call.
+fn registrations(file: &str, code: &str) -> Vec<Callback> {
+    if file == REGISTRATION_MODULE {
+        return Vec::new();
+    }
     let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut found = Vec::new();
     for (open, _) in code.match_indices('(') {
@@ -414,70 +455,43 @@ fn signal_closures(file: &str, code: &str) -> Vec<Callback> {
         }
         let path_start =
             before[..name_start].rfind(|c: char| !(ident(c) || c == ':')).map_or(0, |at| at + 1);
-        let path = &before[path_start..open];
-        let method = before[..name_start].ends_with('.');
-        if is_registration(path, name, method) {
-            found.extend(closure_at(file, code, &entries, name_start));
+        let (named, toolkit) = registers(&before[path_start..open], name);
+        // A D-Bus object's `property` takes one argument, its getter; a
+        // builder's `property(name, value)` takes two.
+        let getter = name == "property" && before[..name_start].ends_with('.');
+        if !named && !toolkit && !getter {
+            continue;
         }
+        let Some(close) = matching(code.as_bytes(), open) else { continue };
+        let arguments = arguments_of(&code[open + 1..close]);
+        if getter && (arguments.len() != 1 || arguments[0].is_empty()) {
+            continue;
+        }
+        let named = named || getter;
+        let made_here = arguments.iter().any(|argument| {
+            argument.split_once('(').is_some_and(|(callee, _)| {
+                CALLBACK_MACROS.iter().any(|made| callee.trim_end().ends_with(made))
+            })
+        });
+        let closure = arguments.iter().any(|argument| {
+            argument.starts_with('|')
+                || argument.starts_with("move |")
+                || argument.starts_with("move||")
+        });
+        // A toolkit call with no closure and no macro hands nothing back;
+        // a registration by name with neither hands something unguarded.
+        if !made_here && !closure && !named {
+            continue;
+        }
+        found.push(Callback {
+            file: file.to_owned(),
+            name: name.to_owned(),
+            line: line_of(code, open),
+            body: code[open + 1..close].to_owned(),
+            guarded: made_here,
+        });
     }
     found
-}
-
-/// The registration call whose name starts at `at`, as a callback.
-fn closure_at(file: &str, code: &str, entries: &[&str], at: usize) -> Option<Callback> {
-    let bytes = code.as_bytes();
-    let name: String =
-        code[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-    let open = at + name.len();
-    if bytes.get(open) != Some(&b'(') {
-        return None;
-    }
-    let close = matching(bytes, open)?;
-    let arguments = &code[open + 1..close];
-    // The closure argument: an argument that starts with `|` (or `move
-    // |`), not a `|` inside one (a bitwise or of flags).
-    let body = closure_body(arguments)?;
-    let guarded = if body.starts_with('{') {
-        let end = matching(body.as_bytes(), 0).unwrap_or(body.len());
-        let inner = body.get(1..end).unwrap_or_default();
-        inner.trim().is_empty() || is_one_call(inner, entries)
-    } else {
-        is_one_call(body, entries)
-    };
-    Some(Callback {
-        file: file.to_owned(),
-        name,
-        line: line_of(code, at),
-        body: arguments.to_owned(),
-        guarded,
-    })
-}
-
-/// The body of the first closure among `arguments` (blanked), each
-/// argument split at its top-level commas.
-fn closure_body(arguments: &str) -> Option<&str> {
-    let bytes = arguments.as_bytes();
-    let mut depth = 0_usize;
-    let mut start = Some(0);
-    for (index, &byte) in bytes.iter().enumerate() {
-        // At the start of an argument: is it a closure? Its parameters
-        // may hold commas of their own, so it is read from here.
-        if let Some(from) = start.take() {
-            let argument = arguments[from..].trim_start();
-            let argument = argument.strip_prefix("move").map_or(argument, str::trim_start);
-            if let Some(parameters) = argument.strip_prefix('|') {
-                let end = parameters.find('|')?;
-                return Some(parameters[end + 1..].trim_start());
-            }
-        }
-        match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            b',' if depth == 0 => start = Some(index + 1),
-            _ => {}
-        }
-    }
-    None
 }
 
 /// The first words of `body`, for a message.
@@ -589,8 +603,8 @@ fn the_scan_reads_signatures_bodies_and_entries() {
         "let pointer: unsafe extern \"system\" fn(u32);\n",
         "extern fn bare() { guard(\"bare\", || ()) }\n",
         "fn helper(&self) { other() }\n",
-        "widget.connect_clicked(move |_| post(Work::Click));\n",
-        "widget.connect_changed(move |entry| { let text = entry.text(); post(text) });\n",
+        "widget.connect_clicked(callbacks::callback!(\"c\", None, || (), move |_| post(Work::Click)));\n",
+        "widget.connect_changed(move |entry| post(entry.text()));\n",
     );
     let found = callbacks("x.rs", source);
     let names: Vec<(&str, bool)> =
@@ -606,6 +620,36 @@ fn the_scan_reads_signatures_bodies_and_entries() {
             ("connect_changed", false),
         ]
     );
+    // Every way to hand the toolkit a callback other than the module's
+    // macros fails (U07 re-review 3, finding 4).
+    let unguarded = concat!(
+        "let on_done = move |r| done(r);\nstream.read_bytes_async(n, prio, None, on_done);\n",
+        "widget.connect_clicked(Self::clicked);\n",
+        "widget.connect_clicked(glib::clone!(#[weak] w, move |_| w.hide()));\n",
+        "widget.connect_closure(\"x\", false, glib::closure_local!(move |_: W| ()));\n",
+        "fn later(f: impl FnOnce() + 'static) { glib::idle_add_local_once(f); }\n",
+        "use glib::idle_add_local_once;\nidle_add_local_once(|| run());\n",
+        "gtk::enumerate_printers(|printer| found(printer), true);\n",
+        "context.invoke(move || post(Work::Pump(id)));\n",
+    );
+    let found = callbacks("x.rs", unguarded);
+    let names: Vec<(&str, bool)> =
+        found.iter().map(|callback| (callback.name.as_str(), callback.guarded)).collect();
+    assert_eq!(
+        names,
+        [
+            ("read_bytes_async", false),
+            ("connect_clicked", false),
+            ("connect_clicked", false),
+            ("connect_closure", false),
+            ("idle_add_local_once", false),
+            ("idle_add_local_once", false),
+            ("enumerate_printers", false),
+            ("invoke", false),
+        ]
+    );
+    // The module itself may hand them anything.
+    assert!(callbacks(REGISTRATION_MODULE, "glib::idle_add_local_once(f);\n").is_empty());
     let bound = "let taken = super::guard(\"k\", || { x() });\n if taken { 1 } else { 0 }";
     assert!(is_one_call(bound, &ENTRIES));
     assert!(is_one_call("$crate::__private::guard(\"JNI_OnLoad\", || 0)", &ENTRIES));

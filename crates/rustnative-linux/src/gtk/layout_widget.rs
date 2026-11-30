@@ -230,12 +230,12 @@ impl RnLayout {
     }
 
     /// Calls `callback` with the size on every allocation.
-    pub(crate) fn connect_allocated(&self, callback: impl Fn(i32, i32) + 'static) {
+    pub(crate) fn on_allocated(&self, callback: impl Fn(i32, i32) + 'static) {
         *self.imp().on_allocate.borrow_mut() = Some(Box::new(callback));
     }
 
     /// Calls `callback` with the new size whenever an allocation changes it.
-    pub(crate) fn connect_resized(&self, callback: impl Fn(i32, i32) + 'static) {
+    pub(crate) fn on_resized(&self, callback: impl Fn(i32, i32) + 'static) {
         *self.imp().on_resize.borrow_mut() = Some(Box::new(callback));
     }
 
@@ -352,23 +352,25 @@ impl RnControl {
     }
 
     /// Calls `callback` when assistive technology activates the control.
-    pub(crate) fn connect_activated(&self, callback: impl Fn() + 'static) {
+    pub(crate) fn on_activated(&self, callback: impl Fn() + 'static) {
         let control = self.downgrade();
-        self.connect_local("activate", false, move |_| {
-            crate::gtk::backend::guarded(
+        self.connect_local(
+            "activate",
+            false,
+            crate::gtk::callbacks::callback!(
                 "RnControl activate",
                 control.upgrade().and_then(|control| crate::gtk::registry::window_of(&control)),
                 || None,
-                || {
+                move |_| {
                     callback();
                     None
-                },
-            )
-        });
+                }
+            ),
+        );
     }
 
     /// Calls `callback` when assistive technology sets its value.
-    pub(crate) fn connect_value_requested(&self, callback: impl Fn(f64) + 'static) {
+    pub(crate) fn on_value_requested(&self, callback: impl Fn(f64) + 'static) {
         *self.imp().on_set_value.borrow_mut() = Some(Box::new(callback));
     }
 }

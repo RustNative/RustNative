@@ -102,19 +102,17 @@ impl Watchers {
             }
         }
         let monitor = gio::MemoryMonitor::dup_default();
-        let handler = monitor.connect_low_memory_warning(|_, level| {
-            crate::gtk::backend::guarded(
-                "low memory warning",
-                None,
-                || (),
-                || {
-                    use glib::translate::IntoGlib as _;
-                    if level.into_glib() >= gio::MemoryMonitorWarningLevel::Low.into_glib() {
-                        report(Lifecycle::LowMemory);
-                    }
-                },
-            );
-        });
+        let handler = monitor.connect_low_memory_warning(crate::gtk::callbacks::callback!(
+            "low memory warning",
+            None,
+            || (),
+            move |_, level| {
+                use glib::translate::IntoGlib as _;
+                if level.into_glib() >= gio::MemoryMonitorWarningLevel::Low.into_glib() {
+                    report(Lifecycle::LowMemory);
+                }
+            }
+        ));
         watchers.memory = Some((monitor, handler));
         watchers
     }
@@ -128,16 +126,19 @@ impl Watchers {
         if let Some(previous) = self.flush.borrow_mut().take() {
             previous.remove();
         }
-        let source = glib::timeout_add_local_once(IDLE_FLUSH, || {
-            post(Work::Call(Box::new(|registry| {
-                registry.lifecycle_watchers().flush.borrow_mut().take();
-                super::best_effort(
-                    registry.with_application(rustnative_core::Application::flush_state),
-                    "flushing state when idle",
-                    "the next flush retries",
-                );
-            })));
-        });
+        let source = glib::timeout_add_local_once(
+            IDLE_FLUSH,
+            crate::gtk::callbacks::callback!("timeout_add_local_once", None, || (), move || {
+                post(Work::Call(Box::new(|registry| {
+                    registry.lifecycle_watchers().flush.borrow_mut().take();
+                    super::best_effort(
+                        registry.with_application(rustnative_core::Application::flush_state),
+                        "flushing state when idle",
+                        "the next flush retries",
+                    );
+                })));
+            }),
+        );
         *self.flush.borrow_mut() = Some(source);
     }
 
@@ -262,24 +263,22 @@ pub(crate) fn restore_placement(window: &gtk::Window, placement: Placement) {
     if !on_screen {
         return;
     }
-    window.connect_map(move |window| {
-        crate::gtk::backend::guarded(
-            "window map",
-            None,
-            || (),
-            || {
-                if let Some((display, xid)) = x11(window) {
-                    // The window manager may offset this by its frame, as it does
-                    // for any client-requested position.
-                    // SAFETY: a live display and the mapped window.
-                    unsafe {
-                        x11::xlib::XMoveWindow(display, xid, x, y);
-                        x11::xlib::XFlush(display);
-                    }
+    window.connect_map(crate::gtk::callbacks::callback!(
+        "window map",
+        None,
+        || (),
+        move |window| {
+            if let Some((display, xid)) = x11(window) {
+                // The window manager may offset this by its frame, as it does
+                // for any client-requested position.
+                // SAFETY: a live display and the mapped window.
+                unsafe {
+                    x11::xlib::XMoveWindow(display, xid, x, y);
+                    x11::xlib::XFlush(display);
                 }
-            },
-        );
-    });
+            }
+        }
+    ));
 }
 
 #[cfg(test)]

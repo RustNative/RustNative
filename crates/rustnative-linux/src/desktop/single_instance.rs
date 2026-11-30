@@ -123,34 +123,30 @@ fn claim_on(
     let Some(interface) = info.lookup_interface(INTERFACE) else { return Claim::Unavailable };
     let registration = connection
         .register_object(&object_path(app_id), &interface)
-        .method_call(move |_, _, _, _, method, parameters, invocation| {
-            crate::gtk::backend::guarded(
-                "single-instance method",
-                None,
-                || (),
-                || {
-                    let activation = match method {
-                        "Open" => parameters
-                            .get::<(Vec<String>, HashMap<String, glib::Variant>)>()
-                            .map(|(uris, data)| Activation {
-                                url: uris.into_iter().next(),
-                                token: token_of(&data),
-                            }),
-                        "Activate" => parameters
-                            .get::<(HashMap<String, glib::Variant>,)>()
-                            .map(|(data,)| Activation { url: None, token: token_of(&data) }),
-                        "ActivateAction" => parameters
-                            .get::<(String, Vec<glib::Variant>, HashMap<String, glib::Variant>)>()
-                            .map(|(_, _, data)| Activation { url: None, token: token_of(&data) }),
-                        _ => None,
-                    };
-                    if let Some(activation) = activation {
-                        activated(activation);
-                    }
-                    invocation.return_value(None);
-                },
-            );
-        })
+        .method_call(crate::gtk::callbacks::dbus_method!(
+            "single-instance method",
+            move |_, _, _, _, method, parameters, invocation| {
+                let activation = match method {
+                    "Open" => parameters
+                        .get::<(Vec<String>, HashMap<String, glib::Variant>)>()
+                        .map(|(uris, data)| Activation {
+                            url: uris.into_iter().next(),
+                            token: token_of(&data),
+                        }),
+                    "Activate" => parameters
+                        .get::<(HashMap<String, glib::Variant>,)>()
+                        .map(|(data,)| Activation { url: None, token: token_of(&data) }),
+                    "ActivateAction" => parameters
+                        .get::<(String, Vec<glib::Variant>, HashMap<String, glib::Variant>)>()
+                        .map(|(_, _, data)| Activation { url: None, token: token_of(&data) }),
+                    _ => None,
+                };
+                if let Some(activation) = activation {
+                    activated(activation);
+                }
+                invocation.return_value(None);
+            }
+        ))
         .build()
         .ok();
     let reply = connection.call_sync(

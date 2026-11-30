@@ -101,18 +101,11 @@ impl HttpService for SoupHttp {
         let (reply, answer) = tokio::sync::oneshot::channel();
         let worker =
             worker().ok_or_else(|| ServiceError::new("the HTTP thread could not start"))?;
-        worker.invoke(move || {
-            crate::gtk::backend::guarded(
-                "http invoke",
-                None,
-                || (),
-                || {
-                    glib::MainContext::ref_thread_default().spawn_local(async move {
-                        let _ = reply.send(send(&agent, &pins, &request).await);
-                    });
-                },
-            );
-        });
+        worker.invoke(crate::gtk::callbacks::callback!("http invoke", None, || (), move || {
+            glib::MainContext::ref_thread_default().spawn_local(async move {
+                let _ = reply.send(send(&agent, &pins, &request).await);
+            });
+        }));
         answer.await.map_err(|_| ServiceError::new("the HTTP thread stopped"))?
     }
 }
@@ -178,33 +171,31 @@ async fn send(
         let secure = std::cell::Cell::new(uri.scheme() == "https");
         let home = origin(&uri);
         let followed = std::cell::Cell::new(0_u32);
-        message.connect_restarted(move |message| {
-            crate::gtk::backend::guarded(
-                "http restarted",
-                None,
-                || (),
-                || {
-                    followed.set(followed.get() + 1);
-                    let next = message.uri();
-                    let downgrade =
-                        secure.get() && next.as_ref().is_some_and(|uri| uri.scheme() == "http");
-                    secure.set(next.as_ref().is_some_and(|uri| uri.scheme() == "https"));
-                    if downgrade {
-                        refuse("a redirect from https to http is not followed".to_owned());
-                    } else if followed.get() > HttpRequest::MAX_REDIRECTS {
-                        refuse(format!("more than {} redirects", HttpRequest::MAX_REDIRECTS));
-                    } else if next.as_ref().map(origin) != Some(home.clone()) {
-                        // Another origin: no credentials go with it (libsoup before
-                        // the CVE-2025-46421 fix would send them).
-                        if let Some(headers) = message.request_headers() {
-                            for name in rustnative_core::services::CREDENTIAL_HEADERS {
-                                headers.remove(name);
-                            }
+        message.connect_restarted(crate::gtk::callbacks::callback!(
+            "http restarted",
+            None,
+            || (),
+            move |message| {
+                followed.set(followed.get() + 1);
+                let next = message.uri();
+                let downgrade =
+                    secure.get() && next.as_ref().is_some_and(|uri| uri.scheme() == "http");
+                secure.set(next.as_ref().is_some_and(|uri| uri.scheme() == "https"));
+                if downgrade {
+                    refuse("a redirect from https to http is not followed".to_owned());
+                } else if followed.get() > HttpRequest::MAX_REDIRECTS {
+                    refuse(format!("more than {} redirects", HttpRequest::MAX_REDIRECTS));
+                } else if next.as_ref().map(origin) != Some(home.clone()) {
+                    // Another origin: no credentials go with it (libsoup before
+                    // the CVE-2025-46421 fix would send them).
+                    if let Some(headers) = message.request_headers() {
+                        for name in rustnative_core::services::CREDENTIAL_HEADERS {
+                            headers.remove(name);
                         }
                     }
-                },
-            );
-        });
+                }
+            }
+        ));
     }
     let timer = {
         let (refuse, limit) = (refuse.clone(), request.time_limit());
@@ -249,38 +240,35 @@ async fn exchange(
         // request is written.
         // Connected by name: the binding's typed handler assumes a stream
         // with every event, and libsoup passes none while resolving.
-        message.connect_local("network-event", false, move |values| {
-            crate::gtk::backend::guarded(
-                "http network event",
-                None,
-                || None,
-                || {
-                    let event =
-                        values.get(1).and_then(|value| value.get::<gio::SocketClientEvent>().ok());
-                    if event != Some(gio::SocketClientEvent::TlsHandshaked) {
-                        return None;
-                    }
-                    let connection = values
-                        .get(2)
-                        .and_then(|value| value.get::<Option<gio::IOStream>>().ok())
-                        .flatten();
-                    let digest = connection
-                        .and_then(|connection| connection.downcast::<gio::TlsConnection>().ok())
-                        .as_ref()
-                        .and_then(gio::prelude::TlsConnectionExt::peer_certificate)
-                        .and_then(|certificate| {
-                            certificate.property::<Option<glib::ByteArray>>("certificate")
-                        })
-                        .and_then(|der| sha256(&der));
-                    if !digest.is_some_and(|digest| pins.allows(&host, &digest)) {
-                        *verdict.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                            Some(format!("{host}'s certificate matches none of its pins"));
-                        cancel.cancel();
-                    }
-                    None
-                },
-            )
-        });
+        message.connect_local(
+            "network-event",
+            false,
+            crate::gtk::callbacks::callback!("http network event", None, || None, move |values| {
+                let event =
+                    values.get(1).and_then(|value| value.get::<gio::SocketClientEvent>().ok());
+                if event != Some(gio::SocketClientEvent::TlsHandshaked) {
+                    return None;
+                }
+                let connection = values
+                    .get(2)
+                    .and_then(|value| value.get::<Option<gio::IOStream>>().ok())
+                    .flatten();
+                let digest = connection
+                    .and_then(|connection| connection.downcast::<gio::TlsConnection>().ok())
+                    .as_ref()
+                    .and_then(gio::prelude::TlsConnectionExt::peer_certificate)
+                    .and_then(|certificate| {
+                        certificate.property::<Option<glib::ByteArray>>("certificate")
+                    })
+                    .and_then(|der| sha256(&der));
+                if !digest.is_some_and(|digest| pins.allows(&host, &digest)) {
+                    *verdict.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(format!("{host}'s certificate matches none of its pins"));
+                    cancel.cancel();
+                }
+                None
+            }),
+        );
     }
     let dropped = || glib::Error::new(gio::IOErrorEnum::Cancelled, "libsoup dropped the request");
     let (done, result) = tokio::sync::oneshot::channel();
@@ -288,16 +276,9 @@ async fn exchange(
         message,
         glib::Priority::DEFAULT,
         Some(cancellable),
-        move |outcome| {
-            crate::gtk::backend::guarded(
-                "http send",
-                None,
-                || (),
-                || {
-                    let _ = done.send(outcome);
-                },
-            );
-        },
+        crate::gtk::callbacks::callback!("http send", None, || (), move |outcome| {
+            let _ = done.send(outcome);
+        }),
     );
     let stream = result.await.map_err(|_| dropped())??;
     let mut body = Vec::new();
@@ -307,16 +288,9 @@ async fn exchange(
             64 * 1024,
             glib::Priority::DEFAULT,
             Some(cancellable),
-            move |outcome| {
-                crate::gtk::backend::guarded(
-                    "http read",
-                    None,
-                    || (),
-                    || {
-                        let _ = done.send(outcome);
-                    },
-                );
-            },
+            crate::gtk::callbacks::callback!("http read", None, || (), move |outcome| {
+                let _ = done.send(outcome);
+            }),
         );
         let chunk = result.await.map_err(|_| dropped())??;
         if chunk.is_empty() {

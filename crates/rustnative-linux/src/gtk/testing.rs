@@ -143,17 +143,15 @@ pub(crate) fn wait_frames(widget: &impl IsA<gtk::Widget>, frames: u32) {
     let seen = Rc::new(std::cell::Cell::new(0_u32));
     let counter = Rc::clone(&seen);
     // A tick callback keeps the clock running even when nothing redraws.
-    let id = widget.as_ref().add_tick_callback(move |_, _| {
-        super::backend::guarded(
-            "test frame counter",
-            None,
-            || glib::ControlFlow::Break,
-            || {
-                counter.set(counter.get() + 1);
-                glib::ControlFlow::Continue
-            },
-        )
-    });
+    let id = widget.as_ref().add_tick_callback(crate::gtk::callbacks::callback!(
+        "test frame counter",
+        None,
+        || glib::ControlFlow::Break,
+        move |_, _| {
+            counter.set(counter.get() + 1);
+            glib::ControlFlow::Continue
+        }
+    ));
     pump_until("the frames to pass", Duration::from_secs(10), || seen.get() >= frames);
     id.remove();
 }

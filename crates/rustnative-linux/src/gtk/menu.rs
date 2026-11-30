@@ -142,11 +142,21 @@ fn fill(
         };
         action.set_enabled(item.is_enabled());
         let id = item.id();
-        action.connect_activate(move |_, _| {
-            post(Work::Event(window, Event::MenuAction { window, item: id }));
-        });
+        action.connect_activate(crate::gtk::callbacks::callback!(
+            "connect_activate",
+            None,
+            || (),
+            move |_, _| {
+                post(Work::Event(window, Event::MenuAction { window, item: id }));
+            }
+        ));
         // A checkable item's state changes only as the application says.
-        action.connect_change_state(|_, _| {});
+        action.connect_change_state(crate::gtk::callbacks::callback!(
+            "connect_change_state",
+            None,
+            || (),
+            move |_, _| {}
+        ));
         group.add_action(&action);
         let position = section.n_items();
         section.append_item(&menu_item(item.label(), &name, None));

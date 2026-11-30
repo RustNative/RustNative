@@ -113,79 +113,87 @@ pub(crate) fn attach(
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let display = WidgetExt::display(window);
-    keys.connect_key_pressed(move |controller, keyval, keycode, modifier| {
-        crate::gtk::backend::guarded(
-            "key pressed",
-            Some(id),
-            || glib::Propagation::Proceed,
-            || {
-                let group = controller
-                    .current_event()
-                    .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
-                    .map_or(0, |event| event.layout());
-                let key = keys::key_code(keyval, keys::unshifted(&display, keycode, group));
-                let held = keys::modifiers(modifier);
-                if key == KeyCode::Tab {
-                    // GTK's own focus traversal.
-                    return glib::Propagation::Proceed;
-                }
-                let shortcut =
-                    answer(id, |registry| registry.shortcut(id, key, held)).unwrap_or(false);
-                if shortcut {
-                    return glib::Propagation::Stop;
-                }
-                post(Work::Key { window: id, key, modifiers: held, pressed: true });
-                glib::Propagation::Proceed
-            },
-        )
-    });
+    keys.connect_key_pressed(crate::gtk::callbacks::callback!(
+        "key pressed",
+        Some(id),
+        || glib::Propagation::Proceed,
+        move |controller, keyval, keycode, modifier| {
+            let group = controller
+                .current_event()
+                .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
+                .map_or(0, |event| event.layout());
+            let key = keys::key_code(keyval, keys::unshifted(&display, keycode, group));
+            let held = keys::modifiers(modifier);
+            if key == KeyCode::Tab {
+                // GTK's own focus traversal.
+                return glib::Propagation::Proceed;
+            }
+            let shortcut = answer(id, |registry| registry.shortcut(id, key, held)).unwrap_or(false);
+            if shortcut {
+                return glib::Propagation::Stop;
+            }
+            post(Work::Key { window: id, key, modifiers: held, pressed: true });
+            glib::Propagation::Proceed
+        }
+    ));
     let display = WidgetExt::display(window);
-    keys.connect_key_released(move |controller, keyval, keycode, modifier| {
-        crate::gtk::backend::guarded(
-            "key released",
-            Some(id),
-            || (),
-            || {
-                let group = controller
-                    .current_event()
-                    .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
-                    .map_or(0, |event| event.layout());
-                let key = keys::key_code(keyval, keys::unshifted(&display, keycode, group));
-                if key != KeyCode::Tab {
-                    post(Work::Key {
-                        window: id,
-                        key,
-                        modifiers: keys::modifiers(modifier),
-                        pressed: false,
-                    });
-                }
-            },
-        );
-    });
+    keys.connect_key_released(crate::gtk::callbacks::callback!(
+        "key released",
+        Some(id),
+        || (),
+        move |controller, keyval, keycode, modifier| {
+            let group = controller
+                .current_event()
+                .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
+                .map_or(0, |event| event.layout());
+            let key = keys::key_code(keyval, keys::unshifted(&display, keycode, group));
+            if key != KeyCode::Tab {
+                post(Work::Key {
+                    window: id,
+                    key,
+                    modifiers: keys::modifiers(modifier),
+                    pressed: false,
+                });
+            }
+        }
+    ));
     let im = gtk::IMMulticontext::new();
     im.set_client_widget(Some(window));
-    im.connect_commit(move |_, text| post(Work::Text { window: id, text: text.to_owned() }));
-    im.connect_preedit_start(move |_| {
-        post(Work::Composition { window: id, composition: Composition::Started });
-    });
-    im.connect_preedit_changed(move |im| {
-        crate::gtk::backend::guarded(
-            "preedit changed",
-            Some(id),
-            || (),
-            || {
-                let (text, _, cursor) = im.preedit_string();
-                let cursor = usize::try_from(cursor.max(0)).unwrap_or(0);
-                post(Work::Composition {
-                    window: id,
-                    composition: Composition::Updated { text: text.to_string(), cursor },
-                });
-            },
-        );
-    });
-    im.connect_preedit_end(move |_| {
-        post(Work::Composition { window: id, composition: Composition::Cancelled });
-    });
+    im.connect_commit(crate::gtk::callbacks::callback!(
+        "connect_commit",
+        None,
+        || (),
+        move |_, text| post(Work::Text { window: id, text: text.to_owned() })
+    ));
+    im.connect_preedit_start(crate::gtk::callbacks::callback!(
+        "connect_preedit_start",
+        None,
+        || (),
+        move |_| {
+            post(Work::Composition { window: id, composition: Composition::Started });
+        }
+    ));
+    im.connect_preedit_changed(crate::gtk::callbacks::callback!(
+        "preedit changed",
+        Some(id),
+        || (),
+        move |im| {
+            let (text, _, cursor) = im.preedit_string();
+            let cursor = usize::try_from(cursor.max(0)).unwrap_or(0);
+            post(Work::Composition {
+                window: id,
+                composition: Composition::Updated { text: text.to_string(), cursor },
+            });
+        }
+    ));
+    im.connect_preedit_end(crate::gtk::callbacks::callback!(
+        "connect_preedit_end",
+        None,
+        || (),
+        move |_| {
+            post(Work::Composition { window: id, composition: Composition::Cancelled });
+        }
+    ));
     window.add_controller(keys.clone());
     state.key_controller = Some(keys);
     state.im = Some(im);
@@ -193,49 +201,58 @@ pub(crate) fn attach(
     let pointer = gtk::EventControllerLegacy::new();
     pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
     let origin = root.clone();
-    pointer.connect_event(move |controller, event| {
-        crate::gtk::backend::guarded(
-            "pointer event",
-            Some(id),
-            || glib::Propagation::Proceed,
-            || {
-                // The surface the event's coordinates are in: the window's, wherever
-                // the host put the root.
-                let Some(native) = controller.widget().and_then(|widget| widget.native()) else {
-                    return glib::Propagation::Proceed;
-                };
-                pointer::legacy_event(id, &native, &origin, event)
-            },
-        )
-    });
+    pointer.connect_event(crate::gtk::callbacks::callback!(
+        "pointer event",
+        Some(id),
+        || glib::Propagation::Proceed,
+        move |controller, event| {
+            // The surface the event's coordinates are in: the window's, wherever
+            // the host put the root.
+            let Some(native) = controller.widget().and_then(|widget| widget.native()) else {
+                return glib::Propagation::Proceed;
+            };
+            pointer::legacy_event(id, &native, &origin, event)
+        }
+    ));
     window.add_controller(pointer);
 
     // Focus moves within the toplevel the root is in (the host's, when
     // embedded), known once the root is realized.
     match window.downcast_ref::<gtk::Window>() {
         Some(toplevel) => {
-            toplevel.connect_focus_widget_notify(move |_| post(Work::FocusChanged(id)));
+            toplevel.connect_focus_widget_notify(crate::gtk::callbacks::callback!(
+                "connect_focus_widget_notify",
+                None,
+                || (),
+                move |_| post(Work::FocusChanged(id))
+            ));
         }
         None => {
-            window.connect_realize(move |widget| {
-                crate::gtk::backend::guarded(
-                    "root realize",
-                    Some(id),
-                    || (),
-                    || {
-                        if let Some(toplevel) = widget.root().and_downcast::<gtk::Window>() {
-                            toplevel
-                                .connect_focus_widget_notify(move |_| post(Work::FocusChanged(id)));
-                        }
-                    },
-                );
-            });
+            window.connect_realize(crate::gtk::callbacks::callback!(
+                "root realize",
+                Some(id),
+                || (),
+                move |widget| {
+                    if let Some(toplevel) = widget.root().and_downcast::<gtk::Window>() {
+                        toplevel.connect_focus_widget_notify(crate::gtk::callbacks::callback!(
+                            "connect_focus_widget_notify",
+                            None,
+                            || (),
+                            move |_| post(Work::FocusChanged(id))
+                        ));
+                    }
+                }
+            ));
         }
     }
 
     let clipboard = window.clipboard();
-    let handler = clipboard
-        .connect_changed(move |_| post(Work::Event(id, Event::ClipboardChanged { window: id })));
+    let handler = clipboard.connect_changed(crate::gtk::callbacks::callback!(
+        "connect_changed",
+        None,
+        || (),
+        move |_| post(Work::Event(id, Event::ClipboardChanged { window: id }))
+    ));
     state.clipboard = Some((clipboard, handler));
     state
 }
@@ -384,12 +401,13 @@ impl WindowRegistry {
                 else {
                     return;
                 };
-                clipboard.read_text_async(gtk::gio::Cancellable::NONE, move |text| {
-                    crate::gtk::backend::guarded(
+                clipboard.read_text_async(
+                    gtk::gio::Cancellable::NONE,
+                    crate::gtk::callbacks::callback!(
                         "clipboard read",
                         Some(window),
                         || (),
-                        || {
+                        move |text| {
                             let text = text.ok().flatten().map(|text| text.to_string());
                             post(Work::Event(
                                 window,
@@ -398,9 +416,9 @@ impl WindowRegistry {
                                     action: ClipboardAction::Paste { text },
                                 },
                             ));
-                        },
-                    );
-                });
+                        }
+                    ),
+                );
                 return;
             }
         };
