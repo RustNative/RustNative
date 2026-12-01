@@ -25,10 +25,15 @@
 //! `log2` of the item count rounded up, so 24 for ten million items and
 //! 64 at most — and items measured near each other share all but the last
 //! few levels. A list's realized items are a contiguous window, so `m`
-//! measured items cost about `32 × (m + log2 n)` bytes: a few kilobytes for
+//! measured items cost at most about `32 × (2m + log2 n)` bytes (a window's
+//! paths share all but their lowest levels): a few kilobytes for
+
 //! a screenful, whatever the item count. The worst case, items measured far
 //! apart, is `32 × log2 n` bytes each (under 1 KiB for ten million items).
-//! Shrinking the list frees the nodes of the items it drops.
+//! A node whose difference returns to zero (an item re-measured at the
+//! estimate) is not freed when it happens; nodes are freed only when the
+//! list shrinks, which drops the items past the new end and compacts the
+//! tree.
 //!
 //! # Saturation
 //!

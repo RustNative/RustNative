@@ -45,7 +45,14 @@
 //! offset computation and every hit test. An item that wants space around
 //! it gives itself a margin: an item's slot along the axis is its box plus
 //! that margin, as in an ordinary column or row, and the slot is what the
-//! offsets sum. [`crate::Node::virtual_list`] builds a
+//! offsets sum.
+//!
+//! **Migration note:** the margin used to be ignored along the axis (an
+//! estimated item's measured extent was its bare box, and every item sat at
+//! its offset with no leading margin). An item's margin now moves it and
+//! every item after it, and with [`ItemExtent::Fixed`]`(n)` a margined
+//! item's box is `n` less its margin. A list that relied on the old
+//! behaviour drops the margin or adds it to `n`. [`crate::Node::virtual_list`] builds a
 //! container style with neither, so what is drawn matches what is
 //! computed.
 
@@ -74,8 +81,15 @@ pub enum Axis {
 /// How long each item in a virtual list is along the list's axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ItemExtent {
-    /// Every item is exactly this long. Nothing is measured and nothing is
-    /// stored per item, so a list of any length costs the same.
+    /// Every item's slot is exactly this long: its box plus its margin
+    /// along the list's axis, so an item with a margin gets a box this long
+    /// less that margin. Nothing is measured and nothing is stored per
+    /// item, so a list of any length costs the same.
+    ///
+    /// Migration: before the slot included the margin, an item with a
+    /// main-axis margin got a box of the full length; a list that states
+    /// `Fixed(n)` for margined items now gets boxes of `n` less the margins
+    /// (see the module's migration note).
     Fixed(u32),
     /// Items start at this estimate and are corrected as the backend
     /// measures the ones it realizes (see [`ExtentCache::record`]).
