@@ -44,7 +44,21 @@ pub(crate) fn run<R>(
 
 /// A closure for the toolkit to call back: `callback!(entry, window,
 /// fallback, move |arguments| body)`. The body runs through [`run`].
+///
+/// `window` and `fallback` are evaluated outside the guard (the guard needs
+/// the window before the body runs, and the fallback is what it answers
+/// after a panic), so neither may panic: a constant, a captured id, or
+/// `registry::window_of`, which cannot.
+///
+/// `callback!(@unbound …)` makes a closure bound to no backend, for one
+/// the toolkit keeps for the life of the process (a class's action), which
+/// must work under every backend that runs.
 macro_rules! callback {
+    (@unbound $entry:expr, $window:expr, $fallback:expr, move |$($argument:pat_param),*| $body:expr) => {
+        move |$($argument),*| {
+            $crate::gtk::callbacks::run(None, $entry, $window, $fallback, || $body)
+        }
+    };
     ($entry:expr, $window:expr, $fallback:expr, move || $body:expr) => {{
         let generation = $crate::gtk::callbacks::generation();
         move || $crate::gtk::callbacks::run(generation, $entry, $window, $fallback, || $body)

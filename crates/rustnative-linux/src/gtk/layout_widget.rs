@@ -292,9 +292,18 @@ mod control_imp {
         fn class_init(klass: &mut Self::Class) {
             klass.set_css_name("rn-control");
             klass.set_activate_signal_from_name("activate");
-            klass.install_action("activate", None, |control, _, _| {
-                control.emit_by_name::<()>("activate", &[]);
-            });
+            klass.install_action(
+                "activate",
+                None,
+                crate::gtk::callbacks::callback!(
+                    @unbound "RnControl activate action",
+                    None,
+                    || (),
+                    move |control, _, _| {
+                        control.emit_by_name::<()>("activate", &[]);
+                    }
+                ),
+            );
         }
     }
 

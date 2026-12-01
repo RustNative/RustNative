@@ -54,7 +54,7 @@ const ENTRIES: [&str; 3] = ["guarded", "guarded_com", "guard"];
 /// Host callbacks that are not wrapped: file (relative to `crates/`),
 /// function, whether it is a signal handler (and so must contain no
 /// panicking call), and why.
-const ALLOWED: [(&str, &str, bool, &str); 17] = [
+const ALLOWED: [(&str, &str, bool, &str); 16] = [
     (
         "rustnative-tui/src/term/unix.rs",
         "on_signal",
@@ -86,12 +86,6 @@ const ALLOWED: [(&str, &str, bool, &str); 17] = [
         "end_sizing",
         false,
         "a test-only timer procedure (cfg(test))",
-    ),
-    (
-        "rustnative-linux/src/services/data.rs",
-        "connect_size_prepared",
-        false,
-        "guarded inside its closure, not yet through `callback!`: the file was another unit's work in progress during U07; moving it is owed (OWED.md)",
     ),
     (
         "rustnative-linux/src/desktop/fake_bus.rs",
@@ -386,33 +380,88 @@ fn callbacks(file: &str, text: &str) -> Vec<Callback> {
 const REGISTRATION_MODULE: &str = "rustnative-linux/src/gtk/callbacks.rs";
 
 /// How a call hands GLib a closure it calls back later, through a
-/// trampoline that does not catch: any call through a toolkit path
-/// (`glib::…`, `gio::…`, `gtk::…`, `gdk::…`, `soup::…`, not `crate::…`),
-/// and any call, method or not, whose name says it registers one (a
-/// signal's `connect_…`, the main loop's `idle_add…`, `timeout_add…`,
-/// `invoke…` and `add_tick_callback`, a D-Bus object's `method_call` and
-/// `property`, an `…_async` call's ready callback).
-const TOOLKIT_PATHS: [&str; 6] = ["glib::", "gio::", "gtk::", "gdk::", "gdk_pixbuf::", "soup::"];
+/// trampoline that does not catch:
+/// - any call through a toolkit path (`glib::…`, `gio::…`, `gtk::…`,
+///   `gdk::…`, `soup::…`, not `crate::…`), or through a type the file
+///   imports from a toolkit crate (`use gtk::CustomFilter;` then
+///   `CustomFilter::new(..)`);
+/// - any call, method or not, whose name says it takes one: a signal's
+///   `connect_…`, the main loop's `idle_add…`, `timeout_add…`, `invoke…`
+///   and `add_tick_callback`, a bus name's `bus_own_name`/`bus_watch_name`,
+///   a D-Bus object's `method_call`, a class's `install_action`, a
+///   binding's `transform_to`/`transform_from`, a `…_func` setter
+///   (`set_draw_func`, `set_sort_func`, `set_filter_func`), a `…_notify`
+///   registration (`add_…_notify`, as `add_weak_ref_notify`), an `…_async` call's ready
+///   callback, and the one-argument getter and setter of a D-Bus object
+///   (`property(f)`, `set_property(f)`; a builder's `property(name,
+///   value)` takes two).
+const TOOLKIT_CRATES: [&str; 6] = ["glib", "gio", "gtk", "gdk", "gdk_pixbuf", "soup"];
 const REGISTRATION_PREFIXES: [&str; 3] = ["connect_", "idle_add", "timeout_add"];
-const REGISTRATION_NAMES: [&str; 6] = [
+const REGISTRATION_SUFFIXES: [&str; 2] = ["_async", "_func"];
+const REGISTRATION_NAMES: [&str; 11] = [
     "invoke",
     "invoke_local",
     "invoke_with_priority",
     "invoke_local_with_priority",
     "add_tick_callback",
     "method_call",
+    "install_action",
+    "transform_to",
+    "transform_from",
+    "bus_own_name",
+    "bus_watch_name",
 ];
-/// What a registration's callback argument must be.
-const CALLBACK_MACROS: [&str; 2] = ["callback!", "dbus_method!"];
+/// One-argument D-Bus object handlers (two arguments: a builder's).
+const ONE_ARGUMENT_NAMES: [&str; 2] = ["property", "set_property"];
+/// The only callees a registration's callable arguments may be, exactly.
+const CALLBACK_MACROS: [&str; 8] = [
+    "callback!",
+    "callbacks::callback!",
+    "super::callbacks::callback!",
+    "crate::gtk::callbacks::callback!",
+    "dbus_method!",
+    "callbacks::dbus_method!",
+    "super::callbacks::dbus_method!",
+    "crate::gtk::callbacks::dbus_method!",
+];
+
+/// The names `code` (blanked) imports from a toolkit crate: `use
+/// gtk::CustomFilter;`, `use glib::{clone, Variant as V};`.
+fn toolkit_imports(code: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for statement in code.split(';') {
+        let statement = statement.trim();
+        let Some(path) = statement.strip_prefix("use ").or_else(|| {
+            statement.strip_prefix("pub(crate) use ").or_else(|| statement.strip_prefix("pub use "))
+        }) else {
+            continue;
+        };
+        let path = path.trim();
+        if !TOOLKIT_CRATES.iter().any(|toolkit| path.starts_with(&format!("{toolkit}::"))) {
+            continue;
+        }
+        for item in path.split(['{', '}', ',']) {
+            let item = item.trim();
+            let name = item.rsplit_once(" as ").map_or(item, |(_, alias)| alias.trim());
+            let name = name.rsplit("::").next().unwrap_or(name).trim();
+            if !name.is_empty() && name != "*" && name != "self" {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    names
+}
 
 /// Whether a call to `name` through `path` registers a callback: by name
 /// always (so `use glib::idle_add_local_once` cannot hide one), through a
 /// toolkit path when it is handed a closure.
-fn registers(path: &str, name: &str) -> (bool, bool) {
-    let toolkit = TOOLKIT_PATHS.iter().any(|toolkit| path.starts_with(toolkit));
+fn registers(path: &str, name: &str, imports: &[String]) -> (bool, bool) {
+    let toolkit = TOOLKIT_CRATES.iter().any(|toolkit| path.starts_with(&format!("{toolkit}::")))
+        || path.split_once("::").is_some_and(|(first, _)| imports.iter().any(|name| name == first));
     let named = REGISTRATION_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
-        || REGISTRATION_NAMES.contains(&name)
-        || name.ends_with("_async");
+        || REGISTRATION_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+        || (name.starts_with("add_") && name.ends_with("_notify"))
+        || REGISTRATION_NAMES.contains(&name);
     (named, toolkit)
 }
 
@@ -438,12 +487,25 @@ fn arguments_of(arguments: &str) -> Vec<&str> {
     found
 }
 
+/// Whether `argument` is a call to one of [`CALLBACK_MACROS`], by its
+/// exact name.
+fn is_made_here(argument: &str) -> bool {
+    argument.split_once('(').is_some_and(|(callee, _)| CALLBACK_MACROS.contains(&callee.trim_end()))
+}
+
+/// Whether `argument` is a closure literal.
+fn is_closure(argument: &str) -> bool {
+    argument.starts_with('|') || argument.starts_with("move |") || argument.starts_with("move||")
+}
+
 /// Every toolkit registration in `code` (blanked), as a callback that is
-/// guarded when its callback argument is a [`CALLBACK_MACROS`] call.
+/// guarded when its callable arguments are all [`CALLBACK_MACROS`] calls
+/// and there is at least one.
 fn registrations(file: &str, code: &str) -> Vec<Callback> {
     if file == REGISTRATION_MODULE {
         return Vec::new();
     }
+    let imports = toolkit_imports(code);
     let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut found = Vec::new();
     for (open, _) in code.match_indices('(') {
@@ -455,29 +517,26 @@ fn registrations(file: &str, code: &str) -> Vec<Callback> {
         }
         let path_start =
             before[..name_start].rfind(|c: char| !(ident(c) || c == ':')).map_or(0, |at| at + 1);
-        let (named, toolkit) = registers(&before[path_start..open], name);
-        // A D-Bus object's `property` takes one argument, its getter; a
-        // builder's `property(name, value)` takes two.
-        let getter = name == "property" && before[..name_start].ends_with('.');
-        if !named && !toolkit && !getter {
+        let (named, toolkit) = registers(&before[path_start..open], name, &imports);
+        let one_argument =
+            ONE_ARGUMENT_NAMES.contains(&name) && before[..name_start].ends_with('.');
+        if !named && !toolkit && !one_argument {
             continue;
         }
         let Some(close) = matching(code.as_bytes(), open) else { continue };
         let arguments = arguments_of(&code[open + 1..close]);
-        if getter && (arguments.len() != 1 || arguments[0].is_empty()) {
+        // The handler form: its one argument is a closure (whose own commas
+        // split it here) or a macro call; a builder's first is a name.
+        let first = arguments.first().copied().unwrap_or_default();
+        let handler = is_closure(first)
+            || is_made_here(first)
+            || (arguments.len() == 1 && !first.is_empty() && !first.starts_with(' '));
+        if one_argument && !named && !handler {
             continue;
         }
-        let named = named || getter;
-        let made_here = arguments.iter().any(|argument| {
-            argument.split_once('(').is_some_and(|(callee, _)| {
-                CALLBACK_MACROS.iter().any(|made| callee.trim_end().ends_with(made))
-            })
-        });
-        let closure = arguments.iter().any(|argument| {
-            argument.starts_with('|')
-                || argument.starts_with("move |")
-                || argument.starts_with("move||")
-        });
+        let named = named || one_argument;
+        let made_here = arguments.iter().any(|argument| is_made_here(argument));
+        let closure = arguments.iter().any(|argument| is_closure(argument));
         // A toolkit call with no closure and no macro hands nothing back;
         // a registration by name with neither hands something unguarded.
         if !made_here && !closure && !named {
@@ -488,7 +547,8 @@ fn registrations(file: &str, code: &str) -> Vec<Callback> {
             name: name.to_owned(),
             line: line_of(code, open),
             body: code[open + 1..close].to_owned(),
-            guarded: made_here,
+            // Every closure argument made here, and at least one.
+            guarded: made_here && !closure,
         });
     }
     found
@@ -646,6 +706,42 @@ fn the_scan_reads_signatures_bodies_and_entries() {
             ("idle_add_local_once", false),
             ("enumerate_printers", false),
             ("invoke", false),
+        ]
+    );
+    // Re-review 4, finding 2: one guarded argument does not excuse an
+    // unguarded one, a macro is matched by its exact name, the names it
+    // must know, and a type imported from a toolkit crate.
+    let more = concat!(
+        "gio::bus_own_name(t, n, f, callback!(\"a\", None, || (), move |_, _| ()), |_, _| raw(), |_, _| raw());\n",
+        "widget.connect_clicked(raw_callback!(\"a\", None, || (), move |_| ()));\n",
+        "area.set_draw_func(|_, _, _, _| draw());\n",
+        "list.set_sort_func(|a, b| order(a, b));\n",
+        "list.set_filter_func(|row| keep(row));\n",
+        "binding.transform_to(|_, value| Some(value));\n",
+        "binding.transform_from(|_, value| Some(value));\n",
+        "object.add_weak_ref_notify(move || gone());\n",
+        "klass.install_action(\"a\", None, |_, _, _| act());\n",
+        "builder.set_property(move |_, _, _, _, _, _| true);\n",
+        "use gtk::CustomFilter;\nlet filter = CustomFilter::new(|object| keep(object));\n",
+        "object.set_property(\"name\", value);\nbuilder.property(\"name\", value);\n",
+    );
+    let found = callbacks("x.rs", more);
+    let names: Vec<(&str, bool)> =
+        found.iter().map(|callback| (callback.name.as_str(), callback.guarded)).collect();
+    assert_eq!(
+        names,
+        [
+            ("bus_own_name", false),
+            ("connect_clicked", false),
+            ("set_draw_func", false),
+            ("set_sort_func", false),
+            ("set_filter_func", false),
+            ("transform_to", false),
+            ("transform_from", false),
+            ("add_weak_ref_notify", false),
+            ("install_action", false),
+            ("set_property", false),
+            ("new", false),
         ]
     );
     // The module itself may hand them anything.

@@ -743,8 +743,10 @@ fn a_panic_in_a_real_virtual_function_closes_its_window() {
     });
 }
 
-// Re-review 3, finding 2: a callback nested in another entry for a second
-// window, but serving the primary, ends the run: the primary cannot close.
+// Re-review 3, finding 2 (and re-review 4, finding 4): a callback nested in
+// a piece of work for the second window, which resolved `CloseWindow`, but
+// serving the primary, ends the run: the primary cannot close. Retargeting
+// the work's action to the primary would contain it and close nothing.
 #[test]
 fn a_nested_callback_in_the_primary_window_ends_the_run_under_close_window() {
     on_gtk(|| {
@@ -753,14 +755,11 @@ fn a_nested_callback_in_the_primary_window_ends_the_run_under_close_window() {
         // SAFETY: `application` outlives `harness`.
         let harness = unsafe { Harness::attach(&mut application) };
         harness.settle();
-        super::backend::guarded(
-            "an outer callback",
-            Some(second),
-            || (),
-            || {
-                panic_in(Some(WindowId::PRIMARY));
-            },
-        );
+        let answered = super::backend::answer(second, |_| {
+            panic_in(Some(WindowId::PRIMARY));
+            Ok(())
+        });
+        assert_eq!(answered, Some(()), "the work itself did not panic");
         assert!(harness.finished(), "the nested panic in the primary ends the run");
         let error = harness.take_error().map(|error| error.to_string()).unwrap_or_default();
         assert!(error.contains("panicked on purpose"), "{error}");

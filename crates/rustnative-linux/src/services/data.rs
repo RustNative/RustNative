@@ -110,36 +110,34 @@ fn load(
         );
     }
     // The loader decodes straight to the fitted size.
-    loader.connect_size_prepared(move |loader, width, height| {
-        crate::gtk::backend::guarded(
-            "pixbuf size prepared",
-            None,
-            || (),
-            || {
-                let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
-                    return;
-                };
-                let scales = loader
-                    .format()
-                    .and_then(|format| format.name())
-                    .is_some_and(|name| SCALES_WHILE_DECODING.contains(&name.as_str()));
-                let huge = u64::from(width) * u64::from(height) > ImageLoader::MAX_PIXELS;
-                let refused = !probe && huge && !scales;
-                seen.set(Declared { size: Some((width, height)), refused });
-                if probe || refused {
-                    loader.set_size(0, 0);
-                    return;
-                }
-                let (out_width, out_height) = fitted(width, height, fit);
-                if (out_width, out_height) != (width, height) {
-                    loader.set_size(
-                        i32::try_from(out_width).unwrap_or(1),
-                        i32::try_from(out_height).unwrap_or(1),
-                    );
-                }
-            },
-        );
-    });
+    loader.connect_size_prepared(crate::gtk::callbacks::callback!(
+        "pixbuf size prepared",
+        None,
+        || (),
+        move |loader, width, height| {
+            let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+                return;
+            };
+            let scales = loader
+                .format()
+                .and_then(|format| format.name())
+                .is_some_and(|name| SCALES_WHILE_DECODING.contains(&name.as_str()));
+            let huge = u64::from(width) * u64::from(height) > ImageLoader::MAX_PIXELS;
+            let refused = !probe && huge && !scales;
+            seen.set(Declared { size: Some((width, height)), refused });
+            if probe || refused {
+                loader.set_size(0, 0);
+                return;
+            }
+            let (out_width, out_height) = fitted(width, height, fit);
+            if (out_width, out_height) != (width, height) {
+                loader.set_size(
+                    i32::try_from(out_width).unwrap_or(1),
+                    i32::try_from(out_height).unwrap_or(1),
+                );
+            }
+        }
+    ));
     let written = loader.write(bytes);
     let closed = loader.close();
     let pixbuf = written
