@@ -202,7 +202,8 @@ pub struct MeasuredItem {
     pub list: NodeId,
     /// Which item of that list it realizes.
     pub index: usize,
-    /// How long it measured along the list's axis.
+    /// How long its slot measured along the list's axis: its box plus its
+    /// margin on that axis, which is what the list's offsets sum.
     pub extent: u32,
 }
 
@@ -811,22 +812,22 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                         });
                     let height =
                         self.item_extent(child, style.extent, Some(width), result, node.id, index);
-                    let height = child.layout.constraints.clamp_height(height);
                     let x = aligned_start(rect.x, margin.start, available, width, alignment);
                     cross_end = cross_end.max(x.saturating_add(width));
-                    Rect::new(x, rect.y.saturating_add(main_start), width, height)
+                    let y = rect.y.saturating_add(main_start).saturating_add(margin.top);
+                    Rect::new(x, y, width, height)
                 }
                 Axis::Horizontal => {
                     let available = rect.height.saturating_sub(margin.vertical()).max(0);
                     let width = self.item_extent(child, style.extent, None, result, node.id, index);
-                    let width = child.layout.constraints.clamp_width(width);
                     let height =
                         Self::cross_size(child, Axis::Vertical, alignment, available, || {
                             self.natural_height(child, Some(width))
                         });
                     let y = aligned_start(rect.y, margin.top, available, height, alignment);
                     cross_end = cross_end.max(y.saturating_add(height));
-                    Rect::new(rect.x.saturating_add(main_start), y, width, height)
+                    let x = rect.x.saturating_add(main_start).saturating_add(margin.start);
+                    Rect::new(x, y, width, height)
                 }
             };
             self.layout_node(child, child_rect, result);
@@ -847,9 +848,15 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         }
     }
 
-    /// How long one virtual-list item is along the list's axis, recording
-    /// what it measured when the list's items are estimated rather than
-    /// fixed. `width` is the item's box width in a vertical list.
+    /// How long one virtual-list item's box is along the list's axis,
+    /// recording what it measured when the list's items are estimated
+    /// rather than fixed. `width` is the item's box width in a vertical
+    /// list.
+    ///
+    /// An item's slot — what the cache offsets sum — is its box plus its
+    /// margin along the axis, exactly as an ordinary column or row spaces
+    /// its children, so a margin moves an item and the items after it and
+    /// never grows the box.
     fn item_extent(
         &self,
         child: &TreeNode,
@@ -859,10 +866,17 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         list: NodeId,
         index: usize,
     ) -> i32 {
+        let (margins, clamp): (_, fn(super::Constraints, i32) -> i32) = match width {
+            Some(_) => (child.layout.margin.vertical(), super::Constraints::clamp_height),
+            None => (child.layout.margin.horizontal(), super::Constraints::clamp_width),
+        };
         match policy {
-            // The application stated the size; nothing is measured, and an
-            // item that would rather be another size is given this one.
-            ItemExtent::Fixed(extent) => to_i32(extent),
+            // The application stated the slot; nothing is measured, and an
+            // item that would rather be another size is given what is left
+            // of the slot after its margin.
+            ItemExtent::Fixed(extent) => {
+                clamp(child.layout.constraints, to_i32(extent).saturating_sub(margins).max(0))
+            }
             ItemExtent::Estimated(_) => {
                 // An item's natural size along the axis — its own `Fixed`
                 // size if it declares one, exactly as in an ordinary column
@@ -873,7 +887,8 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                     None => self.natural_width(child),
                 }
                 .max(0);
-                result.measured_items.push(MeasuredItem { list, index, extent: natural as u32 });
+                let slot = natural.saturating_add(margins).max(0);
+                result.measured_items.push(MeasuredItem { list, index, extent: slot as u32 });
                 // Drawn at what it measured rather than at the estimate the
                 // cache still holds, so an item is never clipped by an
                 // estimate that was too small; the cache catches up on the
@@ -1223,6 +1238,59 @@ mod tests {
         );
         assert_eq!(settled.rects[&NodeId::from_key("row-1")].y, 45, "the second pass has settled");
         assert_eq!(settled.rects[&NodeId::from_key("row-2")].y, 90);
+    }
+
+    // Review round 1: a virtual list spaces its items by their margins as
+    // an ordinary column does — the margin is in the slot, not the box.
+    #[test]
+    fn a_virtual_items_margin_is_counted_in_its_slot_not_its_box() {
+        let margin = EdgeInsets { top: 5, end: 0, bottom: 7, start: 0 };
+        let rows = |extent: ItemExtent| {
+            Node::column(
+                "root",
+                [Node::virtual_list(
+                    "list",
+                    VirtualListStyle::new(10, extent),
+                    (0..3).map(move |index| {
+                        Node::column_with_layout(
+                            format!("row-{index}"),
+                            [],
+                            LayoutStyle::new().height(SizeMode::Fixed(20)).margin(margin),
+                            ColumnStyle::new(),
+                        )
+                        .with_item_index(index)
+                    }),
+                )],
+            )
+        };
+        let list = NodeId::from_key("list");
+        let estimated = rows(ItemExtent::Estimated(10));
+        let first = LayoutEngine::new().layout_result_with(
+            &snapshot_of(&estimated),
+            Size::new(300, 400),
+            &DefaultIntrinsicMeasurer,
+            &HashMap::new(),
+        );
+        assert!(first.measured_items.iter().all(|item| item.extent == 32), "box 20 + margin 12");
+        let mut cache = ExtentCache::new(10, ItemExtent::Estimated(10));
+        for item in &first.measured_items {
+            cache.record(item.index, item.extent);
+        }
+        let settled = LayoutEngine::new().layout_result_with(
+            &snapshot_of(&estimated),
+            Size::new(300, 400),
+            &DefaultIntrinsicMeasurer,
+            &HashMap::from([(list, cache)]),
+        );
+        for index in 0..3 {
+            let rect = settled.rects[&NodeId::from_key(&format!("row-{index}"))];
+            assert_eq!((rect.y, rect.height), (index * 32 + 5, 20), "row {index}");
+        }
+
+        let fixed = LayoutEngine::new()
+            .layout(&snapshot_of(&rows(ItemExtent::Fixed(32))), Size::new(300, 400));
+        let second = fixed[&NodeId::from_key("row-1")];
+        assert_eq!((second.y, second.height), (32 + 5, 20), "a fixed slot holds box and margin");
     }
 
     #[test]

@@ -18,6 +18,18 @@
 //! nothing per *unmeasured* item, so a list of a hundred million items
 //! costs what its realized items cost (L3-F43).
 //!
+//! # Memory
+//!
+//! A tree node is 32 bytes (two `usize` child indices and an `i128` sum).
+//! Recording one item creates at most one node per level of the tree —
+//! `log2` of the item count rounded up, so 24 for ten million items and
+//! 64 at most — and items measured near each other share all but the last
+//! few levels. A list's realized items are a contiguous window, so `m`
+//! measured items cost about `32 × (m + log2 n)` bytes: a few kilobytes for
+//! a screenful, whatever the item count. The worst case, items measured far
+//! apart, is `32 × log2 n` bytes each (under 1 KiB for ten million items).
+//! Shrinking the list frees the nodes of the items it drops.
+//!
 //! # Saturation
 //!
 //! Extents are summed exactly (in `i128`) and returned as `u32`,

@@ -388,9 +388,9 @@ mod layout_laws {
     use proptest::prelude::*;
 
     use rustnative_core::{
-        Alignment, ColumnStyle, Constraints, DefaultIntrinsicMeasurer, EdgeInsets,
-        IntrinsicMeasurer, LayoutDirection, LayoutEngine, LayoutResult, LayoutStyle, Node, NodeId,
-        NodeKind, RowStyle, Size, SizeMode, TreeSnapshot,
+        Alignment, ColumnStyle, Constraints, DefaultIntrinsicMeasurer, EdgeInsets, ExtentCache,
+        IntrinsicMeasurer, ItemExtent, LayoutDirection, LayoutEngine, LayoutResult, LayoutStyle,
+        Node, NodeId, NodeKind, RowStyle, Size, SizeMode, TreeSnapshot, VirtualListStyle,
     };
 
     /// A tree's shape; keys are assigned when it is built, so every
@@ -577,38 +577,85 @@ mod layout_laws {
             prop_assert!(height(narrow + extra) <= height(narrow));
         }
 
-        /// Idempotence and incremental = full: layout keeps no state across
-        /// passes (its memo lives for one pass), so laying out an edited
-        /// tree is the same as laying out that tree fresh, and laying out
-        /// twice changes nothing. (The state that *is* carried across passes,
-        /// a virtual list's extents, has its own oracle,
-        /// `an_edited_cache_answers_like_a_fresh_one`.)
+        /// Idempotence: layout keeps no state across passes (its memo
+        /// lives for one pass), so laying out the same tree twice, or after
+        /// laying out another tree, gives the same result.
         #[test]
-        fn relayout_after_an_edit_equals_a_fresh_layout(
+        fn laying_out_twice_changes_nothing(
             children in proptest::collection::vec(shape(), 1..5),
-            edit in shape(),
-            at in 0usize..5,
+            other in proptest::collection::vec(shape(), 1..5),
             width in 0u32..2000,
             height in 0u32..2000,
         ) {
-            let engine = LayoutEngine::new();
-            let before = tree(&children);
-            let _ = layout(&before, width, height);
-            let mut edited = children.clone();
-            let at = at.min(edited.len() - 1);
-            edited[at] = edit;
-            let edited = tree(&edited);
-            let first = layout(&edited, width, height);
-            let again = engine.layout_result_with(
-                &edited,
-                Size::new(width, height),
-                &DefaultIntrinsicMeasurer,
-                &HashMap::new(),
-            );
-            prop_assert_eq!(&first, &again);
-            prop_assert_eq!(first, layout(&edited.clone(), width, height));
+            let snapshot = tree(&children);
+            let first = layout(&snapshot, width, height);
+            let _ = layout(&tree(&other), width, height);
+            prop_assert_eq!(first, layout(&snapshot, width, height));
         }
 
+        /// Incremental = full (Task 3.3): the state layout does carry across
+        /// passes is a virtual list's extents, learned one realized window
+        /// at a time. Laying a list out the way a backend does — lay out,
+        /// record what was measured, lay out again — through an edit that
+        /// resizes one item, ends in exactly the layout a cache built fresh
+        /// from the final sizes gives.
+        #[test]
+        fn incremental_list_relayout_equals_a_full_one(
+            count in 1usize..60,
+            estimate in 1u32..40,
+            first in 0usize..60,
+            heights in proptest::collection::vec((0i32..50, 0i32..8), 1..12),
+            edit in (0usize..12, 0i32..50),
+        ) {
+            let first = first.min(count - 1);
+            let window = heights.len().min(count - first);
+            let list = NodeId::from_key("list");
+            let build = |heights: &[(i32, i32)]| {
+                let items = heights[..window].iter().enumerate().map(|(offset, (height, margin))| {
+                    Node::column_with_layout(
+                        format!("item-{}", first + offset),
+                        [],
+                        LayoutStyle::new()
+                            .height(SizeMode::Fixed(*height))
+                            .margin(EdgeInsets { top: *margin, end: 0, bottom: 1, start: 0 }),
+                        ColumnStyle::new(),
+                    )
+                    .with_item_index(first + offset)
+                });
+                let root = Node::column(
+                    "root",
+                    [Node::virtual_list("list", VirtualListStyle::new(count, ItemExtent::Estimated(estimate)), items)],
+                );
+                TreeSnapshot::from_node(&root).expect("unique keys")
+            };
+            let pass = |snapshot: &TreeSnapshot, cache: &ExtentCache| {
+                LayoutEngine::new().layout_result_with(
+                    snapshot,
+                    Size::new(400, 600),
+                    &DefaultIntrinsicMeasurer,
+                    &HashMap::from([(list, cache.clone())]),
+                )
+            };
+            // Incrementally: what a backend does, before and after the edit.
+            let mut cache = ExtentCache::new(count, ItemExtent::Estimated(estimate));
+            let mut edited = heights.clone();
+            let (at, height) = edit;
+            edited[at.min(window - 1)].0 = height;
+            for snapshot in [build(&heights), build(&edited)] {
+                let measured = pass(&snapshot, &cache).measured_items;
+                for item in measured {
+                    cache.record(item.index, item.extent);
+                }
+            }
+            let snapshot = build(&edited);
+            let incremental = pass(&snapshot, &cache);
+            // In full: a cache that knows every final slot from the start.
+            let mut fresh = ExtentCache::new(count, ItemExtent::Estimated(estimate));
+            for (offset, (height, margin)) in edited[..window].iter().enumerate() {
+                fresh.record(first + offset, u32::try_from(height + margin + 1).expect("small"));
+            }
+            prop_assert_eq!(incremental.rects, pass(&snapshot, &fresh).rects);
+        }
         /// RTL mirror equality: mirroring keeps every size, reflects every
         /// child within its parent exactly, and mirroring the mirror gives
         /// back the logical layout.
@@ -679,34 +726,44 @@ mod layout_laws {
         }
     }
 
-    /// A tree of about `nodes` nodes: rows of labels inside columns inside
-    /// rows, as deep as `Node::MAX_DEPTH` allows for that many.
-    fn wide_tree(nodes: usize) -> TreeSnapshot {
-        let rows = (0..nodes / 10).map(|row| {
-            Node::row(
-                format!("row{row}"),
-                (0..9).map(move |cell| Node::label(format!("c{row}-{cell}"), "cell text")),
-            )
-        });
-        TreeSnapshot::from_node(&Node::column("root", [Node::column("body", rows)]))
-            .expect("unique")
+    /// A balanced tree `depth` levels deep, two children per container,
+    /// rows and columns alternating, with wrapping labels at the bottom:
+    /// wide and deep at once, so a measure that repeats per ancestor level
+    /// grows faster than the node count.
+    fn wide_and_deep(depth: u32) -> TreeSnapshot {
+        fn level(path: String, depth: u32) -> Node {
+            if depth == 0 {
+                return Node::label(path, "words that wrap in a narrow cell");
+            }
+            let children =
+                [level(format!("{path}a"), depth - 1), level(format!("{path}b"), depth - 1)];
+            if depth % 2 == 0 { Node::row(path, children) } else { Node::column(path, children) }
+        }
+        TreeSnapshot::from_node(&level("n".to_owned(), depth)).expect("unique")
     }
 
-    fn measure_calls(snapshot: &TreeSnapshot) -> usize {
+    /// `(measure calls, nodes)` for one layout of `snapshot`.
+    fn measure_calls(snapshot: &TreeSnapshot) -> (usize, usize) {
         let counting = Counting::default();
-        let _ = LayoutEngine::new().layout_with(snapshot, Size::new(1200, 800), &counting);
-        counting.0.get()
+        let _ = LayoutEngine::new().layout_with(snapshot, Size::new(4000, 3000), &counting);
+        (counting.0.get(), snapshot.nodes().count())
     }
 
-    /// Cost (L3-F27): measuring is linear in the tree — ten times the
-    /// nodes is at most twelve times the measure calls (counted rather
-    /// than timed, so the bound holds on any machine).
+    /// Cost (Task 3.3, L3-F27): measuring is linear in the tree however
+    /// deep it is. From about 10^3 nodes 9 levels deep to about 10^4 nodes
+    /// 13 levels deep, measure calls grow no faster than nodes (within 20%,
+    /// the 12-for-10 budget) — counted rather than timed, so the bound
+    /// holds on any machine.
     #[test]
     fn ten_times_the_nodes_costs_at_most_twelve_times_the_measuring() {
-        let (small, large) = (measure_calls(&wide_tree(1_000)), measure_calls(&wide_tree(10_000)));
-        assert!(large <= small * 12, "{small} calls at 10^3 nodes, {large} at 10^4");
+        let (small_calls, small_nodes) = measure_calls(&wide_and_deep(9));
+        let (large_calls, large_nodes) = measure_calls(&wide_and_deep(13));
+        assert!((1_000..2_000).contains(&small_nodes) && large_nodes > 10_000);
+        assert!(
+            large_calls * small_nodes * 10 <= small_calls * large_nodes * 12,
+            "{small_calls} calls for {small_nodes} nodes, {large_calls} for {large_nodes}"
+        );
     }
-
     /// Depth: a tree as deep as `Node::MAX_DEPTH` lays out on a 2 MiB
     /// stack; a deeper one is refused before layout with the documented
     /// `TreeError::TooDeep`.

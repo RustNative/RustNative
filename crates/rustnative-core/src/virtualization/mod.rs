@@ -42,8 +42,10 @@
 //! [`ExtentCache::offset_of`] along the list's axis and filling it across.
 //! A virtual list therefore ignores the container padding and gap an
 //! ordinary column would apply: those would have to be folded into every
-//! offset computation and every hit test, and an item that wants space
-//! around it can simply include it. [`crate::Node::virtual_list`] builds a
+//! offset computation and every hit test. An item that wants space around
+//! it gives itself a margin: an item's slot along the axis is its box plus
+//! that margin, as in an ordinary column or row, and the slot is what the
+//! offsets sum. [`crate::Node::virtual_list`] builds a
 //! container style with neither, so what is drawn matches what is
 //! computed.
 
