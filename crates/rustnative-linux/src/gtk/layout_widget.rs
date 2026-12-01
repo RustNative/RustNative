@@ -297,7 +297,7 @@ mod control_imp {
                 None,
                 crate::gtk::callbacks::callback!(
                     @unbound "RnControl activate action",
-                    None,
+                    crate::gtk::registry::window_of(control),
                     || (),
                     move |control, _, _| {
                         control.emit_by_name::<()>("activate", &[]);

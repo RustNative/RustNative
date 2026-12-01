@@ -411,6 +411,14 @@ const REGISTRATION_NAMES: [&str; 11] = [
     "bus_own_name",
     "bus_watch_name",
 ];
+///
+/// Known residual: the name list is open-world. A callback-taking builder
+/// method it does not list (`gio::ActionEntry::builder(..).activate(|..|
+/// ..)`) is not seen unless it is reached through a toolkit path or an
+/// imported toolkit type with a closure; a new kind of registration needs
+/// its name added here.
+const _RESIDUAL: () = ();
+
 /// One-argument D-Bus object handlers (two arguments: a builder's).
 const ONE_ARGUMENT_NAMES: [&str; 2] = ["property", "set_property"];
 /// The only callees a registration's callable arguments may be, exactly.
@@ -498,6 +506,47 @@ fn is_closure(argument: &str) -> bool {
     argument.starts_with('|') || argument.starts_with("move |") || argument.starts_with("move||")
 }
 
+/// Whether `argument` (blanked) is plain data a registration may take
+/// beside its callback: a literal, a borrow, a call, or a constant or enum
+/// variant (a path whose last segment is capitalised). A bare variable or a
+/// function item is not: it may hold or be a callable the scan cannot see.
+fn is_data(argument: &str) -> bool {
+    let first = argument.chars().next().unwrap_or(' ');
+    let path_like = argument.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'));
+    let last = argument.rsplit("::").next().unwrap_or(argument);
+    let is_macro =
+        argument.split_once('(').is_some_and(|(callee, _)| callee.trim_end().ends_with('!'));
+    argument.is_empty()
+        || matches!(first, '"' | '\'' | '&' | '-' | '0'..='9')
+        || matches!(argument, "true" | "false")
+        || (argument.contains('(') && !is_closure(argument) && !is_macro)
+        || (path_like && last.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
+/// Whether a callback-module macro call honours its contract: its window is
+/// `None`, `Some(ident)` or a `window_of` lookup, and its fallback is a
+/// trivial closure (one expression, no block) or a function path, since
+/// both run outside the guard.
+fn honours_contract(argument: &str) -> bool {
+    let Some((callee, rest)) = argument.split_once('(') else { return false };
+    if callee.trim_end().ends_with("dbus_method!") {
+        return true;
+    }
+    let inner = rest.strip_suffix(')').unwrap_or(rest);
+    let inner = inner.trim_start().strip_prefix("@unbound").unwrap_or(inner);
+    let parts = arguments_of(inner);
+    let (Some(window), Some(fallback)) = (parts.get(1), parts.get(2)) else { return false };
+    let ident = |text: &str| {
+        !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let window_ok = *window == "None"
+        || window.strip_prefix("Some(").and_then(|rest| rest.strip_suffix(')')).is_some_and(ident)
+        || window.contains("window_of(");
+    let fallback_ok = fallback.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'))
+        || (fallback.starts_with("||") && !fallback.contains('{') && !fallback.contains(';'));
+    window_ok && fallback_ok
+}
+
 /// Every toolkit registration in `code` (blanked), as a callback that is
 /// guarded when its callable arguments are all [`CALLBACK_MACROS`] calls
 /// and there is at least one.
@@ -536,10 +585,23 @@ fn registrations(file: &str, code: &str) -> Vec<Callback> {
         }
         let named = named || one_argument;
         let made_here = arguments.iter().any(|argument| is_made_here(argument));
-        let closure = arguments.iter().any(|argument| is_closure(argument));
-        // A toolkit call with no closure and no macro hands nothing back;
-        // a registration by name with neither hands something unguarded.
-        if !made_here && !closure && !named {
+        // On a registration by name, anything that is not plain data may be
+        // a callable; on a toolkit path, a closure or a foreign macro (a
+        // `glib::clone!`, a `closure_local!`) is one.
+        let callable = arguments.iter().any(|argument| {
+            !is_made_here(argument)
+                && if named {
+                    !is_data(argument)
+                } else {
+                    is_closure(argument)
+                        || argument
+                            .split_once('(')
+                            .is_some_and(|(callee, _)| callee.trim_end().ends_with('!'))
+                }
+        });
+        // A toolkit call with nothing callable hands nothing back; a
+        // registration by name always hands something.
+        if !made_here && !callable && !named {
             continue;
         }
         found.push(Callback {
@@ -547,8 +609,14 @@ fn registrations(file: &str, code: &str) -> Vec<Callback> {
             name: name.to_owned(),
             line: line_of(code, open),
             body: code[open + 1..close].to_owned(),
-            // Every closure argument made here, and at least one.
-            guarded: made_here && !closure,
+            // Every argument that is not plain data made here, at least
+            // one, and each keeping the macro's contract.
+            guarded: made_here
+                && !callable
+                && arguments
+                    .iter()
+                    .filter(|argument| is_made_here(argument))
+                    .all(|argument| honours_contract(argument)),
         });
     }
     found
@@ -742,6 +810,35 @@ fn the_scan_reads_signatures_bodies_and_entries() {
             ("install_action", false),
             ("set_property", false),
             ("new", false),
+        ]
+    );
+    // Re-review 5: a variable or a function item beside the callback, a
+    // foreign macro on a toolkit path, and the macro's window and fallback
+    // contract.
+    let contract = concat!(
+        "context.invoke_with_priority(priority, on_ready);\n",
+        "widget.connect_clicked(Self::clicked);\n",
+        "gtk::CustomFilter::new(glib::clone!(#[weak] w, move |o| w.keep(o)));\n",
+        "widget.connect_clicked(callback!(\"a\", Some(lookup()), || (), move |_| ()));\n",
+        "widget.connect_clicked(callback!(\"a\", None, || { risky(); () }, move |_| ()));\n",
+        "widget.connect_clicked(callback!(\"a\", Some(window), || (), move |_| ()));\n",
+        "stream.read_bytes_async(64, glib::Priority::DEFAULT, None, callback!(\"r\", None, || (), move |r| done(r)));\n",
+        "klass.install_action(\"a\", None, callback!(@unbound \"a\", crate::gtk::registry::window_of(c), || (), move |c, _, _| act(c)));\n",
+    );
+    let found = callbacks("x.rs", contract);
+    let names: Vec<(&str, bool)> =
+        found.iter().map(|callback| (callback.name.as_str(), callback.guarded)).collect();
+    assert_eq!(
+        names,
+        [
+            ("invoke_with_priority", false),
+            ("connect_clicked", false),
+            ("new", false),
+            ("connect_clicked", false),
+            ("connect_clicked", false),
+            ("connect_clicked", true),
+            ("read_bytes_async", true),
+            ("install_action", true),
         ]
     );
     // The module itself may hand them anything.

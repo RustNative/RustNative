@@ -272,8 +272,12 @@ async fn exchange(
     }
     let dropped = || glib::Error::new(gio::IOErrorEnum::Cancelled, "libsoup dropped the request");
     let (done, result) = tokio::sync::oneshot::channel();
+    #[expect(
+        clippy::needless_borrow,
+        reason = "the `ffi_entries` scan reads a bare variable beside a callback as a possible callable; a borrow is plain data"
+    )]
     SESSION.with(soup::Session::clone).send_async(
-        message,
+        &message,
         glib::Priority::DEFAULT,
         Some(cancellable),
         crate::gtk::callbacks::callback!("http send", None, || (), move |outcome| {

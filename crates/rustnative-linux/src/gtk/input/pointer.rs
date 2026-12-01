@@ -544,9 +544,8 @@ impl WindowRegistry {
             .filter_map(rustnative_core::GestureRecognizer::next_deadline)
             .min();
         if let Some(deadline) = next {
-            let wait = deadline.saturating_sub(now).max(std::time::Duration::from_millis(1));
             runtime.input.long_press = Some(glib::timeout_add_local_once(
-                wait,
+                deadline.saturating_sub(now).max(std::time::Duration::from_millis(1)),
                 crate::gtk::callbacks::callback!(
                     "timeout_add_local_once",
                     None,
