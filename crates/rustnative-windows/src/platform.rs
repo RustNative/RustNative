@@ -53,36 +53,91 @@ impl WindowsPlatform {
 
     /// Realizes `application`'s primary window as a child of `parent`, a
     /// window the host created and owns (embedding inward, `PLAN.md`
-    /// Milestone 40). The host's message loop drives it; see
-    /// [`crate::EmbeddedRoot`].
+    /// Milestone 40), and lends it to `run`: the host's message loop runs
+    /// inside `run` and drives it; see [`crate::EmbeddedRoot`]. The root is
+    /// destroyed, and nothing of the host's, when `run` returns or unwinds.
+    ///
+    /// The root exists only for `run`'s extent, so no safe code can keep it
+    /// past the borrow of `application` (L6-F54).
     ///
     /// # Errors
     ///
-    /// `parent` is not a window, or the root cannot be created.
+    /// `parent` is not a window, the root cannot be created, or this was
+    /// called from inside one of this backend's own callbacks
+    /// ([`Error::Reentered`]).
     #[cfg(windows)]
-    pub fn embed<'a>(
+    pub fn embed<'a, R>(
         &self,
         parent: windows_sys::Win32::Foundation::HWND,
         application: &'a mut Application,
-    ) -> Result<crate::EmbeddedRoot<'a>, Error> {
+        run: impl FnOnce(&mut crate::EmbeddedRoot<'a>) -> R,
+    ) -> Result<R, Error> {
         application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
-        crate::native::embed::EmbeddedRoot::start(application, parent)
+        crate::native::embed::EmbeddedRoot::run(application, parent, run)
     }
 
-    /// Brings up `application`'s windows without running a message loop:
-    /// the host's loop drives them (guest-runtime mode, `PLAN.md`
-    /// Milestone 40). See [`crate::ExternalLoop`].
+    /// Brings up `application`'s windows without running a message loop
+    /// and lends them to `run`, in which the host's loop drives them
+    /// (guest-runtime mode, `PLAN.md` Milestone 40). See
+    /// [`crate::ExternalLoop`]. The windows are destroyed when `run` returns
+    /// or unwinds.
+    ///
+    /// The guest exists only for `run`'s extent. The host's loop goes
+    /// inside the closure:
+    ///
+    /// ```no_run
+    /// # use rustnative_core::{Application, Component, Event, Node, Size, Window};
+    /// # struct Hello;
+    /// # impl Component for Hello {
+    /// #     type Props = ();
+    /// #     type Message = ();
+    /// #     fn new((): ()) -> Self { Self }
+    /// #     fn props(&self) -> &() { &() }
+    /// #     fn set_props(&mut self, (): ()) {}
+    /// #     fn view(&self) -> Node { Node::label("hello", "Hello") }
+    /// #     fn update(&mut self, _: Event) {}
+    /// # }
+    /// let mut application = Application::new(Hello, Window::new("Hello", Size::new(320, 200)));
+    /// rustnative_windows::WindowsPlatform::new().with_external(&mut application, |guest| {
+    ///     // The host's `GetMessageW` loop, offering each message to
+    ///     // `guest.handle_message` first, until `guest.finished()`.
+    ///     let _ = guest.finished();
+    /// })?;
+    /// # Ok::<(), rustnative_windows::Error>(())
+    /// ```
+    ///
+    /// and the guest cannot be returned, stored, or leaked past the borrow
+    /// of `application` (L6-F54):
+    ///
+    /// ```compile_fail
+    /// # use rustnative_core::{Application, Component, Event, Node, Size, Window};
+    /// # struct Hello;
+    /// # impl Component for Hello {
+    /// #     type Props = ();
+    /// #     type Message = ();
+    /// #     fn new((): ()) -> Self { Self }
+    /// #     fn props(&self) -> &() { &() }
+    /// #     fn set_props(&mut self, (): ()) {}
+    /// #     fn view(&self) -> Node { Node::label("hello", "Hello") }
+    /// #     fn update(&mut self, _: Event) {}
+    /// # }
+    /// let mut application = Application::new(Hello, Window::new("Hello", Size::new(320, 200)));
+    /// let escaped = rustnative_windows::WindowsPlatform::new()
+    ///     .with_external(&mut application, |guest| guest);
+    /// ```
     ///
     /// # Errors
     ///
-    /// A window cannot be created.
+    /// A window cannot be created, or this was called from inside one of
+    /// this backend's own callbacks ([`Error::Reentered`]).
     #[cfg(windows)]
-    pub fn start_external<'a>(
+    pub fn with_external<'a, R>(
         &self,
         application: &'a mut Application,
-    ) -> Result<crate::ExternalLoop<'a>, Error> {
+        run: impl FnOnce(&mut crate::ExternalLoop<'a>) -> R,
+    ) -> Result<R, Error> {
         application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
-        crate::native::embed::ExternalLoop::start(application, std::ptr::null_mut())
+        crate::native::embed::ExternalLoop::run(application, std::ptr::null_mut(), run)
     }
 }
 

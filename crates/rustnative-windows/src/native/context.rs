@@ -52,15 +52,25 @@
 //!    (a synchronous `SendMessageW` during `CreateWindowExW`, for example),
 //!    but it cannot run two dispatches in parallel.
 //!
-//! Point 4 is the sharp one, and it is why the resolution functions below
-//! are **closure-scoped** rather than returning a `&mut Runtime`. A
-//! returned reference could be held live across a nested dispatch that
-//! resolves the *same* `Runtime` again, producing two live `&mut` to one
-//! object — instant undefined behavior, with nothing in the type system to
-//! object. Handing the reference to a closure makes the borrow's extent
-//! visible in the source instead: whatever reentrancy happens inside `f`,
-//! the borrow provably ends when `f` returns.
+//! Point 4 is the sharp one. Closure scope alone does not answer it: a
+//! `SetWindowTextW` inside `f` sends `EN_CHANGE` back into the window
+//! procedure before it returns, and a second `with_runtime` there made a
+//! second `&mut Runtime` while the first was live (L6-F21). So every
+//! resolution here goes through **one entry**, [`exclusive`]: while one
+//! callback uses the framework's state, a nested one is refused rather
+//! than given an aliasing reference. What a refused callback had to do is
+//! either postponed ([`when_free`], run as soon as the outer callback ends)
+//! or, for a notification a control sends about a write the framework is
+//! making to it, dropped: a programmatic write is muted by construction,
+//! never reported as the person's edit. This is GTK's design (queued work,
+//! a `busy` flag, quiet updates; L6-F15) and Android's `Bridge.muted`.
+//!
+//! For that rule to hold, nothing may run a modal loop while it holds the
+//! state: the tray menu and the development error box run after their
+//! borrow ends.
 
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
@@ -135,8 +145,9 @@ impl<T> HostRef<T> {
     /// calls `with` on a `HostRef` to the same value — for the
     /// `Application` and `WindowRegistry` this crate stores, that means a
     /// nested Win32 dispatch inside `f` must not re-enter the same
-    /// accessor, which the call sites uphold by keeping the borrow narrow
-    /// (read what is needed, end the borrow, then dispatch).
+    /// accessor. Every caller runs inside [`exclusive`] (through
+    /// [`with_runtime`], or directly where a run or guest loop starts), so
+    /// a nested dispatch is refused before it could.
     pub(crate) unsafe fn with<R>(self, f: impl FnOnce(&mut T) -> R) -> R {
         // SAFETY: `ptr` is non-null by construction and, per this
         // function's documented contract plus points 1-3 of the module
@@ -159,6 +170,22 @@ impl<T> HostRef<T> {
 /// result, and write its own `unsafe { &mut *runtime_ptr }` now calls this
 /// instead, so the dereference exists in exactly one place.
 pub(crate) fn with_runtime<R>(hwnd: HWND, f: impl FnOnce(&mut Runtime) -> R) -> Option<R> {
+    runtime_ref(hwnd)?.with(f)
+}
+
+/// A window's `Runtime`, resolved from its handle but not yet borrowed —
+/// what postponed work holds, so that it still reaches the runtime when it
+/// runs after the window itself is gone (`WM_DESTROY` postponed past its
+/// own destruction).
+///
+/// Valid for the run: per point 3 of the module documentation a `Runtime`
+/// is dropped only when its registry is, and the work that holds one is
+/// discarded before that ([`discard_postponed`]).
+#[derive(Clone, Copy)]
+pub(crate) struct RuntimeRef(NonNull<Runtime>);
+
+/// Resolves `hwnd`, a top-level window of this thread, to its runtime.
+pub(crate) fn runtime_ref(hwnd: HWND) -> Option<RuntimeRef> {
     // Point 4 below — "the loop is single-threaded" — is only true of calls
     // made *on the loop's thread*. Anything else that can reach a window
     // handle (a COM object called from another apartment, a service on a
@@ -179,32 +206,125 @@ pub(crate) fn with_runtime<R>(hwnd: HWND, f: impl FnOnce(&mut Runtime) -> R) -> 
             return None;
         }
     }
-    let runtime = RuntimeSlot::get(hwnd);
-    if runtime.is_null() {
-        return None;
-    }
-    // SAFETY: `runtime` was just checked non-null, so per `RuntimeSlot`'s
-    // invariant it is the pointer `WM_NCCREATE` published for this window:
-    // a `Box<Runtime>` in `WindowRegistry::runtimes` that, per point 3 of
-    // the module documentation, is never removed while the message loop
-    // runs and therefore outlives this call. Point 4 gives exclusivity:
-    // the loop is single-threaded, so no other thread holds a borrow, and
-    // the borrow handed to `f` ends when `f` returns rather than escaping
-    // to overlap a later nested dispatch.
-    Some(f(unsafe { &mut *runtime }))
+    NonNull::new(RuntimeSlot::get(hwnd)).map(RuntimeRef)
 }
 
-/// The `Runtime` of `hwnd`'s top-level window, for the panic boundary
-/// (`message_loop::guarded`): null when there is none yet, or when this is
-/// not the window's own thread, which must never touch it (see
-/// [`with_runtime`]).
-pub(crate) fn runtime_of(hwnd: HWND) -> *mut Runtime {
-    let root = root_window(hwnd);
-    if window_thread(root) == current_thread() {
-        RuntimeSlot::get(root)
-    } else {
-        std::ptr::null_mut()
+impl RuntimeRef {
+    /// Runs `f` against the runtime through the one entry, [`exclusive`]:
+    /// `None` when a callback further up already holds the state.
+    pub(crate) fn with<R>(self, f: impl FnOnce(&mut Runtime) -> R) -> Option<R> {
+        // SAFETY: the pointer is the one `WM_NCCREATE` published for a
+        // window of this thread (`runtime_ref`): a `Box<Runtime>` in
+        // `WindowRegistry::runtimes` that, per point 3 of the module
+        // documentation, outlives the run, and every `RuntimeRef` is used
+        // within the run. Exclusivity: the loop is single-threaded, and
+        // `exclusive` runs `f` only when no other callback on this thread
+        // holds any of the framework's state, so a dispatch nested inside
+        // `f` is refused instead of aliasing it.
+        exclusive(|| f(unsafe { &mut *self.0.as_ptr() }))
     }
+}
+
+thread_local! {
+    /// Whether a callback on this thread holds the framework's state.
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+    /// Whether the postponed work is being run, so a callback it runs does
+    /// not start a second, nested drain.
+    static DRAINING: Cell<bool> = const { Cell::new(false) };
+    /// Work refused while the state was held, in arrival order.
+    static LATER: RefCell<VecDeque<Box<dyn FnOnce()>>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// The one entry to the framework's state on this thread: runs `f` as the
+/// only holder of every `Runtime`, the `WindowRegistry`, and the
+/// `Application` they borrow, or returns `None` — without running `f` —
+/// when a callback further up the stack already holds them.
+///
+/// When the outermost holder finishes, the work [`when_free`] postponed in
+/// the meantime runs, in order.
+pub(crate) fn exclusive<R>(f: impl FnOnce() -> R) -> Option<R> {
+    if BUSY.with(|busy| busy.replace(true)) {
+        return None;
+    }
+    let release = Release;
+    let result = f();
+    drop(release);
+    Some(result)
+}
+
+/// Ends an [`exclusive`] hold, also when `f` unwinds.
+struct Release;
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        BUSY.with(|busy| busy.set(false));
+        // Not while unwinding: postponed work is application code, and a
+        // panic in it now would abort. It runs when the next hold ends.
+        if !std::thread::panicking() {
+            run_postponed();
+        }
+    }
+}
+
+/// Whether a callback on this thread holds the framework's state, so a
+/// callback that runs now is nested inside it.
+pub(crate) fn busy() -> bool {
+    BUSY.with(Cell::get)
+}
+
+/// Runs `f` now, or — inside a callback that holds the framework's state —
+/// once that callback is done, under the panic guard as `entry` on `hwnd`.
+/// For a message that must not be lost but cannot be handled under another
+/// callback's borrow.
+pub(crate) fn when_free(entry: &'static str, hwnd: HWND, f: impl FnOnce() + 'static) {
+    if !busy() {
+        f();
+        return;
+    }
+    let window = hwnd as usize;
+    LATER.with(|later| {
+        later.borrow_mut().push_back(Box::new(move || {
+            super::message_loop::guarded(entry, window as HWND, || (), f);
+        }));
+    });
+}
+
+/// [`with_runtime`] through [`when_free`]: the work runs against `hwnd`'s
+/// runtime now, or once the callback holding the state is done — resolved
+/// now, so it arrives even if the window is gone by then.
+pub(crate) fn with_runtime_when_free(
+    entry: &'static str,
+    hwnd: HWND,
+    f: impl FnOnce(&mut Runtime) + 'static,
+) {
+    let Some(runtime) = runtime_ref(hwnd) else { return };
+    when_free(entry, hwnd, move || {
+        let _ = runtime.with(f);
+    });
+}
+
+fn run_postponed() {
+    /// Ends the drain, also when postponed work unwinds.
+    struct Drained;
+    impl Drop for Drained {
+        fn drop(&mut self) {
+            DRAINING.with(|draining| draining.set(false));
+        }
+    }
+    if DRAINING.with(|draining| draining.replace(true)) {
+        return;
+    }
+    let _drained = Drained;
+    while let Some(work) = LATER.with(|later| later.borrow_mut().pop_front()) {
+        work();
+    }
+}
+
+/// Drops postponed work that was never run, when the windows it was for
+/// are gone (the end of a run or of a guest loop): a later run on this
+/// thread must not receive it.
+pub(crate) fn discard_postponed() {
+    LATER.with(|later| later.borrow_mut().clear());
 }
 
 /// The id of the thread that created `hwnd`, or `0` for a null or
@@ -264,7 +384,7 @@ fn is_framework_root(hwnd: HWND) -> bool {
     let length = unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, name.as_mut_ptr(), 64)
     };
-    // Compared without allocating: every callback asks this (`runtime_of`).
+    // Compared without allocating: every guarded callback asks this.
     usize::try_from(length).is_ok_and(|length| {
         name.get(..length)
             .is_some_and(|name| name.iter().copied().eq(super::WINDOW_CLASS_NAME.encode_utf16()))

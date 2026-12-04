@@ -32,6 +32,9 @@ pub(crate) struct InputState {
     pub(crate) ime: ime::ImeState,
     pub(crate) drag: drop_target::DragState,
     pub(crate) gamepad: gamepad::GamepadInputState,
+    /// The first half of a surrogate pair `WM_CHAR` delivered, waiting for
+    /// the second (L6-F22).
+    pub(crate) high_surrogate: Option<u16>,
 }
 
 /// Applies the input requests components made during the dispatch that

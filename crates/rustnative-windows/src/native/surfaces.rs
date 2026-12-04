@@ -32,6 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CONTEXTMENU, WM_LBUTTONUP,
 };
 
+use super::context::with_runtime;
 use super::runtime::Runtime;
 use super::util::wide;
 
@@ -206,16 +207,22 @@ pub(crate) fn apply(runtime: &mut Runtime) {
 }
 
 /// The action for the tray icon's callback `event` (version 4: the event is
-/// the low word of `lParam`), showing the menu when it asks for it.
-pub(crate) fn tray_callback(runtime: &mut Runtime, event: u32) {
+/// the low word of `lParam`) on `hwnd`, showing the menu when it asks for it.
+///
+/// The menu is a modal loop, so it runs with the runtime released: the
+/// items are read, the borrow ends, the person chooses, and the choice is
+/// dispatched under a new borrow (see `native::context` on why nothing may
+/// run a modal loop while holding the runtime).
+pub(crate) fn tray_callback(hwnd: HWND, event: u32) {
     let action = match event {
         WM_LBUTTONUP => Some(ACTIVATE.to_owned()),
         NIN_BALLOONUSERCLICK => Some(NOTIFICATION.to_owned()),
-        WM_CONTEXTMENU => choose_from_menu(runtime),
+        WM_CONTEXTMENU => with_runtime(hwnd, |runtime| (runtime.window, runtime.tray.menu.clone()))
+            .and_then(|(window, menu)| choose_from_menu(window, &menu)),
         _ => None,
     };
     if let Some(action) = action {
-        dispatch_action(runtime, action);
+        with_runtime(hwnd, |runtime| dispatch_action(runtime, action));
     }
 }
 
@@ -229,13 +236,13 @@ pub(crate) fn dispatch_action(runtime: &mut Runtime, action: String) {
     });
 }
 
-fn choose_from_menu(runtime: &Runtime) -> Option<String> {
-    if runtime.tray.menu.is_empty() {
+fn choose_from_menu(window: HWND, items: &[TrayMenuItem]) -> Option<String> {
+    if items.is_empty() {
         return None;
     }
     // SAFETY: a new menu, destroyed below.
     let menu = unsafe { CreatePopupMenu() };
-    for (index, item) in runtime.tray.menu.iter().enumerate() {
+    for (index, item) in items.iter().enumerate() {
         let label = wide(&item.label);
         // SAFETY: a live menu and a NUL-terminated label.
         unsafe { AppendMenuW(menu, MF_STRING, index + 1, label.as_ptr()) };
@@ -245,21 +252,21 @@ fn choose_from_menu(runtime: &Runtime) -> Option<String> {
     // closes when the person clicks elsewhere (documented requirement).
     let chosen = unsafe {
         GetCursorPos(&raw mut point);
-        SetForegroundWindow(runtime.window);
+        SetForegroundWindow(window);
         TrackPopupMenu(
             menu,
             TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
             point.x,
             point.y,
             0,
-            runtime.window,
+            window,
             std::ptr::null(),
         )
     };
     // SAFETY: the menu created above.
     unsafe { DestroyMenu(menu) };
     let index = usize::try_from(chosen).ok()?.checked_sub(1)?;
-    runtime.tray.menu.get(index).map(|item| item.id.clone())
+    items.get(index).map(|item| item.id.clone())
 }
 
 /// Removes the icon when the window goes.

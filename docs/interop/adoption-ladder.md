@@ -34,20 +34,27 @@ method must be `Send`.
 ## Rung 2: the host's loop
 
 ```text
-while GetMessageW(&mut msg, null, 0, 0) > 0 {
-    if !root.handle_message(&msg)? {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+WindowsPlatform::new().embed(host, &mut application, |root| {
+    while GetMessageW(&mut msg, null, 0, 0) > 0 {
+        if !root.handle_message(&msg)? {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
-}
+})?;
 ```
 
-Dropping the `EmbeddedRoot` destroys the framework's windows and nothing of
-the host's. Where the framework would end the loop (its primary window
+The host's loop runs inside the closure, which is lent the `EmbeddedRoot`;
+when it returns, the framework's windows are destroyed, and nothing of the
+host's. The root cannot outlive the closure, so it cannot be leaked past the
+borrow of the application. (Migration: `embed(parent, &mut app)` used to
+return the root, and `start_external(&mut app)` the `ExternalLoop`; a root
+leaked with `mem::forget` left windows pointing at a freed application.
+Move the code that held the root into the closure.) Where the framework would end the loop (its primary window
 closing, a native error) under a host's loop it records the request instead
 (`ExternalLoop::finished`, `ExternalLoop::error`) — posting `WM_QUIT` into a
 loop it does not own would end the host. The same machinery without a parent
-window is **guest-runtime mode** (`WindowsPlatform::start_external`): the
+window is **guest-runtime mode** (`WindowsPlatform::with_external`): the
 framework's windows, the host's `main` and loop.
 
 ## Rung 3: foreign objects

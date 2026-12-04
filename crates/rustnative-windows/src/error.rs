@@ -237,6 +237,11 @@ pub enum Error {
     },
     /// This backend was asked to run on a target that is not Windows.
     UnsupportedHost,
+    /// A run, a guest loop, or an embedded root was started from inside
+    /// one of this backend's own callbacks (a component's `update`, a
+    /// render) on the same thread. The framework's state is already in use
+    /// there, so the start is refused rather than run on top of it.
+    Reentered,
     /// A `Component` implementation panicked while running inside a Win32
     /// `WNDPROC` callback. The panic was caught at the FFI boundary (see
     /// `native::message_loop::wndproc_boundary`) before it could unwind into
@@ -296,7 +301,10 @@ impl Error {
             | Self::MenuCommandExhausted { context }
             | Self::ComponentPanicked { context, .. }
             | Self::ForeignUnavailable { context, .. } => context,
-            Self::DuplicateNodeId { .. } | Self::TreeTooDeep { .. } | Self::UnsupportedHost => {
+            Self::DuplicateNodeId { .. }
+            | Self::TreeTooDeep { .. }
+            | Self::UnsupportedHost
+            | Self::Reentered => {
                 return self;
             }
         };
@@ -336,9 +344,10 @@ impl Error {
             Self::MenuCommandExhausted { context }
             | Self::ComponentPanicked { context, .. }
             | Self::ForeignUnavailable { context, .. } => *context,
-            Self::DuplicateNodeId { .. } | Self::TreeTooDeep { .. } | Self::UnsupportedHost => {
-                NativeContext::none()
-            }
+            Self::DuplicateNodeId { .. }
+            | Self::TreeTooDeep { .. }
+            | Self::UnsupportedHost
+            | Self::Reentered => NativeContext::none(),
         }
     }
 }
@@ -364,6 +373,9 @@ impl fmt::Display for Error {
                 write_context(f, context)
             }
             Self::UnsupportedHost => f.write_str("rustnative-windows is only runnable on Windows"),
+            Self::Reentered => {
+                f.write_str("the Windows backend was started from inside one of its own callbacks")
+            }
             Self::ComponentPanicked { message, context } => {
                 write!(f, "a component panicked inside the native message loop: {message}")?;
                 write_context(f, context)

@@ -129,7 +129,10 @@ pub(crate) fn run_application(
     // however the owning handle is later moved — the invariant becomes
     // structural rather than a fact about this one function's body.
     let mut registry = Box::new(unsafe { WindowRegistry::new(application) });
-    registry.sync()?;
+    // Through the one entry: a window's creation sends it messages, and
+    // those are postponed rather than run under this borrow. Refused when
+    // `run` was called from inside one of this backend's callbacks.
+    super::context::exclusive(|| registry.sync()).ok_or(Error::Reentered)??;
     // The first window exists, its tree realized.
     rustnative_core::perf::mark(rustnative_core::perf::StartupPhase::FirstFrame);
     if let Some(url) = launch_url {
@@ -142,6 +145,8 @@ pub(crate) fn run_application(
     let looped = run_message_loop();
     super::teardown::restore(&super::teardown::policy());
 
+    // Anything still postponed was for windows that are gone.
+    super::context::discard_postponed();
     let mut failure = looped.err();
     for runtime in registry.runtimes.drain().map(|(_, runtime)| runtime) {
         if let Some(error) = runtime.error {

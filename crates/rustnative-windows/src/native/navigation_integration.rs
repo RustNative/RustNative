@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::Controls::TCM_GETITEMRECT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_TAB};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, IsWindowVisible, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_TIMER,
+    WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_TIMER,
 };
 
 use super::harness::NativeHarness;
@@ -179,7 +179,11 @@ fn ending_the_session_flushes_state_before_the_application_is_told() {
     assert_eq!(answer, 1, "the session may end");
     let key = store.keys().into_iter().find(|key| key.ends_with("#choices")).expect("written");
     assert_eq!(store.load(&key).unwrap().as_deref(), Some(&b"1"[..]));
-    assert!(log.events.borrow().contains(&format!("{:?}", Lifecycle::Terminating)));
+    // Told only once Windows says the session ends (L6-F23).
+    let terminating = format!("{:?}", Lifecycle::Terminating);
+    assert!(!log.events.borrow().contains(&terminating), "asked is not ended");
+    harness.send(window, WM_ENDSESSION, 1, 0);
+    assert!(log.events.borrow().contains(&terminating));
 }
 
 #[test]

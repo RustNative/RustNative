@@ -475,10 +475,10 @@ Milestone 40's adoption ladder, each rung with a worked example under test
   bindings, and Rust implementation shims are generated
   (`rustnative bindgen`); `examples/adoption-library` is driven by a C and a C#
   program under test;
-- **embedding inward** — `WindowsPlatform::embed(parent, application)` realizes
-  the tree inside a window the host owns, driven by the host's loop
-  (`examples/adoption-subtree`, a `windows-sys`-only program); without a parent
-  it is **guest-runtime mode** (`start_external`);
+- **embedding inward** — `WindowsPlatform::embed(parent, application, |root| …)`
+  realizes the tree inside a window the host owns, driven by the host's loop
+  inside the closure (`examples/adoption-subtree`, a `windows-sys`-only
+  program); without a parent it is **guest-runtime mode** (`with_external`);
 - **embedding outward** — `Node::foreign` / `<Foreign>` adopts a control the
   framework did not write, from a factory registered with `register_foreign`
   (`examples/adoption-foreign`, the system month calendar and date picker);

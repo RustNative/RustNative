@@ -216,47 +216,47 @@ pub fn main() {
 
     let mut application =
         Application::new(Counter::new(()), Window::new("Counter", Size::new(480, 280)));
-    // Added for the adoption: the subtree, inside the host's window.
-    let mut root = match WindowsPlatform::new().embed(host, &mut application) {
-        Ok(root) => root,
+    // Added for the adoption: the subtree, inside the host's window, for as
+    // long as the host's loop runs in this closure.
+    let embedded = WindowsPlatform::new().embed(host, &mut application, |root| {
+        let (width, height) = client_size(host);
+        root.set_bounds(0, HOST_BAND, width, height - HOST_BAND);
+        if self_testing {
+            return Some((self_test(root, host), root.hwnd()));
+        }
+        let mut message = MSG::default();
+        // SAFETY: the host's ordinary loop.
+        while unsafe { GetMessageW(&raw mut message, std::ptr::null_mut(), 0, 0) } > 0 {
+            dispatch(root, host, &message);
+        }
+        None
+    });
+    let tested = match embedded {
+        Ok(tested) => tested,
         Err(error) => {
             eprintln!("embedding failed: {error}");
             std::process::exit(2);
         }
     };
-    let (width, height) = client_size(host);
-    root.set_bounds(0, HOST_BAND, width, height - HOST_BAND);
-
-    if self_testing {
-        let result = self_test(&mut root, host);
-        let embedded = root.hwnd();
-        drop(root);
-        // SAFETY: `IsWindow` accepts any handle.
-        let (host_alive, embedded_alive) =
-            unsafe { (IsWindow(host) != 0, IsWindow(embedded) != 0) };
-        let result = result.and_then(|()| {
-            if host_alive && !embedded_alive {
-                Ok(())
-            } else {
-                Err("dropping the root destroys the framework's window and nothing of the host's"
-                    .to_owned())
-            }
-        });
-        // SAFETY: destroying this thread's own window.
-        unsafe { DestroyWindow(host) };
-        match result {
-            Ok(()) => println!("ok"),
-            Err(problem) => {
-                eprintln!("{problem}");
-                std::process::exit(1);
-            }
+    let Some((result, embedded)) = tested else { return };
+    // The closure has returned, so the root is gone.
+    // SAFETY: `IsWindow` accepts any handle.
+    let (host_alive, embedded_alive) = unsafe { (IsWindow(host) != 0, IsWindow(embedded) != 0) };
+    let result = result.and_then(|()| {
+        if host_alive && !embedded_alive {
+            Ok(())
+        } else {
+            Err("ending the embedding destroys the framework's window and nothing of the host's"
+                .to_owned())
         }
-        return;
-    }
-
-    let mut message = MSG::default();
-    // SAFETY: the host's ordinary loop.
-    while unsafe { GetMessageW(&raw mut message, std::ptr::null_mut(), 0, 0) } > 0 {
-        dispatch(&mut root, host, &message);
+    });
+    // SAFETY: destroying this thread's own window.
+    unsafe { DestroyWindow(host) };
+    match result {
+        Ok(()) => println!("ok"),
+        Err(problem) => {
+            eprintln!("{problem}");
+            std::process::exit(1);
+        }
     }
 }

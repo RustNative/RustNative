@@ -124,6 +124,7 @@ impl Drop for NativeHarness {
                 }
             }
         }
+        super::context::discard_postponed();
         let mut message = MSG::default();
         // SAFETY: `message` is writable; removing without dispatching.
         while unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0
@@ -158,7 +159,10 @@ impl NativeHarness {
         // SAFETY: forwarded from this function's own contract above.
         let registry = Box::new(unsafe { WindowRegistry::new(application) });
         let mut harness = Self { registry, quit: false, _ole: ole, _lock: lock };
-        harness.registry.sync().expect("bringing up the application's initial windows");
+        // Through the one entry, as `run_application` does.
+        super::context::exclusive(|| harness.registry.sync())
+            .expect("no callback holds the state while a harness attaches")
+            .expect("bringing up the application's initial windows");
         harness.pump();
         harness
     }
@@ -269,7 +273,10 @@ impl NativeHarness {
             .runtimes
             .get_mut(&id)
             .expect("the harness was asked about an unknown window");
-        let result = f(runtime);
+        // Through the one entry, like any callback: what `f` sends is
+        // postponed until it returns.
+        let result = super::context::exclusive(|| f(runtime))
+            .expect("no callback holds the state between pumps");
         self.pump();
         result
     }

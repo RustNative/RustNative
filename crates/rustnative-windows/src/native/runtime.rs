@@ -63,26 +63,22 @@ impl Runtime {
     /// Whether the application's panic policy keeps it running after a
     /// panic in `runtime`'s window — asked by `message_loop::guarded`
     /// before a callback runs, so crash capture records the panic as what
-    /// it is (L3-F6). `false` for a null `runtime`: with no application to
-    /// consult, a panic ends the loop.
+    /// it is (L3-F6). `false` for a window with no runtime: with no
+    /// application to consult, a panic ends the loop.
     ///
-    /// Reads the two fields it needs through the pointer rather than
-    /// borrowing the whole `Runtime`, and the application's borrow ends
-    /// before the callback takes its own.
-    pub(crate) fn contains_panics(runtime: *mut Self) -> bool {
-        if runtime.is_null() {
-            return false;
-        }
-        // SAFETY: non-null, so per `RuntimeSlot`'s invariant a live
-        // `Runtime` (see `native::context`); only two `Copy` fields are
-        // read, without forming a reference to the whole value.
-        let (window, application) = unsafe { ((*runtime).window_id, (*runtime).application) };
-        let report = rustnative_core::PanicReport { message: String::new(), window };
-        // SAFETY: as `with_application`: the borrow is narrow and ends
-        // here, before the guarded callback runs.
-        let action =
-            unsafe { application.with(|application| application.handle_component_panic(&report)) };
-        action != rustnative_core::PanicAction::Terminate
+    /// The borrow ends before the callback takes its own.
+    ///
+    /// Also `false` when a callback further up already holds the state (a
+    /// callback with no guarded caller to inherit from): the application
+    /// cannot be asked then, and a panic nobody contained ends the run.
+    pub(crate) fn contains_panics(hwnd: HWND) -> bool {
+        super::context::with_runtime(super::context::root_window(hwnd), |runtime| {
+            let report =
+                rustnative_core::PanicReport { message: String::new(), window: runtime.window_id };
+            runtime.with_application(|application| application.handle_component_panic(&report))
+                != rustnative_core::PanicAction::Terminate
+        })
+        .unwrap_or(false)
     }
 
     /// Runs `f` against the `Application` this window renders.
@@ -117,6 +113,9 @@ impl Runtime {
                 text_scale: application.environment_for(self.window_id, &keys::TEXT_SCALE).get(),
             }
         });
+        if self.renderer.interrupted() {
+            self.renderer.start_over();
+        }
         self.renderer.set_host_settings(host);
         let direction_changed = self.renderer.direction.set_base(direction);
         self.renderer.render(&tree, self.window, &theme)?;

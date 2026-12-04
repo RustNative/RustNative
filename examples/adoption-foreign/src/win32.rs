@@ -165,10 +165,20 @@ fn pump(guest: &mut rustnative_windows::ExternalLoop<'_>) {
 fn self_test() -> Result<(), String> {
     let mut application =
         Application::new(Planner::new(()), Window::new("Planner", Size::new(480, 480)));
-    let mut guest = WindowsPlatform::new()
-        .start_external(&mut application)
-        .map_err(|error| error.to_string())?;
-    pump(&mut guest);
+    // The guest's windows exist for the closure; they are destroyed when it
+    // returns, before the borrowed picker is destroyed below.
+    let picker = WindowsPlatform::new()
+        .with_external(&mut application, check_guest)
+        .map_err(|error| error.to_string())??;
+    // SAFETY: the picker is the application's; it destroys it.
+    unsafe { DestroyWindow(picker) };
+    Ok(())
+}
+
+/// Checks the guest's adopted controls; returns the borrowed picker, which
+/// the application still owns.
+fn check_guest(guest: &mut rustnative_windows::ExternalLoop<'_>) -> Result<HWND, String> {
+    pump(guest);
     let window = guest.window(rustnative_core::WindowId::PRIMARY).ok_or("the window exists")?;
     let calendar =
         find(window, Some("SysMonthCal32"), None).ok_or("the calendar is adopted into the tree")?;
@@ -188,7 +198,7 @@ fn self_test() -> Result<(), String> {
     let toggle = find(window, None, Some("Hide")).ok_or("the toggle button")?;
     // SAFETY: clicking a live button of this thread.
     unsafe { SendMessageW(toggle, BM_CLICK, 0, 0) };
-    pump(&mut guest);
+    pump(guest);
     // SAFETY: `IsWindow`/`IsWindowVisible`/`GetAncestor` accept any handle.
     let (calendar_alive, picker_alive, picker_visible, picker_parent) = unsafe {
         (
@@ -204,10 +214,7 @@ fn self_test() -> Result<(), String> {
     if !picker_alive || picker_visible || picker_parent == window {
         return Err("removing a borrowed foreign node hides it and hands it back".to_owned());
     }
-    drop(guest);
-    // SAFETY: the picker is the application's; it destroys it.
-    unsafe { DestroyWindow(picker) };
-    Ok(())
+    Ok(picker)
 }
 
 pub fn main() {

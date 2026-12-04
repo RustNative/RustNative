@@ -28,7 +28,7 @@
 //! exists before any of them is positioned, so geometry does not depend on
 //! the order operations happened to arrive in.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use rustnative_core::{
     AnimatedProperty, AnimatedValue, ControlState, Frame, LayoutEngine, LayoutResult, NodeId,
@@ -68,9 +68,10 @@ pub(crate) struct Renderer {
     /// The tree currently realized natively, and the baseline the next
     /// render diffs against.
     pub(crate) snapshot: TreeSnapshot,
-    /// Node identities whose next `EN_CHANGE` came from this renderer's own
-    /// `SetWindowTextW` rather than from the person typing.
-    pub(crate) suppress_text_change: HashSet<NodeId>,
+    /// Set while a render runs and cleared when it finishes: still set at
+    /// the next render means a panic or an error interrupted the last one
+    /// half-applied (L6-F23).
+    interrupted: bool,
     layout: HashMap<NodeId, Rect>,
     /// The rectangle each object was last moved to, with the object it was
     /// — so a relayout moves only what moved. Moving every object on every
@@ -141,7 +142,7 @@ impl Renderer {
             registry: NativeObjectRegistry::default(),
             styles: StyleCache::default(),
             snapshot: TreeSnapshot::default(),
-            suppress_text_change: HashSet::new(),
+            interrupted: false,
             layout: HashMap::new(),
             positioned: HashMap::new(),
             animated: AnimatedOverrides::default(),
@@ -178,6 +179,7 @@ impl Renderer {
                 rustnative_core::TreeError::TooDeep { limit } => Error::TreeTooDeep { limit },
             })?;
 
+        self.interrupted = true;
         let diff = TreeDiff::between(&self.snapshot, &next);
         self.styles.set_theme(theme.clone());
         let restyle_all = std::mem::take(&mut self.restyle_all);
@@ -219,7 +221,24 @@ impl Renderer {
         if layout_invalidated || restyle_all {
             self.relayout(window);
         }
+        self.interrupted = false;
         Ok(())
+    }
+
+    /// Whether the last render stopped half-way, leaving native objects
+    /// the snapshot may not describe.
+    pub(crate) const fn interrupted(&self) -> bool {
+        self.interrupted
+    }
+
+    /// Destroys every native object and forgets the realized tree, so the
+    /// next render builds the window's content from nothing rather than
+    /// diffing against a half-applied one (L6-F23, the L6-F2 shape). Keeps
+    /// what belongs to the window rather than to its content: its DPI.
+    pub(crate) fn start_over(&mut self) {
+        let fresh = Self { dpi: self.dpi, scale_dpi: self.scale_dpi, ..Self::new() };
+        // Dropping the old renderer's registry destroys its windows.
+        *self = fresh;
     }
 
     /// Records the system settings styles follow; a change restyles every
@@ -588,9 +607,9 @@ impl Renderer {
             return Err(error);
         }
         self.apply_semantics_and_style(node);
-        if controls::update_text(&self.registry, node)? {
-            self.suppress_text_change.insert(node.id);
-        }
+        // The `EN_CHANGE` this write sends arrives while the runtime is held,
+        // so it is muted (`native::context`), never reported as an edit.
+        controls::update_text(&self.registry, node)?;
         Ok(true)
     }
 
@@ -605,13 +624,10 @@ impl Renderer {
             return Ok(());
         };
         let registry = &self.registry;
-        let suppressed =
-            crate::mappers::apply(hwnd, node, crate::MappedProperty::Text, Ok(false), || {
-                controls::update_text(registry, node)
-            })?;
-        if suppressed {
-            self.suppress_text_change.insert(node.id);
-        }
+        // Muted like every write this renderer makes: see `reuse_node`.
+        crate::mappers::apply(hwnd, node, crate::MappedProperty::Text, Ok(false), || {
+            controls::update_text(registry, node)
+        })?;
         Ok(())
     }
 
@@ -672,7 +688,6 @@ impl Renderer {
         self.animated.forget(id);
         self.removed_nodes.push(id);
         self.styles.forget(id);
-        self.suppress_text_change.remove(&id);
         self.layout.remove(&id);
         self.positioned.remove(&id);
     }

@@ -9,15 +9,22 @@
 //!   teardown (dropping the root destroys the framework's windows and
 //!   nothing of the host's).
 //!
-//! The host's loop offers each message first:
+//! Both are **closure-scoped**: the host's loop runs inside a closure that
+//! is lent the guest (`WindowsPlatform::with_external`,
+//! `WindowsPlatform::embed`), and the framework's windows are destroyed when
+//! the closure returns. The guest is never the host's to keep, so it cannot
+//! be leaked with `mem::forget` and leave windows pointing at an
+//! `Application` whose borrow has ended (L6-F54):
 //!
 //! ```text
-//! while GetMessageW(&mut msg, null, 0, 0) > 0 {
-//!     if !root.handle_message(&msg) {
-//!         TranslateMessage(&msg);
-//!         DispatchMessageW(&msg);
+//! platform.embed(parent, &mut application, |root| {
+//!     while GetMessageW(&mut msg, null, 0, 0) > 0 {
+//!         if !root.handle_message(&msg) {
+//!             TranslateMessage(&msg);
+//!             DispatchMessageW(&msg);
+//!         }
 //!     }
-//! }
+//! })
 //! ```
 //!
 //! `handle_message` takes the messages for the framework's windows (so Tab
@@ -88,7 +95,8 @@ impl Drop for HostLoop {
 }
 
 /// An application running under a host's message loop (guest-runtime
-/// mode). Created by [`crate::WindowsPlatform::start_external`]; see the
+/// mode). Lent to the closure given to
+/// [`crate::WindowsPlatform::with_external`] for as long as it runs; see the
 /// module documentation for the loop the host writes.
 pub struct ExternalLoop<'a> {
     // Dropped first: the windows go before the loop marker and OLE.
@@ -99,19 +107,38 @@ pub struct ExternalLoop<'a> {
 }
 
 impl<'a> ExternalLoop<'a> {
-    pub(crate) fn start(application: &'a mut Application, parent: HWND) -> Result<Self, Error> {
+    /// Brings `application`'s windows up (inside `parent`, when it is not
+    /// null), lends them to `run`, and destroys them when `run` returns or
+    /// unwinds.
+    pub(crate) fn run<R>(
+        application: &'a mut Application,
+        parent: HWND,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> Result<R, Error> {
+        let mut guest = Self::start(application, parent)?;
+        Ok(run(&mut guest))
+    }
+
+    fn start(application: &'a mut Application, parent: HWND) -> Result<Self, Error> {
         register_window_classes(module_instance())?;
         let ole = OleApartment::enter();
         let host = HostLoop::enter();
         super::host_traits::apply(application, &super::host_traits::read());
-        // SAFETY: `application` is borrowed for `'a`, the lifetime of the
-        // returned value, which owns `registry` and every `Runtime` it
-        // creates — point 1 of `native::context`'s module documentation,
-        // held by the borrow checker rather than by a stack frame.
+        // SAFETY: `application` is borrowed for `'a`. The returned value
+        // owns `registry` and every `Runtime` it creates, and it lives only
+        // in `run`'s stack frame, which the borrow outlives, and is dropped
+        // there — so the drop that destroys the windows always happens
+        // (nothing outside `run` can own it, and so nothing can forget it):
+        // point 1 of `native::context`'s module documentation.
         let mut registry = Box::new(unsafe { WindowRegistry::new(application) });
         registry.embed_parent = parent;
-        registry.sync()?;
-        Ok(Self { registry, _host: host, _ole: ole, _application: PhantomData })
+        let guest = Self { registry, _host: host, _ole: ole, _application: PhantomData };
+        // Through the one entry, as `run_application` does; refused when
+        // started from inside one of this backend's own callbacks. On
+        // failure `guest` is dropped, which destroys what was created.
+        let mut guest = guest;
+        super::context::exclusive(|| guest.registry.sync()).ok_or(Error::Reentered)??;
+        Ok(guest)
     }
 
     /// Offers `message`, just retrieved by the host's loop. Returns `true`
@@ -179,23 +206,34 @@ impl Drop for ExternalLoop<'_> {
                 "the window outlives its runtime",
             );
         }
+        // Anything still postponed was for the windows just destroyed.
+        super::context::discard_postponed();
     }
 }
 
 /// A Rust Native tree realized inside a window the host created and owns
-/// (embedding inward). Created by [`crate::WindowsPlatform::embed`].
+/// (embedding inward). Lent to the closure given to
+/// [`crate::WindowsPlatform::embed`] for as long as it runs.
 pub struct EmbeddedRoot<'a> {
     host: ExternalLoop<'a>,
 }
 
 impl<'a> EmbeddedRoot<'a> {
-    pub(crate) fn start(application: &'a mut Application, parent: HWND) -> Result<Self, Error> {
+    /// Realizes `application`'s primary window inside `parent`, lends it to
+    /// `run`, and destroys it (and nothing of the host's) when `run` returns
+    /// or unwinds.
+    pub(crate) fn run<R>(
+        application: &'a mut Application,
+        parent: HWND,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> Result<R, Error> {
         // SAFETY: `IsWindow` accepts any handle value and takes no
         // pointers.
         if parent.is_null() || unsafe { IsWindow(parent) } == 0 {
             return Err(Error::windows_api("IsWindow(embed parent)"));
         }
-        Ok(Self { host: ExternalLoop::start(application, parent)? })
+        let mut root = Self { host: ExternalLoop::start(application, parent)? };
+        Ok(run(&mut root))
     }
 
     /// The framework's root window: a child of the host's window.
@@ -289,6 +327,62 @@ mod tests {
         fn update(&mut self, _: Event) {}
     }
 
+    /// What the host is lent can be forgotten in safe code; forgetting it
+    /// holds nothing. The windows go, and the thread's loop is the
+    /// framework's again, when the closure returns (L6-F54, plan task 0.29).
+    // L6-F54
+    #[test]
+    #[allow(
+        forgetting_references,
+        reason = "the point: a reference is all the host is lent, so forgetting it holds nothing"
+    )]
+    fn a_forgotten_guest_or_root_leaves_no_window_and_no_host_loop_behind() {
+        let _lock = super::super::harness::exclusive();
+        let platform = crate::WindowsPlatform::new();
+        let mut application = Application::new(Empty, Window::new("guest", Size::new(200, 100)));
+        let primary = platform
+            .with_external(&mut application, |guest| {
+                let primary = guest.primary().unwrap();
+                std::mem::forget(guest);
+                primary
+            })
+            .unwrap();
+        drop(application);
+        // SAFETY: `IsWindow` accepts any handle value.
+        assert_eq!(unsafe { IsWindow(primary) }, 0, "the guest's window outlived its run");
+        assert_eq!(HOST_LOOPS.with(Cell::get), 0, "the thread still believes a host owns its loop");
+
+        let host = super::super::test_support::TestWindow::top_level_class();
+        let mut application = Application::new(Empty, Window::new("root", Size::new(200, 100)));
+        let root = platform
+            .embed(host.hwnd, &mut application, |root| {
+                let hwnd = root.hwnd();
+                std::mem::forget(root);
+                hwnd
+            })
+            .unwrap();
+        drop(application);
+        // SAFETY: as above.
+        assert_eq!(unsafe { IsWindow(root) }, 0, "the embedded root outlived its run");
+        // SAFETY: as above.
+        assert_ne!(unsafe { IsWindow(host.hwnd) }, 0, "the host's own window stays");
+        assert_eq!(HOST_LOOPS.with(Cell::get), 0);
+    }
+
+    /// Started from inside one of the backend's own callbacks, a guest is
+    /// refused rather than run on top of the state that callback holds.
+    #[test]
+    fn a_guest_started_inside_a_callback_is_refused() {
+        let _lock = super::super::harness::exclusive();
+        let mut application = Application::new(Empty, Window::new("inner", Size::new(200, 100)));
+        let refused = super::super::context::exclusive(|| {
+            crate::WindowsPlatform::new().with_external(&mut application, |_| ())
+        })
+        .unwrap();
+        assert!(matches!(refused, Err(Error::Reentered)), "{refused:?}");
+        assert_eq!(HOST_LOOPS.with(Cell::get), 0);
+    }
+
     /// Guest-runtime mode: closing the primary window under a host's loop
     /// records the finish for the host and posts no `WM_QUIT` into a loop
     /// the framework does not own.
@@ -296,34 +390,39 @@ mod tests {
     fn under_a_host_loop_the_primary_window_closing_finishes_without_quitting() {
         let _lock = super::super::harness::exclusive();
         let mut application = Application::new(Empty, Window::new("guest", Size::new(200, 100)));
-        let mut guest = crate::WindowsPlatform::new().start_external(&mut application).unwrap();
-        let primary = guest.primary().unwrap();
-        assert_eq!(guest.finished(), None);
-        // SAFETY: posting to a live window of this thread.
-        unsafe { PostMessageW(primary, WM_CLOSE, 0, 0) };
-        let mut message = MSG::default();
-        let mut saw_quit = false;
-        for _ in 0..1_000 {
-            // SAFETY: `message` is writable.
-            if unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } == 0
-            {
-                break;
-            }
-            saw_quit |= message.message == WM_QUIT;
-            if !guest.handle_message(&message).unwrap() {
-                // SAFETY: an ordinary retrieved message.
-                unsafe {
-                    windows_sys::Win32::UI::WindowsAndMessaging::TranslateMessage(
-                        &raw const message,
-                    );
-                    windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(
-                        &raw const message,
-                    );
+        crate::WindowsPlatform::new()
+            .with_external(&mut application, |guest| {
+                let primary = guest.primary().unwrap();
+                assert_eq!(guest.finished(), None);
+                // SAFETY: posting to a live window of this thread.
+                unsafe { PostMessageW(primary, WM_CLOSE, 0, 0) };
+                let mut message = MSG::default();
+                let mut saw_quit = false;
+                for _ in 0..1_000 {
+                    // SAFETY: `message` is writable.
+                    if unsafe {
+                        PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE)
+                    } == 0
+                    {
+                        break;
+                    }
+                    saw_quit |= message.message == WM_QUIT;
+                    if !guest.handle_message(&message).unwrap() {
+                        // SAFETY: an ordinary retrieved message.
+                        unsafe {
+                            windows_sys::Win32::UI::WindowsAndMessaging::TranslateMessage(
+                                &raw const message,
+                            );
+                            windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(
+                                &raw const message,
+                            );
+                        }
+                    }
                 }
-            }
-        }
-        assert_eq!(guest.finished(), Some(0));
-        assert!(!saw_quit, "no WM_QUIT reached the host's loop");
-        assert!(guest.error().is_none());
+                assert_eq!(guest.finished(), Some(0));
+                assert!(!saw_quit, "no WM_QUIT reached the host's loop");
+                assert!(guest.error().is_none());
+            })
+            .unwrap();
     }
 }

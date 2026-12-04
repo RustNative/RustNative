@@ -80,11 +80,9 @@ fn native_tray_icon_answers_with_surface_actions() {
     ACTIONS.with(|actions| actions.borrow_mut().clear());
     let click = isize::try_from(WM_LBUTTONUP).unwrap_or(0);
     harness.send(hwnd, super::surfaces::WM_FRAMEWORK_TRAY, 0, click);
+    let balloon = isize::try_from(windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK).unwrap_or(0);
+    harness.send(hwnd, super::surfaces::WM_FRAMEWORK_TRAY, 0, balloon);
     harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
-        super::surfaces::tray_callback(
-            runtime,
-            windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK,
-        );
         super::surfaces::dispatch_action(runtime, "export".into());
     });
     assert_eq!(

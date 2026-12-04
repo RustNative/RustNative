@@ -27,7 +27,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::container::container_proc;
-use super::context::{root_window, with_runtime};
+use super::context::{busy, root_window, when_free, with_runtime, with_runtime_when_free};
 use super::input::pointer::{
     LONG_PRESS_TIMER_ID, MOUSE_POINTER_ID, WM_FRAMEWORK_CAPTURE_LOST, WM_POINTERCAPTURECHANGED,
 };
@@ -179,7 +179,7 @@ pub(crate) fn handle_message(message: &MSG) -> Result<LoopStep, Error> {
     // `SetFocus` from application code) without the framework hearing about
     // it, so reconcile after every message rather than only after the ones
     // that obviously change focus.
-    with_runtime(root, sync_focus);
+    guarded("sync_focus", root, || None, || with_runtime(root, sync_focus));
     Ok(LoopStep::Continue)
 }
 
@@ -188,7 +188,7 @@ pub(crate) fn handle_message(message: &MSG) -> Result<LoopStep, Error> {
 /// returns `false` for a message that is the host's.
 pub(crate) fn handle_for_host(message: &MSG) -> Result<bool, Error> {
     let ours = message.message == WM_FRAMEWORK_SCHEDULE
-        || with_runtime(root_window(message.hwnd), |_| ()).is_some();
+        || super::context::runtime_ref(root_window(message.hwnd)).is_some();
     if !ours {
         return Ok(false);
     }
@@ -385,12 +385,21 @@ fn character(runtime: &mut Runtime, message: &MSG) {
     if native_text_input {
         return;
     }
-    // `wParam` for `WM_CHAR` documents its UTF-16 code unit as occupying
-    // the low word; this narrowing cannot lose information for any value
-    // Win32 delivers here.
+    // `wParam` for `WM_CHAR` is one UTF-16 code unit in the low word.
     #[allow(clippy::cast_possible_truncation)]
-    let wparam_char = message.wParam as u32;
-    let Some(character) = char::from_u32(wparam_char) else {
+    let unit = message.wParam as u16;
+    // A character outside the Basic Multilingual Plane (an emoji, CJK
+    // Extension B) arrives as two `WM_CHAR`s, one per surrogate (L6-F22).
+    let high = runtime.input.high_surrogate.take();
+    let character = match unit {
+        0xD800..=0xDBFF => {
+            runtime.input.high_surrogate = Some(unit);
+            return;
+        }
+        0xDC00..=0xDFFF => high.and_then(|high| char::decode_utf16([high, unit]).next()?.ok()),
+        _ => char::from_u32(u32::from(unit)),
+    };
+    let Some(character) = character else {
         return;
     };
     if character.is_control() {
@@ -520,14 +529,14 @@ pub(crate) fn guarded<R>(
     // A callback nested in another (a modal loop, a sent message) inherits
     // the outer one's decision: asking the application again would borrow
     // it while the outer callback may hold it.
-    let contains = rustnative_core::panic::entry_contains()
-        .unwrap_or_else(|| Runtime::contains_panics(super::context::runtime_of(hwnd)));
+    let contains =
+        rustnative_core::panic::entry_contains().unwrap_or_else(|| Runtime::contains_panics(hwnd));
     match rustnative_core::panic::guarded(entry, contains, f) {
         Ok(result) => result,
         Err(message) => {
             // Resolved again: `WM_NCCREATE` may have published the
             // runtime during `f`.
-            poison_runtime_and_quit(super::context::runtime_of(hwnd), message);
+            poison_runtime_and_quit(hwnd, message);
             fallback()
         }
     }
@@ -549,41 +558,50 @@ pub(crate) fn guarded_com<T>(
 }
 
 /// [`guarded`]'s tail: records the caught panic and applies the
-/// application's configured [`PanicPolicy`].
+/// application's configured [`PanicPolicy`] to `hwnd`'s top-level window.
 ///
 /// A panic with no resolvable `Runtime` (a callback that panicked before
 /// `WM_NCCREATE` published one) has no application to consult and nowhere
 /// to record the error, so it always quits: continuing would mean running
 /// on after a panic nobody can observe.
-pub(crate) fn poison_runtime_and_quit(runtime_ptr: *mut Runtime, message: String) {
-    if runtime_ptr.is_null() {
-        quit_message_loop();
+///
+/// A callback nested inside one that holds the runtime has its panic
+/// applied once that one is done, never by reaching the runtime under it.
+/// The policy is decided, the development error shown, and the decision
+/// carried out in three steps, so the error box (a modal loop) runs with
+/// nothing borrowed.
+///
+/// [`PanicPolicy`]: rustnative_core::PanicPolicy
+pub(crate) fn poison_runtime_and_quit(hwnd: HWND, message: String) {
+    if busy() {
+        when_free("panic", hwnd, move || poison_runtime_and_quit(hwnd, message));
         return;
     }
-    // SAFETY: the caller guarantees `runtime_ptr` is either null (returned
-    // above) or a live `*mut Runtime` per `RuntimeSlot`'s invariant (see
-    // `user_data`'s module docs), and the Win32 message loop is
-    // single-threaded and non-reentrant, so nothing else can be
-    // concurrently mutating this `Runtime` right now.
-    let runtime = unsafe { &mut *runtime_ptr };
-    let window = runtime.window_id;
-    let report = PanicReport { message: message.clone(), window };
-    let action = runtime.with_application(|application| {
-        // A close that closes nothing (the primary window) cannot bound
-        // the damage: it ends the run instead.
-        match application.handle_component_panic(&report) {
-            PanicAction::CloseWindow(target) if !application.close_window(target) => {
-                PanicAction::Terminate
+    let root = root_window(hwnd);
+    let decided = with_runtime(root, |runtime| {
+        let report = PanicReport { message: message.clone(), window: runtime.window_id };
+        let action = runtime.with_application(|application| {
+            // A close that closes nothing (the primary window) cannot bound
+            // the damage: it ends the run instead.
+            match application.handle_component_panic(&report) {
+                PanicAction::CloseWindow(target) if !application.close_window(target) => {
+                    PanicAction::Terminate
+                }
+                action => action,
             }
-            action => action,
-        }
+        });
+        (action, runtime.window)
     });
+    let Some((action, window)) = decided else {
+        quit_message_loop();
+        return;
+    };
 
     // A development run shows where it happened — in the `.rsx` file when
     // the panicking code was lowered from markup — before the policy acts
     // (`rustnative_core::dev`, `PLAN.md` Milestone 43).
     if let Some(site) = rustnative_core::dev::take_panic() {
-        show_dev_error(runtime.window, &site.to_string());
+        show_dev_error(window, &site.to_string());
     }
     match action {
         PanicAction::Terminate => {
@@ -591,44 +609,45 @@ pub(crate) fn poison_runtime_and_quit(runtime_ptr: *mut Runtime, message: String
             // panicking component held (a capture, a clipped cursor, an
             // open composition) is released now, not when the process ends.
             super::teardown::restore(&super::teardown::policy());
-            let context =
-                NativeContext::none().with_window(window).with_handle(runtime.window as usize);
-            runtime.error = Some(Error::ComponentPanicked { message, context });
+            // Recorded unless the window went during the error box; the
+            // run ends either way.
+            with_runtime(root, |runtime| {
+                let context = NativeContext::none()
+                    .with_window(runtime.window_id)
+                    .with_handle(runtime.window as usize);
+                runtime.error = Some(Error::ComponentPanicked { message, context });
+            });
             quit_message_loop();
         }
         PanicAction::CloseWindow(_) => {
             // Deliberately routed through the same deferred path a normal
             // close uses (`Application::close_window`, picked up by
             // `WindowRegistry::sync`) rather than destroying the window
-            // here. This code runs *inside* the panicking callback, with
-            // that window's `Runtime` borrowed further up the stack;
-            // tearing it down synchronously is the use-after-free
-            // `WindowRegistry`'s own documentation describes.
+            // here: the callback that panicked may itself be inside a
+            // dispatch of that window.
             //
             // The error is not recorded: under this policy the panic is
-            // handled, not fatal, and `run_application` returns
-            // `Runtime::error` as the failure of `Platform::run`.
-            // The close was requested with the decision above.
-            // A panic unwinds past the `sync_windows` at the tail of
-            // `Runtime::dispatch`, so the close request just queued would
-            // otherwise sit unapplied forever. Syncing here is what turns it
-            // into a posted `WM_CLOSE`.
-            if let Err(error) = runtime.sync_windows() {
-                // The window could not be torn down, which leaves the
-                // application in exactly the state `CloseWindow` was chosen
-                // to avoid; fall back to the stronger policy rather than
-                // carrying on with a window whose component just panicked.
-                runtime.error = Some(error);
-                quit_message_loop();
-            }
+            // handled, not fatal. A panic unwinds past the `sync_windows`
+            // at the tail of `Runtime::dispatch`, so the close request just
+            // queued would otherwise sit unapplied forever; syncing here is
+            // what turns it into a posted `WM_CLOSE`.
+            with_runtime(root, |runtime| {
+                if let Err(error) = runtime.sync_windows() {
+                    // The window could not be torn down, which leaves the
+                    // application in exactly the state `CloseWindow` was
+                    // chosen to avoid; fall back to the stronger policy.
+                    runtime.error = Some(error);
+                    quit_message_loop();
+                }
+            });
         }
         // `PanicAction::Continue`, and any action a future version of
         // `rustnative-core` adds that this backend has not caught up with.
         // Continuing is the right default for an unrecognized action: the
         // panic was already caught before it could unwind across the FFI
-        // boundary, which is the part that had to happen, and inventing a
-        // termination this backend was not asked for would be worse than
-        // doing nothing.
+        // boundary, which is the part that had to happen. A render the
+        // panic interrupted is rebuilt whole by the next one
+        // (`Renderer::start_over`, L6-F23).
         _ => {}
     }
 }
@@ -637,16 +656,11 @@ pub(crate) fn poison_runtime_and_quit(runtime_ptr: *mut Runtime, message: String
 /// DPI changed under it). It takes the size Windows suggests, and every
 /// surface is told its new scale — the surface hand-off contract
 /// (`docs/interop/surface-handoff.md`).
-fn dpi_changed(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
-    let dpi = u32::try_from(wparam & 0xFFFF).unwrap_or(96);
-    let suggested = lparam as *const RECT;
-    if !suggested.is_null() {
-        // SAFETY: for `WM_DPICHANGED`, `lParam` points at the
-        // suggested window rectangle, valid for this message.
-        let rect = unsafe { *suggested };
+fn dpi_changed(hwnd: HWND, dpi: u32, suggested: Option<RECT>) {
+    if let Some(rect) = suggested {
         with_runtime(hwnd, |runtime| runtime.renderer.set_dpi(dpi));
-        // SAFETY: `hwnd` is this procedure's live window; no
-        // pointers.
+        // SAFETY: `hwnd` is this procedure's live window; no pointers.
+        // Called with nothing borrowed: the move sends `WM_SIZE`.
         let moved = unsafe {
             SetWindowPos(
                 hwnd,
@@ -724,6 +738,12 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
     // default handling is valid for any window message.
     let default = || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
 
+    // Every arm reaches the runtime through `native::context`'s one entry.
+    // A message *sent* while another callback holds the runtime (a write
+    // the renderer is making, a `SendMessageW` from a component) is nested
+    // inside it: what it reports is postponed until that callback is done
+    // (`with_runtime_when_free`), or, for a control's notification about
+    // the framework's own write, dropped (see `control_notifications`).
     match message {
         // A framework window's first paint is the startup model's "first
         // content" (`rustnative_core::perf`, `PLAN.md` Milestone 42).
@@ -736,14 +756,20 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
         // surface its new scale — the surface hand-off contract
         // (`docs/interop/surface-handoff.md`).
         WM_DPICHANGED => {
-            dpi_changed(hwnd, wparam, lparam);
+            let dpi = u32::try_from(wparam & 0xFFFF).unwrap_or(96);
+            let suggested = lparam as *const RECT;
+            // SAFETY: for `WM_DPICHANGED`, a non-null `lParam` points at the
+            // suggested window rectangle, valid for this message; it is
+            // copied before anything is postponed.
+            let suggested = (!suggested.is_null()).then(|| unsafe { *suggested });
+            when_free("WM_DPICHANGED", hwnd, move || dpi_changed(hwnd, dpi, suggested));
             0
         }
         // Under this backend's own loop the wake is handled before dispatch
         // (`handle_message`); under a host's loop (`ExternalLoop`,
         // `EmbeddedRoot`) it arrives here.
         WM_FRAMEWORK_SCHEDULE => {
-            with_runtime(hwnd, |runtime| {
+            with_runtime_when_free("pump_tasks", hwnd, |runtime| {
                 if let Err(error) = runtime.pump_tasks() {
                     runtime.error = Some(error);
                     super::embed::request_quit(1);
@@ -779,20 +805,25 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             1
         }
         WM_COMMAND => {
-            with_runtime(hwnd, |runtime| {
-                let notification_code = u32::from(super::util::hiword(wparam));
-                let control = lparam as HWND;
-                if control.is_null() {
-                    // A native menu command: no control window is
-                    // associated with it (`lParam` is 0), unlike a control
-                    // notification, and its notification code is 0.
-                    if notification_code == 0 {
-                        menu_command(runtime, super::util::loword(wparam));
-                    }
-                } else if let Some(id) = runtime.renderer.registry.id_for_hwnd(control) {
-                    control_notification(runtime, id, notification_code, control);
+            let notification_code = u32::from(super::util::hiword(wparam));
+            let control = lparam as HWND;
+            if control.is_null() {
+                // A native menu command: no control window is associated
+                // with it (`lParam` is 0), unlike a control notification,
+                // and its notification code is 0.
+                if notification_code == 0 {
+                    let command = super::util::loword(wparam);
+                    with_runtime_when_free("menu_command", hwnd, move |runtime| {
+                        menu_command(runtime, command);
+                    });
                 }
-            });
+            } else if control_notifications() {
+                with_runtime(hwnd, |runtime| {
+                    if let Some(id) = runtime.renderer.registry.id_for_hwnd(control) {
+                        control_notification(runtime, id, notification_code, control);
+                    }
+                });
+            }
             0
         }
         super::single_instance::WM_FRAMEWORK_DEEP_LINK
@@ -807,7 +838,7 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                 reason = "the low word is read as the bits Windows packed"
             )]
             let event = u32::from(super::util::loword(lparam as usize));
-            with_runtime(hwnd, |runtime| super::surfaces::tray_callback(runtime, event));
+            when_free("tray", hwnd, move || super::surfaces::tray_callback(hwnd, event));
             0
         }
         WM_NOTIFY => {
@@ -815,7 +846,8 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             // (the header every notification structure starts with), valid
             // for the duration of this sent message.
             let header = unsafe { &*(lparam as *const NMHDR) };
-            if header.code == TCN_SELCHANGE {
+            if !control_notifications() {
+            } else if header.code == TCN_SELCHANGE {
                 with_runtime(hwnd, |runtime| tab_selected(runtime, header.hwndFrom));
             } else if matches!(header.code, DTN_DATETIMECHANGE | NM_CLICK | NM_RETURN) {
                 let (code, from) = (header.code, header.hwndFrom);
@@ -824,16 +856,33 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             default()
         }
         WM_HSCROLL => {
-            slider_moved(hwnd, lparam as HWND);
+            if control_notifications() {
+                slider_moved(hwnd, lparam as HWND);
+            }
             0
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN => {
-            with_runtime(hwnd, |runtime| control_color(runtime, wparam, lparam))
-                .flatten()
-                .unwrap_or_else(default)
+            let answer = with_runtime(hwnd, |runtime| control_color(runtime, wparam, lparam));
+            if answer.is_none() && busy() {
+                // Painted while the runtime is held (a write repainting at
+                // once): in the default colors for now, and again in the
+                // control's own once the holder is done.
+                let control = lparam as HWND;
+                when_free("WM_CTLCOLOR", hwnd, move || {
+                    // SAFETY: invalidating accepts any window handle.
+                    unsafe {
+                        windows_sys::Win32::Graphics::Gdi::InvalidateRect(
+                            control,
+                            std::ptr::null(),
+                            1,
+                        );
+                    }
+                });
+            }
+            answer.flatten().unwrap_or_else(default)
         }
         WM_SIZE => {
-            with_runtime(hwnd, |runtime| {
+            with_runtime_when_free("WM_SIZE", hwnd, move |runtime| {
                 // Device pixels from Win32; the application hears logical ones.
                 let dpi = super::dpi::dpi_of(hwnd);
                 let logical = |value: u16| {
@@ -849,10 +898,7 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                 }
                 // `wParam` for `WM_SIZE` documents its resize-type flag
                 // (`SIZE_MINIMIZED` = 1, `SIZE_MAXIMIZED` = 2, ...) as a
-                // small constant that always fits in `u32`; a value large
-                // enough to truncate here would itself already indicate
-                // something has gone fundamentally wrong upstream, not a
-                // case this truncation could meaningfully guard against.
+                // small constant that always fits in `u32`.
                 #[allow(clippy::cast_possible_truncation)]
                 let state = match wparam as u32 {
                     1 => rustnative_core::WindowPresentation::Minimized,
@@ -866,7 +912,7 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             0
         }
         WM_MOVE => {
-            with_runtime(hwnd, |runtime| {
+            with_runtime_when_free("WM_MOVE", hwnd, move |runtime| {
                 // `WM_MOVE`'s `lParam` packs the window's signed x/y
                 // position (negative on a multi-monitor setup with a
                 // monitor to the left of/above the primary one) as two
@@ -886,49 +932,21 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             0
         }
         WM_CLOSE => {
-            let destroy = with_runtime(hwnd, |runtime| {
-                let window = runtime.window_id;
-                if !runtime.dispatch_or_quit(Event::WindowCloseRequested { window }) {
-                    // The dispatch already recorded the error and posted
-                    // `WM_QUIT`; tearing the window down on top of that
-                    // would run destruction during an error unwind.
-                    return false;
-                }
-                // The primary window's close is the application's own exit
-                // path, handled by `WM_DESTROY` posting `WM_QUIT`; any
-                // other window must additionally be removed from the
-                // application's window set so `WindowRegistry::sync` does
-                // not immediately recreate it.
-                if window != rustnative_core::WindowId::PRIMARY {
-                    runtime.with_application(|application| application.close_window(window));
-                }
-                true
-            });
-            // A window with no runtime published yet is still a real window
-            // that asked to close, so honor it.
-            if destroy.unwrap_or(true) {
-                // SAFETY: `hwnd` is the HWND Win32 just invoked this
-                // callback with, and is still live.
-                //
-                // Best effort: the documented failure is `hwnd` not being
-                // a window this thread owns, which cannot be true inside
-                // its own `WNDPROC`, and there is nothing left to report a
-                // failure to on a teardown path.
-                let destroyed = unsafe { DestroyWindow(hwnd) } != 0;
-                best_effort(destroyed, "DestroyWindow", "this is the window's own teardown path");
-            }
+            when_free("WM_CLOSE", hwnd, move || close(hwnd));
             0
         }
         WM_TIMER => {
             match wparam {
                 LONG_PRESS_TIMER_ID => {
-                    with_runtime(hwnd, input::pointer::long_press_timer);
+                    with_runtime_when_free("WM_TIMER", hwnd, input::pointer::long_press_timer);
                 }
                 super::lifecycle::FLUSH_TIMER_ID => {
-                    with_runtime(hwnd, |runtime| super::lifecycle::idle_flush(runtime));
+                    with_runtime_when_free("WM_TIMER", hwnd, |runtime| {
+                        super::lifecycle::idle_flush(runtime);
+                    });
                 }
                 input::gamepad::GAMEPAD_TIMER_ID => {
-                    with_runtime(hwnd, input::gamepad::poll);
+                    with_runtime_when_free("WM_TIMER", hwnd, input::gamepad::poll);
                 }
                 _ => return default(),
             }
@@ -945,7 +963,7 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             0
         }
         super::animation::WM_FRAMEWORK_FRAME => {
-            with_runtime(hwnd, super::animation::frame);
+            with_runtime_when_free("frame", hwnd, super::animation::frame);
             0
         }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_SETCURSOR
@@ -956,13 +974,15 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             // Drained inside the borrow, raised after it ends — see
             // `native::uia`'s module docs for why raising must not happen
             // while the runtime is borrowed.
-            if let Some(ready) = with_runtime(hwnd, super::uia::take_ready) {
-                super::uia::raise(ready);
-            }
+            when_free("uia", hwnd, move || {
+                if let Some(ready) = with_runtime(hwnd, super::uia::take_ready) {
+                    super::uia::raise(ready);
+                }
+            });
             0
         }
         WM_FRAMEWORK_CAPTURE_LOST => {
-            with_runtime(hwnd, input::pointer::capture_lost);
+            with_runtime_when_free("capture_lost", hwnd, input::pointer::capture_lost);
             0
         }
         clipboard::WM_CLIPBOARDUPDATE => {
@@ -975,62 +995,118 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             0
         }
         clipboard::WM_FRAMEWORK_CLIPBOARD_CHANGED => {
-            with_runtime(hwnd, clipboard::changed);
+            with_runtime_when_free("clipboard", hwnd, clipboard::changed);
             0
         }
         WM_DESTROY => {
-            // Saved while the window still has a placement to read.
-            with_runtime(hwnd, |runtime| super::lifecycle::save_placement(runtime));
-            // The tray icon goes with its window.
-            with_runtime(hwnd, super::surfaces::teardown);
-            // UI Automation is released first, and its disconnections raised
-            // outside the runtime borrow, like every other call into it.
-            if let Some(ready) = with_runtime(hwnd, super::uia::release_window) {
-                super::uia::raise(ready);
+            // Resolved now: postponed, the work runs after the window is gone.
+            if let Some(runtime) = super::context::runtime_ref(hwnd) {
+                when_free("WM_DESTROY", hwnd, move || destroyed(hwnd, runtime));
             }
-            with_runtime(hwnd, |runtime| {
-                runtime.destroyed = true;
-                // Before Windows destroys the children with this window.
-                runtime.renderer.registry.release_borrowed_foreign();
-                super::animation::release(runtime);
-                input::drop_target::revoke(runtime);
-                clipboard::stop_listening(runtime);
-                for timer in [
-                    LONG_PRESS_TIMER_ID,
-                    input::gamepad::GAMEPAD_TIMER_ID,
-                    super::lifecycle::FLUSH_TIMER_ID,
-                ] {
-                    // SAFETY: `hwnd` is live inside its own `WM_DESTROY`;
-                    // killing a timer that was never set is harmless.
-                    ignored_by_contract(unsafe { KillTimer(hwnd, timer) });
-                }
-                if runtime.input.pointer.captured(MOUSE_POINTER_ID).is_some() {
-                    // The window is going away; nothing more to cancel to.
-                    runtime.input.pointer = input::pointer::PointerState::default();
-                }
-                // Stop advertising this window as a dialog-owner candidate
-                // before it actually stops existing — see
-                // `native::window_handles`'s module doc comment.
-                super::window_handles::clear(runtime.window_id);
-                if !runtime.modal_parent.is_null() {
-                    // SAFETY: `modal_parent` was just checked non-null
-                    // and, per `create_window_once`, is a live HWND from
-                    // `WindowRegistry::runtimes` that owns this window as
-                    // a modal child.
-                    //
-                    // `EnableWindow` reports the window's *previous*
-                    // disabled state, not whether the call worked.
-                    ignored_by_contract(unsafe { EnableWindow(runtime.modal_parent, 1) });
-                }
-                // An embedded root going away ends nothing but itself.
-                if runtime.window_id == rustnative_core::WindowId::PRIMARY && !runtime.embedded {
-                    super::embed::request_quit(0);
-                }
-            });
             0
         }
         _ => default(),
     }
+}
+
+/// Whether a control's notification (`WM_COMMAND` from a control,
+/// `WM_NOTIFY`, `WM_HSCROLL`) is the person's and should be reported.
+///
+/// A control sends these synchronously, from inside the call that changed
+/// it. Nothing runs a modal loop while holding the runtime (see
+/// `native::context`), so a notification that arrives while a callback
+/// holds it was sent by a write that callback is making: the renderer's
+/// `SetWindowTextW`, a resync after an edit, a component's own
+/// `SendMessageW`. It is muted, never reported as an edit (L6-F21, U31), and
+/// nothing is left behind to swallow the person's next one.
+fn control_notifications() -> bool {
+    !busy()
+}
+
+/// `WM_CLOSE`: tells the application, then destroys the window, unless
+/// telling it failed.
+fn close(hwnd: HWND) {
+    let destroy = with_runtime(hwnd, |runtime| {
+        let window = runtime.window_id;
+        if !runtime.dispatch_or_quit(Event::WindowCloseRequested { window }) {
+            // The dispatch already recorded the error and posted
+            // `WM_QUIT`; tearing the window down on top of that would run
+            // destruction during an error unwind.
+            return false;
+        }
+        // The primary window's close is the application's own exit path,
+        // handled by `WM_DESTROY` posting `WM_QUIT`; any other window must
+        // additionally be removed from the application's window set so
+        // `WindowRegistry::sync` does not immediately recreate it.
+        if window != rustnative_core::WindowId::PRIMARY {
+            runtime.with_application(|application| application.close_window(window));
+        }
+        true
+    });
+    // A window with no runtime published yet is still a real window that
+    // asked to close, so honor it.
+    if destroy.unwrap_or(true) {
+        // SAFETY: `hwnd` is the window that asked to close; a stale handle
+        // makes the call fail, which is reported below.
+        //
+        // Best effort: the documented failure is `hwnd` not being a window
+        // this thread owns, and there is nothing left to report a failure
+        // to on a teardown path.
+        let destroyed = unsafe { DestroyWindow(hwnd) } != 0;
+        best_effort(destroyed, "DestroyWindow", "this is the window's own teardown path");
+    }
+}
+
+/// `WM_DESTROY`: releases what the window's runtime holds of the host.
+fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
+    // Saved while the window still has a placement to read.
+    runtime.with(|runtime| super::lifecycle::save_placement(runtime));
+    // The tray icon goes with its window.
+    runtime.with(super::surfaces::teardown);
+    // UI Automation is released first, and its disconnections raised
+    // outside the runtime borrow, like every other call into it.
+    if let Some(ready) = runtime.with(super::uia::release_window) {
+        super::uia::raise(ready);
+    }
+    runtime.with(|runtime| {
+        runtime.destroyed = true;
+        // Before Windows destroys the children with this window.
+        runtime.renderer.registry.release_borrowed_foreign();
+        super::animation::release(runtime);
+        input::drop_target::revoke(runtime);
+        clipboard::stop_listening(runtime);
+        for timer in [
+            LONG_PRESS_TIMER_ID,
+            input::gamepad::GAMEPAD_TIMER_ID,
+            super::lifecycle::FLUSH_TIMER_ID,
+        ] {
+            // SAFETY: killing a timer of a window that is gone, or that was
+            // never set, is harmless.
+            ignored_by_contract(unsafe { KillTimer(hwnd, timer) });
+        }
+        if runtime.input.pointer.captured(MOUSE_POINTER_ID).is_some() {
+            // The window is going away; nothing more to cancel to.
+            runtime.input.pointer = input::pointer::PointerState::default();
+        }
+        // Stop advertising this window as a dialog-owner candidate before
+        // it actually stops existing — see `native::window_handles`'s
+        // module doc comment.
+        super::window_handles::clear(runtime.window_id);
+        if !runtime.modal_parent.is_null() {
+            // SAFETY: `modal_parent` was just checked non-null and, per
+            // `create_window_once`, is a live HWND from
+            // `WindowRegistry::runtimes` that owns this window as a modal
+            // child.
+            //
+            // `EnableWindow` reports the window's *previous* disabled state,
+            // not whether the call worked.
+            ignored_by_contract(unsafe { EnableWindow(runtime.modal_parent, 1) });
+        }
+        // An embedded root going away ends nothing but itself.
+        if runtime.window_id == rustnative_core::WindowId::PRIMARY && !runtime.embedded {
+            super::embed::request_quit(0);
+        }
+    });
 }
 
 /// Routes a native menu selection back to the component tree.
@@ -1078,7 +1154,7 @@ fn shell_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         _ => {
             // `WM_SETTINGCHANGE`: re-read every host trait this backend
             // follows. Unchanged values invalidate nothing.
-            with_runtime(hwnd, |runtime| {
+            with_runtime_when_free("settings", hwnd, |runtime| {
                 super::animation::sync_motion_preference(runtime);
                 let traits = super::host_traits::read();
                 let mode = super::host_traits::window_mode(runtime.window);
@@ -1109,7 +1185,7 @@ fn shell_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
 fn session_message(hwnd: HWND, message: u32, wparam: WPARAM) -> LRESULT {
     match message {
         super::single_instance::WM_FRAMEWORK_DEEP_LINK => {
-            with_runtime(hwnd, |runtime| {
+            with_runtime_when_free("deep_link", hwnd, |runtime| {
                 for url in super::single_instance::take_pending() {
                     if !runtime.dispatch_or_quit(Event::DeepLink { url }) {
                         return;
@@ -1119,7 +1195,7 @@ fn session_message(hwnd: HWND, message: u32, wparam: WPARAM) -> LRESULT {
             0
         }
         super::memory_watch::WM_FRAMEWORK_LOW_MEMORY => {
-            with_runtime(hwnd, |runtime| {
+            with_runtime_when_free("low_memory", hwnd, |runtime| {
                 if super::lifecycle::is_primary(runtime) {
                     super::lifecycle::notify(runtime, rustnative_core::Lifecycle::LowMemory);
                 }
@@ -1127,25 +1203,33 @@ fn session_message(hwnd: HWND, message: u32, wparam: WPARAM) -> LRESULT {
             0
         }
         WM_QUERYENDSESSION => {
-            // The person is signing out or shutting down. Windows may end
-            // the process at any moment after this returns, so state is
-            // written now, and the application told.
-            with_runtime(hwnd, |runtime| {
-                if super::lifecycle::is_primary(runtime) {
-                    super::lifecycle::notify(runtime, rustnative_core::Lifecycle::Terminating);
-                }
+            // The person is signing out or shutting down, unless another
+            // application refuses. State is written now, in case it ends;
+            // the application is told only once Windows decides it does
+            // (`WM_ENDSESSION`), so a refused shutdown tells it nothing
+            // (L6-F23).
+            with_runtime_when_free("WM_QUERYENDSESSION", hwnd, |runtime| {
+                super::lifecycle::idle_flush(runtime);
             });
             1
         }
         WM_ENDSESSION => {
-            // Anything written in answer to `Terminating` is flushed too.
+            // `wParam` says whether the session really ends. Windows may end
+            // the process at any moment after this returns, so the
+            // application is told, and what it writes in answer flushed, now.
             if wparam != 0 {
-                with_runtime(hwnd, |runtime| super::lifecycle::idle_flush(runtime));
+                with_runtime_when_free("WM_ENDSESSION", hwnd, |runtime| {
+                    if super::lifecycle::is_primary(runtime) {
+                        super::lifecycle::notify(runtime, rustnative_core::Lifecycle::Terminating);
+                    } else {
+                        super::lifecycle::idle_flush(runtime);
+                    }
+                });
             }
             0
         }
         WM_POWERBROADCAST => {
-            with_runtime(hwnd, |runtime| {
+            with_runtime_when_free("WM_POWERBROADCAST", hwnd, move |runtime| {
                 if super::lifecycle::is_primary(runtime) {
                     super::lifecycle::power_broadcast(runtime, u32::try_from(wparam).unwrap_or(0));
                 }
@@ -1195,16 +1279,9 @@ fn resync_control(runtime: &mut Runtime, id: rustnative_core::NodeId) {
     if let Some(control) = runtime.renderer.snapshot.get(id).and_then(|node| node.control.clone()) {
         // Forget what was shown: the person changed the control since.
         super::rendering::native_controls::forget(hwnd);
-        let edited = matches!(
-            control,
-            rustnative_core::Control::Spinner { .. }
-                | rustnative_core::Control::MultilineText { .. }
-        );
-        let before = window_text(hwnd);
+        // The `EN_CHANGE` a spinner or multiline field sends for this
+        // write arrives while the runtime is held: muted.
         super::rendering::native_controls::sync(hwnd, companion, &control);
-        if edited && window_text(hwnd) != before {
-            runtime.renderer.suppress_text_change.insert(id);
-        }
     }
 }
 
@@ -1271,20 +1348,12 @@ fn native_control_command(
             target: id,
             index: super::rendering::native_controls::selection(control, true),
         }),
-        ("spinner", EN_CHANGE) => {
-            if runtime.renderer.suppress_text_change.remove(&id) {
-                return true;
-            }
-            window_text(control)
-                .trim()
-                .parse::<i64>()
-                .ok()
-                .map(|value| Event::ValueChanged { target: id, value })
-        }
+        ("spinner", EN_CHANGE) => window_text(control)
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .map(|value| Event::ValueChanged { target: id, value }),
         ("multiline", EN_CHANGE) => {
-            if runtime.renderer.suppress_text_change.remove(&id) {
-                return true;
-            }
             // The text is the person's own: not written back, which would
             // move the caret.
             runtime
@@ -1315,11 +1384,9 @@ fn control_notification(
     if notification_code != EN_CHANGE {
         return;
     }
-    // A text change this renderer itself just wrote via `SetWindowTextW`,
-    // not one the person typed — echoing it back as an event would loop.
-    if runtime.renderer.suppress_text_change.remove(&id) {
-        return;
-    }
+    // A text change this renderer itself wrote via `SetWindowTextW` never
+    // arrives here: it is sent while the runtime is held, and muted
+    // (`control_notifications`).
     let is_text_input = runtime
         .renderer
         .registry
