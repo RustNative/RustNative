@@ -59,15 +59,26 @@
 //! resolution here goes through **one entry**, [`exclusive`]: while one
 //! callback uses the framework's state, a nested one is refused rather
 //! than given an aliasing reference. What a refused callback had to do is
-//! either postponed ([`when_free`], run as soon as the outer callback ends)
-//! or, for a notification a control sends about a write the framework is
-//! making to it, dropped: a programmatic write is muted by construction,
-//! never reported as the person's edit. This is GTK's design (queued work,
-//! a `busy` flag, quiet updates; L6-F15) and Android's `Bridge.muted`.
+//! postponed ([`when_free`]) and runs, in order, as soon as the outer
+//! callback ends — a click the person makes in another window while a
+//! component runs a modal loop, a click a component synthesizes with
+//! `SendMessageW`. Only a notification a control sends about a write the
+//! framework itself is making to it ([`quietly`]) is dropped, so a
+//! programmatic set is never reported as the person's edit. This is GTK's
+//! design (queued work, a `busy` flag, quiet updates; L6-F15) and Android's
+//! `Bridge.muted`.
 //!
-//! For that rule to hold, nothing may run a modal loop while it holds the
-//! state: the tray menu and the development error box run after their
-//! borrow ends.
+//! One consequence for application authors: a modal loop inside a
+//! component's `update` (`MessageBoxW`, a synchronous call that pumps)
+//! holds the state for its whole extent, so the framework's windows do not
+//! render, animate, or deliver events until it returns; what arrived is
+//! delivered then. The framework runs none of its own modal loops while
+//! holding the state (the tray menu and the development error box run
+//! after their borrow ends).
+//!
+//! The `WindowRegistry` walks every `Runtime`, so it is reconciled only
+//! when no runtime is borrowed: a dispatch asks for it, and it runs as
+//! postponed work once the dispatch's hold ends.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -221,8 +232,38 @@ impl RuntimeRef {
         // `exclusive` runs `f` only when no other callback on this thread
         // holds any of the framework's state, so a dispatch nested inside
         // `f` is refused instead of aliasing it.
-        exclusive(|| f(unsafe { &mut *self.0.as_ptr() }))
+        exclusive(|| {
+            let _held = RuntimeHeld::enter();
+            // SAFETY: as stated above.
+            f(unsafe { &mut *self.0.as_ptr() })
+        })
     }
+}
+
+thread_local! {
+    /// Whether a `&mut Runtime` is live on this thread: what
+    /// `WindowRegistry::sync` checks, because it walks every runtime.
+    static RUNTIME_HELD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks a `&mut Runtime` live for its extent, also when it unwinds.
+struct RuntimeHeld(bool);
+
+impl RuntimeHeld {
+    fn enter() -> Self {
+        Self(RUNTIME_HELD.with(|held| held.replace(true)))
+    }
+}
+
+impl Drop for RuntimeHeld {
+    fn drop(&mut self) {
+        RUNTIME_HELD.with(|held| held.set(self.0));
+    }
+}
+
+/// Whether a `&mut Runtime` is live on this thread.
+pub(crate) fn runtime_held() -> bool {
+    RUNTIME_HELD.with(Cell::get)
 }
 
 thread_local! {
@@ -276,8 +317,12 @@ pub(crate) fn busy() -> bool {
 /// once that callback is done, under the panic guard as `entry` on `hwnd`.
 /// For a message that must not be lost but cannot be handled under another
 /// callback's borrow.
+///
+/// Order is kept: while earlier work is still waiting (or being run), `f`
+/// waits behind it rather than overtaking it.
 pub(crate) fn when_free(entry: &'static str, hwnd: HWND, f: impl FnOnce() + 'static) {
-    if !busy() {
+    let waiting = DRAINING.with(Cell::get) || LATER.with(|later| !later.borrow().is_empty());
+    if !busy() && !waiting {
         f();
         return;
     }
@@ -287,6 +332,49 @@ pub(crate) fn when_free(entry: &'static str, hwnd: HWND, f: impl FnOnce() + 'sta
             super::message_loop::guarded(entry, window as HWND, || (), f);
         }));
     });
+    if !busy() {
+        run_postponed();
+    }
+}
+
+/// Runs `f` with the postponed work held back, also when `f` ends a hold:
+/// the panic boundary decides and applies the panic policy before any
+/// queued application work runs (and discards it when the run ends).
+pub(crate) fn holding_postponed<R>(f: impl FnOnce() -> R) -> R {
+    let outer = DRAINING.with(|draining| draining.replace(true));
+    let result = f();
+    DRAINING.with(|draining| draining.set(outer));
+    if !outer && !busy() {
+        run_postponed();
+    }
+    result
+}
+
+thread_local! {
+    /// How many [`quietly`] scopes are open on this thread.
+    static QUIET: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Runs `f`, a write of the framework's own to its native controls, with
+/// the notifications those controls send about it muted: a programmatic
+/// set is never reported as the person's edit (L6-F21, U31). GTK's
+/// `NativeRegistry::quietly`, Android's `Bridge.muted`.
+pub(crate) fn quietly<R>(f: impl FnOnce() -> R) -> R {
+    struct Loud;
+    impl Drop for Loud {
+        fn drop(&mut self) {
+            QUIET.with(|quiet| quiet.set(quiet.get() - 1));
+        }
+    }
+    QUIET.with(|quiet| quiet.set(quiet.get() + 1));
+    let _loud = Loud;
+    f()
+}
+
+/// Whether a control notification arriving now was caused by one of the
+/// framework's own writes ([`quietly`]).
+pub(crate) fn quiet() -> bool {
+    QUIET.with(Cell::get) > 0
 }
 
 /// [`with_runtime`] through [`when_free`]: the work runs against `hwnd`'s

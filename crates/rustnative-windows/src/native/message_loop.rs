@@ -27,7 +27,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::container::container_proc;
-use super::context::{busy, root_window, when_free, with_runtime, with_runtime_when_free};
+use super::context::{
+    busy, quiet, quietly, root_window, when_free, with_runtime, with_runtime_when_free,
+};
 use super::input::pointer::{
     LONG_PRESS_TIMER_ID, MOUSE_POINTER_ID, WM_FRAMEWORK_CAPTURE_LOST, WM_POINTERCAPTURECHANGED,
 };
@@ -379,6 +381,8 @@ fn key_up(runtime: &mut Runtime, message: &MSG) {
 /// and would otherwise report the same keystroke twice.
 fn character(runtime: &mut Runtime, message: &MSG) {
     let target = focused_node(runtime);
+    // Half a surrogate pair belongs to the target it was typed into.
+    let high = runtime.input.high_surrogate.take().filter(|(owner, _)| *owner == target);
     let native_text_input = target
         .and_then(|id| runtime.renderer.registry.get(id))
         .is_some_and(|object| matches!(object, NativeObject::TextInput(_)));
@@ -390,13 +394,12 @@ fn character(runtime: &mut Runtime, message: &MSG) {
     let unit = message.wParam as u16;
     // A character outside the Basic Multilingual Plane (an emoji, CJK
     // Extension B) arrives as two `WM_CHAR`s, one per surrogate (L6-F22).
-    let high = runtime.input.high_surrogate.take();
     let character = match unit {
         0xD800..=0xDBFF => {
-            runtime.input.high_surrogate = Some(unit);
+            runtime.input.high_surrogate = Some((target, unit));
             return;
         }
-        0xDC00..=0xDFFF => high.and_then(|high| char::decode_utf16([high, unit]).next()?.ok()),
+        0xDC00..=0xDFFF => high.and_then(|(_, high)| char::decode_utf16([high, unit]).next()?.ok()),
         _ => char::from_u32(u32::from(unit)),
     };
     let Some(character) = character else {
@@ -542,6 +545,31 @@ pub(crate) fn guarded<R>(
     }
 }
 
+/// The first reconciliation of a run or guest loop, as the one entry it
+/// is: under the panic guard, with `contains` decided by
+/// [`start_contains`] (no window exists yet to ask), so a panic in a
+/// callback nested in it — a window's creation sends it messages — follows
+/// the application's policy like any other. Refused when started from
+/// inside one of this backend's own callbacks.
+pub(crate) fn start(
+    contains: bool,
+    registry: &mut super::runtime::WindowRegistry,
+) -> Result<(), Error> {
+    rustnative_core::panic::guarded("start", contains, || {
+        super::context::exclusive(|| registry.sync()).ok_or(Error::Reentered)?
+    })
+    .unwrap_or_else(|message| {
+        Err(Error::ComponentPanicked { message, context: NativeContext::none() })
+    })
+}
+
+/// Whether `application`'s panic policy contains a panic in its primary
+/// window — asked before a run's registry borrows it.
+pub(crate) fn start_contains(application: &rustnative_core::Application) -> bool {
+    let report = PanicReport { message: String::new(), window: rustnative_core::WindowId::PRIMARY };
+    application.handle_component_panic(&report) != PanicAction::Terminate
+}
+
 /// [`guarded`] for a COM method of an object that addresses its window by
 /// handle: a panic answers `E_FAIL`.
 pub(crate) fn guarded_com<T>(
@@ -577,6 +605,13 @@ pub(crate) fn poison_runtime_and_quit(hwnd: HWND, message: String) {
         when_free("panic", hwnd, move || poison_runtime_and_quit(hwnd, message));
         return;
     }
+    // Work postponed before the panic waits until the policy is decided and
+    // applied, and is dropped when the run ends: nothing reaches the
+    // application after a fatal panic.
+    super::context::holding_postponed(|| apply_panic_policy(hwnd, message));
+}
+
+fn apply_panic_policy(hwnd: HWND, message: String) {
     let root = root_window(hwnd);
     let decided = with_runtime(root, |runtime| {
         let report = PanicReport { message: message.clone(), window: runtime.window_id };
@@ -593,6 +628,7 @@ pub(crate) fn poison_runtime_and_quit(hwnd: HWND, message: String) {
         (action, runtime.window)
     });
     let Some((action, window)) = decided else {
+        super::context::discard_postponed();
         quit_message_loop();
         return;
     };
@@ -617,6 +653,7 @@ pub(crate) fn poison_runtime_and_quit(hwnd: HWND, message: String) {
                     .with_handle(runtime.window as usize);
                 runtime.error = Some(Error::ComponentPanicked { message, context });
             });
+            super::context::discard_postponed();
             quit_message_loop();
         }
         PanicAction::CloseWindow(_) => {
@@ -627,19 +664,12 @@ pub(crate) fn poison_runtime_and_quit(hwnd: HWND, message: String) {
             // dispatch of that window.
             //
             // The error is not recorded: under this policy the panic is
-            // handled, not fatal. A panic unwinds past the `sync_windows`
-            // at the tail of `Runtime::dispatch`, so the close request just
-            // queued would otherwise sit unapplied forever; syncing here is
-            // what turns it into a posted `WM_CLOSE`.
-            with_runtime(root, |runtime| {
-                if let Err(error) = runtime.sync_windows() {
-                    // The window could not be torn down, which leaves the
-                    // application in exactly the state `CloseWindow` was
-                    // chosen to avoid; fall back to the stronger policy.
-                    runtime.error = Some(error);
-                    quit_message_loop();
-                }
-            });
+            // handled, not fatal. A panic unwinds past the window sync at
+            // the tail of `Runtime::dispatch`, so the close request just
+            // queued would otherwise sit unapplied forever; the sync asked
+            // for here (run once nothing is borrowed) turns it into a posted
+            // `WM_CLOSE`, and a failure to do so ends the run.
+            with_runtime(root, |runtime| runtime.request_window_sync());
         }
         // `PanicAction::Continue`, and any action a future version of
         // `rustnative-core` adds that this backend has not caught up with.
@@ -742,8 +772,8 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
     // A message *sent* while another callback holds the runtime (a write
     // the renderer is making, a `SendMessageW` from a component) is nested
     // inside it: what it reports is postponed until that callback is done
-    // (`with_runtime_when_free`), or, for a control's notification about
-    // the framework's own write, dropped (see `control_notifications`).
+    // (`with_runtime_when_free`). Only a control's notification about the
+    // framework's own write is dropped (`native::context::quietly`).
     match message {
         // A framework window's first paint is the startup model's "first
         // content" (`rustnative_core::perf`, `PLAN.md` Milestone 42).
@@ -817,8 +847,10 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                         menu_command(runtime, command);
                     });
                 }
-            } else if control_notifications() {
-                with_runtime(hwnd, |runtime| {
+            } else if !quiet() {
+                // Read when it runs: postponed, the control has its state of
+                // then (L6-F21).
+                with_runtime_when_free("control", hwnd, move |runtime| {
                     if let Some(id) = runtime.renderer.registry.id_for_hwnd(control) {
                         control_notification(runtime, id, notification_code, control);
                     }
@@ -846,17 +878,19 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             // (the header every notification structure starts with), valid
             // for the duration of this sent message.
             let header = unsafe { &*(lparam as *const NMHDR) };
-            if !control_notifications() {
-            } else if header.code == TCN_SELCHANGE {
-                with_runtime(hwnd, |runtime| tab_selected(runtime, header.hwndFrom));
-            } else if matches!(header.code, DTN_DATETIMECHANGE | NM_CLICK | NM_RETURN) {
-                let (code, from) = (header.code, header.hwndFrom);
-                with_runtime(hwnd, |runtime| control_notify(runtime, code, from));
+            let (code, from) = (header.code, header.hwndFrom);
+            if quiet() {
+            } else if code == TCN_SELCHANGE {
+                with_runtime_when_free("tab", hwnd, move |runtime| tab_selected(runtime, from));
+            } else if matches!(code, DTN_DATETIMECHANGE | NM_CLICK | NM_RETURN) {
+                with_runtime_when_free("notify", hwnd, move |runtime| {
+                    control_notify(runtime, code, from);
+                });
             }
             default()
         }
         WM_HSCROLL => {
-            if control_notifications() {
+            if !quiet() {
                 slider_moved(hwnd, lparam as HWND);
             }
             0
@@ -999,6 +1033,12 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             0
         }
         WM_DESTROY => {
+            // What must happen before Windows destroys the children, and
+            // needs no runtime, happens now — also when the runtime is held
+            // further up and the rest is postponed: lent windows are handed
+            // back, and OLE lets go of the drop target.
+            super::foreign::release_borrowed_within(hwnd);
+            input::drop_target::revoke(hwnd);
             // Resolved now: postponed, the work runs after the window is gone.
             if let Some(runtime) = super::context::runtime_ref(hwnd) {
                 when_free("WM_DESTROY", hwnd, move || destroyed(hwnd, runtime));
@@ -1007,20 +1047,6 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
         }
         _ => default(),
     }
-}
-
-/// Whether a control's notification (`WM_COMMAND` from a control,
-/// `WM_NOTIFY`, `WM_HSCROLL`) is the person's and should be reported.
-///
-/// A control sends these synchronously, from inside the call that changed
-/// it. Nothing runs a modal loop while holding the runtime (see
-/// `native::context`), so a notification that arrives while a callback
-/// holds it was sent by a write that callback is making: the renderer's
-/// `SetWindowTextW`, a resync after an edit, a component's own
-/// `SendMessageW`. It is muted, never reported as an edit (L6-F21, U31), and
-/// nothing is left behind to swallow the person's next one.
-fn control_notifications() -> bool {
-    !busy()
 }
 
 /// `WM_CLOSE`: tells the application, then destroys the window, unless
@@ -1073,7 +1099,7 @@ fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
         // Before Windows destroys the children with this window.
         runtime.renderer.registry.release_borrowed_foreign();
         super::animation::release(runtime);
-        input::drop_target::revoke(runtime);
+        input::drop_target::forget(runtime);
         clipboard::stop_listening(runtime);
         for timer in [
             LONG_PRESS_TIMER_ID,
@@ -1256,7 +1282,7 @@ fn tab_selected(runtime: &mut Runtime, control: HWND) {
     let selected = runtime.renderer.snapshot.get(id).and_then(|node| node.tabs.as_ref());
     if let Some(tabs) = selected {
         if tabs.selected() != index {
-            super::rendering::tabs::select(control, tabs.selected());
+            quietly(|| super::rendering::tabs::select(control, tabs.selected()));
         }
     }
 }
@@ -1279,9 +1305,9 @@ fn resync_control(runtime: &mut Runtime, id: rustnative_core::NodeId) {
     if let Some(control) = runtime.renderer.snapshot.get(id).and_then(|node| node.control.clone()) {
         // Forget what was shown: the person changed the control since.
         super::rendering::native_controls::forget(hwnd);
-        // The `EN_CHANGE` a spinner or multiline field sends for this
-        // write arrives while the runtime is held: muted.
-        super::rendering::native_controls::sync(hwnd, companion, &control);
+        // The framework's own write: the `EN_CHANGE` a spinner or multiline
+        // field sends about it is muted.
+        quietly(|| super::rendering::native_controls::sync(hwnd, companion, &control));
     }
 }
 
@@ -1294,7 +1320,7 @@ fn slider_moved(hwnd: HWND, control: HWND) {
     if control.is_null() {
         return;
     }
-    with_runtime(hwnd, |runtime| {
+    with_runtime_when_free("slider", hwnd, move |runtime| {
         if let Some(id) = runtime.renderer.registry.id_for_hwnd(control) {
             let value = super::rendering::native_controls::slider_position(control);
             control_changed(runtime, id, Event::ValueChanged { target: id, value });
@@ -1385,8 +1411,7 @@ fn control_notification(
         return;
     }
     // A text change this renderer itself wrote via `SetWindowTextW` never
-    // arrives here: it is sent while the runtime is held, and muted
-    // (`control_notifications`).
+    // arrives here: it is sent inside the renderer's `quietly` scope.
     let is_text_input = runtime
         .renderer
         .registry

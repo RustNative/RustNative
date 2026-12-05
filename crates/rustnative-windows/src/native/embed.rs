@@ -16,15 +16,39 @@
 //! be leaked with `mem::forget` and leave windows pointing at an
 //! `Application` whose borrow has ended (L6-F54):
 //!
-//! ```text
-//! platform.embed(parent, &mut application, |root| {
-//!     while GetMessageW(&mut msg, null, 0, 0) > 0 {
-//!         if !root.handle_message(&msg) {
-//!             TranslateMessage(&msg);
-//!             DispatchMessageW(&msg);
+//! ```no_run
+//! # use rustnative_core::{Application, Component, Event, Node, Size, Window};
+//! # use windows_sys::Win32::Foundation::HWND;
+//! # use windows_sys::Win32::UI::WindowsAndMessaging::{
+//! #     DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+//! # };
+//! # struct Hello;
+//! # impl Component for Hello {
+//! #     type Props = ();
+//! #     type Message = ();
+//! #     fn new((): ()) -> Self { Self }
+//! #     fn props(&self) -> &() { &() }
+//! #     fn set_props(&mut self, (): ()) {}
+//! #     fn view(&self) -> Node { Node::label("hello", "Hello") }
+//! #     fn update(&mut self, _: Event) {}
+//! # }
+//! # fn host(parent: HWND) -> Result<(), rustnative_windows::Error> {
+//! let mut application = Application::new(Hello, Window::new("Hello", Size::new(320, 200)));
+//! rustnative_windows::WindowsPlatform::new().embed(parent, &mut application, |root| {
+//!     let mut message = MSG::default();
+//!     // SAFETY: the host's ordinary loop.
+//!     while unsafe { GetMessageW(&raw mut message, std::ptr::null_mut(), 0, 0) } > 0 {
+//!         if !root.handle_message(&message).unwrap_or(false) {
+//!             // SAFETY: an ordinary retrieved message.
+//!             unsafe {
+//!                 TranslateMessage(&raw const message);
+//!                 DispatchMessageW(&raw const message);
+//!             }
 //!         }
 //!     }
-//! })
+//! })?;
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! `handle_message` takes the messages for the framework's windows (so Tab
@@ -124,6 +148,8 @@ impl<'a> ExternalLoop<'a> {
         let ole = OleApartment::enter();
         let host = HostLoop::enter();
         super::host_traits::apply(application, &super::host_traits::read());
+        // The panic policy is read before the registry takes the borrow.
+        let contains = super::message_loop::start_contains(application);
         // SAFETY: `application` is borrowed for `'a`. The returned value
         // owns `registry` and every `Runtime` it creates, and it lives only
         // in `run`'s stack frame, which the borrow outlives, and is dropped
@@ -132,12 +158,12 @@ impl<'a> ExternalLoop<'a> {
         // point 1 of `native::context`'s module documentation.
         let mut registry = Box::new(unsafe { WindowRegistry::new(application) });
         registry.embed_parent = parent;
-        let guest = Self { registry, _host: host, _ole: ole, _application: PhantomData };
-        // Through the one entry, as `run_application` does; refused when
-        // started from inside one of this backend's own callbacks. On
-        // failure `guest` is dropped, which destroys what was created.
-        let mut guest = guest;
-        super::context::exclusive(|| guest.registry.sync()).ok_or(Error::Reentered)??;
+        let mut guest = Self { registry, _host: host, _ole: ole, _application: PhantomData };
+        // Through the one entry and the panic guard, as `run_application`
+        // does; refused when started from inside one of this backend's own
+        // callbacks. On failure `guest` is dropped, which destroys what was
+        // created.
+        super::message_loop::start(contains, &mut guest.registry)?;
         Ok(guest)
     }
 
@@ -165,7 +191,10 @@ impl<'a> ExternalLoop<'a> {
     /// The first native failure a window recorded, if any.
     #[must_use]
     pub fn error(&self) -> Option<&Error> {
-        self.registry.runtimes.values().find_map(|runtime| runtime.error.as_ref())
+        self.registry
+            .error
+            .as_ref()
+            .or_else(|| self.registry.runtimes.values().find_map(|runtime| runtime.error.as_ref()))
     }
 
     /// The native window realizing `id`, while it exists.
@@ -327,9 +356,13 @@ mod tests {
         fn update(&mut self, _: Event) {}
     }
 
-    /// What the host is lent can be forgotten in safe code; forgetting it
-    /// holds nothing. The windows go, and the thread's loop is the
-    /// framework's again, when the closure returns (L6-F54, plan task 0.29).
+    /// The windows go, and the thread's loop is the framework's again,
+    /// when the closure returns, whatever the host did with what it was
+    /// lent (L6-F54, plan task 0.29). Forgetting the `&mut` it is lent does
+    /// nothing, so this is no proof that a guest cannot be leaked: that
+    /// proof is the `compile_fail` doctest on `WindowsPlatform::with_external`
+    /// (the guest cannot leave the closure) and the guest having no public
+    /// constructor. This checks the cleanup that soundness rests on.
     // L6-F54
     #[test]
     #[allow(

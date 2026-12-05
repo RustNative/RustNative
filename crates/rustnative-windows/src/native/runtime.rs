@@ -258,8 +258,10 @@ impl Runtime {
 
         // A component may have queued a window-open or window-close
         // request while handling that event (see `ComponentContext::windows`).
-        // Pick up any resulting change to the application's window set.
-        self.sync_windows()
+        // Pick up any resulting change to the application's window set,
+        // once this dispatch's borrow has ended.
+        self.request_window_sync();
+        Ok(())
     }
 
     pub(crate) fn pump_tasks(&mut self) -> Result<(), Error> {
@@ -283,7 +285,8 @@ impl Runtime {
         self.apply_input_requests();
         super::lifecycle::after_dispatch(self);
         super::surfaces::apply(self);
-        self.sync_windows()
+        self.request_window_sync();
+        Ok(())
     }
 
     /// Asks for another pump while deferrable work remains. Not while input
@@ -316,30 +319,48 @@ impl Runtime {
         }
     }
 
-    /// Picks up any window opened or closed since the last sync. See
-    /// `WindowRegistry::sync` for how each side is realized.
+    /// Asks for the window set to be reconciled with the application's —
+    /// windows opened or closed since the last sync (see
+    /// `WindowRegistry::sync`) — once no runtime is borrowed.
+    ///
+    /// `WindowRegistry::sync` walks every runtime, this one included, so it
+    /// must not run while `self` is borrowed (a second `&mut Runtime`;
+    /// L6-F21). Called inside a hold, as always, it is postponed work that
+    /// runs when the hold ends ([`super::context::when_free`]).
     ///
     /// Normally reached at the tail of `dispatch`/`pump_tasks`. The panic
-    /// boundary calls it directly (see
-    /// `message_loop::poison_runtime_and_quit`) because a panic unwinds
-    /// *past* that tail: the `CloseWindow` policy asks the application to
-    /// close a window, and without a sync nothing would ever act on it.
-    pub(crate) fn sync_windows(&mut self) -> Result<(), Error> {
+    /// boundary asks too (see `message_loop::poison_runtime_and_quit`),
+    /// because a panic unwinds past that tail: the `CloseWindow` policy asks
+    /// the application to close a window, and without a sync nothing would
+    /// ever act on it.
+    pub(crate) fn request_window_sync(&self) {
         let Some(registry) = self.registry else {
-            return Ok(());
+            return;
         };
-        // SAFETY: `registry` was built from the `&mut WindowRegistry`
-        // `run_application` owns for the whole message loop (point 2 of
-        // `native::context`'s module docs), so it outlives every `Runtime`
-        // holding a copy. `WindowRegistry::sync` is the only thing reached
-        // through this reference, and it cannot re-enter `sync_windows` on
-        // the same registry in a way that observes a half-updated one: the
-        // window creation it performs registers each new `Runtime` before
-        // running any code that could dispatch (see `create_window_once`),
-        // and the `creating` guard stops a nested `sync` from re-creating a
-        // window mid-creation.
-        unsafe { registry.with(WindowRegistry::sync) }
+        super::context::when_free("sync_windows", self.window, move || sync_registry(registry));
     }
+}
+
+/// Reconciles the registry's windows with the application's, with no
+/// runtime borrowed. A failure is recorded on the registry, where
+/// `run_application` (and `ExternalLoop::error`) collect it, and ends the
+/// run.
+fn sync_registry(registry: HostRef<WindowRegistry>) {
+    // SAFETY: `registry` was built from the `&mut WindowRegistry`
+    // `run_application` (or a guest loop, or the harness) owns for the whole
+    // run (point 2 of `native::context`'s module docs), and postponed work
+    // is discarded before the registry is dropped. The hold below makes this
+    // the only borrow of the framework's state: no `Runtime` is borrowed
+    // while it runs, and the windows it creates have their messages
+    // postponed until it ends.
+    let _ = super::context::exclusive(|| unsafe {
+        registry.with(|registry| {
+            if let Err(error) = registry.sync() {
+                registry.error.get_or_insert(error);
+                super::embed::request_quit(1);
+            }
+        });
+    });
 }
 
 /// Owns every top-level `Runtime` for one `run_application` call and
@@ -369,6 +390,9 @@ pub(crate) struct WindowRegistry {
     /// The host window the primary window is created inside, or null for
     /// an ordinary top-level application (`EmbeddedRoot`).
     pub(crate) embed_parent: HWND,
+    /// The first failure reconciling the window set, which no runtime was
+    /// there to record (`sync_registry`).
+    pub(crate) error: Option<Error>,
 }
 
 impl WindowRegistry {
@@ -388,6 +412,7 @@ impl WindowRegistry {
             runtimes: HashMap::new(),
             creating: std::collections::HashSet::new(),
             embed_parent: std::ptr::null_mut(),
+            error: None,
         }
     }
 
@@ -403,6 +428,11 @@ impl WindowRegistry {
     }
 
     pub(crate) fn sync(&mut self) -> Result<(), Error> {
+        // It walks every runtime, so none may be borrowed while it runs.
+        debug_assert!(
+            !super::context::runtime_held(),
+            "the window set was reconciled while a runtime was borrowed"
+        );
         let desired = self.with_application(|application| application.window_ids());
 
         for (id, runtime) in &mut self.runtimes {
@@ -490,8 +520,8 @@ impl WindowRegistry {
         // 2 of `native::context`'s module docs), so it outlives every
         // `Runtime` this creates. `self` is not used through the original
         // borrow while a `Runtime` might dereference this copy: the only
-        // access path is `Runtime::sync_windows`, whose own SAFETY comment
-        // documents why that call cannot observe a half-updated registry.
+        // access path is `sync_registry`, which runs only when no runtime is
+        // borrowed and inside the one hold of the framework's state.
         let registry = unsafe { HostRef::new(self) };
         let mut runtime = Box::new(Runtime {
             application: self.application,

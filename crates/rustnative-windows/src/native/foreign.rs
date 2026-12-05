@@ -10,13 +10,13 @@
 //! subclasses it nor changes its tab stop.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use rustnative_core::{NodeId, Size};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, HWND_MESSAGE, IsWindow, SW_HIDE, SetParent, ShowWindow,
+    DestroyWindow, HWND_MESSAGE, IsChild, IsWindow, SW_HIDE, SetParent, ShowWindow,
 };
 
 use super::win32::{best_effort, ignored_by_contract};
@@ -52,6 +52,9 @@ struct Factory {
 
 thread_local! {
     static FACTORIES: RefCell<HashMap<String, Factory>> = RefCell::new(HashMap::new());
+    /// Every borrowed object currently adopted, so a window destroyed while
+    /// its runtime is held can still hand them back (`release_borrowed_within`).
+    static BORROWED: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
 }
 
 /// Registers the factory for foreign nodes of `kind` on this (the UI)
@@ -110,13 +113,37 @@ pub(crate) fn create(kind: &str, parent: HWND, node: NodeId) -> Result<ForeignCo
             context,
         });
     }
+    if control.ownership == Ownership::Borrowed {
+        BORROWED.with(|borrowed| borrowed.borrow_mut().insert(control.hwnd as isize));
+    }
     Ok(control)
+}
+
+/// Hands back every borrowed object inside `root`, as `root` is destroyed:
+/// what `WM_DESTROY` does before Windows destroys the children with it,
+/// also when the runtime that knows them is held further up the stack.
+pub(crate) fn release_borrowed_within(root: HWND) {
+    let inside: Vec<isize> = BORROWED.with(|borrowed| {
+        borrowed
+            .borrow()
+            .iter()
+            .copied()
+            // SAFETY: `IsChild` accepts any handle values.
+            .filter(|hwnd| unsafe { IsChild(root, *hwnd as HWND) } != 0)
+            .collect()
+    });
+    for hwnd in inside {
+        release(hwnd as HWND, Ownership::Borrowed);
+    }
 }
 
 /// Gives up a foreign object: destroys an owned one; hides a borrowed one
 /// and parks it under a message-only parent, so destroying the framework's
 /// windows does not destroy it.
 pub(crate) fn release(hwnd: HWND, ownership: Ownership) {
+    if ownership == Ownership::Borrowed {
+        BORROWED.with(|borrowed| borrowed.borrow_mut().remove(&(hwnd as isize)));
+    }
     // SAFETY: `IsWindow` accepts any handle value.
     if unsafe { IsWindow(hwnd) } == 0 {
         return;

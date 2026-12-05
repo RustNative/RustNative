@@ -33,16 +33,24 @@ method must be `Send`.
 
 ## Rung 2: the host's loop
 
-```text
+```rust
 WindowsPlatform::new().embed(host, &mut application, |root| {
-    while GetMessageW(&mut msg, null, 0, 0) > 0 {
-        if !root.handle_message(&msg)? {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+    let mut message = MSG::default();
+    // SAFETY: the host's ordinary loop.
+    while unsafe { GetMessageW(&raw mut message, std::ptr::null_mut(), 0, 0) } > 0 {
+        if !root.handle_message(&message).unwrap_or(false) {
+            // SAFETY: an ordinary retrieved message.
+            unsafe {
+                TranslateMessage(&raw const message);
+                DispatchMessageW(&raw const message);
+            }
         }
     }
 })?;
 ```
+
+(The same loop, compiled, is the doctest in
+`crates/rustnative-windows/src/native/embed.rs`.)
 
 The host's loop runs inside the closure, which is lent the `EmbeddedRoot`;
 when it returns, the framework's windows are destroyed, and nothing of the

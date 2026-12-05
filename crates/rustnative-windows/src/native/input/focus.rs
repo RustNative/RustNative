@@ -93,6 +93,8 @@ pub(crate) fn sync_focus(runtime: &mut Runtime) {
     }
 
     runtime.focused = next;
+    // Half a character typed into the old target is nobody's.
+    runtime.input.high_surrogate = None;
     if let Some(current) = next {
         if let Err(error) = runtime.dispatch(Event::FocusGained { target: current }) {
             runtime.error = Some(error);

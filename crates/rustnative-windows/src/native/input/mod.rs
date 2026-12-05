@@ -33,8 +33,9 @@ pub(crate) struct InputState {
     pub(crate) drag: drop_target::DragState,
     pub(crate) gamepad: gamepad::GamepadInputState,
     /// The first half of a surrogate pair `WM_CHAR` delivered, waiting for
-    /// the second (L6-F22).
-    pub(crate) high_surrogate: Option<u16>,
+    /// the second, with the node it was typed into (L6-F22). Dropped when
+    /// focus moves.
+    pub(crate) high_surrogate: Option<(Option<rustnative_core::NodeId>, u16)>,
 }
 
 /// Applies the input requests components made during the dispatch that

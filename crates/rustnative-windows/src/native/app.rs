@@ -128,11 +128,17 @@ pub(crate) fn run_application(
     // `Box`, the registry's address is fixed at allocation and stays valid
     // however the owning handle is later moved — the invariant becomes
     // structural rather than a fact about this one function's body.
+    //
+    // (The panic policy is read first, before the registry takes the
+    // borrow.)
+    let contains = super::message_loop::start_contains(application);
+    // SAFETY: as stated above.
     let mut registry = Box::new(unsafe { WindowRegistry::new(application) });
-    // Through the one entry: a window's creation sends it messages, and
-    // those are postponed rather than run under this borrow. Refused when
-    // `run` was called from inside one of this backend's callbacks.
-    super::context::exclusive(|| registry.sync()).ok_or(Error::Reentered)??;
+    // Through the one entry, under the panic guard: a window's creation
+    // sends it messages, and those are postponed rather than run under this
+    // borrow. Refused when `run` was called from inside one of this
+    // backend's callbacks.
+    super::message_loop::start(contains, &mut registry)?;
     // The first window exists, its tree realized.
     rustnative_core::perf::mark(rustnative_core::perf::StartupPhase::FirstFrame);
     if let Some(url) = launch_url {
@@ -147,7 +153,7 @@ pub(crate) fn run_application(
 
     // Anything still postponed was for windows that are gone.
     super::context::discard_postponed();
-    let mut failure = looped.err();
+    let mut failure = looped.err().or_else(|| registry.error.take());
     for runtime in registry.runtimes.drain().map(|(_, runtime)| runtime) {
         if let Some(error) = runtime.error {
             failure.get_or_insert(error);

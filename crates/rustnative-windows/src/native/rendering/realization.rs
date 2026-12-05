@@ -192,9 +192,13 @@ impl Renderer {
         }
         // Before the operations: removing a node forgets its rectangle.
         self.matched = rustnative_core::matched_geometry(&self.snapshot, &self.layout, &next);
-        for operation in diff.operations() {
-            self.apply_operation(operation, window)?;
-        }
+        // The renderer's own writes: what the controls send about them is
+        // muted, never reported as the person's edit (`native::context`).
+        crate::native::context::quietly(|| {
+            diff.operations()
+                .iter()
+                .try_for_each(|operation| self.apply_operation(operation, window))
+        })?;
         // Whatever no insertion took back is not coming back (see
         // `rendering::pool`).
         if !self.pool.is_empty() {
@@ -236,6 +240,10 @@ impl Renderer {
     /// diffing against a half-applied one (L6-F23, the L6-F2 shape). Keeps
     /// what belongs to the window rather than to its content: its DPI.
     pub(crate) fn start_over(&mut self) {
+        // Windows the application lent are handed back first: dropping the
+        // registry destroys containers, and with them anything still
+        // parented inside.
+        self.registry.release_borrowed_foreign();
         let fresh = Self { dpi: self.dpi, scale_dpi: self.scale_dpi, ..Self::new() };
         // Dropping the old renderer's registry destroys its windows.
         *self = fresh;
@@ -607,8 +615,8 @@ impl Renderer {
             return Err(error);
         }
         self.apply_semantics_and_style(node);
-        // The `EN_CHANGE` this write sends arrives while the runtime is held,
-        // so it is muted (`native::context`), never reported as an edit.
+        // The `EN_CHANGE` this write sends is muted: it runs inside
+        // `render`'s `quietly` scope (`native::context`).
         controls::update_text(&self.registry, node)?;
         Ok(true)
     }

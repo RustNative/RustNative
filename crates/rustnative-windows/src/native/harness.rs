@@ -322,7 +322,10 @@ impl NativeHarness {
     /// `run_application` collects and returns from `Platform::run`, so it
     /// is the same value a real application would see.
     pub(crate) fn error_for(&self, id: WindowId) -> Option<String> {
+        // A failure reconciling the window set is the registry's
+        // (`run_application` reports it the same way).
         self.with_runtime(id, |runtime| runtime.error.as_ref().map(ToString::to_string))
+            .or_else(|| self.registry.error.as_ref().map(ToString::to_string))
     }
 
     /// The `HWND` realizing `key`'s node in `window`, if the backend

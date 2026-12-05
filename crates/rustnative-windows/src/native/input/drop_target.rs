@@ -71,13 +71,16 @@ pub(crate) fn register(runtime: &mut Runtime) {
 
 /// Revokes the registration made by [`register`]; called from `WM_DESTROY`
 /// while the window still exists, as `RevokeDragDrop` requires.
-pub(crate) fn revoke(runtime: &mut Runtime) {
-    if runtime.input.drag.registration.take().is_some() {
-        // SAFETY: `runtime.window` is still live inside its own
-        // `WM_DESTROY`, and was registered by `register`.
-        let revoked = unsafe { RevokeDragDrop(handle(runtime.window)) }.is_ok();
-        best_effort(revoked, "RevokeDragDrop", "OLE drops the registration with the window");
-    }
+pub(crate) fn revoke(hwnd: HWND) {
+    // SAFETY: `hwnd` is live inside its own `WM_DESTROY`. Revoking a window
+    // that never registered (OLE was unavailable) is a refused no-op.
+    let _ = unsafe { RevokeDragDrop(handle(hwnd)) };
+}
+
+/// Forgets the registration `revoke` ended, once the window's runtime can
+/// be reached.
+pub(crate) fn forget(runtime: &mut Runtime) {
+    runtime.input.drag.registration = None;
 }
 
 fn handle(hwnd: HWND) -> windows::Win32::Foundation::HWND {

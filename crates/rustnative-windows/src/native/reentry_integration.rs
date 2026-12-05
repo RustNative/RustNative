@@ -20,7 +20,8 @@ use rustnative_core::{
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SendMessageW, WM_CHAR, WM_COMMAND, WM_ENDSESSION, WM_QUERYENDSESSION, WM_SIZE,
+    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SendMessageW, TranslateMessage,
+    WM_CHAR, WM_COMMAND, WM_ENDSESSION, WM_QUERYENDSESSION, WM_SIZE,
 };
 
 use super::harness::NativeHarness;
@@ -167,6 +168,12 @@ impl Component for Nester {
             Event::Click { .. } => {
                 props.clicks.set(props.clicks.get() + 1);
                 self.count += 1;
+                if self.count > 1 {
+                    // Only the person's click sends; the synthesized ones
+                    // arrive after it and are counted.
+                    props.depth.set(props.depth.get() - 1);
+                    return;
+                }
                 let root = crate::native_window_handle(WindowId::PRIMARY).unwrap_or(0) as HWND;
                 let button = props.button.get();
                 for step in 0..NESTED_SENDS {
@@ -210,7 +217,11 @@ fn messages_sent_from_inside_a_dispatch_never_reenter_it_and_still_arrive() {
         u32::from(NESTED_SENDS),
         "every resize sent during the dispatch was delivered after it"
     );
-    assert_eq!(props.clicks.get(), 1, "a click the application synthesized is not the person's");
+    assert_eq!(
+        props.clicks.get(),
+        1 + u32::from(NESTED_SENDS),
+        "a click the application synthesized is delivered after the dispatch, never dropped"
+    );
     assert!(harness.error_for(WindowId::PRIMARY).is_none());
 }
 
@@ -242,17 +253,19 @@ impl Component for Editor {
     fn view(&self) -> Node {
         Node::column(
             "root",
-            [Node::column_with_layout(
-                "editor",
-                [],
-                rustnative_core::LayoutStyle::new()
-                    .width(rustnative_core::SizeMode::Fixed(120))
-                    .height(rustnative_core::SizeMode::Fixed(30)),
-                ColumnStyle::new(),
-            )
-            .with_accessibility(
-                AccessibilityInfo::new(AccessibilityRole::TextInput).focusable(true),
-            )],
+            ["editor", "other"].map(|key| {
+                Node::column_with_layout(
+                    key,
+                    [],
+                    rustnative_core::LayoutStyle::new()
+                        .width(rustnative_core::SizeMode::Fixed(120))
+                        .height(rustnative_core::SizeMode::Fixed(30)),
+                    ColumnStyle::new(),
+                )
+                .with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::TextInput).focusable(true),
+                )
+            }),
         )
     }
     fn update(&mut self, event: Event) {
@@ -293,7 +306,22 @@ fn a_character_outside_the_bmp_reaches_a_custom_text_target_whole() {
     // A low surrogate with no high one before it is not a character.
     harness.post(editor, WM_CHAR, 0xDE00, 1);
     harness.post(editor, WM_CHAR, usize::from(b'c'), 1);
-    assert_eq!(*log.borrow(), ["😀", "b", "c"]);
+    // A high surrogate followed by an ordinary character: the character.
+    harness.post(editor, WM_CHAR, 0xD83D, 1);
+    harness.post(editor, WM_CHAR, usize::from(b'd'), 1);
+    assert_eq!(*log.borrow(), ["😀", "b", "c", "d"]);
+    log.borrow_mut().clear();
+
+    // Focus moves between the two halves: the pair is nobody's.
+    harness.post(editor, WM_CHAR, 0xD83D, 1);
+    let other = harness.expect_control(WindowId::PRIMARY, "other");
+    // SAFETY: a live window of this thread.
+    unsafe { SetFocus(other) };
+    harness.post(harness.hwnd(WindowId::PRIMARY), 0, 0, 0);
+    log.borrow_mut().clear();
+    harness.post(other, WM_CHAR, 0xDE00, 1);
+    harness.post(other, WM_CHAR, usize::from(b'e'), 1);
+    assert_eq!(*log.borrow(), ["e"], "half a character never reaches another target");
 }
 
 // ---------------------------------------------------------------------------
@@ -391,4 +419,346 @@ fn a_render_a_contained_panic_interrupted_is_realized_again_whole() {
         runtime.renderer.snapshot.nodes().filter(|node| node.id == NodeId::from_key("late")).count()
     });
     assert_eq!(realized, 1);
+}
+
+// ---------------------------------------------------------------------------
+// Fix round 1: the registry, modal loops, panics, and lent windows
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, PartialEq)]
+struct CountProps {
+    clicks: Rc<Cell<u32>>,
+}
+
+struct Counter {
+    props: CountProps,
+}
+
+impl Component for Counter {
+    type Props = CountProps;
+    type Message = ();
+    fn new(props: CountProps) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &CountProps {
+        &self.props
+    }
+    fn set_props(&mut self, props: CountProps) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("root", [Node::button("b", "B")])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Click { .. } = event {
+            self.props.clicks.set(self.props.clicks.get() + 1);
+        }
+    }
+}
+
+fn counter_window(title: &str) -> Window {
+    Window::new(title, Size::new(320, 200))
+}
+
+/// A window that asks to close runs its dispatch, and only then does the
+/// registry reconcile the window set: `WindowRegistry::sync` walks every
+/// runtime, the closing one included, so it must never run while that
+/// runtime is borrowed (`sync` checks this in debug builds).
+// L6-F21 (review round 1, finding 1)
+#[test]
+fn a_window_closing_itself_is_reconciled_after_its_dispatch_ends() {
+    let props = CountProps { clicks: Rc::default() };
+    let mut application = Application::new(Counter::new(props.clone()), counter_window("primary"));
+    let secondary =
+        application.open_window(Counter::new(props.clone()), counter_window("secondary"), None);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let hwnd = harness.hwnd(secondary);
+
+    harness.request_close(secondary);
+    assert!(harness.is_destroyed(secondary));
+    assert!(!NativeHarness::window_exists(hwnd));
+    assert!(
+        harness.error_for(WindowId::PRIMARY).is_none(),
+        "{:?}",
+        harness.error_for(WindowId::PRIMARY)
+    );
+    assert!(harness.error_for(secondary).is_none(), "{:?}", harness.error_for(secondary));
+    assert!(!harness.quit_requested());
+}
+
+#[derive(Clone, PartialEq)]
+struct AskProps {
+    depth: Rc<Cell<u32>>,
+    deepest: Rc<Cell<u32>>,
+    /// The other window's root and button.
+    target: Rc<Cell<(isize, isize)>>,
+}
+
+/// Runs a modal loop inside `update`, as a component calling `MessageBoxW`
+/// does, while a click arrives for another window.
+struct Asker {
+    props: AskProps,
+}
+
+impl Component for Asker {
+    type Props = AskProps;
+    type Message = ();
+    fn new(props: AskProps) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &AskProps {
+        &self.props
+    }
+    fn set_props(&mut self, props: AskProps) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("root", [Node::button("ask", "Ask")])
+    }
+    fn update(&mut self, event: Event) {
+        let props = self.props.clone();
+        props.depth.set(props.depth.get() + 1);
+        props.deepest.set(props.deepest.get().max(props.depth.get()));
+        if let Event::Click { .. } = event {
+            let (root, button) = props.target.get();
+            // SAFETY: `root` and `button` are live windows of this thread;
+            // the loop below is an ordinary modal pump.
+            unsafe {
+                PostMessageW(root as HWND, WM_COMMAND, 0, button);
+                let mut message = MSG::default();
+                for _ in 0..200 {
+                    if PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) == 0 {
+                        break;
+                    }
+                    TranslateMessage(&raw const message);
+                    DispatchMessageW(&raw const message);
+                }
+            }
+        }
+        props.depth.set(props.depth.get() - 1);
+    }
+}
+
+// L6-F21 (review round 1, finding 2)
+#[test]
+fn a_click_in_another_window_during_a_modal_loop_in_update_is_delivered_after_it() {
+    let props = AskProps { depth: Rc::default(), deepest: Rc::default(), target: Rc::default() };
+    let other = CountProps { clicks: Rc::default() };
+    let mut application = Application::new(Asker::new(props.clone()), counter_window("asker"));
+    let second =
+        application.open_window(Counter::new(other.clone()), counter_window("other"), None);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    props.target.set((harness.hwnd(second) as isize, harness.expect_control(second, "b") as isize));
+
+    harness.click(WindowId::PRIMARY, "ask");
+    assert_eq!(props.deepest.get(), 1, "nothing ran inside the modal loop's dispatch");
+    assert_eq!(other.clicks.get(), 1, "the click in the other window arrived, after the loop");
+}
+
+#[derive(Clone, PartialEq)]
+struct DoomedProps {
+    resized: Rc<Cell<u32>>,
+}
+
+/// Sends itself a resize, then panics, in the same dispatch.
+struct Doomed {
+    props: DoomedProps,
+}
+
+impl Component for Doomed {
+    type Props = DoomedProps;
+    type Message = ();
+    fn new(props: DoomedProps) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &DoomedProps {
+        &self.props
+    }
+    fn set_props(&mut self, props: DoomedProps) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("root", [Node::button("go", "Go")])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::WindowResized { .. } => self.props.resized.set(self.props.resized.get() + 1),
+            Event::Click { .. } => {
+                let root = crate::native_window_handle(WindowId::PRIMARY).unwrap_or(0) as HWND;
+                // SAFETY: a live window of this thread; plain values.
+                unsafe { SendMessageW(root, WM_SIZE, 0, size_lparam(300, 200)) };
+                panic!("a component panicked after sending itself a message");
+            }
+            _ => {}
+        }
+    }
+}
+
+// L6-F21 (review round 1, finding 6)
+#[test]
+fn a_fatal_panic_ends_the_run_before_any_postponed_work_reaches_the_application() {
+    let props = DoomedProps { resized: Rc::default() };
+    let mut application = Application::new(Doomed::new(props.clone()), counter_window("doomed"));
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    props.resized.set(0);
+    harness.click(WindowId::PRIMARY, "go");
+    assert!(harness.quit_requested(), "the default policy ends the run");
+    assert_eq!(props.resized.get(), 0, "nothing reached the application after its fatal panic");
+}
+
+/// Registers a factory for `lent` that lends one static control, made the
+/// first time and remembered in `lent`, as an application lends a window it
+/// owns.
+fn lend_a_window(lent: &Rc<Cell<isize>>) {
+    let lent = lent.clone();
+    crate::register_foreign("lent", Size::new(60, 20), move |parent| {
+        let class = super::util::wide("STATIC");
+        // SAFETY: `parent` is the live window the factory is given; the
+        // class name outlives the call.
+        let hwnd = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                windows_sys::Win32::UI::WindowsAndMessaging::WS_CHILD
+                    | windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE,
+                0,
+                0,
+                60,
+                20,
+                parent,
+                std::ptr::null_mut(),
+                super::util::module_instance(),
+                std::ptr::null(),
+            )
+        };
+        if lent.get() == 0 {
+            lent.set(hwnd as isize);
+        }
+        Some(crate::ForeignControl { hwnd, ownership: crate::Ownership::Borrowed })
+    });
+}
+
+fn alive(hwnd: isize) -> bool {
+    NativeHarness::window_exists(hwnd as HWND)
+}
+
+fn destroy(hwnd: isize) {
+    // SAFETY: the test's own window; a stale handle makes the call fail.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd as HWND) };
+}
+
+fn lent_node() -> Node {
+    Node::column(
+        "holder",
+        [Node::foreign(
+            "lent",
+            "lent",
+            rustnative_core::LayoutStyle::new()
+                .width(rustnative_core::SizeMode::Fixed(60))
+                .height(rustnative_core::SizeMode::Fixed(20)),
+        )],
+    )
+}
+
+struct LendingGrower {
+    late: bool,
+}
+
+impl Component for LendingGrower {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { late: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let mut children = vec![Node::button("add", "Add"), lent_node()];
+        if self.late {
+            children.push(Node::label("late", "Late"));
+        }
+        Node::column("root", children)
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Click { .. } = event {
+            self.late = true;
+        }
+    }
+}
+
+// L6-F23 (review round 1, finding 3)
+#[test]
+fn rebuilding_an_interrupted_render_hands_back_the_windows_the_application_lent() {
+    let lent = Rc::new(Cell::new(0));
+    lend_a_window(&lent);
+    let panicked = Rc::new(Cell::new(false));
+    let once = panicked.clone();
+    crate::clear_mappers();
+    crate::register_mapper(
+        crate::MapperTarget::Key("late".to_owned()),
+        crate::MappedProperty::Text,
+        crate::MapperMode::Extend,
+        move |_| assert!(once.replace(true), "a mapper panicked in the middle of a render"),
+    );
+    let mut application =
+        Application::new(LendingGrower::new(()), Window::new("lending", Size::new(320, 200)));
+    application.set_panic_policy(PanicPolicy::ReportAndContinue);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    harness.click(WindowId::PRIMARY, "add");
+    harness.click(WindowId::PRIMARY, "add");
+    crate::clear_mappers();
+    assert!(panicked.get());
+    assert!(harness.error_for(WindowId::PRIMARY).is_none());
+    let first = lent.get();
+    assert!(alive(first), "the lent window survived the rebuild");
+    destroy(first);
+}
+
+struct SelfDestroyer;
+
+impl Component for SelfDestroyer {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("root", [Node::button("go", "Go"), lent_node()])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Click { .. } = event {
+            let root = crate::native_window_handle(WindowId::PRIMARY).unwrap_or(0) as HWND;
+            // SAFETY: the component's own live window.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(root) };
+        }
+    }
+}
+
+// L6-F21 (review round 1, finding 4)
+#[test]
+fn a_window_destroyed_inside_a_dispatch_hands_back_the_windows_the_application_lent() {
+    let lent = Rc::new(Cell::new(0));
+    lend_a_window(&lent);
+    let mut application =
+        Application::new(SelfDestroyer::new(()), Window::new("self", Size::new(320, 200)));
+    application.set_panic_policy(PanicPolicy::ReportAndContinue);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let root = harness.hwnd(WindowId::PRIMARY);
+    harness.click(WindowId::PRIMARY, "go");
+    assert!(!NativeHarness::window_exists(root));
+    let first = lent.get();
+    assert!(alive(first), "the lent window outlived the window it was lent to");
+    destroy(first);
 }
