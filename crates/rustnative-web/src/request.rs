@@ -35,6 +35,11 @@ pub struct RequestInfo {
     pub nonce: String,
     /// What the host allows this request (`W-SL-2`).
     pub limits: HostLimits,
+    /// Who made it, as an opaque digest the server derives from who is
+    /// signed in (`rustnative_server::deferred`): what the runtime keys an
+    /// island's kept state by, so the next person on a shared browser does
+    /// not start from the previous one's (`L7-F9`).
+    pub owner: String,
 }
 
 impl RequestInfo {

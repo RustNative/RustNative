@@ -312,6 +312,7 @@ impl ServerApp {
         AppService(Arc::new(Inner {
             app: self,
             limiter: RateLimiter::default(),
+            replays: crate::deferred::Replays::default(),
             requests: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             micros: AtomicU64::new(0),
@@ -322,6 +323,7 @@ impl ServerApp {
 pub(crate) struct Inner {
     pub(crate) app: ServerApp,
     limiter: RateLimiter,
+    replays: crate::deferred::Replays,
     requests: AtomicU64,
     errors: AtomicU64,
     micros: AtomicU64,
@@ -446,7 +448,7 @@ impl AppService {
         // An asset keeps the headers it was built with: a worker script
         // takes its policy from its own response, and the page's
         // policy is the one it must run under.
-        if let Some(response) = app.web.asset(&path) {
+        if let Some(response) = app.web.asset(&path, &app.prefix) {
             return response;
         }
         // A server call from a page of another build: the page reloads
@@ -521,6 +523,33 @@ impl AppService {
                 return fail(error);
             }
         }
+        // Deferred writes (`crate::deferred`): every response of an
+        // offline-capable application names its owner, and a write queued
+        // under another owner is refused before anything runs (`L7-F6`).
+        let offline =
+            app.web.pwa.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
+        let owner = crate::deferred::owner(&context);
+        let with_owner = |mut response: Response, owner: &str| {
+            if offline {
+                if let Ok(value) = HeaderValue::from_str(owner) {
+                    response.headers_mut().insert(crate::deferred::OWNER, value);
+                }
+            }
+            response
+        };
+        if context
+            .headers
+            .get(crate::deferred::OWNER)
+            .is_some_and(|theirs| theirs.as_bytes() != owner.as_bytes())
+        {
+            return with_owner(
+                fail(ServerError::new(
+                    StatusCode::FORBIDDEN,
+                    "owner: this write was queued by someone else",
+                )),
+                &owner,
+            );
+        }
         if let Some(gate) = &router.gate {
             if let Err(error) = gate(&mut context) {
                 return fail(error);
@@ -529,6 +558,23 @@ impl AppService {
         if app.security.csrf && !router.csrf_exempt {
             if let Err(error) = check_csrf(&context) {
                 return fail(error);
+            }
+        }
+        // A write repeating an idempotency key runs once (`L7-F6`, `L8-F8`).
+        let mut claim = crate::deferred::Claim { replays: &self.0.replays, id: None };
+        if context.method != Method::GET && context.method != Method::HEAD {
+            if let Some(key) = context.headers.get(crate::deferred::IDEMPOTENCY_KEY) {
+                let Some(key) = key.to_str().ok().filter(|key| !key.is_empty() && key.len() <= 128)
+                else {
+                    return fail(ServerError::bad_request("The idempotency key is not valid"));
+                };
+                match self.0.replays.begin(&owner, key) {
+                    crate::deferred::Begin::Answer(mut response) => {
+                        secure_headers(response.headers_mut(), &app.security, "", false);
+                        return with_owner(response, &owner);
+                    }
+                    crate::deferred::Begin::Run(id) => claim.id = Some(id),
+                }
             }
         }
 
@@ -596,9 +642,14 @@ impl AppService {
         if let Some(error) = response.extensions().get::<ServerError>().cloned() {
             response = error.render(wants_json);
         }
+        if let Some(id) = claim.id.take() {
+            self.0.replays.finish(&id, &response, streaming);
+        }
         for middleware in &app.after {
             middleware(&after_context, &mut response);
         }
+        // The owner after the handler: signing in or out changes it.
+        let mut response = with_owner(response, &crate::deferred::owner(&after_context));
         let wasm = response.extensions().get::<crate::security::WasmPage>().is_some();
         secure_headers(response.headers_mut(), &app.security, &nonce, wasm);
         if issued {

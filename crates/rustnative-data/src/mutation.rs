@@ -18,6 +18,28 @@
 //!    [`QueryClient::with_offline_queue`]. Coming back online
 //!    ([`QueryClient::set_online`]) sends the queue in order.
 //!
+//! # Deferred writes
+//!
+//! A queued mutation follows the same contract as the Web backend's offline
+//! server calls (`rustnative_server::deferred`; `L8-F8`):
+//!
+//! - **An idempotency key** ([`MutationRequest::key`]), random and fixed
+//!   when the mutation is made, the same on every attempt — after a lost
+//!   response, after a restart. A handler sends it as the
+//!   `idempotency-key` header, and a `RustNative` server runs the write once.
+//! - **An owner**: who was signed in when it was made
+//!   ([`QueryClient::set_owner`]). It is sent only while the same owner is
+//!   signed in, and naming another owner — signing out, or in as someone
+//!   else — drops the previous owner's queued mutations unsent.
+//! - **An expiry**: a mutation still queued a day after it was made is
+//!   dropped unsent (the server remembers a key for two).
+//!
+//! Dropped mutations are counted in [`MutationStatus::dropped`]. A queue the
+//! store could not read is never overwritten: a transient read error is
+//! retried at the next change ([`MutationStatus::unsaved`] meanwhile), and a
+//! stored queue that does not decode is set aside
+//! ([`StateStore::quarantine`]) before a new one is written (`L8-F7`).
+//!
 //! [`StateStore`]: rustnative_core::StateStore
 
 use std::collections::{HashMap, VecDeque};
@@ -25,6 +47,7 @@ use std::fmt;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustnative_core::StateStore;
 use serde::{Deserialize, Serialize};
@@ -34,6 +57,9 @@ use crate::query::{Erased, LocalFuture, QueryClient, QueryKey};
 
 /// Where the offline queue is kept in the state store.
 pub const OFFLINE_QUEUE_KEY: &str = "rustnative.data.offline-mutations";
+
+/// How long a mutation may wait in the offline queue.
+pub const QUEUE_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The mutations' progress, as components observe it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,11 +72,18 @@ pub struct MutationStatus {
     pub rejected: usize,
     /// Whether the client believes the network is reachable.
     pub online: bool,
+    /// Mutations dropped unsent, since the client was made: expired, or
+    /// queued under an owner who is no longer signed in.
+    pub dropped: usize,
+    /// Whether the offline queue's last change could not be written to the
+    /// store (or the stored queue could not be read yet); it is kept in
+    /// memory and written at the next change.
+    pub unsaved: bool,
 }
 
 impl Default for MutationStatus {
     fn default() -> Self {
-        Self { pending: 0, queued: 0, rejected: 0, online: true }
+        Self { pending: 0, queued: 0, rejected: 0, online: true, dropped: 0, unsaved: false }
     }
 }
 
@@ -99,6 +132,9 @@ pub struct MutationRequest {
     pub payload: Value,
     /// Whether to overwrite the server's version (after a conflict).
     pub force: bool,
+    /// The mutation's idempotency key, the same on every attempt: send it
+    /// as the `idempotency-key` header.
+    pub key: String,
 }
 
 /// A mutation waiting in the offline queue.
@@ -110,6 +146,16 @@ pub struct QueuedMutation {
     pub payload: Value,
     /// The queries to invalidate once it is sent.
     pub invalidates: Vec<QueryKey>,
+    /// Its idempotency key ([`MutationRequest::key`]).
+    #[serde(default)]
+    pub key: String,
+    /// The owner it was made under ([`QueryClient::set_owner`]).
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// When it expires, in milliseconds since the Unix epoch; a mutation
+    /// stored without one (by an earlier version) has expired.
+    #[serde(default)]
+    pub expires: u64,
 }
 
 type Optimistic = Box<dyn FnOnce(Option<Erased>) -> Option<Erased>>;
@@ -175,6 +221,9 @@ pub(crate) struct Mutations {
     conflict: ConflictPolicy,
     queue: VecDeque<QueuedMutation>,
     store: Option<Arc<dyn StateStore>>,
+    /// Whether the stored queue has been read (always, without a store).
+    loaded: bool,
+    owner: Option<String>,
     replaying: bool,
 }
 
@@ -191,9 +240,38 @@ impl Default for Mutations {
             conflict: ConflictPolicy::ServerWins,
             queue: VecDeque::new(),
             store: None,
+            loaded: true,
+            owner: None,
             replaying: false,
         }
     }
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// A fresh idempotency key: 128 bits, unique, not secret.
+fn fresh_key() -> String {
+    use std::fmt::Write as _;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    let mut key = String::with_capacity(32);
+    for part in 0..2_u8 {
+        // Each `RandomState` is seeded randomly by the standard library.
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u8(part);
+        hasher.write_u64(count);
+        hasher.write_u128(nanos);
+        let _ = write!(key, "{:016x}", hasher.finish());
+    }
+    key
 }
 
 /// The optimistic values a mutation replaced, to restore on rejection.
@@ -232,23 +310,70 @@ impl QueryClient {
     /// Queues mutations made while offline in `store`, which keeps them
     /// across restarts; mutations a previous run left queued are loaded now.
     /// Conflicts are resolved by `policy`.
+    ///
+    /// A queue the store fails to read is read again at the next change
+    /// rather than overwritten, and one that does not decode is set aside
+    /// ([`StateStore::quarantine`]) (`L8-F7`).
     #[must_use]
     pub fn with_offline_queue(self, store: Arc<dyn StateStore>, policy: ConflictPolicy) -> Self {
-        let queue = store
-            .load(OFFLINE_QUEUE_KEY)
-            .ok()
-            .flatten()
-            .and_then(|bytes| serde_json::from_slice::<VecDeque<QueuedMutation>>(&bytes).ok())
-            .unwrap_or_default();
-        let queued = queue.len();
         {
             let mut mutations = self.inner.mutations.borrow_mut();
-            mutations.queue = queue;
             mutations.store = Some(store);
+            mutations.loaded = false;
             mutations.conflict = policy;
         }
-        self.inner.cache.update(move |cache| cache.mutations.queued = queued);
+        let loaded = self.load_queue();
+        let queued = self.inner.mutations.borrow().queue.len();
+        self.inner.cache.update(move |cache| {
+            cache.mutations.queued = queued;
+            cache.mutations.unsaved = !loaded;
+        });
         self
+    }
+
+    /// Reads the stored queue ahead of what is queued in memory (which is
+    /// newer); whether it is read — `false` leaves the store untouched.
+    fn load_queue(&self) -> bool {
+        let Some(store) = self.inner.mutations.borrow().store.clone() else { return true };
+        let stored = match store.load(OFFLINE_QUEUE_KEY) {
+            Err(_) => return false,
+            Ok(None) => VecDeque::new(),
+            Ok(Some(bytes)) => {
+                if let Ok(stored) = serde_json::from_slice::<VecDeque<QueuedMutation>>(&bytes) {
+                    stored
+                } else {
+                    // Another version's format: kept aside, never lost.
+                    if store.quarantine(OFFLINE_QUEUE_KEY).is_err() {
+                        return false;
+                    }
+                    VecDeque::new()
+                }
+            }
+        };
+        let mut mutations = self.inner.mutations.borrow_mut();
+        let newer = std::mem::replace(&mut mutations.queue, stored);
+        mutations.queue.extend(newer);
+        mutations.loaded = true;
+        true
+    }
+
+    /// Names who is signed in (`None`: no one). Mutations are queued under
+    /// the owner named when they are made and sent only while that owner
+    /// is signed in; naming another owner drops the others' queued
+    /// mutations unsent, so signing out clears the queue. Name the owner
+    /// before the client goes online, so the queue is not sent first.
+    pub fn set_owner(&self, owner: Option<String>) {
+        let dropped = {
+            let mut mutations = self.inner.mutations.borrow_mut();
+            let before = mutations.queue.len();
+            mutations.queue.retain(|queued| queued.owner == owner);
+            mutations.owner = owner;
+            before - mutations.queue.len()
+        };
+        if dropped > 0 {
+            self.inner.cache.update(move |cache| cache.mutations.dropped += dropped);
+            self.persist_queue();
+        }
     }
 
     /// Binds the client to the tree's background work. A client used by a
@@ -277,7 +402,15 @@ impl QueryClient {
                 snapshots.push((key, before));
             }
         }
-        let queued = QueuedMutation { kind, payload, invalidates };
+        let queued = QueuedMutation {
+            kind,
+            payload,
+            invalidates,
+            key: fresh_key(),
+            owner: self.inner.mutations.borrow().owner.clone(),
+            expires: now_millis()
+                .saturating_add(u64::try_from(QUEUE_LIFETIME.as_millis()).unwrap_or(u64::MAX)),
+        };
         if self.is_online() {
             self.send(queued, snapshots, false);
         } else {
@@ -285,17 +418,22 @@ impl QueryClient {
         }
     }
 
+    /// Writes the queue to the store — after reading the stored one, if
+    /// that has not succeeded yet, so it is never overwritten unread.
     fn persist_queue(&self) {
+        let loaded = self.inner.mutations.borrow().loaded || self.load_queue();
         let mutations = self.inner.mutations.borrow();
         let queued = mutations.queue.len();
-        if let Some(store) = &mutations.store {
-            let bytes = serde_json::to_vec(&mutations.queue).unwrap_or_default();
-            if let Err(error) = store.save(OFFLINE_QUEUE_KEY, &bytes) {
-                eprintln!("rustnative-data: could not save the offline queue: {error}");
-            }
-        }
+        let saved = loaded
+            && mutations.store.as_ref().is_none_or(|store| {
+                serde_json::to_vec(&mutations.queue)
+                    .is_ok_and(|bytes| store.save(OFFLINE_QUEUE_KEY, &bytes).is_ok())
+            });
         drop(mutations);
-        self.inner.cache.update(move |cache| cache.mutations.queued = queued);
+        self.inner.cache.update(move |cache| {
+            cache.mutations.queued = queued;
+            cache.mutations.unsaved = !saved;
+        });
     }
 
     fn enqueue(&self, mutation: QueuedMutation) {
@@ -321,7 +459,12 @@ impl QueryClient {
                     if replay {
                         // Removed from the queue only now that it is sent,
                         // so a run that ends mid-send sends it next time.
-                        client.inner.mutations.borrow_mut().queue.pop_front();
+                        client
+                            .inner
+                            .mutations
+                            .borrow_mut()
+                            .queue
+                            .retain(|queued| queued.key != mutation.key);
                         client.persist_queue();
                         client.replay_next();
                     }
@@ -351,6 +494,7 @@ impl QueryClient {
             kind: mutation.kind.clone(),
             payload: mutation.payload.clone(),
             force: false,
+            key: mutation.key.clone(),
         };
         loop {
             match handler(request.clone()).await {
@@ -404,8 +548,22 @@ impl QueryClient {
         self.replay_next();
     }
 
+    /// Sends the oldest mutation queued under the owner signed in now,
+    /// first dropping the expired ones.
     fn replay_next(&self) {
-        let next = self.inner.mutations.borrow().queue.front().cloned();
+        let now = now_millis();
+        let (expired, next) = {
+            let mut mutations = self.inner.mutations.borrow_mut();
+            let before = mutations.queue.len();
+            mutations.queue.retain(|queued| queued.expires > now);
+            let expired = before - mutations.queue.len();
+            let owner = mutations.owner.clone();
+            (expired, mutations.queue.iter().find(|queued| queued.owner == owner).cloned())
+        };
+        if expired > 0 {
+            self.inner.cache.update(move |cache| cache.mutations.dropped += expired);
+            self.persist_queue();
+        }
         match next {
             Some(mutation) => {
                 // Its optimistic update was applied when it was made (or

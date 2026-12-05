@@ -239,7 +239,7 @@ impl Site {
             );
             files.insert(
                 "/manifest.webmanifest".to_owned(),
-                pwa.manifest().to_string().into_bytes(),
+                pwa.manifest("").to_string().into_bytes(),
             );
             for size in [192, 512] {
                 files.insert(format!("/_rn/icon-{size}.png"), pwa.icon_png(size));
@@ -304,6 +304,9 @@ impl Site {
         out.push_str("/_rn/*\n  Cache-Control: public, max-age=31536000, immutable\n\n");
         out.push_str("/_rn/w/*\n  ! Cache-Control\n  Cache-Control: no-cache\n\n");
         if self.pwa.is_some() {
+            // A static page is shaped by nothing personal: the service
+            // worker may keep it for offline use.
+            out.push_str("/*\n  X-Rn-Offline: keep\n\n");
             out.push_str("/_rn/sw.js\n  ! Cache-Control\n  Cache-Control: no-cache\n  Service-Worker-Allowed: /\n\n");
             out.push_str("/manifest.webmanifest\n  Content-Type: application/manifest+json\n");
         }

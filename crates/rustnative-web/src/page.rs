@@ -531,7 +531,7 @@ fn document_start(document: &Document, cx: &PageContext, css: &str, preload: &[S
     out.push_str("><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
     out.push_str(&document.head.render(nonce));
     if let Some(pwa) = &cx.pwa {
-        out.push_str(&pwa.head());
+        out.push_str(&pwa.head(&cx.base));
     }
     for face in &cx.fonts {
         out.push_str("<link rel=\"preload\" as=\"font\" type=\"font/ttf\" crossorigin href=\"");
@@ -590,7 +590,8 @@ fn document_end(out: &mut String, cx: &PageContext, specs: &[Value]) {
                 "base": cx.base,
                 "assets": cx.assets,
                 "version": cx.version,
-                "sw": cx.pwa.as_ref().map(|_| crate::pwa::SERVICE_WORKER),
+                "owner": cx.request.as_ref().map(|request| request.owner.as_str()),
+                "sw": cx.pwa.as_ref().map(|_| format!("{}{}", cx.base, crate::pwa::SERVICE_WORKER)),
                 "dev": cx.dev,
             },
             "islands": specs,

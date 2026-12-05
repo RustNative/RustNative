@@ -1835,12 +1835,21 @@ function csrfToken() {
   return match ? match[1] : null;
 }
 
+/// A fresh random idempotency key.
+function idempotencyKey() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 /// Calls a server function: `Ok(output)` or `Err(ServerFnError)`.
 export async function callServer(path, input) {
   const headers = { "content-type": "application/json", accept: "application/json" };
   const token = csrfToken();
   if (token) headers["x-csrf-token"] = token;
   if (config.version) headers["x-rn-fn-version"] = config.version;
+  // A call the service worker may queue carries a key fixed now, the same
+  // on every attempt: the server runs it once (`rustnative_server::deferred`).
+  if (config.sw) headers["idempotency-key"] = idempotencyKey();
   let response;
   try {
     response = await fetch(`${config.base}/_fn/${path}`, { method: "POST", headers, body: JSON.stringify(input), credentials: "same-origin" });
@@ -2703,11 +2712,11 @@ export async function start(restored = null) {
       const module = loaded.default(runtime, spec.fns ?? {});
       let state = spec.s;
       if (spec.persist) {
-        try { const kept = localStorage.getItem(`rn:persist:${spec.name}`); if (kept !== null) state = JSON.parse(kept); } catch (_) { /* storage refused */ }
+        try { const kept = localStorage.getItem(persistKey(spec.name)); if (kept !== null) state = JSON.parse(kept); } catch (_) { /* storage refused */ }
       }
       if (restored && restored[spec.i] !== undefined) state = restored[spec.i];
       const island = new Island(spec.i, module, state, root, spec.flow ?? { t: "root" });
-      island.persist = spec.persist ? `rn:persist:${spec.name}` : null;
+      island.persist = spec.persist ? persistKey(spec.name) : null;
       islands[spec.i] = island;
       island.attach(Boolean(spec.fresh) || state !== spec.s);
     } else if (spec.kind === "live") {
@@ -2779,6 +2788,13 @@ function teardown() {
   islands.length = 0;
 }
 
+/// Where a persistent island named `name` keeps its state: per owner (who
+/// is signed in, as the server names it), so the next person on a shared
+/// browser starts afresh (`L7-F9`).
+function persistKey(name) {
+  return config.owner ? `rn:persist:${config.owner}:${name}` : `rn:persist:${name}`;
+}
+
 /// A stylesheet from another document, through the CSS object model: the
 /// page's policy allows it with no nonce.
 function adoptCss(text) {
@@ -2787,6 +2803,27 @@ function adoptCss(text) {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(text);
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}
+
+/// The stylesheets of the page client navigation showed last, by text: the
+/// next navigation replaces them with its page's, so an earlier page's rules
+/// never apply to a later one (`L7-F9`).
+const pageSheets = new Map();
+
+function adoptPageCss(texts) {
+  if (typeof CSSStyleSheet === "undefined") return;
+  const keep = new Set(texts);
+  const stale = new Set();
+  for (const [text, sheet] of pageSheets) if (!keep.has(text)) { stale.add(sheet); pageSheets.delete(text); }
+  const added = [];
+  for (const text of keep) {
+    if (pageSheets.has(text)) continue;
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(text);
+    pageSheets.set(text, sheet);
+    added.push(sheet);
+  }
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets.filter((sheet) => !stale.has(sheet)), ...added];
 }
 
 const HEAD_KEYED = ['meta[name="description"]', 'meta[property^="og:"]', 'meta[name^="twitter:"]', 'link[rel="canonical"]', 'link[rel="alternate"]', 'script[type="application/ld+json"]'];
@@ -2815,7 +2852,10 @@ export async function go(url, push = true) {
   prefetches = 0;
   saveEntry();
   teardown();
-  for (const style of next.querySelectorAll("style")) adoptCss(style.textContent);
+  // The first page's own styles leave with it; each later page's are
+  // adopted in place of the one before.
+  document.querySelectorAll("style").forEach((style) => style.remove());
+  adoptPageCss([...next.querySelectorAll("style")].map((style) => style.textContent));
   // A stylesheet the next page links (a static export's): linked here too,
   // once.
   for (const link of next.querySelectorAll('link[rel="stylesheet"]')) {
@@ -3108,7 +3148,7 @@ function serviceWorker() {
     document.documentElement.setAttribute("data-rn-update", "");
     document.dispatchEvent(new CustomEvent("rn:update"));
   };
-  navigator.serviceWorker.register(config.sw, { scope: "/" }).then((found) => {
+  navigator.serviceWorker.register(config.sw, { scope: `${config.base}/` }).then((found) => {
     registration = found;
     if (found.waiting && navigator.serviceWorker.controller) announce();
     found.addEventListener("updatefound", () => {

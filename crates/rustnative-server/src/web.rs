@@ -92,24 +92,23 @@ impl WebAssets {
 
     /// The offline application's own addresses: the manifest, the service
     /// worker, the offline page, and the framework's icons.
-    fn pwa_asset(&self, path: &str) -> Option<Response> {
+    fn pwa_asset(&self, path: &str, prefix: &str) -> Option<Response> {
         use rustnative_web::pwa;
         let config = self.pwa.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
         let (body, kind, cache): (Bytes, &'static str, &'static str) = match path {
             "/manifest.webmanifest" => (
-                Bytes::from(config.manifest().to_string()),
+                Bytes::from(config.manifest(prefix).to_string()),
                 "application/manifest+json",
                 "no-cache",
             ),
             pwa::SERVICE_WORKER => {
-                let mut assets = vec![
+                // Only what the build fixes: the worker's bytes are the same
+                // in every process until the build changes (`L7-F23`). Client
+                // modules are cached as pages load them.
+                let assets = [
                     rustnative_web::runtime::runtime_url("/_rn/"),
                     rustnative_web::runtime::worker_url("/_rn/"),
-                    config.start_url.clone(),
                 ];
-                let modules = self.modules.lock().unwrap_or_else(PoisonError::into_inner);
-                assets.extend(modules.keys().map(|name| format!("/_rn/m/{name}")));
-                drop(modules);
                 (
                     Bytes::from(config.service_worker(&self.version(), &assets)),
                     "text/javascript; charset=utf-8",
@@ -132,15 +131,19 @@ impl WebAssets {
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
         if path == pwa::SERVICE_WORKER {
-            // Served below `/_rn/`, it controls the whole origin.
-            headers.insert("service-worker-allowed", HeaderValue::from_static("/"));
+            // Served below `/_rn/`, it controls the application's addresses
+            // — only those, when it is mounted below a prefix (`L7-F9`).
+            if let Ok(scope) = HeaderValue::from_str(&format!("{prefix}/")) {
+                headers.insert("service-worker-allowed", scope);
+            }
         }
         Some(response)
     }
 
-    /// A framework asset at `path` (below `/_rn/`), if there is one.
-    pub(crate) fn asset(&self, path: &str) -> Option<Response> {
-        if let Some(response) = self.pwa_asset(path) {
+    /// A framework asset at `path` (below `/_rn/`), if there is one, for
+    /// the application mounted at `prefix`.
+    pub(crate) fn asset(&self, path: &str, prefix: &str) -> Option<Response> {
+        if let Some(response) = self.pwa_asset(path, prefix) {
             return Some(response);
         }
         let rest = path.strip_prefix("/_rn/")?;
@@ -341,6 +344,7 @@ pub(crate) fn request_info(context: &RequestContext, nonce: &str, csrf: &str) ->
         csrf: csrf.to_owned(),
         nonce: nonce.to_owned(),
         limits: context.value::<rustnative_web::HostLimits>().cloned().unwrap_or_default(),
+        owner: crate::deferred::owner(context),
     }
 }
 
@@ -377,6 +381,7 @@ pub(crate) async fn render_pending(
         && rustnative_core::dev::is_dev();
     cx.fonts.clone_from(&web.fonts.lock().unwrap_or_else(PoisonError::into_inner));
     let status = StatusCode::from_u16(page.response_status()).unwrap_or(StatusCode::OK);
+    let keep = shared.is_some();
     let web = Arc::clone(web);
     if page.render_strategy() == Strategy::Streamed {
         let shell = if page.is_partial() {
@@ -419,12 +424,12 @@ pub(crate) async fn render_pending(
             web.remember(&rendered.modules);
             let mut response = Response::new(Bytes::from(html));
             *response.status_mut() = status;
-            html_headers(&mut response);
+            html_headers(&mut response, keep);
             return response;
         }
         let mut head = Response::new(Bytes::new());
         *head.status_mut() = status;
-        html_headers(&mut head);
+        html_headers(&mut head, keep);
         let (response, chunks) = crate::body::streamed(head);
         tokio::task::spawn_blocking(move || {
             let rendered = page::render_streamed(page, &cx, shell.as_deref(), &mut |chunk| {
@@ -442,7 +447,7 @@ pub(crate) async fn render_pending(
     web.remember(&rendered.modules);
     let mut response = Response::new(Bytes::from(rendered.html));
     *response.status_mut() = status;
-    html_headers(&mut response);
+    html_headers(&mut response, keep);
     if rendered.wasm {
         response.extensions_mut().insert(crate::security::WasmPage);
     }
@@ -463,13 +468,21 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     if threaded() { tokio::task::spawn_blocking(work).await.ok() } else { Some(work()) }
 }
 
-fn html_headers(response: &mut Response) {
+fn html_headers(response: &mut Response, keep: bool) {
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     // A page carries the request's nonce and token: never shared.
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if keep {
+        // Nothing personal shaped it: the service worker may keep it for
+        // offline use; it keeps no other page (`L7-F7`).
+        response.headers_mut().insert(OFFLINE_KEEP, HeaderValue::from_static("keep"));
+    }
 }
+
+/// The header with which a page says the service worker may keep it.
+const OFFLINE_KEEP: &str = "x-rn-offline";
 
 /// What the page `response` carries is made of, as JSON (development).
 pub(crate) fn explain(

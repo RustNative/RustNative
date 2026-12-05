@@ -356,6 +356,180 @@ fn a_conflict_is_resolved_by_the_merge_policy() {
 }
 
 // ---------------------------------------------------------------------
+// Deferred writes: key, owner, expiry (`L8-F8`), and a queue the store
+// could not read (`L8-F7`)
+// ---------------------------------------------------------------------
+
+/// A server that runs each idempotency key once, as a `RustNative` server
+/// does: the keys it has run, and the effects it has applied.
+#[derive(Default)]
+struct KeyedServer {
+    keys: Vec<String>,
+    effects: Vec<String>,
+}
+
+#[test]
+fn a_write_whose_answer_was_lost_has_one_effect_when_it_is_sent_again() {
+    // U30 / L8-F8: the server applies the write, the answer is lost, the
+    // client queues it and sends it again.
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client();
+    let server = Arc::new(parking_lot::Mutex::new(KeyedServer::default()));
+    let attempts = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let (shared, log) = (Arc::clone(&server), Arc::clone(&attempts));
+    client.register_mutation("add", move |request| {
+        let (server, log) = (Arc::clone(&shared), Arc::clone(&log));
+        async move {
+            log.lock().push(request.key.clone());
+            let mut server = server.lock();
+            let first = log.lock().len() == 1;
+            if !server.keys.contains(&request.key) {
+                server.keys.push(request.key.clone());
+                server.effects.push(request.payload.as_str().unwrap_or_default().to_owned());
+            }
+            if first {
+                Err(MutationError::Unreachable("the answer was lost".into()))
+            } else {
+                Ok(())
+            }
+        }
+    });
+    client.mutate(Mutation::new("add", "eggs"));
+    app.settle();
+    assert_eq!(client.queued_mutations().len(), 1, "queued after the lost answer");
+    client.set_online(true);
+    app.settle();
+    let attempts = attempts.lock().clone();
+    assert_eq!(attempts.len(), 2, "sent twice");
+    assert_eq!(attempts[0], attempts[1], "with one key");
+    assert_eq!(attempts[0].len(), 32, "a 128-bit key");
+    assert_eq!(server.lock().effects, ["eggs"], "one effect");
+    assert_eq!(client.queued_mutations(), []);
+}
+
+#[test]
+fn a_mutation_queued_by_one_person_is_never_sent_for_the_next() {
+    // U33 / L8-F8: Alice queues a write offline; Bob signs in before the
+    // network is back.
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    let sent = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let log = Arc::clone(&sent);
+    client.register_mutation("add", move |request| {
+        let log = Arc::clone(&log);
+        async move {
+            log.lock().push(request.payload.as_str().unwrap_or_default().to_owned());
+            Ok(())
+        }
+    });
+    client.set_owner(Some("alice".into()));
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "alice's"));
+    app.settle();
+    assert_eq!(client.queued_mutations()[0].owner.as_deref(), Some("alice"));
+    client.set_owner(Some("bob".into()));
+    client.set_online(true);
+    app.settle();
+    assert_eq!(*sent.lock(), Vec::<String>::new(), "nothing is sent");
+    assert_eq!(client.queued_mutations(), []);
+    assert_eq!(client.store().read(|cache| cache.mutations().dropped), 1);
+    let saved = store.load(rustnative_data::mutation::OFFLINE_QUEUE_KEY).unwrap().unwrap();
+    assert!(!String::from_utf8(saved).unwrap().contains("alice's"), "gone from the store too");
+}
+
+#[test]
+fn an_expired_mutation_and_one_stored_without_a_key_are_dropped_unsent() {
+    let store = Arc::new(MemoryStateStore::new());
+    // One from an earlier version (no key, owner, or expiry), one expired.
+    store
+        .save(
+            rustnative_data::mutation::OFFLINE_QUEUE_KEY,
+            br#"[{"kind":"add","payload":"old","invalidates":[]},
+                {"kind":"add","payload":"stale","invalidates":[],"key":"k","owner":null,"expires":1}]"#,
+        )
+        .unwrap();
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store, ConflictPolicy::ServerWins);
+    assert_eq!(client.queued_mutations().len(), 2);
+    let sent = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&sent);
+    client.register_mutation("add", move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        async { Ok(()) }
+    });
+    client.set_online(false);
+    client.set_online(true);
+    app.settle();
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+    assert_eq!(client.queued_mutations(), []);
+    assert_eq!(client.store().read(|cache| cache.mutations().dropped), 2);
+}
+
+/// A store whose reads fail until `failures` reaches zero.
+struct FlakyStore {
+    inner: MemoryStateStore,
+    failures: AtomicU32,
+}
+
+impl StateStore for FlakyStore {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, rustnative_core::ServiceError> {
+        if self.failures.load(Ordering::SeqCst) > 0 {
+            self.failures.fetch_sub(1, Ordering::SeqCst);
+            return Err(rustnative_core::ServiceError::new("the file is locked"));
+        }
+        self.inner.load(key)
+    }
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), rustnative_core::ServiceError> {
+        self.inner.save(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<(), rustnative_core::ServiceError> {
+        self.inner.remove(key)
+    }
+}
+
+#[test]
+fn a_queue_the_store_could_not_read_is_never_overwritten() {
+    // L8-F7: a transient read error must not start an empty queue that the
+    // next write saves over the stored one.
+    let memory = MemoryStateStore::new();
+    let key = rustnative_data::mutation::OFFLINE_QUEUE_KEY;
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let earlier = client().with_offline_queue(Arc::new(memory.clone()), ConflictPolicy::ServerWins);
+    earlier.set_online(false);
+    earlier.mutate(Mutation::new("add", "from-last-run"));
+    app.settle();
+
+    let flaky = Arc::new(FlakyStore { inner: memory.clone(), failures: AtomicU32::new(2) });
+    let client = QueryClient::new().with_offline_queue(flaky, ConflictPolicy::ServerWins);
+    assert!(client.store().read(|cache| cache.mutations().unsaved));
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "while-locked"));
+    let stored = String::from_utf8(memory.load(key).unwrap().unwrap()).unwrap();
+    assert!(stored.contains("from-last-run") && !stored.contains("while-locked"), "{stored}");
+    assert!(client.store().read(|cache| cache.mutations().unsaved));
+
+    client.mutate(Mutation::new("add", "unlocked"));
+    let stored = String::from_utf8(memory.load(key).unwrap().unwrap()).unwrap();
+    let order = ["from-last-run", "while-locked", "unlocked"].map(|item| stored.find(item));
+    assert!(order.iter().all(Option::is_some) && order.is_sorted(), "{stored}");
+    assert!(!client.store().read(|cache| cache.mutations().unsaved));
+}
+
+#[test]
+fn a_stored_queue_that_does_not_decode_is_set_aside_not_overwritten() {
+    let memory = MemoryStateStore::new();
+    let key = rustnative_data::mutation::OFFLINE_QUEUE_KEY;
+    memory.save(key, b"a queue of another version").unwrap();
+    let client =
+        QueryClient::new().with_offline_queue(Arc::new(memory.clone()), ConflictPolicy::ServerWins);
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "new"));
+    assert_eq!(memory.quarantined(key).as_deref(), Some(&b"a queue of another version"[..]));
+    assert!(String::from_utf8(memory.load(key).unwrap().unwrap()).unwrap().contains("new"));
+}
+
+// ---------------------------------------------------------------------
 // Pagination and batching
 // ---------------------------------------------------------------------
 

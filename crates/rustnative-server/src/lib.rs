@@ -42,6 +42,7 @@ pub mod components;
 pub mod config;
 #[cfg(feature = "db")]
 pub mod db;
+pub mod deferred;
 #[cfg(feature = "serve")]
 pub mod deploy;
 pub mod functions;

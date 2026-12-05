@@ -202,7 +202,7 @@ impl<M: Send + 'static> Effects<M> {
         let (store, key) = (store.into(), key.into());
         let value = serde_json::to_value(value).unwrap_or(Value::Null);
         let bytes = serde_json::to_vec(&value).unwrap_or_default();
-        let name = format!("db/{store}/{key}");
+        let name = db_name(&store, &key);
         self.push("dbPut", json!([store, key, value]), move |services| {
             let storage = services.storage().cloned()?;
             Some(Box::pin(async move {
@@ -220,7 +220,7 @@ impl<M: Send + 'static> Effects<M> {
         reply: impl FnOnce(Option<T>) -> M + Send + 'static,
     ) {
         let (store, key) = (store.into(), key.into());
-        let name = format!("db/{store}/{key}");
+        let name = db_name(&store, &key);
         self.push("dbGet", json!([store, key]), move |services| {
             let storage = services.storage().cloned();
             Some(Box::pin(async move {
@@ -402,4 +402,22 @@ fn http<M: Send + 'static>(
 fn native_permission(services: &rustnative_core::Services, name: &str) -> PermissionState {
     let _ = (services, name);
     PermissionState::Unsupported
+}
+
+/// Where `key` of object store `store` is kept in native storage: each part
+/// escaped, so `("a/b", "c")` and `("a", "b/c")` never share a name
+/// (`L7-F9`). Parts without `/` or `%` are kept as they were.
+fn db_name(store: &str, key: &str) -> String {
+    let escape = |part: &str| part.replace('%', "%25").replace('/', "%2F");
+    format!("db/{}/{}", escape(store), escape(key))
+}
+
+#[cfg(test)]
+mod db_name_tests {
+    #[test]
+    fn stores_and_keys_with_slashes_never_share_a_name() {
+        assert_ne!(super::db_name("a/b", "c"), super::db_name("a", "b/c"));
+        assert_ne!(super::db_name("a%2Fb", "c"), super::db_name("a/b", "c"));
+        assert_eq!(super::db_name("notes", "7"), "db/notes/7");
+    }
 }
