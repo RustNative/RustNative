@@ -7,6 +7,7 @@
 //! `crate::reconcile` for the next stage of the pipeline).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::animation::{AnimatedProperty, Transition};
 use crate::command::CommandId;
@@ -1251,20 +1252,31 @@ impl Node {
 
     /// Disables every node bound to a command the registry reports
     /// disabled — the pass that makes "disabled everywhere at once" true.
+    ///
+    /// Only the nodes it changes, and the containers above them, are
+    /// copied: every other subtree stays shared with the tree it came from,
+    /// which is what lets a snapshot skip it (see
+    /// [`crate::TreeSnapshot::update`]).
     pub(crate) fn apply_command_states(&mut self, enabled: &dyn Fn(CommandId) -> bool) {
         if let Some(id) = self.command() {
-            if !enabled(id) {
+            if !enabled(id) && !self.is_disabled() {
                 *self = std::mem::replace(self, Self::label("", "")).disabled(true);
             }
         }
-        match self {
-            Self::Column(node) => {
-                node.children.iter_mut().for_each(|child| child.apply_command_states(enabled));
+        let needs = |node: &Node| {
+            let mut needed = false;
+            node.visit(&mut |node, _, _| {
+                needed |= node.command().is_some_and(|id| !enabled(id)) && !node.is_disabled();
+            });
+            needed
+        };
+        if !self.child_nodes().iter().any(needs) {
+            return;
+        }
+        for child in self.child_nodes_mut() {
+            if needs(child) {
+                child.apply_command_states(enabled);
             }
-            Self::Row(node) => {
-                node.children.iter_mut().for_each(|child| child.apply_command_states(enabled));
-            }
-            _ => {}
         }
     }
 
@@ -1365,6 +1377,11 @@ impl Node {
     /// Removes the children of every container at depth `limit`, so the
     /// tree is at most `limit` deep; returns whether anything was removed.
     pub(crate) fn truncate_depth(&mut self, limit: usize) -> bool {
+        // Measured first, so a tree that fits is not copied out of the
+        // subtrees it shares.
+        if self.depth() <= limit {
+            return false;
+        }
         let mut cut = false;
         let mut pending = vec![(self, 1_usize)];
         while let Some((node, depth)) = pending.pop() {
@@ -1379,10 +1396,21 @@ impl Node {
         cut
     }
 
+    /// A container's children, copied first if another tree shares them.
     fn child_vec_mut(&mut self) -> Option<&mut Vec<Node>> {
         match self {
-            Self::Column(column) => Some(&mut column.children),
-            Self::Row(row) => Some(&mut row.children),
+            Self::Column(column) => Some(Arc::make_mut(&mut column.children)),
+            Self::Row(row) => Some(Arc::make_mut(&mut row.children)),
+            _ => None,
+        }
+    }
+
+    /// A container's shared child list, which a snapshot compares by
+    /// address to skip a subtree that did not change.
+    pub(crate) fn child_list(&self) -> Option<&Arc<Vec<Node>>> {
+        match self {
+            Self::Column(column) => Some(&column.children),
+            Self::Row(row) => Some(&row.children),
             _ => None,
         }
     }
@@ -1860,10 +1888,16 @@ impl TextInput {
 macro_rules! container_node {
     ($name:ident, $style:ty) => {
         /// A container UI node (see [`Node`]).
+        ///
+        /// Its children are shared, not owned: cloning a container is
+        /// constant-time, and a clone keeps pointing at the same child list
+        /// until one of them is changed, when only that container's list is
+        /// copied. So the trees a component runtime assembles from cached
+        /// outputs share every subtree that did not change (L3-F30).
         #[derive(Debug, PartialEq, Eq)]
         pub struct $name {
             id: NodeId,
-            children: Vec<Node>,
+            children: Arc<Vec<Node>>,
             style: $style,
             layout: LayoutStyle,
             accessibility: AccessibilityInfo,
@@ -1887,7 +1921,7 @@ macro_rules! container_node {
             fn new(id: NodeId, children: Vec<Node>, style: $style, layout: LayoutStyle) -> Self {
                 Self {
                     id,
-                    children,
+                    children: Arc::new(children),
                     style,
                     layout,
                     accessibility: AccessibilityInfo::new(crate::event::AccessibilityRole::Group),
@@ -1937,7 +1971,7 @@ macro_rules! container_node {
             /// than `pub(crate)`: application code never needs to mutate an
             /// already-constructed `Node`.
             pub(crate) fn children_mut(&mut self) -> &mut [Node] {
-                &mut self.children
+                Arc::make_mut(&mut self.children).as_mut_slice()
             }
 
             /// Returns this container's layout-specific style.
@@ -1961,7 +1995,7 @@ macro_rules! container_node {
             fn shallow(&self) -> Self {
                 Self {
                     id: self.id,
-                    children: Vec::new(),
+                    children: Arc::default(),
                     style: self.style.clone(),
                     layout: self.layout.clone(),
                     accessibility: self.accessibility.clone(),
@@ -1983,66 +2017,43 @@ macro_rules! container_node {
             }
         }
 
-        /// Copies the subtree without recursion: a derived `Clone` takes
-        /// kilobytes of stack per level in a debug build (L3-F8).
+        /// Shares the children rather than copying them, so a clone costs
+        /// the same at any depth (and needs no stack per level, L3-F8).
         impl Clone for $name {
             fn clone(&self) -> Self {
                 let mut copy = self.shallow();
-                copy.children = clone_forest(&self.children);
+                copy.children = Arc::clone(&self.children);
                 copy
             }
         }
 
         /// Dismantles the subtree without recursion, so dropping a tree
-        /// deeper than the stack allows cannot overflow it (L3-F8).
+        /// deeper than the stack allows cannot overflow it (L3-F8). A child
+        /// list another tree still shares is only released, not walked.
         impl Drop for $name {
             fn drop(&mut self) {
-                let mut pending = std::mem::take(&mut self.children);
+                let mut pending = take_unshared(&mut self.children);
                 while let Some(mut node) = pending.pop() {
-                    if let Some(children) = node.child_vec_mut() {
-                        pending.append(children);
-                    }
+                    let list = match &mut node {
+                        Node::Column(column) => &mut column.children,
+                        Node::Row(row) => &mut row.children,
+                        _ => continue,
+                    };
+                    pending.append(&mut take_unshared(list));
                 }
             }
         }
     };
 }
 
-/// Deep copies of `nodes`, made without recursion: every node is copied
-/// without its children in preorder, then each is moved into its parent
-/// from the last to the first, so a node's children are complete (in
-/// reverse) when it is moved.
-fn clone_forest(nodes: &[Node]) -> Vec<Node> {
-    // Index 0 is a stand-in parent for `nodes` themselves.
-    let mut parents: Vec<usize> = vec![0];
-    let mut copies: Vec<Node> = vec![Node::column("", Vec::new())];
-    let mut pending: Vec<(&Node, usize)> = nodes.iter().rev().map(|node| (node, 0)).collect();
-    while let Some((node, parent)) = pending.pop() {
-        let index = copies.len();
-        copies.push(match node {
-            Node::Column(column) => Node::Column(column.shallow()),
-            Node::Row(row) => Node::Row(row.shallow()),
-            leaf => leaf.clone(),
-        });
-        parents.push(parent);
-        pending.extend(node.child_nodes().iter().rev().map(|child| (child, index)));
+/// The children of a list this tree held the last reference to, leaving an
+/// empty list in its place; nothing for a list another tree still shares.
+fn take_unshared(list: &mut Arc<Vec<Node>>) -> Vec<Node> {
+    if Arc::strong_count(list) != 1 {
+        return Vec::new();
     }
-    while copies.len() > 1 {
-        let index = copies.len() - 1;
-        let mut node = copies.pop().unwrap_or_else(|| Node::column("", Vec::new()));
-        if let Some(children) = node.child_vec_mut() {
-            children.reverse();
-        }
-        if let Some(children) = copies[parents[index]].child_vec_mut() {
-            children.push(node);
-        }
-    }
-    let mut root = copies.pop().unwrap_or_else(|| Node::column("", Vec::new()));
-    let mut children = root.child_vec_mut().map(std::mem::take).unwrap_or_default();
-    children.reverse();
-    children
+    Arc::get_mut(list).map(std::mem::take).unwrap_or_default()
 }
-
 container_node!(Column, ColumnStyle);
 container_node!(Row, RowStyle);
 

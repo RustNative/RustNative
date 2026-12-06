@@ -799,6 +799,298 @@ mod layout_laws {
     }
 }
 // ---------------------------------------------------------------------
+// Incremental = full (L3-F30): updating a snapshot in place with the next
+// tree gives exactly the snapshot and the operations a fresh snapshot and
+// a full diff give, and relaying out from the last pass's cache gives
+// exactly a fresh layout, whatever was edited.
+// ---------------------------------------------------------------------
+
+#[allow(clippy::expect_used, reason = "a failed expectation in a test is the test failing")]
+mod incremental_reconcile {
+    use std::collections::HashMap;
+
+    use proptest::prelude::*;
+
+    use rustnative_core::{
+        DefaultIntrinsicMeasurer, LayoutCache, LayoutEngine, Node, Size, Theme, TreeDiff,
+        TreeSnapshot,
+    };
+
+    /// A tree's shape with its keys; `build` turns it into nodes, and
+    /// `rebuild` does the same while sharing every subtree that did not
+    /// change with an earlier build, as a component runtime does.
+    #[derive(Debug, Clone, PartialEq)]
+    enum Shape {
+        Leaf { key: u32, text: u8, hidden: bool },
+        Container { key: u32, row: bool, children: Vec<Shape> },
+    }
+
+    impl Shape {
+        fn key(&self) -> u32 {
+            match self {
+                Self::Leaf { key, .. } | Self::Container { key, .. } => *key,
+            }
+        }
+
+        fn build(&self) -> Node {
+            match self {
+                Self::Leaf { key, text, hidden } => {
+                    Node::label(format!("k{key}"), format!("t{text}")).hidden(*hidden)
+                }
+                Self::Container { key, row, children } => {
+                    let children = children.iter().map(Self::build);
+                    if *row {
+                        Node::row(format!("k{key}"), children)
+                    } else {
+                        Node::column(format!("k{key}"), children)
+                    }
+                }
+            }
+        }
+
+        /// `self` built, reusing `old` (built from `before`) wherever the
+        /// two shapes agree.
+        fn rebuild(&self, before: &Self, old: &Node) -> Node {
+            if self == before {
+                return old.clone();
+            }
+            match (self, before, old) {
+                (
+                    Self::Container { key, row, children },
+                    Self::Container { key: old_key, row: old_row, children: old_children },
+                    Node::Column(_) | Node::Row(_),
+                ) if key == old_key && row == old_row => {
+                    let old_nodes = match old {
+                        Node::Column(column) => column.children(),
+                        Node::Row(row) => row.children(),
+                        _ => &[],
+                    };
+                    let children = children.iter().map(|child| {
+                        old_children
+                            .iter()
+                            .zip(old_nodes)
+                            .find(|(shape, _)| shape.key() == child.key())
+                            .map_or_else(
+                                || child.build(),
+                                |(shape, node)| child.rebuild(shape, node),
+                            )
+                    });
+                    if *row {
+                        Node::row(format!("k{key}"), children)
+                    } else {
+                        Node::column(format!("k{key}"), children)
+                    }
+                }
+                _ => self.build(),
+            }
+        }
+    }
+
+    fn shape() -> impl Strategy<Value = Shape> {
+        let leaf =
+            (0u8..4, any::<bool>()).prop_map(|(text, hidden)| Shape::Leaf { key: 0, text, hidden });
+        leaf.prop_recursive(4, 40, 5, |inner| {
+            (any::<bool>(), proptest::collection::vec(inner, 0..5))
+                .prop_map(|(row, children)| Shape::Container { key: 0, row, children })
+        })
+    }
+
+    /// Gives every node a distinct key, counting from `next`.
+    fn number(shape: &mut Shape, next: &mut u32) {
+        match shape {
+            Shape::Leaf { key, .. } => {
+                *key = *next;
+                *next += 1;
+            }
+            Shape::Container { key, children, .. } => {
+                *key = *next;
+                *next += 1;
+                for child in children {
+                    number(child, next);
+                }
+            }
+        }
+    }
+
+    /// One edit, chosen by `choice`, at a container picked by `at` (in
+    /// preorder): change a leaf, add or remove a child, swap two children,
+    /// move a child into another container, or replace a child with a
+    /// fresh subtree.
+    fn edit(shape: &mut Shape, choice: u8, at: usize, other: usize, fresh: &Shape, next: &mut u32) {
+        let containers = count_containers(shape);
+        if containers == 0 {
+            if let Shape::Leaf { text, .. } = shape {
+                *text = text.wrapping_add(1);
+            }
+            return;
+        }
+        let mut moved = None;
+        with_container(shape, at % containers, &mut |children| {
+            let len = children.len();
+            match choice % 6 {
+                0 => {
+                    if let Some(Shape::Leaf { text, .. }) = children.get_mut(other % len.max(1)) {
+                        *text = text.wrapping_add(1);
+                    }
+                }
+                1 => {
+                    let mut fresh = fresh.clone();
+                    number(&mut fresh, next);
+                    children.insert(other % (len + 1), fresh);
+                }
+                2 if len > 0 => {
+                    children.remove(other % len);
+                }
+                3 if len > 1 => children.swap(other % len, (other / 7) % len),
+                4 if len > 0 => moved = Some(children.remove(other % len)),
+                5 if len > 0 => {
+                    let mut fresh = fresh.clone();
+                    number(&mut fresh, next);
+                    children[other % len] = fresh;
+                }
+                _ => {}
+            }
+        });
+        if let Some(moved) = moved {
+            let containers = count_containers(shape);
+            let mut placed = Some(moved);
+            with_container(shape, (other / 3) % containers.max(1), &mut |children| {
+                if let Some(node) = placed.take() {
+                    children.push(node);
+                }
+            });
+        }
+    }
+
+    fn count_containers(shape: &Shape) -> usize {
+        match shape {
+            Shape::Leaf { .. } => 0,
+            Shape::Container { children, .. } => {
+                1 + children.iter().map(count_containers).sum::<usize>()
+            }
+        }
+    }
+
+    /// Calls `act` on the children of the `target`-th container in
+    /// preorder; returns how many containers it passed, or `usize::MAX`
+    /// once it has acted.
+    fn with_container(
+        shape: &mut Shape,
+        target: usize,
+        act: &mut dyn FnMut(&mut Vec<Shape>),
+    ) -> usize {
+        let Shape::Container { children, .. } = shape else { return 0 };
+        if target == 0 {
+            act(children);
+            return usize::MAX;
+        }
+        let mut seen = 1;
+        for child in children.iter_mut() {
+            let passed = with_container(child, target - seen, act);
+            if passed == usize::MAX {
+                return usize::MAX;
+            }
+            seen += passed;
+        }
+        seen
+    }
+
+    /// A diff's operations in a comparable order.
+    fn sorted(diff: &TreeDiff) -> Vec<String> {
+        let mut operations =
+            diff.operations().iter().map(|op| format!("{op:?}")).collect::<Vec<_>>();
+        operations.sort();
+        operations
+    }
+
+    type Edits = Vec<(u8, usize, usize, Shape)>;
+
+    fn edits() -> impl Strategy<Value = Edits> {
+        proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), shape()), 1..4)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn an_updated_snapshot_equals_a_fresh_one_and_says_the_same(
+            mut before in shape(),
+            edits in edits(),
+            themed in any::<bool>(),
+        ) {
+            let mut next = 0;
+            number(&mut before, &mut next);
+            let theme = Theme::default();
+            let theme = themed.then_some(&theme);
+            let old = before.build();
+            let mut snapshot = match theme {
+                Some(theme) => TreeSnapshot::from_node_with_theme(&old, theme),
+                None => TreeSnapshot::from_node(&old),
+            }
+            .expect("unique keys");
+            let mut after = before.clone();
+            for (choice, at, other, fresh) in edits {
+                edit(&mut after, choice, at, other, &fresh, &mut next);
+            }
+            let new = after.rebuild(&before, &old);
+            let full = match theme {
+                Some(theme) => TreeSnapshot::from_node_with_theme(&new, theme),
+                None => TreeSnapshot::from_node(&new),
+            }
+            .expect("unique keys");
+            let expected = TreeDiff::between(&snapshot, &full);
+            let diff = snapshot.update(&new, theme).expect("unique keys");
+            prop_assert_eq!(&snapshot, &full);
+            prop_assert_eq!(sorted(&diff), sorted(&expected));
+            prop_assert_eq!(diff.invalidates_layout(), expected.invalidates_layout());
+        }
+
+        /// Incremental relayout = full layout: after any edits, laying out
+        /// again from the cache of the previous pass, told only the diff,
+        /// gives exactly a fresh layout of the edited tree — at the same
+        /// window size or a new one.
+        #[test]
+        fn an_incremental_relayout_equals_a_full_layout(
+            mut before in shape(),
+            rounds in proptest::collection::vec((edits(), 0u32..900, 0u32..900), 1..4),
+        ) {
+            let mut next = 0;
+            number(&mut before, &mut next);
+            let engine = LayoutEngine::new();
+            let extents = HashMap::new();
+            let mut tree = before.build();
+            let mut snapshot = TreeSnapshot::from_node(&tree).expect("unique keys");
+            let mut cache = LayoutCache::default();
+            let start = Size::new(500, 400);
+            engine.relayout(&mut cache, &snapshot, start, &DefaultIntrinsicMeasurer, &extents, None);
+            for (edits, width, height) in rounds {
+                let mut after = before.clone();
+                for (choice, at, other, fresh) in edits {
+                    edit(&mut after, choice, at, other, &fresh, &mut next);
+                }
+                tree = after.rebuild(&before, &tree);
+                before = after;
+                let diff = snapshot.update(&tree, None).expect("unique keys");
+                let size = Size::new(width, height);
+                let incremental = engine
+                    .relayout(
+                        &mut cache,
+                        &snapshot,
+                        size,
+                        &DefaultIntrinsicMeasurer,
+                        &extents,
+                        Some(&diff),
+                    )
+                    .clone();
+                let full =
+                    engine.layout_result_with(&snapshot, size, &DefaultIntrinsicMeasurer, &extents);
+                prop_assert_eq!(incremental, full);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
 // Reconciliation: identity stability and removal ordering (P2.34).
 // ---------------------------------------------------------------------
 

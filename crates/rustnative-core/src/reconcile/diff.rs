@@ -7,7 +7,7 @@ use crate::identity::NodeId;
 thread_local! {
     /// Steps of diff work, counted only in this crate's own tests: the
     /// wall-clock-free stand-in for an instruction count (plan Task 3.1).
-    static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Counts `steps` of work in a test build; compiles to nothing otherwise.
@@ -15,7 +15,7 @@ thread_local! {
 /// amortized O(1) per step); an instruction count (`iai-callgrind`, owed to
 /// U24's CI job) sees everything.
 #[inline]
-fn tally(steps: usize) {
+pub(crate) fn tally(steps: usize) {
     #[cfg(test)]
     WORK.with(|work| work.set(work.get() + steps));
     #[cfg(not(test))]
@@ -58,6 +58,11 @@ pub struct TreeDiff {
 }
 
 impl TreeDiff {
+    /// A diff of `operations`, whose geometry effect is `layout_dirty`.
+    pub(super) fn new(operations: Vec<TreeOp>, layout_dirty: bool) -> Self {
+        Self { operations, layout_dirty }
+    }
+
     /// Computes the operations needed to turn `previous` into `next`.
     pub fn between(previous: &TreeSnapshot, next: &TreeSnapshot) -> Self {
         let mut operations = Vec::new();
@@ -161,7 +166,7 @@ fn moves(previous: &TreeSnapshot, next: &TreeSnapshot) -> Vec<TreeOp> {
 
 /// Marks the members of one longest strictly increasing subsequence of
 /// `values` (patience sorting, O(n log n)).
-fn longest_in_order(values: &[usize]) -> Vec<bool> {
+pub(super) fn longest_in_order(values: &[usize]) -> Vec<bool> {
     let mut tails: Vec<usize> = Vec::new();
     let mut before = vec![None; values.len()];
     let search = 1 + usize::try_from(values.len().max(1).ilog2()).unwrap_or(0);
@@ -186,7 +191,7 @@ fn longest_in_order(values: &[usize]) -> Vec<bool> {
 
 /// How a surviving node's data changed between two snapshots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Change {
+pub(super) enum Change {
     /// Nothing a backend applies changed.
     None,
     /// Something changed that cannot move geometry: the backend re-applies
@@ -204,7 +209,7 @@ enum Change {
 /// The destructuring is exhaustive on purpose: a field added to
 /// [`TreeNode`] does not compile here until it is classified as geometry,
 /// in-place, or not node data at all.
-fn classify(previous: &TreeNode, next: &TreeNode) -> Change {
+pub(super) fn classify(previous: &TreeNode, next: &TreeNode) -> Change {
     let TreeNode {
         // Identity pairs the two nodes; position is a `Move`, not an `Update`.
         id: _,

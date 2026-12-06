@@ -40,10 +40,25 @@ pub(crate) fn resolve_tree(
         let env = env_for(node.id());
         reads |= apply(node, theme, &env);
     }
-    for child in node.child_nodes_mut() {
-        reads |= resolve_tree(child, theme, env_for);
+    // Only subtrees that declare something are touched, so the rest stay
+    // shared with the component outputs they came from (L3-F30).
+    // ponytail: each level re-walks its subtree to ask; a declared-anywhere
+    // flag kept per node if this shows up in a profile.
+    if node.child_nodes().iter().any(declares) {
+        for child in node.child_nodes_mut() {
+            if declares(child) {
+                reads |= resolve_tree(child, theme, env_for);
+            }
+        }
     }
     reads
+}
+
+/// Whether `node` or anything under it has declarations to resolve.
+fn declares(node: &Node) -> bool {
+    let mut any = false;
+    node.visit(&mut |node, _, _| any |= !node.declarations().is_empty());
+    any
 }
 
 const fn control_state(state: State) -> ControlState {

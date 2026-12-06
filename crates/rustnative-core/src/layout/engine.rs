@@ -34,14 +34,14 @@
 #![allow(clippy::cast_sign_loss, clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::constraints::{Constraints, ResolvedContainerStyle};
 use super::geometry::{Alignment, EdgeInsets, Overflow, Rect, Size, SizeMode};
 use super::measure::{DefaultIntrinsicMeasurer, IntrinsicMeasurer};
 use crate::identity::NodeId;
 use crate::node::NodeKind;
-use crate::reconcile::{TreeNode, TreeSnapshot};
+use crate::reconcile::{TreeDiff, TreeNode, TreeOp, TreeSnapshot, tally};
 use crate::virtualization::{Axis, ExtentCache, ItemExtent, VirtualListStyle};
 
 /// Whether the most recent tree diff requires a full relayout.
@@ -309,9 +309,81 @@ impl LayoutEngine {
         measurer: &M,
         extents: &HashMap<NodeId, ExtentCache>,
     ) -> LayoutResult {
-        let mut result = LayoutResult::default();
-        let Some(root) = snapshot.ordered_nodes().into_iter().next() else {
-            return result;
+        let mut cache = LayoutCache::default();
+        self.relayout(&mut cache, snapshot, size, measurer, extents, None);
+        cache.result
+    }
+
+    /// Lays `snapshot` out again, redoing only what `diff` — the operations
+    /// that brought the snapshot to its current state since `cache` last
+    /// laid it out — can have moved (L3-F30).
+    ///
+    /// The result is what [`Self::layout_result_with`] would give (a
+    /// property test checks it against that over random edits). Natural
+    /// sizes are remembered across passes and forgotten only for the nodes
+    /// an operation touched and their ancestors; a subtree off those paths
+    /// whose rectangle did not move keeps its geometry without being
+    /// visited. Virtual lists are always laid out again, since what their
+    /// items measured can change between passes without the tree changing.
+    ///
+    /// `diff: None` lays everything out from scratch, as does a first pass.
+    /// A cache belongs to one measurer: a host whose text metrics change
+    /// (a text-scale setting) calls [`LayoutCache::clear`].
+    ///
+    /// ```
+    /// use rustnative_core::{
+    ///     DefaultIntrinsicMeasurer, LayoutCache, LayoutEngine, Node, NodeId, Size, TreeSnapshot,
+    /// };
+    ///
+    /// // single-syntax: the example is about laying out again, not about writing a tree.
+    /// let view = |text: &str| Node::column("root", [Node::label("a", text), Node::label("b", "b")]);
+    /// let engine = LayoutEngine::new();
+    /// let mut snapshot = TreeSnapshot::from_node(&view("short"))?;
+    /// let mut cache = LayoutCache::default();
+    /// let size = Size::new(200, 300);
+    /// engine.relayout(&mut cache, &snapshot, size, &DefaultIntrinsicMeasurer, &Default::default(), None);
+    ///
+    /// let diff = snapshot.update(&view("a much longer line that wraps"), None)?;
+    /// let incremental = engine
+    ///     .relayout(&mut cache, &snapshot, size, &DefaultIntrinsicMeasurer, &Default::default(), Some(&diff))
+    ///     .clone();
+    /// let full = engine.layout_result_with(&snapshot, size, &DefaultIntrinsicMeasurer, &Default::default());
+    /// assert_eq!(incremental, full);
+    /// # Ok::<(), rustnative_core::TreeError>(())
+    /// ```
+    pub fn relayout<'c, M: IntrinsicMeasurer>(
+        &self,
+        cache: &'c mut LayoutCache,
+        snapshot: &TreeSnapshot,
+        size: Size,
+        measurer: &M,
+        extents: &HashMap<NodeId, ExtentCache>,
+        diff: Option<&TreeDiff>,
+    ) -> &'c LayoutResult {
+        let incremental = cache.laid_out && diff.is_some();
+        if !incremental {
+            cache.clear();
+        }
+        cache.result.measured_items.clear();
+        let mut path = HashSet::new();
+        if let Some(diff) = diff.filter(|_| incremental) {
+            cache.forget(snapshot, diff, &mut path);
+        }
+        // A virtual list and everything above it is always visited (its
+        // items may have measured differently since the last pass).
+        let mut keep = HashSet::new();
+        for list in &cache.lists {
+            let mut current = Some(*list);
+            while let Some(id) = current {
+                if !keep.insert(id) {
+                    break;
+                }
+                current = snapshot.get(id).and_then(|node| node.parent);
+            }
+        }
+        cache.laid_out = true;
+        let Some(root) = snapshot.root() else {
+            return &cache.result;
         };
 
         let root_rect = Rect::new(
@@ -321,9 +393,113 @@ impl LayoutEngine {
             size.height.min(i32::MAX as u32) as i32,
         );
 
-        let pass = Pass::new(snapshot, measurer, extents);
-        pass.layout_node(root, root_rect, &mut result);
-        result
+        let pass = Pass {
+            snapshot,
+            measurer,
+            extents,
+            widths: RefCell::new(std::mem::take(&mut cache.widths)),
+            heights: RefCell::new(std::mem::take(&mut cache.heights)),
+            parents: RefCell::new(std::mem::take(&mut cache.parents)),
+            lists: RefCell::new(std::mem::take(&mut cache.lists)),
+            everything: !incremental,
+            path,
+            keep,
+        };
+        pass.layout_node(root, root_rect, &mut cache.result);
+        cache.widths = pass.widths.into_inner();
+        cache.heights = pass.heights.into_inner();
+        cache.parents = pass.parents.into_inner();
+        cache.lists = pass.lists.into_inner();
+        &cache.result
+    }
+}
+
+/// Each node's natural box heights, by the box width asked about.
+type Heights = HashMap<NodeId, Vec<(Option<i32>, i32)>>;
+
+/// What a layout keeps between passes so the next one redoes only what
+/// changed (see [`LayoutEngine::relayout`]).
+#[derive(Debug, Clone, Default)]
+pub struct LayoutCache {
+    result: LayoutResult,
+    /// Each node's natural box width.
+    widths: HashMap<NodeId, i32>,
+    /// Each node's natural box heights, by the box width asked about.
+    heights: Heights,
+    /// Each laid-out node's parent, for forgetting what sits above a node
+    /// that moved or went.
+    parents: HashMap<NodeId, Option<NodeId>>,
+    /// The virtual lists in the tree.
+    lists: HashSet<NodeId>,
+    laid_out: bool,
+}
+
+impl LayoutCache {
+    /// The last pass's result.
+    #[must_use]
+    pub fn result(&self) -> &LayoutResult {
+        &self.result
+    }
+
+    /// Forgets everything, so the next pass lays out from scratch.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Forgets the natural sizes `diff` can have changed — every node an
+    /// operation touched, and each one's ancestors — and the geometry of
+    /// the nodes it removed, adding all of those ancestors to `path`.
+    fn forget(&mut self, snapshot: &TreeSnapshot, diff: &TreeDiff, path: &mut HashSet<NodeId>) {
+        let mut touched = Vec::new();
+        for operation in diff.operations() {
+            match operation {
+                TreeOp::Insert(node) | TreeOp::Update(node) => {
+                    touched.push(node.id);
+                    if node.virtualization.is_some() {
+                        self.lists.insert(node.id);
+                    } else {
+                        self.lists.remove(&node.id);
+                    }
+                }
+                TreeOp::Move { id, .. } => {
+                    touched.push(*id);
+                    // Its old parent lost a child.
+                    if let Some(Some(old)) = self.parents.get(id) {
+                        touched.push(*old);
+                    }
+                }
+                TreeOp::Remove(node) => {
+                    if let Some(parent) = node.parent {
+                        touched.push(parent);
+                    }
+                    self.lists.remove(&node.id);
+                    self.widths.remove(&node.id);
+                    self.heights.remove(&node.id);
+                    self.parents.remove(&node.id);
+                    self.result.rects.remove(&node.id);
+                    self.result.clips.remove(&node.id);
+                    self.result.content_sizes.remove(&node.id);
+                    self.result.scroll_ranges.remove(&node.id);
+                }
+            }
+        }
+        for id in touched {
+            // Up through the new tree where the node is in it, else through
+            // where it was.
+            let mut current = Some(id);
+            while let Some(at) = current {
+                tally(1);
+                if !path.insert(at) {
+                    break;
+                }
+                self.widths.remove(&at);
+                self.heights.remove(&at);
+                current = match snapshot.get(at) {
+                    Some(node) => node.parent,
+                    None => self.parents.get(&at).copied().flatten(),
+                };
+            }
+        }
     }
 }
 
@@ -348,31 +524,45 @@ struct Pass<'a, M> {
     extents: &'a HashMap<NodeId, ExtentCache>,
     /// Each node's natural box width.
     widths: RefCell<HashMap<NodeId, i32>>,
-    /// Each node's natural box height at a box width.
-    heights: RefCell<HashMap<(NodeId, Option<i32>), i32>>,
+    /// Each node's natural box heights, by the box width asked about.
+    heights: RefCell<Heights>,
+    /// Each node's parent, recorded as it is laid out.
+    parents: RefCell<HashMap<NodeId, Option<NodeId>>>,
+    /// The virtual lists met.
+    lists: RefCell<HashSet<NodeId>>,
+    /// Whether every node is laid out (a first or full pass), rather than
+    /// only what `path` and `keep` name and what moved.
+    everything: bool,
+    /// The nodes something changed in or under.
+    path: HashSet<NodeId>,
+    /// The virtual lists and their ancestors.
+    keep: HashSet<NodeId>,
 }
 
 impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
-    fn new(
-        snapshot: &'a TreeSnapshot,
-        measurer: &'a M,
-        extents: &'a HashMap<NodeId, ExtentCache>,
-    ) -> Self {
-        Self {
-            snapshot,
-            measurer,
-            extents,
-            widths: RefCell::default(),
-            heights: RefCell::default(),
-        }
-    }
-
     /// The children that take part in flow: every one that is not hidden.
     fn visible_children(&self, parent: NodeId) -> Vec<&'a TreeNode> {
         self.snapshot.children_of(parent).filter(|child| !child.hidden).collect()
     }
 
     fn layout_node(&self, node: &TreeNode, rect: Rect, result: &mut LayoutResult) {
+        // Nothing in or under it changed and it did not move: its
+        // subtree's geometry from the last pass stands.
+        if !self.everything
+            && !self.path.contains(&node.id)
+            && !self.keep.contains(&node.id)
+            && result.rects.get(&node.id) == Some(&rect)
+        {
+            return;
+        }
+        tally(1);
+        self.parents.borrow_mut().insert(node.id, node.parent);
+        if node.virtualization.is_some() {
+            self.lists.borrow_mut().insert(node.id);
+        }
+        result.clips.remove(&node.id);
+        result.content_sizes.remove(&node.id);
+        result.scroll_ranges.remove(&node.id);
         // Rectangles are always expressed in the coordinate space of the
         // node's native parent. Descendants therefore start from (0, 0)
         // inside their own native container instead of inheriting the
@@ -904,6 +1094,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         if let Some(&width) = self.widths.borrow().get(&node.id) {
             return width;
         }
+        tally(1);
         let width = match node.layout.width {
             SizeMode::Fixed(value) => value.max(0),
             SizeMode::Auto | SizeMode::Fill => self.content_width(node),
@@ -917,16 +1108,19 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
     /// as wide as it likes): its `Fixed` height if it states one, else what
     /// its content measures, within its constraints.
     fn natural_height(&self, node: &TreeNode, width: Option<i32>) -> i32 {
-        let key = (node.id, width);
-        if let Some(&height) = self.heights.borrow().get(&key) {
+        let known = self.heights.borrow().get(&node.id).and_then(|known| {
+            known.iter().find(|(asked, _)| *asked == width).map(|(_, height)| *height)
+        });
+        if let Some(height) = known {
             return height;
         }
+        tally(1);
         let height = match node.layout.height {
             SizeMode::Fixed(value) => value.max(0),
             SizeMode::Auto | SizeMode::Fill => self.content_height(node, width),
         };
         let height = node.layout.constraints.clamp_height(height);
-        self.heights.borrow_mut().insert(key, height);
+        self.heights.borrow_mut().entry(node.id).or_default().push((width, height));
         height
     }
 

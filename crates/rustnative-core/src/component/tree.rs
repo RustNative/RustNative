@@ -1944,27 +1944,14 @@ fn replace_subtree(
         *root = keep_placement(root, fresh, own);
         return true;
     }
-    let children = match root {
-        Node::Column(column) => column.children_mut(),
-        Node::Row(row) => row.children_mut(),
-        _ => return false,
-    };
-    let mut fresh = Some(fresh);
-    for child in children.iter_mut() {
-        if child.id() == target {
-            if let Some(fresh) = fresh.take() {
-                *child = keep_placement(child, fresh, own);
-            }
-            return true;
-        }
+    // Searched without changing anything, then entered on the one path
+    // to the target, so only the containers on that path stop sharing
+    // their children with the cached outputs they came from (L3-F30).
+    if !root.child_nodes().iter().any(|child| child.contains_id(target)) {
+        return false;
     }
-    for child in children.iter_mut() {
-        if let Some(value) = fresh.take() {
-            if replace_subtree(child, target, value.clone(), own) {
-                return true;
-            }
-            fresh = Some(value);
-        }
-    }
-    false
+    root.child_nodes_mut()
+        .iter_mut()
+        .find(|child| child.contains_id(target))
+        .is_some_and(|child| replace_subtree(child, target, fresh, own))
 }

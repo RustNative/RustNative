@@ -419,8 +419,9 @@ pub use input::{
 };
 pub use layout::{
     Alignment, ColumnStyle, Constraints, DefaultIntrinsicMeasurer, EdgeInsets, GridPlacement,
-    GridStyle, IntrinsicMeasurer, LayoutDirection, LayoutEngine, LayoutInvalidation, LayoutResult,
-    LayoutStyle, MeasuredItem, Overflow, Point, Rect, RowStyle, Size, SizeMode, Track,
+    GridStyle, IntrinsicMeasurer, LayoutCache, LayoutDirection, LayoutEngine, LayoutInvalidation,
+    LayoutResult, LayoutStyle, MeasuredItem, Overflow, Point, Rect, RowStyle, Size, SizeMode,
+    Track,
 };
 pub use lifecycle::{Lifecycle, WindowLifecycle};
 pub use menu::{MenuBar, MenuItem};

@@ -19,7 +19,9 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use rustnative_core::{LayoutEngine, Node, Size, TreeDiff, TreeSnapshot};
+use rustnative_core::{
+    DefaultIntrinsicMeasurer, LayoutCache, LayoutEngine, Node, Size, TreeDiff, TreeSnapshot,
+};
 
 /// Counts live and total heap bytes.
 struct Counting;
@@ -91,6 +93,69 @@ fn worst(mut work: impl FnMut()) -> Duration {
         .map(|_| {
             let started = Instant::now();
             work();
+            started.elapsed()
+        })
+        .max()
+        .unwrap_or_default()
+}
+
+/// A tree `depth` levels deep, ten children per container, every key its
+/// path: about 10^`depth` nodes, as a screen of sections, rows, and cells.
+fn balanced(depth: u32, path: &str) -> Node {
+    if depth == 0 {
+        return Node::label(path, "cell");
+    }
+    let children = (0..10).map(|index| balanced(depth - 1, &format!("{path}.{index}")));
+    if depth % 2 == 0 { Node::row(path, children) } else { Node::column(path, children) }
+}
+
+/// `node` with the leaf down the path of third children given new text of
+/// the same length, sharing every other subtree, as a component runtime
+/// hands it over after one leaf's component rendered again.
+fn with_leaf_changed(node: &Node, path: &str) -> Node {
+    let rebuild = |children: &[Node]| {
+        children
+            .iter()
+            .enumerate()
+            .map(|(index, child)| {
+                if index == 3 {
+                    with_leaf_changed(child, &format!("{path}.{index}"))
+                } else {
+                    child.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    match node {
+        Node::Column(column) => Node::column(path, rebuild(column.children())),
+        Node::Row(row) => Node::row(path, rebuild(row.children())),
+        _ => Node::label(path, "CELL"),
+    }
+}
+
+/// The slowest of 20 incremental updates and relayouts after one leaf
+/// changed in a balanced tree `depth` levels deep.
+fn incremental(depth: u32) -> Duration {
+    let (tree, extents) = (balanced(depth, "n"), std::collections::HashMap::new());
+    let changed = with_leaf_changed(&tree, "n");
+    let snapshot = TreeSnapshot::from_node(&tree).unwrap();
+    let engine = LayoutEngine::new();
+    let mut cache = LayoutCache::default();
+    let size = Size::new(4000, 3000);
+    engine.relayout(&mut cache, &snapshot, size, &DefaultIntrinsicMeasurer, &extents, None);
+    (0..20)
+        .map(|_| {
+            let (mut snapshot, mut cache) = (snapshot.clone(), cache.clone());
+            let started = Instant::now();
+            let diff = snapshot.update(&changed, None).unwrap();
+            engine.relayout(
+                &mut cache,
+                &snapshot,
+                size,
+                &DefaultIntrinsicMeasurer,
+                &extents,
+                Some(&diff),
+            );
             started.elapsed()
         })
         .max()
@@ -196,6 +261,7 @@ fn the_documented_costs_hold() {
         return;
     }
     let (small, large) = (timings(1_000), timings(10_000));
+    let (updated_small, updated_large) = (incremental(3), incremental(4));
     // `chain(depth)` nests `depth + 1` levels: the second is the deepest
     // tree the core accepts.
     let (stack_100, stack_limit) = (stack_needed(99), stack_needed(Node::MAX_DEPTH - 1));
@@ -238,7 +304,18 @@ fn the_documented_costs_hold() {
          | Path | 1,000 nodes | 10,000 nodes |\n|---|---|---|\n\
          | Snapshot | {} | {} |\n\
          | Diff (one leaf changed) | {} | {} |\n\
-         | Layout | {} | {} |\n",
+         | Layout | {} | {} |\n\n\
+         Those three are the full pipeline a backend that rebuilds each render runs.\n\
+         Incrementally (`TreeSnapshot::update` and `LayoutEngine::relayout`, L3-F30),\n\
+         one leaf of a balanced tree ten children wide changing to text of the same\n\
+         length costs the path to it and the siblings along that path, so the time\n\
+         barely grows with the tree:\n\n\
+         | Path | 1,111 nodes | 11,111 nodes |\n|---|---|---|\n\
+         | Update and relayout (one leaf changed) | {} | {} |\n\n\
+         A change that moves its neighbours lays out what it moves (siblings sharing a\n\
+         row's space, say), and a flat list of n children re-plans all n on any change\n\
+         among them; a long list belongs in a virtual list. The step-count ratio is the\n\
+         budget `update_ratio_1e4_1e3` in `budgets/core.toml`.\n",
         stack_100 / 1024,
         Node::MAX_DEPTH,
         stack_limit / 1024,
@@ -248,6 +325,8 @@ fn the_documented_costs_hold() {
         millis(large[1]),
         millis(small[2]),
         millis(large[2]),
+        millis(updated_small),
+        millis(updated_large),
     );
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, document).unwrap();

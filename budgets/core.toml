@@ -9,3 +9,7 @@ target = "core"
 [budget]
 # One changed child among 10^5 keyed children, over the same among 10^4.
 diff_ratio_1e5_1e4 = { max = 12, tolerance = 0.0 }
+# One changed leaf among about 10^4 nodes over the same among about 10^3:
+# snapshot update, diff, and layout steps (L3.0.4, `rustnative-core`'s
+# `one_changed_leaf_costs_the_same_in_a_tree_ten_times_larger`).
+update_ratio_1e4_1e3 = { max = 1.5, tolerance = 0.0 }

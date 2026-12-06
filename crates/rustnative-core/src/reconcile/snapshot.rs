@@ -9,6 +9,7 @@
 //! the standards audit's P1.11 finding ("avoidable O(n²) work") flags.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::event::AccessibilityInfo;
 use crate::graphics::DrawList;
@@ -116,7 +117,7 @@ pub struct TreeNode {
 }
 
 impl TreeNode {
-    fn from_node(node: &Node, parent: Option<NodeId>, index: usize) -> Self {
+    pub(super) fn from_node(node: &Node, parent: Option<NodeId>, index: usize) -> Self {
         let text = match node {
             Node::Label(label) => Some(label.text().to_owned()),
             Node::Button(button) => Some(button.text().to_owned()),
@@ -159,6 +160,32 @@ impl TreeNode {
             shared_id: node.shared_id(),
         }
     }
+
+    /// Resolves this node's style against `theme`, in its `Normal` (or
+    /// `Disabled`) state — from `style_override`, never from
+    /// `visual_style`. An earlier revision read the latter, harmless only
+    /// because both once held the same value; splitting the two phases into
+    /// distinct types (P2.28) turned that latent confusion into a compile
+    /// error.
+    pub(super) fn resolve_style(&mut self, theme: &Theme) {
+        let state = if self.disabled { ControlState::Disabled } else { ControlState::Normal };
+        self.visual_style = theme.resolve(self.kind, state, &self.style_override);
+    }
+}
+
+/// Makes an item of a virtual list of `count` items announce its true
+/// place in the whole list ("row 5,012 of 100,000"), not among the dozen
+/// realized siblings — unless the item already said where it is.
+pub(super) fn place_in_list(node: &mut TreeNode, count: usize) {
+    if node.accessibility.position().is_some() {
+        return;
+    }
+    let saturate = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+    let index = node.item_index.unwrap_or(node.index);
+    node.accessibility = node
+        .accessibility
+        .clone()
+        .position_in_set(saturate(index.saturating_add(1)), saturate(count));
 }
 
 /// An immutable, indexed snapshot of one rendered [`Node`] tree.
@@ -202,12 +229,33 @@ impl TreeNode {
 /// assert_eq!(TreeSnapshot::from_node(&markup)?, before);
 /// # Ok::<(), rustnative_core::TreeError>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TreeSnapshot {
-    nodes: HashMap<NodeId, TreeNode>,
-    children: HashMap<Option<NodeId>, Vec<NodeId>>,
-    depths: HashMap<NodeId, usize>,
+    pub(super) nodes: HashMap<NodeId, TreeNode>,
+    pub(super) children: HashMap<Option<NodeId>, Vec<NodeId>>,
+    pub(super) depths: HashMap<NodeId, usize>,
+    /// Each container's child list as this snapshot last saw it: what
+    /// [`Self::update`] compares the next tree's lists with, by address, to
+    /// skip what did not change (see `incremental`). Held, so the
+    /// allocation cannot be freed and reused for another list meanwhile.
+    pub(super) sources: HashMap<NodeId, Arc<Vec<Node>>>,
+    /// The theme styles were resolved against, if any; an update with
+    /// another one starts over.
+    pub(super) theme: Option<Theme>,
+    /// Whether a host mapped this snapshot's lengths (see
+    /// [`Self::map_lengths`]); an update of a mapped snapshot starts over.
+    pub(super) mapped: bool,
 }
+
+/// Two snapshots are equal when they hold the same resolved nodes in the
+/// same structure; what each remembers for updating is not compared.
+impl PartialEq for TreeSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.nodes == other.nodes && self.children == other.children && self.depths == other.depths
+    }
+}
+
+impl Eq for TreeSnapshot {}
 
 impl TreeSnapshot {
     /// Builds an immutable snapshot of `root` for the layout/hit-testing
@@ -229,6 +277,7 @@ impl TreeSnapshot {
         let mut nodes = HashMap::new();
         let mut children: HashMap<Option<NodeId>, Vec<NodeId>> = HashMap::new();
         let mut depths = HashMap::new();
+        let mut sources = HashMap::new();
         root.visit(&mut |node, parent, index| {
             let id = node.id();
             let depth = parent
@@ -237,6 +286,11 @@ impl TreeSnapshot {
             nodes.insert(id, TreeNode::from_node(node, parent, index));
             children.entry(parent).or_default().push(id);
             depths.insert(id, depth);
+            if let Some(list) = node.child_list() {
+                sources.insert(id, Arc::clone(list));
+                // A container without children still has a (empty) list.
+                children.entry(Some(id)).or_default();
+            }
         });
 
         // A virtual list's items announce their true place in the whole
@@ -247,23 +301,14 @@ impl TreeSnapshot {
             .filter_map(|node| node.virtualization.map(|style| (node.id, style.item_count)))
             .collect::<HashMap<_, _>>();
         if !lists.is_empty() {
-            let saturate = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
             for node in nodes.values_mut() {
-                let Some(count) = node.parent.and_then(|parent| lists.get(&parent)) else {
-                    continue;
-                };
-                if node.accessibility.position().is_some() {
-                    continue;
+                if let Some(count) = node.parent.and_then(|parent| lists.get(&parent)) {
+                    place_in_list(node, *count);
                 }
-                let index = node.item_index.unwrap_or(node.index);
-                node.accessibility = node
-                    .accessibility
-                    .clone()
-                    .position_in_set(saturate(index.saturating_add(1)), saturate(*count));
             }
         }
 
-        Ok(Self { nodes, children, depths })
+        Ok(Self { nodes, children, depths, sources, theme: None, mapped: false })
     }
 
     /// Builds a snapshot whose `visual_style` on every node is fully resolved
@@ -286,15 +331,9 @@ impl TreeSnapshot {
     pub fn from_node_with_theme(root: &Node, theme: &Theme) -> Result<Self, TreeError> {
         let mut snapshot = Self::from_node(root)?;
         for node in snapshot.nodes.values_mut() {
-            let state = if node.disabled { ControlState::Disabled } else { ControlState::Normal };
-            // Resolved from `style_override`, never from `visual_style`.
-            // An earlier revision read the latter — harmless only because
-            // `from_node` initialized both fields to the same value, so
-            // resolution happened to see the application's override anyway.
-            // Splitting the two phases into distinct types (P2.28) is what
-            // turned that latent confusion into a compile error.
-            node.visual_style = theme.resolve(node.kind, state, &node.style_override);
+            node.resolve_style(theme);
         }
+        snapshot.theme = Some(theme.clone());
         Ok(snapshot)
     }
 
@@ -334,6 +373,9 @@ impl TreeSnapshot {
             SizeMode::Fixed(value) => SizeMode::Fixed(axis(value)),
             other => other,
         };
+        // Lengths a host mapped are not what the next tree states, so an
+        // update of this snapshot starts over (see `Self::update`).
+        self.mapped = true;
         for node in self.nodes.values_mut() {
             let layout = &mut node.layout;
             layout.width = size(layout.width, &horizontal);
@@ -396,6 +438,12 @@ impl TreeSnapshot {
             current = node.parent.and_then(|parent| self.nodes.get(&parent));
         }
         false
+    }
+
+    /// The root node, if the snapshot has one.
+    #[must_use]
+    pub fn root(&self) -> Option<&TreeNode> {
+        self.children.get(&None).and_then(|roots| roots.first()).and_then(|id| self.nodes.get(id))
     }
 
     /// Returns whether `id` names a node in this snapshot.
