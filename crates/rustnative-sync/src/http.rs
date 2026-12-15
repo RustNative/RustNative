@@ -169,6 +169,7 @@ pub mod server {
                     if since.epoch != epoch || latest(&sync) != since.since {
                         return Json(latest(&sync));
                     }
+                    #[expect(clippy::let_underscore_must_use, reason = "a long poll answers with the latest state whether a change arrived or the wait timed out")]
                     let _ = tokio::time::timeout(Duration::from_secs(25), changes.recv()).await;
                     Json(latest(&sync))
                 }

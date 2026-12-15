@@ -530,6 +530,10 @@ impl SyncServer {
             reply.accepted.push(accepted);
         }
         if !reply.accepted.is_empty() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "no subscriber is listening, which is not an error"
+            )]
             let _ = self.notify.send(self.sequence);
         }
         reply

@@ -217,6 +217,7 @@ proptest! {
                     SyncStep::Sync(replica, twice) => {
                         let replica = replica % replicas;
                         links[replica].twice.store(twice, Ordering::SeqCst);
+                        #[expect(clippy::let_underscore_must_use, reason = "a round may fail while links are partitioned; convergence is asserted after")]
                         let _ = collections[replica].sync(&links[replica]).await;
                     }
                     SyncStep::Online(replica, online) => {

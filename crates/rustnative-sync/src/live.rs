@@ -749,6 +749,10 @@ fn run_session<A: LiveApp>(
     commands: &mpsc::Receiver<Command>,
 ) {
     let mut tree = ComponentTree::new(app.root(snapshot));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a render error is kept in the tree's `last_render_error`, which the snapshot reports"
+    )]
     let _ = tree.render();
     let mut outbound: Option<async_mpsc::UnboundedSender<ServerFrame>> = None;
     let mut attached = 0;
@@ -796,10 +800,18 @@ fn run_session<A: LiveApp>(
                 }
             }
             Ok(Command::Snapshot(reply)) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                )]
                 let _ = reply.send(root_snapshot(&tree));
             }
             Ok(Command::Drain(to, after_ms)) => {
                 if let Some(sender) = &outbound {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the session may already have detached; a drain then has no one to tell"
+                    )]
                     let _ = sender.send(ServerFrame::Drain {
                         to,
                         after_ms,
@@ -813,6 +825,10 @@ fn run_session<A: LiveApp>(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         tree.pump_tasks();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in the tree's `last_render_error`, which the snapshot reports"
+        )]
         let _ = tree.render();
         // A browser resolves declarations itself: it gets the unresolved
         // view.
@@ -1017,6 +1033,7 @@ impl<A: LiveApp> LiveServer<A> {
         sessions.retain(|id, handle| {
             let expired = handle.detached_at.is_some_and(|at| at.elapsed() > grace);
             if expired {
+                #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
                 let _ = handle.commands.send(Command::Stop);
                 if let Some(lifetime) = lifetime {
                     floors
@@ -1126,6 +1143,10 @@ impl<A: LiveApp> LiveServer<A> {
         let _slot = ConnectionSlot(&self.connections);
         let (mut sink, mut stream) = socket.split();
         if held >= self.max_connections.load(Ordering::SeqCst) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+            )]
             let _ = sink.send(Message::Close(None)).await;
             return;
         }
@@ -1158,6 +1179,10 @@ impl<A: LiveApp> LiveServer<A> {
             // The client's own sealed state goes back as it came: only the
             // instance it moves to opens it.
             let to = self.drain_to.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+            )]
             let _ = sink
                 .send(send(&ServerFrame::Drain { to, after_ms: 0, sealed, acknowledged: 0 }))
                 .await;
@@ -1186,6 +1211,10 @@ impl<A: LiveApp> LiveServer<A> {
             let Some(started) = self.start_session(opened, client) else {
                 // At a ceiling: no new thread. The page keeps its
                 // server-rendered content and retries later.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+                )]
                 let _ = sink.send(Message::Close(None)).await;
                 return;
             };
@@ -1201,6 +1230,10 @@ impl<A: LiveApp> LiveServer<A> {
             let encoding = self.encoding.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
             Some((encoding, options))
         });
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the session thread may already have stopped, and then the command has nothing to act on"
+        )]
         let _ = commands.send(Command::Attach(attachment, outbound, encoding));
         if sink.send(send(&ServerFrame::Welcome { session: id.clone(), secret })).await.is_err() {
             return;
@@ -1225,6 +1258,7 @@ impl<A: LiveApp> LiveServer<A> {
                         window.1 > MAX_CLIENT_FRAMES_PER_SECOND
                     };
                     if flooding {
+                        #[expect(clippy::let_underscore_must_use, reason = "best effort: the peer may already have disconnected, and there is no one left to tell")]
                         let _ = sink.send(Message::Close(None)).await;
                         break;
                     }
@@ -1232,9 +1266,14 @@ impl<A: LiveApp> LiveServer<A> {
                         Some(Ok(Message::Text(text))) => {
                             match serde_json::from_str(&text) {
                                 Ok(ClientFrame::Event { event, sequence }) => {
+                                    #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
                                     let _ = commands.send(Command::Event(event, sequence));
                                 }
                                 Ok(ClientFrame::Host(facts)) => {
+                                    #[expect(
+                                        clippy::let_underscore_must_use,
+                                        reason = "the session thread may already have stopped, and then the command has nothing to act on"
+                                    )]
                                     let _ = commands.send(Command::Host(facts));
                                 }
                                 _ => {}
@@ -1248,6 +1287,10 @@ impl<A: LiveApp> LiveServer<A> {
         }
         // Only if this connection is still the one attached: a resume that
         // replaced it keeps the session.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the session thread may already have stopped, and then the command has nothing to act on"
+        )]
         let _ = commands.send(Command::Detach(Some(attachment)));
         if let Some(handle) = self
             .sessions
@@ -1264,6 +1307,10 @@ impl<A: LiveApp> LiveServer<A> {
     /// stay for the grace period.
     pub fn drop_connections(&self) {
         for handle in self.sessions.lock().unwrap_or_else(PoisonError::into_inner).values() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the session thread may already have stopped, and then the command has nothing to act on"
+            )]
             let _ = handle.commands.send(Command::Detach(None));
         }
     }
@@ -1276,6 +1323,10 @@ impl<A: LiveApp> LiveServer<A> {
         to.clone_into(&mut self.drain_to.lock().unwrap_or_else(PoisonError::into_inner));
         let after_ms = u64::try_from(after.as_millis()).unwrap_or(u64::MAX);
         for (_, handle) in self.sessions.lock().unwrap_or_else(PoisonError::into_inner).drain() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the session thread may already have stopped, and then the command has nothing to act on"
+            )]
             let _ = handle.commands.send(Command::Drain(to.to_owned(), after_ms));
         }
     }
@@ -1382,6 +1433,10 @@ impl LiveClient {
             let resend =
                 inner.state.lock().unwrap_or_else(PoisonError::into_inner).unacknowledged.clone();
             for frame in resend {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+                )]
                 let _ = sink
                     .send(Message::Text(serde_json::to_string(&frame).unwrap_or_default()))
                     .await;
@@ -1495,6 +1550,10 @@ impl LiveClient {
             }
             state.unacknowledged.push(frame.clone());
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the connection may already be gone; its frames are dropped with it"
+        )]
         let _ = self.inner.outbound.send(frame);
     }
 
@@ -1524,6 +1583,10 @@ impl LiveClient {
     /// Waits until something changes.
     pub async fn changed(&self) {
         let mut receiver = self.inner.changed.subscribe();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a closed channel means no further change will come, which also ends the wait"
+        )]
         let _ = receiver.changed().await;
     }
 }
@@ -1802,6 +1865,10 @@ mod tests {
     #[test]
     fn a_browsers_host_facts_reach_the_session_tree() {
         let mut tree = ComponentTree::new(Adaptive);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in the tree's `last_render_error`, which the snapshot reports"
+        )]
         let _ = tree.render();
         assert_eq!(arrangement(&tree), "compact");
         let watched: Vec<String> =

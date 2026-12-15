@@ -63,6 +63,7 @@ proptest! {
             if remote {
                 // Some within the bound, some beyond it.
                 let wall = last.wall + ahead;
+                #[expect(clippy::let_underscore_must_use, reason = "only that this does not panic is under test, not what it returns")]
                 let _ = clock.observe(Hlc { wall, counter: 0, replica: 2 });
             }
             let stamp = clock.now();

@@ -1119,16 +1119,28 @@ impl MqttClient {
                 let reply = match packet {
                     Packet::Publish { message, id, .. } => match (message.qos, id) {
                         (QoS::AtLeastOnce, Some(id)) => {
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "the subscriber may have dropped its receiver; the broker is still acknowledged"
+                            )]
                             let _ = deliver.send(message).await;
                             Some(Packet::PubAck(id))
                         }
                         (QoS::ExactlyOnce, Some(id)) => {
                             if seen_exactly_once.insert(id) {
+                                #[expect(
+                                    clippy::let_underscore_must_use,
+                                    reason = "the subscriber may have dropped its receiver; the broker is still acknowledged"
+                                )]
                                 let _ = deliver.send(message).await;
                             }
                             Some(Packet::PubRec(id))
                         }
                         _ => {
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "the subscriber may have dropped its receiver; the broker is still acknowledged"
+                            )]
                             let _ = deliver.send(message).await;
                             None
                         }
@@ -1215,7 +1227,15 @@ impl MqttClient {
     /// Says goodbye (no will), and shuts the stream down (for TLS, its
     /// `close_notify`).
     pub async fn disconnect(self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "disconnecting is best effort: the broker treats a dropped connection the same"
+        )]
         let _ = self.write(&Packet::Disconnect).await;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "disconnecting is best effort: the broker treats a dropped connection the same"
+        )]
         let _ = self.writer.lock().await.shutdown().await;
     }
 

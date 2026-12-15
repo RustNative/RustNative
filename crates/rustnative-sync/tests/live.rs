@@ -222,6 +222,10 @@ async fn auto_mode_moves_to_the_client_with_its_state() {
         client: client.clone(),
         modules: modules.clone(),
     }));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a render error is kept in the tree's `last_render_error`, which the test does not inspect"
+    )]
     let _ = tree.render();
     assert_eq!(text_of(&tree, "count").as_deref(), Some("Count 0"), "server-interactive at first");
 
@@ -232,6 +236,10 @@ async fn auto_mode_moves_to_the_client_with_its_state() {
 
     // The client module arrives; the next render switches, carrying the state.
     modules.register::<Counter>("counter", |snapshot| snapshot);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a render error is kept in the tree's `last_render_error`, which the test does not inspect"
+    )]
     let _ = tree.render();
     let view = rustnative_core::wire::WireNode::from_node(&tree.view());
     assert_eq!(
@@ -345,6 +353,10 @@ async fn an_oversized_message_closes_the_connection_and_the_server_keeps_serving
     let (mut socket, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
     // Before any hello: two megabytes, over the one-megabyte message limit
     // (binary, which a connection otherwise skips while it waits).
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the server is expected to close the oversized connection, so the send may fail"
+    )]
     let _ = socket.send(Message::Binary(vec![0; 2 * 1024 * 1024])).await;
     assert!(
         ended_within(&mut socket, Duration::from_secs(5)).await,
