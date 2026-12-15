@@ -306,6 +306,10 @@ fn a_chart_is_a_table_of_its_points_and_reads_them_by_keyboard() {
     app.dispatch(key(KeyCode::ArrowRight));
     app.dispatch(key(KeyCode::ArrowDown));
     assert_eq!(text(&app, "point"), "2026, Feb: 25");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "only that this does not panic is under test, not what it returns"
+    )]
     let _ = NodeId::from_key("unused");
 }
 
