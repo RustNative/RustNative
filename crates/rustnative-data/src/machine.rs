@@ -153,6 +153,10 @@ impl<S: MachineState> StateMachine<S> {
         use std::fmt::Write as _;
         let mut diagram = String::from("stateDiagram-v2\n");
         for (from, event, to) in S::transitions() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = writeln!(diagram, "    {from} --> {to} : {event}");
         }
         diagram

@@ -201,6 +201,10 @@ fn read_entry(file: &Path, url: &str) -> Option<Vec<u8>> {
         return None;
     }
     if let Ok(handle) = std::fs::File::options().write(true).open(file) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "touching the entry only refreshes its age for eviction; a stale age evicts it early, which is safe"
+        )]
         let _ = handle.set_modified(SystemTime::now());
     }
     let start = ENTRY_MAGIC.len() + 4 + length;
@@ -411,6 +415,10 @@ impl ImageLoader {
                         }
                         // Damaged: fetch it again rather than fail for ever
                         // (L8-F1).
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "best-effort cleanup: the path may already be gone"
+                        )]
                         let _ = std::fs::remove_file(file);
                     }
                 }

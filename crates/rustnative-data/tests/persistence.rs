@@ -28,6 +28,10 @@ fn scratch(name: &str) -> PathBuf {
     let directory = std::env::temp_dir()
         .join(format!("rustnative-data-persistence-{}", std::process::id()))
         .join(name);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
     directory
@@ -334,6 +338,10 @@ impl Screen {
 
     fn show(&mut self, shown: &[(&'static str, Option<(u32, u32)>)]) -> Vec<String> {
         SHOWN.with(|slot| *slot.borrow_mut() = shown.to_vec());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in the tree's `last_render_error`, which the test does not inspect"
+        )]
         let _ = self.tree.render();
         for _ in 0..20 {
             self.executor.run_until_stalled();
@@ -604,6 +612,10 @@ fn no_decoder_is_ever_asked_for_more_than_max_pixels() {
             scheduler(&executor),
         );
         SHOWN.with(|slot| *slot.borrow_mut() = vec![("https://img/bomb", None)]);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in the tree's `last_render_error`, which the test does not inspect"
+        )]
         let _ = tree.render();
         for _ in 0..20 {
             executor.run_until_stalled();
