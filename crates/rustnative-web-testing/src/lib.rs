@@ -226,6 +226,10 @@ impl Browser {
             std::process::id(),
             PROFILES.fetch_add(1, Ordering::SeqCst)
         ));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&profile);
         std::fs::create_dir_all(&profile)?;
         let mut command = Command::new(executable);
@@ -313,6 +317,10 @@ impl Browser {
 impl Drop for Browser {
     fn drop(&mut self) {
         if let Ok(mut connection) = self.connection.lock() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "closing the browser is best effort; the process is killed below anyway"
+            )]
             let _ = connection.call(None, "Browser.close", &json!({}));
         }
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -322,8 +330,17 @@ impl Drop for Browser {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
         let _ = self.child.kill();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only reaps the child; its exit status is not needed here"
+        )]
         let _ = self.child.wait();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&self.profile);
     }
 }
@@ -429,6 +446,10 @@ impl Page {
     ///
     /// The navigation failed or did not load within 30 seconds.
     pub fn goto(&self, url: &str) -> Result<()> {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only drains stale load events before navigating"
+        )]
         let _ = self.take_events("Page.loadEventFired");
         let result = self.call("Page.navigate", json!({ "url": url }))?;
         if let Some(error) = result.get("errorText").and_then(Value::as_str) {
@@ -983,6 +1004,10 @@ fn serve(stream: TcpStream, routes: &Routes) {
             response.body.len()
         );
         for (name, value) in &response.headers {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(head, "{name}: {value}\r\n");
         }
         head.push_str("\r\n");
