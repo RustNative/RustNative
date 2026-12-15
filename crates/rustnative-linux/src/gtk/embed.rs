@@ -70,6 +70,10 @@ impl Drop for ExternalLoop<'_> {
     fn drop(&mut self) {
         self.backend.detach();
         // State is on disk before the borrow of the application ends.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "`Drop` cannot return the error of this final terminating flush; it is lost (a known gap)"
+        )]
         let _ = self.backend.enter(|registry| {
             registry.with_application(|application| {
                 application.lifecycle(rustnative_core::Lifecycle::Terminating)

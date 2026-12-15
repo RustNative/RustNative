@@ -98,6 +98,10 @@ async fn ask(permission: Permission) -> Result<Response, String> {
             })
             .await;
             // Asking was the point; the session is not kept running.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "asking was the point, as said above; closing the session is best effort"
+            )]
             let _ = connection
                 .call_future(
                     Some(portal::PORTAL),
@@ -243,6 +247,10 @@ mod tests {
             std::thread::spawn(move || {
                 let runtime =
                     tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                )]
                 let _ = reply.send(runtime.block_on(asking.request(Permission::Camera)));
             });
             let mut call = None;

@@ -638,6 +638,10 @@ fn child_ends_on_a_gtk_callback_panic() {
 fn reports_of(child: &str) -> Vec<rustnative_core::crash::CrashReport> {
     let directory =
         std::env::temp_dir().join(format!("rustnative-gtk-crashes-{child}-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&directory);
     let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
         .args([&format!("gtk::integration::{child}"), "--exact", "--test-threads=1"])
@@ -650,6 +654,10 @@ fn reports_of(child: &str) -> Vec<rustnative_core::crash::CrashReport> {
         String::from_utf8_lossy(&output.stderr)
     );
     let reports = rustnative_core::crash::reports(&directory);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&directory);
     reports
 }

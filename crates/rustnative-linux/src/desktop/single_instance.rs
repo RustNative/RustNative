@@ -57,8 +57,16 @@ pub struct Instance {
 impl Drop for Instance {
     fn drop(&mut self) {
         if let Some(registration) = self.registration.take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort while tearing down: the bus connection may already be closed"
+            )]
             let _ = self.connection.unregister_object(registration);
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort while tearing down: the bus connection may already be closed"
+        )]
         let _ = self.connection.call_sync(
             Some("org.freedesktop.DBus"),
             "/org/freedesktop/DBus",
@@ -170,6 +178,10 @@ fn claim_on(
         }),
         Some(_) => {
             if let Some(registration) = registration {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "best effort while tearing down: the bus connection may already be closed"
+                )]
                 let _ = connection.unregister_object(registration);
             }
             Claim::AlreadyRunning

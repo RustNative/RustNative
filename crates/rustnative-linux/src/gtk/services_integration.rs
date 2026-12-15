@@ -22,6 +22,10 @@ fn drive<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) ->
     std::thread::spawn(move || {
         let runtime =
             tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the receiver may have hung up, and then no one is waiting for the answer"
+        )]
         let _ = reply.send(runtime.block_on(future));
     });
     let context = glib::MainContext::default();
@@ -202,6 +206,10 @@ fn a_file_dialog_returns_what_the_person_chose_and_none_when_dismissed() {
                     .enable_all()
                     .build()
                     .expect("a runtime");
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                )]
                 let _ = reply.send(runtime.block_on(crate::LinuxFileDialogs.show(request)));
             });
             let mut dialog = None;

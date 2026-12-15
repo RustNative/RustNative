@@ -76,8 +76,16 @@ fn worker() -> Option<&'static glib::MainContext> {
                 .name("rustnative-http".into())
                 .spawn(move || {
                     let context = glib::MainContext::new();
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "only fails if another thread owns the new context, which no other thread has seen"
+                    )]
                     let _ = context.with_thread_default(|| {
                         let main = glib::MainLoop::new(Some(&context), false);
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                        )]
                         let _ = ready.send(context.clone());
                         main.run();
                     });
@@ -103,6 +111,10 @@ impl HttpService for SoupHttp {
             worker().ok_or_else(|| ServiceError::new("the HTTP thread could not start"))?;
         worker.invoke(crate::gtk::callbacks::callback!("http invoke", None, || (), move || {
             glib::MainContext::ref_thread_default().spawn_local(async move {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                )]
                 let _ = reply.send(send(&agent, &pins, &request).await);
             });
         }));
@@ -281,6 +293,10 @@ async fn exchange(
         glib::Priority::DEFAULT,
         Some(cancellable),
         crate::gtk::callbacks::callback!("http send", None, || (), move |outcome| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the receiver may have hung up, and then no one is waiting for the answer"
+            )]
             let _ = done.send(outcome);
         }),
     );
@@ -293,6 +309,10 @@ async fn exchange(
             glib::Priority::DEFAULT,
             Some(cancellable),
             crate::gtk::callbacks::callback!("http read", None, || (), move |outcome| {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                )]
                 let _ = done.send(outcome);
             }),
         );
@@ -345,6 +365,10 @@ mod tests {
                 }
                 request.extend_from_slice(&buffer[..read]);
             }
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+            )]
             let _ = stream.write_all(b"HTTP/1.1 201 Created\r\nX-Test: yes\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
             String::from_utf8_lossy(&request).into_owned()
         });
@@ -388,6 +412,10 @@ mod tests {
                 if !request.is_empty() {
                     seen += 1;
                 }
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+                )]
                 let _ = stream.write_all(&answer(port));
             }
             seen
@@ -431,6 +459,10 @@ mod tests {
                 }
                 request.extend_from_slice(&buffer[..read]);
             }
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+            )]
             let _ = stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             String::from_utf8_lossy(&request).into_owned()

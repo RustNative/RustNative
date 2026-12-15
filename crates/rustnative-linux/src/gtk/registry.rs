@@ -272,6 +272,10 @@ impl WindowRegistry {
                     glib::MainContext::default().spawn_local(async move {
                         let clicked: Box<dyn Fn()> =
                             Box::new(move || action(NOTIFICATION.to_owned()));
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "a notification the desktop cannot show is not an application error"
+                        )]
                         let _ = crate::desktop::notifications::notify(
                             &application,
                             &title,

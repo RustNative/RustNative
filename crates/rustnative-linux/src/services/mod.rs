@@ -62,6 +62,10 @@ where
         || (),
         move || {
             gtk::glib::MainContext::default().spawn_local(async move {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                )]
                 let _ = reply.send(work().await);
             });
         }
@@ -86,6 +90,10 @@ where
         None,
         || (),
         move || {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the receiver may have hung up, and then no one is waiting for the answer"
+            )]
             let _ = reply.send(work());
         }
     ));

@@ -100,6 +100,10 @@ fn load(
     let name = loader.format().and_then(|format| format.name()).unwrap_or_default();
     if !SIZE_FIRST.contains(&name.as_str()) {
         // Closed with nothing written: nothing is decoded.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "closing a loader that was given no bytes; its error only says so"
+        )]
         let _ = loader.close();
         return (
             Err(format!(

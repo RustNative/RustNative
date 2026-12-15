@@ -422,6 +422,10 @@ impl WindowRegistry {
                 return;
             }
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a clipboard event the window does not handle needs no answer"
+        )]
         let _ = self.dispatch(window, Event::Clipboard { target, action });
     }
 }

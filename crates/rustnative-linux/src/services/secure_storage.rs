@@ -150,6 +150,10 @@ impl Session {
                 let until = std::time::Instant::now() + PROMPT_TIMEOUT;
                 while outcome.get().is_none() {
                     if std::time::Instant::now() > until {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "best effort: the secret service may already have closed the prompt or session"
+                        )]
                         let _ = self.call(
                             prompt.as_str(),
                             PROMPT_INTERFACE,
@@ -235,6 +239,10 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if self.session.as_str() != "/" {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the secret service may already have closed the prompt or session"
+            )]
             let _ = self.call(
                 self.session.as_str(),
                 "org.freedesktop.Secret.Session",
@@ -334,6 +342,10 @@ mod tests {
     fn keyring() -> Option<std::process::Child> {
         use std::io::Write as _;
         let home = std::env::temp_dir().join(format!("rustnative-keyring-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).ok()?;
         let mut daemon = std::process::Command::new("gnome-keyring-daemon")
@@ -355,6 +367,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
         let _ = daemon.kill();
         None
     }
@@ -385,7 +398,12 @@ mod tests {
         assert_eq!(other.get("token").unwrap().as_deref(), Some(&b"theirs"[..]));
         store.delete("never stored").unwrap();
         assert!(!store.traits().hardware_backed);
+        #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
         let _ = daemon.kill();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only reaps the child; its exit status is not needed here"
+        )]
         let _ = daemon.wait();
     }
 }

@@ -75,6 +75,7 @@ impl Component for Form {
 
 fn dump(accessible: &Accessible, depth: usize, out: &mut String) {
     use std::fmt::Write as _;
+    #[expect(clippy::let_underscore_must_use, reason = "formatting into a `String` cannot fail")]
     let _ = writeln!(
         out,
         "{}{} {:?} id={:?} desc={:?} states={:?} relations={:?}",

@@ -161,6 +161,10 @@ impl StyleSheet {
             let host = self.baseline.resolve(kind, state, &StyleOverride::default());
             let declarations = self.declarations(resolved.properties(), host.properties());
             if !declarations.is_empty() {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "formatting into a `String` cannot fail"
+                )]
                 let _ = writeln!(body, "{{SELF}}{selector} {{ {declarations} }}");
             }
         }
@@ -172,10 +176,18 @@ impl StyleSheet {
             .padding_override()
         {
             let EdgeInsets { top, end, bottom, start } = padding;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = writeln!(
                 body,
                 "{{SELF}}:dir(ltr) {{ padding: {top}px {end}px {bottom}px {start}px; }}"
             );
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = writeln!(
                 body,
                 "{{SELF}}:dir(rtl) {{ padding: {top}px {start}px {bottom}px {end}px; }}"
@@ -198,24 +210,48 @@ impl StyleSheet {
     fn declarations(&self, style: &VisualStyle, host: &VisualStyle) -> String {
         let mut out = String::new();
         if let Some(color) = changed(style.foreground_override(), host.foreground_override()) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(out, "color: {}; ", css_color(color));
         }
         if let Some(color) = changed(style.background_override(), host.background_override()) {
             // Themes paint buttons with gradients; a background colour
             // replaces the whole background.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(out, "background-color: {}; background-image: none; ", css_color(color));
         }
         if let Some(color) = changed(style.border_override(), host.border_override()) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(out, "border: 1px solid {}; ", css_color(color));
         }
         if let Some(radius) = changed(style.border_radius_override(), host.border_radius_override())
         {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(out, "border-radius: {radius}px; ");
         }
         if let Some(layers) = changed(style.shadow_override(), host.shadow_override()) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(out, "box-shadow: {}; ", css_shadow(layers));
         }
         if let Some(typography) = changed(style.typography_override(), host.typography_override()) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(out, "{}", self.css_font(typography));
         }
         out

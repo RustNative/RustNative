@@ -265,6 +265,10 @@ mod tests {
         crate::gtk::testing::on_gtk(|| {
             let output =
                 std::env::temp_dir().join(format!("rustnative-print-{}.pdf", std::process::id()));
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort cleanup: the path may already be gone"
+            )]
             let _ = std::fs::remove_file(&output);
             let job = PrintJob {
                 title: "Report".into(),

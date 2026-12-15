@@ -79,6 +79,10 @@ pub async fn request(
                 .get::<(u32, HashMap<String, glib::Variant>)>()
                 .unwrap_or((2, HashMap::new()));
             if let Some(answer) = answer.borrow_mut().take() {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                )]
                 let _ = answer.send(match code {
                     0 => Response::Granted(results),
                     1 => Response::Denied,

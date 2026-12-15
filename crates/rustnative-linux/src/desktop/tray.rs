@@ -344,6 +344,10 @@ impl Tray {
             (ITEM_PATH, ITEM_INTERFACE, "NewTitle", None),
             (MENU_PATH, MENU_INTERFACE, "LayoutUpdated", Some((revision, 0_i32).to_variant())),
         ] {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a signal no one can receive is dropped; the next change emits again"
+            )]
             let _ = self.connection.emit_signal(None, path, interface, signal, parameters.as_ref());
         }
     }
@@ -352,6 +356,10 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         // Releasing the name is what tells the host the item is gone.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort while tearing down: the bus connection may already be closed"
+        )]
         let _ = self.connection.call_sync(
             Some("org.freedesktop.DBus"),
             "/org/freedesktop/DBus",
@@ -364,6 +372,10 @@ impl Drop for Tray {
             gio::Cancellable::NONE,
         );
         for registration in self.registrations.drain(..) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort while tearing down: the bus connection may already be closed"
+            )]
             let _ = self.connection.unregister_object(registration);
         }
     }
@@ -385,6 +397,10 @@ pub fn set_progress(app_id: &str, progress: Option<f32>) {
         "/com/canonical/unity/launcherentry/{}",
         glib::compute_checksum_for_string(glib::ChecksumType::Md5, &uri).unwrap_or_default()
     );
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a signal no one can receive is dropped; the next change emits again"
+    )]
     let _ = connection.emit_signal(
         None,
         &path,

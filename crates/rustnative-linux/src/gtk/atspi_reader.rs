@@ -291,6 +291,10 @@ pub(crate) fn ask(request: Request) -> Answer {
                 Answer::Done(client.do_action(&bus, &path, index))
             }
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the receiver may have hung up, and then no one is waiting for the answer"
+        )]
         let _ = reply.send(answered);
     });
     let context = glib::MainContext::default();
@@ -337,6 +341,10 @@ pub(crate) fn listen(member: &'static str, during: impl FnOnce()) -> Vec<String>
                                 .push(signal.parameters.print(false).to_string());
                         },
                     );
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                    )]
                     let _ = ready.send(());
                     while !stop.load(Ordering::Acquire) {
                         context.iteration(false);
@@ -360,6 +368,10 @@ pub(crate) fn listen(member: &'static str, during: impl FnOnce()) -> Vec<String>
         }
     }
     stop.store(true, Ordering::Release);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the worker's panic, if any, was already reported by the panic hook"
+    )]
     let _ = thread.join();
 
     seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()

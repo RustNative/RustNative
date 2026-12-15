@@ -109,6 +109,10 @@ impl FakeService {
                         context.iteration(true);
                         match receive.try_recv() {
                             Ok(Command::Emit { path, interface, signal, parameters }) => {
+                                #[expect(
+                                    clippy::let_underscore_must_use,
+                                    reason = "a test bus: a signal no one receives is simply dropped"
+                                )]
                                 let _ = connection.emit_signal(
                                     None,
                                     &path,
@@ -116,6 +120,10 @@ impl FakeService {
                                     &signal,
                                     Some(&parameters),
                                 );
+                                #[expect(
+                                    clippy::let_underscore_must_use,
+                                    reason = "a test bus: a failed flush shows up as the signal not arriving"
+                                )]
                                 let _ = connection.flush_sync(gio::Cancellable::NONE);
                             }
                             Ok(Command::Stop) | Err(mpsc::TryRecvError::Disconnected) => break,
@@ -123,8 +131,16 @@ impl FakeService {
                         }
                     }
                     for registration in registrations {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "best effort while tearing down: the bus connection may already be closed"
+                        )]
                         let _ = connection.unregister_object(registration);
                     }
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "best effort while tearing down: the bus connection may already be closed"
+                    )]
                     let _ = connection.close_sync(gio::Cancellable::NONE);
                 })
                 .expect("the fake's context is free");
@@ -160,6 +176,10 @@ impl FakeService {
     }
 
     fn send(&self, command: Command) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the bus thread may already have stopped"
+        )]
         let _ = self.commands.send(command);
         self.wake.wakeup();
     }
@@ -169,6 +189,10 @@ impl Drop for FakeService {
     fn drop(&mut self) {
         self.send(Command::Stop);
         if let Some(thread) = self.thread.take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the worker's panic, if any, was already reported by the panic hook"
+            )]
             let _ = thread.join();
         }
     }

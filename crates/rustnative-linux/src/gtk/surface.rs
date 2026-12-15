@@ -322,6 +322,10 @@ fn create(surface: &gtk::gdk::Surface, rect: Rect, scale: f64) -> Option<Native>
     // The application's renderer presents on its own schedule, not GTK's.
     subsurface.set_desync();
     child.commit();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a broken Wayland connection shows up as the subsurface not appearing; GTK reports the connection itself"
+    )]
     let _ = queue.roundtrip(&mut Dispatcher);
     Some(Native::Wayland(WaylandSurface { connection, queue, surface: child, subsurface }))
 }
@@ -355,7 +359,15 @@ fn reposition(native: &mut Native, rect: Rect, scale: f64) {
             // and take effect with the parent's next commit, which GTK makes
             // for the frame this allocation belongs to.
             wayland.subsurface.set_position(rect.x, rect.y);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a broken Wayland connection shows up as the subsurface not appearing; GTK reports the connection itself"
+            )]
             let _ = wayland.queue.dispatch_pending(&mut Dispatcher);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a broken Wayland connection shows up as the subsurface not appearing; GTK reports the connection itself"
+            )]
             let _ = wayland.connection.flush();
         }
         Native::X11 { display, window } => {
@@ -388,6 +400,10 @@ fn destroy(placed: Placed) {
         Native::Wayland(wayland) => {
             wayland.subsurface.destroy();
             wayland.surface.destroy();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a broken Wayland connection shows up as the subsurface not appearing; GTK reports the connection itself"
+            )]
             let _ = wayland.connection.flush();
         }
         Native::X11 { display, window } => {

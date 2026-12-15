@@ -269,9 +269,17 @@ impl Renderer {
         let overrides = self.animated.get(node.id);
         let mut css = String::new();
         if let Some(foreground) = overrides.foreground {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(css, "color: {}; ", styling::css_color(foreground));
         }
         if let Some(background) = overrides.background {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(
                 css,
                 "background-color: {}; background-image: none; ",

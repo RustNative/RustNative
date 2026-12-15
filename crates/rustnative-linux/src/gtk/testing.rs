@@ -65,6 +65,10 @@ pub(crate) fn on_gtk<R: Send + 'static>(body: impl FnOnce() -> R + Send + 'stati
     let (reply, result) = mpsc::channel::<Result<R, Box<dyn Any + Send>>>();
     let job: Job = Box::new(move || {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the receiver may have hung up, and then no one is waiting for the answer"
+        )]
         let _ = reply.send(outcome);
     });
     gtk_thread()
