@@ -71,6 +71,10 @@ async fn running_out_of_file_descriptors_does_not_stop_the_listener() {
             .await
             .unwrap();
         let mut response = String::new();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the response read so far is checked below"
+        )]
         let _ = stream.read_to_string(&mut response).await;
         if response.contains("\r\npong\r\n") {
             break;

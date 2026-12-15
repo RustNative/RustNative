@@ -407,11 +407,19 @@ mod tests {
             password: Secret<String>,
         }
         let directory = std::env::temp_dir().join(format!("rn-secrets-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(directory.join("..2026_11_05_00_00_00.1")).unwrap();
         std::fs::create_dir_all(directory.join("..data")).unwrap();
         std::fs::write(directory.join("password"), "123456\n").unwrap();
         let config = Config::new().secrets_dir(&directory).unwrap();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&directory);
         assert_eq!(config.build::<Only>().unwrap().password.expose(), "123456");
     }

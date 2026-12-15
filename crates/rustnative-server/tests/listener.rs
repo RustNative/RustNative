@@ -62,6 +62,10 @@ async fn fetch(address: SocketAddr, path: &str) -> String {
     let request = format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
     let mut response = String::new();
     if stream.write_all(request.as_bytes()).await.is_ok() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the response read so far is asserted on below"
+        )]
         let _ = stream.read_to_string(&mut response).await;
     }
     response
@@ -103,6 +107,10 @@ async fn connections_past_the_ceiling_are_closed_and_the_listener_keeps_serving(
             .await
             .unwrap();
         let mut response = String::new();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the response read so far is asserted on below"
+        )]
         let _ = stream.read_to_string(&mut response).await;
         if response.contains("\r\npong\r\n") {
             break;
@@ -148,6 +156,10 @@ async fn shutdown_lets_requests_in_flight_finish_then_stops_accepting() {
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let served = tokio::spawn(app(Security::default()).into_service().serve(listener, async {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only that the server stopped is awaited"
+        )]
         let _ = stopped.await;
     }));
 
@@ -178,6 +190,10 @@ async fn shutdown_waits_for_requests_in_flight_only_as_long_as_its_grace() {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let security = Security { shutdown_grace: Duration::from_millis(200), ..Security::default() };
     let served = tokio::spawn(app(security).into_service().serve(listener, async {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only that the server stopped is awaited"
+        )]
         let _ = stopped.await;
     }));
 
@@ -246,6 +262,10 @@ async fn headers_sent_a_byte_at_a_time_still_meet_one_deadline() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the test only waits for the work to settle; whether it finished in time is checked after"
+    )]
     let _ = tokio::time::timeout(Duration::from_secs(10), trickle).await;
     assert!(
         started.elapsed() < timeout * 4,

@@ -301,6 +301,10 @@ async fn it_mounts_inside_an_existing_service() {
                         }
                     });
                 let io = hyper_util::rt::TokioIo::new(stream);
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a connection the test client drops early ends only itself"
+                )]
                 let _ = hyper::server::conn::http1::Builder::new().serve_connection(io, host).await;
             });
         }

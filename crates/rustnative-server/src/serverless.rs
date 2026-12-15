@@ -424,22 +424,34 @@ pub mod wagi {
     #[must_use]
     pub fn run(service: &AppService) -> std::process::ExitCode {
         let mut body = Vec::new();
-        let _ = std::io::stdin().read_to_end(&mut body);
+        if std::io::stdin().read_to_end(&mut body).is_err() {
+            print!(
+                "Status: 400 Bad Request\r\ncontent-type: text/plain\r\n\r\nunreadable request body"
+            );
+            return std::process::ExitCode::FAILURE;
+        }
         let Some(request) = request(body) else {
             print!("Status: 400 Bad Request\r\ncontent-type: text/plain\r\n\r\nnot a CGI request");
             return std::process::ExitCode::FAILURE;
         };
         let response = answer(service, request, limits());
         let mut out = std::io::stdout().lock();
-        let _ = write!(out, "Status: {}\r\n", response.status());
-        for (name, value) in response.headers() {
-            if let Ok(value) = value.to_str() {
-                let _ = write!(out, "{name}: {value}\r\n");
+        let written = (|| -> std::io::Result<()> {
+            write!(out, "Status: {}\r\n", response.status())?;
+            for (name, value) in response.headers() {
+                if let Ok(value) = value.to_str() {
+                    write!(out, "{name}: {value}\r\n")?;
+                }
             }
+            out.write_all(b"\r\n")?;
+            out.write_all(response.body())?;
+            out.flush()
+        })();
+        // The CGI host reads stdout; if it is gone, the exit status is the
+        // only thing left to tell it with.
+        if written.is_err() {
+            return std::process::ExitCode::FAILURE;
         }
-        let _ = out.write_all(b"\r\n");
-        let _ = out.write_all(response.body());
-        let _ = out.flush();
         std::process::ExitCode::SUCCESS
     }
 }

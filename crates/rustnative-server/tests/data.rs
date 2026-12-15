@@ -242,6 +242,10 @@ impl Job for Flaky {
 #[tokio::test]
 async fn jobs_are_durable_idempotent_and_retried() {
     let path = std::env::temp_dir().join(format!("rustnative-jobs-{}.db", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_file(&path);
     {
         let db = Db::open(path.to_str().unwrap(), 1).unwrap();
@@ -274,6 +278,10 @@ async fn jobs_are_durable_idempotent_and_retried() {
     assert_eq!(Jobs::backoff(3).as_secs(), 8);
     drop(jobs);
     drop(db);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_file(&path);
 }
 

@@ -183,6 +183,10 @@ fn typescript_type(schema: &Value, declarations: &mut Vec<String>) -> String {
             let mut body = String::new();
             for (field, field_schema) in properties(schema) {
                 let optional = if needed.contains(&field) { "" } else { "?" };
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "formatting into a `String` cannot fail"
+                )]
                 let _ = writeln!(
                     body,
                     "  {field}{optional}: {};",
@@ -230,6 +234,10 @@ pub fn typescript_client(document: &Value) -> String {
                 &operation["responses"]["200"]["content"]["application/json"]["schema"],
                 &mut declarations,
             );
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(
                 functions,
                 "export async function {name}(base: string, input: {input}, headers: Record<string, string> = {{}}): Promise<{output}> {{\n  \

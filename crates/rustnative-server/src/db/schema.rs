@@ -15,6 +15,11 @@
 //! ]
 //! ```
 
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "every result this module discards is a `write!` into a `String`, which cannot fail"
+)]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 

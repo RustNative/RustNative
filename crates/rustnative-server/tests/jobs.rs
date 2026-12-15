@@ -41,10 +41,18 @@ async fn a_second_worker_does_not_rerun_a_running_job() {
     let first = Jobs::new(db.clone()).unwrap().register::<Slow>();
     first.enqueue(&Slow, None).unwrap();
     let running = tokio::spawn(async move {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the run is only driven to idle here; its outcome is asserted after"
+        )]
         let _ = first.work_until_idle().await;
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
     let second = Jobs::new(db).unwrap().register::<Slow>();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the run is only driven to idle here; its outcome is asserted after"
+    )]
     let _ = second.work_until_idle().await;
     running.await.unwrap();
     assert_eq!(SLOW_RUNS.load(Ordering::SeqCst), 1, "each job runs once");
@@ -82,6 +90,10 @@ async fn a_panicking_job_does_not_stop_the_worker() {
     let jobs = Jobs::new(db).unwrap().register::<Panics>().register::<Good>();
     jobs.enqueue(&Panics, None).unwrap();
     jobs.enqueue(&Good, None).unwrap();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the run is only driven to idle here; its outcome is asserted after"
+    )]
     let _ = jobs.work_until_idle().await;
     assert_eq!(GOOD_RUNS.load(Ordering::SeqCst), 1);
     let panicked = jobs.inspect().unwrap().into_iter().find(|job| job.kind == "panics").unwrap();
@@ -304,6 +316,10 @@ async fn a_job_holding_the_whole_pool_past_its_lease_keeps_it() {
         std::env::temp_dir().join(format!("rustnative-whole-pool-{}.db", std::process::id()));
     let path = path.to_str().unwrap().to_owned();
     for suffix in ["", "-wal", "-shm"] {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_file(format!("{path}{suffix}"));
     }
     let first = Jobs::new(Db::open(&path, 1).unwrap())
@@ -330,6 +346,10 @@ async fn a_job_holding_the_whole_pool_past_its_lease_keeps_it() {
     assert_eq!(HOLDER_RUNS.load(Ordering::SeqCst), 1, "the second worker never took it");
     drop(first);
     for suffix in ["", "-wal", "-shm"] {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_file(format!("{path}{suffix}"));
     }
 }
@@ -342,6 +362,10 @@ fn file_database(name: &str) -> (String, impl Fn()) {
         let path = path.clone();
         move || {
             for suffix in ["", "-wal", "-shm"] {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "best-effort cleanup: the path may already be gone"
+                )]
                 let _ = std::fs::remove_file(format!("{path}{suffix}"));
             }
         }
@@ -399,6 +423,10 @@ async fn a_renewal_waits_out_a_write_transaction_shorter_than_the_lease() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while tokio::time::Instant::now() < deadline {
         // Busy while the transaction is held: the poll fails, and is retried.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the run is only driven to idle here; its outcome is asserted after"
+        )]
         let _ = second.work_until_idle().await;
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -451,6 +479,10 @@ async fn a_worker_that_cannot_renew_stops_the_job_before_its_lease_runs_out() {
     let working = tokio::spawn(async move { jobs.work_until_idle().await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     let blocking = hold_a_write_transaction(&path, Duration::from_secs(9));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the test only waits for the work to settle; whether it finished in time is checked after"
+    )]
     let _ = tokio::time::timeout(Duration::from_secs(20), working).await.unwrap();
     blocking.await.unwrap();
     assert_eq!(STUCK_FINISHED.load(Ordering::SeqCst), 0, "the job was stopped");

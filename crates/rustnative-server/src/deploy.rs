@@ -319,6 +319,10 @@ impl TrafficSplitter {
                         }
                     },
                 );
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a connection that fails ends only itself; the listener keeps serving"
+                )]
                 let _ = hyper::server::conn::http1::Builder::new()
                     .timer(hyper_util::rt::TokioTimer::new())
                     .header_read_timeout(header_timeout)
@@ -675,6 +679,10 @@ pub mod container {
     pub fn compose(service: &Service) -> String {
         let mut environment = String::new();
         for name in &service.environment {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = writeln!(environment, "      {name}: ${{{name}}}");
         }
         format!(
@@ -690,11 +698,19 @@ pub mod container {
     #[must_use]
     pub fn kubernetes(service: &Service) -> String {
         let mut environment = String::new();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = writeln!(
             environment,
             "            - name: RUSTNATIVE_DATA_DIR\n              value: {DATA_DIR}"
         );
         for name in &service.environment {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = writeln!(
                 environment,
                 "            - name: {name}\n              valueFrom:\n                secretKeyRef: {{ name: {app}-secrets, key: {name} }}",
@@ -754,10 +770,18 @@ pub mod serverless {
     pub fn sam(function: &Function) -> String {
         let mut environment = String::new();
         for name in &function.environment {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = writeln!(environment, "          {name}: !Ref {}", parameter(name));
         }
         let mut parameters = String::new();
         for name in &function.environment {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ =
                 writeln!(parameters, "  {}:\n    Type: String\n    NoEcho: true", parameter(name));
         }
@@ -836,7 +860,15 @@ pub mod serverless {
         let mut environment = String::new();
         for name in &module.environment {
             let lower = name.to_ascii_lowercase();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = writeln!(variables, "{lower} = {{ required = true, secret = true }}");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(environment, "{name} = \"{{{{ {lower} }}}}\", ");
         }
         let outbound =

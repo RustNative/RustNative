@@ -402,6 +402,10 @@ fn pages_in_a_browser() {
     form.goto(&format!("{origin}/notes")).unwrap();
     form.focus("#title").unwrap();
     form.type_text("Milk").unwrap();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "only drains stale events before the next navigation"
+    )]
     let _ = form.take_events("Page.loadEventFired");
     form.click("#save").unwrap();
     form.wait_event("Page.loadEventFired", WAIT).unwrap();

@@ -611,6 +611,10 @@ async fn the_splitter_gives_idle_slots_back() {
             let request = b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
             if stream.write_all(request).await.is_ok() {
                 let read = stream.read_to_string(&mut response);
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the test only waits for the work to settle; whether it finished in time is checked after"
+                )]
                 let _ = tokio::time::timeout(Duration::from_secs(1), read).await;
             }
         }

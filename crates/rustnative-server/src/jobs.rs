@@ -474,6 +474,7 @@ pub async fn heartbeat_until<T>(
                     if let Err(error) = &answer {
                         eprintln!("rustnative-server: renewing a lease: {error}");
                     }
+                    #[expect(clippy::let_underscore_must_use, reason = "the error was printed above; the receiver may already be gone at shutdown")]
                     let _ = results.send((started, answer));
                 });
             }
