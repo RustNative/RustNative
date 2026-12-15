@@ -1,0 +1,304 @@
+# Counted-pattern ratchets: per-crate ceilings on library-code occurrences.
+# Checked by `python3 -I tools/ratchets/count.py` in CI's lint job. Lower a
+# limit only with `--update` (which never raises one); see count.py's docs
+# for what is counted.
+
+[patterns]
+unsafe = '\bunsafe\b'
+allow = '#!?\[allow\('
+allow_bare = '#!?\[allow\((?![^\]]*\breason\b)'
+expect_attr = '#!?\[expect\('
+unwrap = '\.unwrap\(\)'
+expect = '\.expect\('
+panic = '\b(panic|unreachable|todo|unimplemented)!'
+let_ignore = 'let _ ='
+
+[crates."rustnative"]
+unsafe = 3
+allow = 17
+allow_bare = 0
+expect_attr = 73
+unwrap = 2
+expect = 1
+panic = 2
+let_ignore = 82
+
+[crates."rustnative-android"]
+unsafe = 30
+allow = 30
+allow_bare = 0
+expect_attr = 13
+unwrap = 0
+expect = 2
+panic = 1
+let_ignore = 26
+
+[crates."rustnative-build"]
+unsafe = 1
+allow = 1
+allow_bare = 0
+expect_attr = 12
+unwrap = 0
+expect = 0
+panic = 11
+let_ignore = 44
+
+[crates."rustnative-components"]
+unsafe = 0
+allow = 4
+allow_bare = 0
+expect_attr = 0
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 0
+
+[crates."rustnative-conformance"]
+unsafe = 0
+allow = 0
+allow_bare = 0
+expect_attr = 0
+unwrap = 0
+expect = 0
+panic = 4
+let_ignore = 0
+
+[crates."rustnative-core"]
+unsafe = 2
+allow = 33
+allow_bare = 0
+expect_attr = 34
+unwrap = 14
+expect = 22
+panic = 15
+let_ignore = 42
+
+[crates."rustnative-data"]
+unsafe = 0
+allow = 3
+allow_bare = 0
+expect_attr = 3
+unwrap = 6
+expect = 1
+panic = 0
+let_ignore = 6
+
+[crates."rustnative-drawlist"]
+unsafe = 0
+allow = 0
+allow_bare = 0
+expect_attr = 13
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 1
+
+[crates."rustnative-durable"]
+unsafe = 0
+allow = 2
+allow_bare = 0
+expect_attr = 4
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 7
+
+[crates."rustnative-headless"]
+unsafe = 0
+allow = 8
+allow_bare = 0
+expect_attr = 5
+unwrap = 2
+expect = 4
+panic = 7
+let_ignore = 15
+
+[crates."rustnative-host"]
+unsafe = 0
+allow = 0
+allow_bare = 0
+expect_attr = 0
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 1
+
+[crates."rustnative-i18n"]
+unsafe = 0
+allow = 1
+allow_bare = 0
+expect_attr = 2
+unwrap = 1
+expect = 0
+panic = 0
+let_ignore = 2
+
+[crates."rustnative-interop"]
+unsafe = 17
+allow = 3
+allow_bare = 0
+expect_attr = 1
+unwrap = 0
+expect = 0
+panic = 3
+let_ignore = 67
+
+[crates."rustnative-linux"]
+unsafe = 60
+allow = 31
+allow_bare = 0
+expect_attr = 52
+unwrap = 0
+expect = 44
+panic = 8
+let_ignore = 59
+
+[crates."rustnative-macros"]
+unsafe = 0
+allow = 0
+allow_bare = 0
+expect_attr = 0
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 0
+
+[crates."rustnative-markup"]
+unsafe = 0
+allow = 7
+allow_bare = 0
+expect_attr = 0
+unwrap = 0
+expect = 0
+panic = 3
+let_ignore = 0
+
+[crates."rustnative-observe"]
+unsafe = 0
+allow = 0
+allow_bare = 0
+expect_attr = 3
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 7
+
+[crates."rustnative-server"]
+unsafe = 12
+allow = 8
+allow_bare = 0
+expect_attr = 13
+unwrap = 14
+expect = 4
+panic = 1
+let_ignore = 22
+
+[crates."rustnative-server-macros"]
+unsafe = 0
+allow = 0
+allow_bare = 0
+expect_attr = 0
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 0
+
+[crates."rustnative-style"]
+unsafe = 0
+allow = 13
+allow_bare = 0
+expect_attr = 5
+unwrap = 1
+expect = 0
+panic = 0
+let_ignore = 5
+
+[crates."rustnative-sync"]
+unsafe = 0
+allow = 2
+allow_bare = 0
+expect_attr = 25
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 25
+
+[crates."rustnative-tui"]
+unsafe = 58
+allow = 15
+allow_bare = 0
+expect_attr = 14
+unwrap = 0
+expect = 2
+panic = 3
+let_ignore = 26
+
+[crates."rustnative-types"]
+unsafe = 0
+allow = 0
+allow_bare = 0
+expect_attr = 0
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 0
+
+[crates."rustnative-update"]
+unsafe = 0
+allow = 3
+allow_bare = 0
+expect_attr = 1
+unwrap = 0
+expect = 3
+panic = 0
+let_ignore = 1
+
+[crates."rustnative-web"]
+unsafe = 14
+allow = 19
+allow_bare = 0
+expect_attr = 13
+unwrap = 5
+expect = 0
+panic = 3
+let_ignore = 66
+
+[crates."rustnative-web-macros"]
+unsafe = 0
+allow = 0
+allow_bare = 0
+expect_attr = 0
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 0
+
+[crates."rustnative-web-testing"]
+unsafe = 0
+allow = 2
+allow_bare = 0
+expect_attr = 7
+unwrap = 0
+expect = 0
+panic = 1
+let_ignore = 7
+
+[crates."rustnative-webgen"]
+unsafe = 1
+allow = 7
+allow_bare = 0
+expect_attr = 9
+unwrap = 0
+expect = 0
+panic = 1
+let_ignore = 16
+
+[crates."rustnative-windows"]
+unsafe = 560
+allow = 23
+allow_bare = 0
+expect_attr = 48
+unwrap = 1
+expect = 25
+panic = 6
+let_ignore = 30
