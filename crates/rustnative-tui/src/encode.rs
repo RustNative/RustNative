@@ -8,6 +8,11 @@
 //! only when the screen is known to be lost — on resize, a colour-depth
 //! change, or a return from suspension ([`write_full`]).
 
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "every result this module discards is a `write!` into memory (a `String`, or the `Encoder` whose `write_str` always succeeds), which cannot fail"
+)]
+
 use std::fmt::Write as _;
 
 use crate::color::{ColorDepth, TermColor};

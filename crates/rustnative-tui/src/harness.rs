@@ -567,8 +567,16 @@ impl TuiHarness {
                 })
                 .collect();
             let marks = marks.trim_end();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = writeln!(out, "{text}");
             if !marks.is_empty() {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "formatting into a `String` cannot fail"
+                )]
                 let _ = writeln!(out, "~{marks}");
             }
         }
@@ -576,6 +584,10 @@ impl TuiHarness {
             out.pop();
         }
         let ((x, y), shown) = self.cursor();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = writeln!(out, "cursor {x},{y}{}", if shown { " shown" } else { "" });
         out
     }

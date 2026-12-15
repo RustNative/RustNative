@@ -467,6 +467,10 @@ mod tests {
             run("one two  three", &mut edit, &[press(KeyCode::Backspace, true, false)], false);
         assert_eq!(value, "one two  ");
         let mut edit = Edit { caret: 0, anchor: 0, ..Edit::default() };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only the edit state the key leaves behind is under test"
+        )]
         let _ = key(
             &value,
             &mut edit,
@@ -508,6 +512,10 @@ mod tests {
         let lines = visual_lines(value, 6, Width::default(), true);
         assert_eq!(lines.len(), 3, "{lines:?}");
         let mut edit = Edit { caret: 2, anchor: 2, ..Edit::default() };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only the edit state the key leaves behind is under test"
+        )]
         let _ = key(
             value,
             &mut edit,
@@ -517,6 +525,10 @@ mod tests {
             Width::default(),
         );
         assert_eq!(position(value, edit.caret, &lines, Width::default()), (2, 1));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only the edit state the key leaves behind is under test"
+        )]
         let _ = key(
             value,
             &mut edit,

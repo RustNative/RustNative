@@ -259,7 +259,12 @@ mod unix {
 
     impl Drop for Pty {
         fn drop(&mut self) {
+            #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
             let _ = self.child.kill();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "only reaps the child; its exit status is not needed here"
+            )]
             let _ = self.child.wait();
         }
     }

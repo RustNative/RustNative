@@ -278,6 +278,10 @@ fn a_date_picker_steps_each_part_and_stays_a_date() {
         "{}",
         terminal.text()
     );
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "only that this does not panic is under test, not what it returns"
+    )]
     let _ = CalendarDate::new(2025, 3, 1);
 }
 

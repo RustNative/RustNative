@@ -673,6 +673,10 @@ impl<T: Terminal> Session<T> {
     fn signal(&mut self, signal: Signal) {
         match signal {
             Signal::Terminate | Signal::Hangup => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a lifecycle hook's error is the application's to report; the terminal session goes on"
+                )]
                 let _ = self.app.lifecycle(Lifecycle::Terminating);
                 self.quit = true;
             }
@@ -683,12 +687,20 @@ impl<T: Terminal> Session<T> {
                 self.encoder.invalidate();
                 self.full_redraw = true;
                 self.dirty = true;
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a lifecycle hook's error is the application's to report; the terminal session goes on"
+                )]
                 let _ = self.app.lifecycle(Lifecycle::Resuming);
             }
         }
     }
 
     fn suspend(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a lifecycle hook's error is the application's to report; the terminal session goes on"
+        )]
         let _ = self.app.lifecycle(Lifecycle::Suspending);
         if let Err(error) = self.terminal.suspend() {
             self.fail(SessionError::Io(error));
@@ -698,6 +710,10 @@ impl<T: Terminal> Session<T> {
         self.write(out.as_bytes());
         self.encoder.invalidate();
         self.resized();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a lifecycle hook's error is the application's to report; the terminal session goes on"
+        )]
         let _ = self.app.lifecycle(Lifecycle::Resuming);
     }
 
@@ -1076,6 +1092,10 @@ impl<T: Terminal> Session<T> {
     /// Ends the session: state flushed, the terminal given back.
     pub fn finish(&mut self) {
         if self.entered {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the terminal must be given back even when the final state flush fails"
+            )]
             let _ = self.app.flush_state();
             self.write(seq::RESTORE.as_bytes());
             self.entered = false;
@@ -1212,6 +1232,10 @@ impl<T: Terminal> Session<T> {
         let Some(window) = self.shown_window() else { return };
         self.dispatch(window, Event::WindowCloseRequested { window });
         if window == WindowId::PRIMARY || self.stack.len() <= 1 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a lifecycle hook's error is the application's to report; the terminal session goes on"
+            )]
             let _ = self.app.lifecycle(Lifecycle::Terminating);
             self.quit = true;
         } else {

@@ -122,6 +122,10 @@ fn regenerate() {
             Class::TextEmoji => "TextEmoji",
             Class::Narrow => unreachable!("narrow is never stored"),
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = writeln!(out, "    (0x{first:05X}, 0x{last:05X}, {name}),");
     }
     out.push_str("];\n");

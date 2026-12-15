@@ -621,11 +621,23 @@ impl TuiModel {
             let level =
                 node.parent.and_then(|parent| depth.get(&parent)).map_or(0, |level| level + 1);
             depth.insert(node.id, level);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(out, "{:indent$}{:?}", "", node.kind, indent = level * 2);
             if let Some(key) = &node.key {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "formatting into a `String` cannot fail"
+                )]
                 let _ = write!(out, " #{key}");
             }
             let cells = node.cells;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(out, " cells[{},{} {}x{}]", cells.x, cells.y, cells.width, cells.height);
             if self.focused == Some(node.id) {
                 out.push_str(" focused");
