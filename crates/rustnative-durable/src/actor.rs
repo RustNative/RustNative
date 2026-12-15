@@ -151,6 +151,10 @@ impl SqliteBackend {
     /// The alarm set for `at` was handled: delete it, unless the actor set
     /// another meanwhile.
     fn finish_alarm(&self, actor: &str, at: i64) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a row that cannot be deleted keeps its lease and fires again, so a failure retries rather than loses the alarm"
+        )]
         let _ = self.0.get().execute(
             "DELETE FROM _actor_alarms WHERE actor = ?1 AND at = ?2",
             rusqlite::params![actor, at],
@@ -159,6 +163,10 @@ impl SqliteBackend {
 
     /// The alarm set for `at` was not handled: deliver it again.
     fn release_alarm(&self, actor: &str, at: i64) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a lease that cannot be released expires on its own and the alarm fires again"
+        )]
         let _ = self.0.get().execute(
             "UPDATE _actor_alarms SET lease_until = 0 WHERE actor = ?1 AND at = ?2",
             rusqlite::params![actor, at],
@@ -507,6 +515,10 @@ impl<A: Actor> ActorTask<A> {
                 Err(error) => {
                     match input {
                         Input::Message((_, reply)) => {
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                            )]
                             let _ = reply.send(Err(error.to_string()));
                         }
                         Input::Alarm(at) => self.alarms.release_alarm(&self.context.id, at),
@@ -526,6 +538,10 @@ impl<A: Actor> ActorTask<A> {
                     // from storage.
                     *actor = None;
                 }
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                )]
                 let _ = reply.send(handled.map_err(|_| "the actor panicked".to_owned()));
             }
             Input::Alarm(at) => {

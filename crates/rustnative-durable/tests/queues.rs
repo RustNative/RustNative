@@ -96,6 +96,10 @@ async fn an_undecodable_row_is_dead_lettered_and_the_rest_run(queue: &dyn Queue)
 
 async fn a_dead_workers_lease_expires(queue: &dyn Queue, lease: Duration) {
     queue.push("hangs", Item::HangsOnce);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the test only waits for the work to settle; whether it finished in time is checked after"
+    )]
     let _ = tokio::time::timeout(Duration::from_millis(100), queue.work()).await;
     queue.work().await;
     assert!(!queue.ran().contains(&"hangs".to_owned()), "held by the dead worker's lease");
@@ -476,6 +480,10 @@ async fn a_lost_lease_ends_the_run_before_the_next_batch() {
     let path = path.to_str().unwrap().to_owned();
     let clean = || {
         for suffix in ["", "-wal", "-shm"] {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort cleanup: the path may already be gone"
+            )]
             let _ = std::fs::remove_file(format!("{path}{suffix}"));
         }
     };

@@ -293,6 +293,10 @@ async fn a_dead_runners_lease_expires_and_another_runner_carries_on() {
         .register(Hangs(Arc::clone(&keys)));
     engine.start::<Hangs>("h", &()).unwrap();
     let dead = engine.clone();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the test only waits for the work to settle; whether it finished in time is checked after"
+    )]
     let _ = tokio::time::timeout(Duration::from_millis(100), dead.run_until_idle()).await;
     engine.run_until_idle().await;
     assert_eq!(keys.lock().unwrap().len(), 1, "the lease is still held");
