@@ -51,6 +51,10 @@ fn signed_with(manifest: &UpdateManifest, edit: impl FnOnce(&mut serde_json::Val
     let signature = SigningKey::from_bytes(&SECRET).sign(text.as_bytes()).to_bytes();
     let signature = signature.iter().fold(String::new(), |mut out, byte| {
         use std::fmt::Write as _;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(out, "{byte:02x}");
         out
     });
@@ -60,6 +64,10 @@ fn signed_with(manifest: &UpdateManifest, edit: impl FnOnce(&mut serde_json::Val
 fn scratch(name: &str) -> PathBuf {
     let directory =
         std::env::temp_dir().join(format!("rustnative-update-{name}-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&directory);
     directory
 }
