@@ -75,6 +75,10 @@ impl FileStateStore {
                 .is_some_and(|age| age >= ABANDONED);
             if abandoned && path.extension().is_some_and(|extension| extension == TEMPORARY) {
                 // Best effort: a leftover is ignored by every read anyway.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "best-effort cleanup: the path may already be gone"
+                )]
                 let _ = fs::remove_file(path);
             }
         }
@@ -148,6 +152,10 @@ impl StateStore for FileStateStore {
                 if damaged {
                     // Best effort: a damaged file left in place is ignored
                     // the same way, and moved at the next load.
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "best effort, as the comment above says: a damaged file left in place is moved at the next load"
+                    )]
                     let _ = self.set_aside(&current);
                 }
                 Ok(Some(value))
@@ -260,6 +268,10 @@ mod tests {
     fn scratch(name: &str) -> PathBuf {
         let directory = std::env::temp_dir()
             .join(format!("rustnative-core-state-{name}-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = fs::remove_dir_all(&directory);
         directory
     }
@@ -436,6 +448,10 @@ mod tests {
                 .unwrap();
             std::thread::sleep(std::time::Duration::from_millis(150 + attempt * 37));
             child.kill().unwrap();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "only reaps the child; its exit status is not needed here"
+            )]
             let _ = child.wait();
             let store = FileStateStore::in_directory(&directory).unwrap();
             if let Some(value) = store.load("key").unwrap() {

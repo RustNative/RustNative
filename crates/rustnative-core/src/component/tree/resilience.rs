@@ -57,6 +57,10 @@ impl ComponentTree {
                 let mut failure = None;
                 entry.task_scope.cancel_all();
                 Self::dispose_effects(&mut entry, &mut failure, true);
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a panic in the teardown of a subtree already being discarded is contained and has nothing left to fail"
+                )]
                 let _ = crate::panic::catch(true, || entry.component.unmounted());
             }
             self.paths.remove(&id);
@@ -73,6 +77,10 @@ impl ComponentTree {
         }
         // The panic hook recorded this panic for a development run's error
         // dialog; it was contained, so there is nothing to show.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the contained panic was handled here; taking it only clears the development error dialog"
+        )]
         let _ = crate::dev::take_panic();
 
         let component = self.paths.get(&boundary).cloned().unwrap_or_default();

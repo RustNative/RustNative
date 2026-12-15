@@ -14,7 +14,10 @@
 //! own preconditions, and a panic there is the assertion. Clippy's
 //! `allow-unwrap-in-tests` does not reach a `benches/` target, which is a
 //! separate crate with no `cfg(test)`, so the exemption is stated here.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "a benchmark target is a separate crate that `allow-unwrap-in-tests` does not reach, as said above"
+)]
 
 use criterion::{
     BatchSize, BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main,

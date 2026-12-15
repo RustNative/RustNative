@@ -1459,7 +1459,7 @@ mod virtualization {
         fn the_item_at_an_offset_contains_it((cache, _) in measured(), fraction in 0.0f64..1.0) {
             let total = cache.total();
             prop_assume!(total > 0);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a fraction in 0..1 of a `u32` total is a non-negative value below it")]
             let offset = (f64::from(total - 1) * fraction) as u32;
             let index = cache.index_at(offset);
             prop_assert!(cache.offset_of(index) <= offset);

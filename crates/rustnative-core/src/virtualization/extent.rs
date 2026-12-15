@@ -47,7 +47,12 @@
 // Index and width arithmetic runs in `u128`/`i128`, which hold every
 // `usize` index and every exact sum; each cast back is range-checked or
 // clamped first (`saturate`).
-#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "sums are kept in a wider type and each cast back is range-checked or clamped first (`saturate`), as said above"
+)]
 
 use super::ItemExtent;
 

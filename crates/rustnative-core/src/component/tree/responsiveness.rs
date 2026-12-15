@@ -73,6 +73,10 @@ impl ComponentTree {
         if !self.deliver_deferred_slice() {
             return false;
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
+        )]
         let _ = self.render_pass(false);
         true
     }

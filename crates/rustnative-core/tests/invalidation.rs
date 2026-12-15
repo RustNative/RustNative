@@ -247,6 +247,10 @@ fn a_descendants_preference_reaches_its_ancestor() {
 #[test]
 fn a_forced_render_renders_everything() {
     let mut tree = ComponentTree::new(Root::new(()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a render error is kept in the tree's `last_render_error`, which the test does not inspect"
+    )]
     let _ = tree.render();
     assert_eq!(rendered(&tree).len(), 5, "{:?}", tree.last_render_log());
 }

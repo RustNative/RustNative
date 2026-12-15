@@ -820,6 +820,10 @@ mod tests {
             // `drain` filters on the shared flag, but this loop additionally
             // counts deliveries for the assertion below.
             delivered_from_cancelled.fetch_add(1, Ordering::SeqCst);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the message is dropped on purpose: only its delivery is counted"
+            )]
             let _ = completed.message;
         }
 

@@ -108,6 +108,10 @@ fn rerendering_does_not_cancel_or_respawn_tasks() {
     // "rerendering does not cancel tasks" rule, none of these should cancel
     // or duplicate the single task spawned on the first render.
     for _ in 0..5 {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in the tree's `last_render_error`, which the test does not inspect"
+        )]
         let _ = tree.render();
     }
 
@@ -319,7 +323,15 @@ fn effects_are_retained_across_unchanged_dependencies_and_cleaned_up_on_change()
     assert_eq!(counts.cleanups.load(Ordering::SeqCst), 0);
 
     // Rerendering with the *same* dependency must not rerun the effect.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a render error is kept in the tree's `last_render_error`, which the test does not inspect"
+    )]
     let _ = tree.render();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a render error is kept in the tree's `last_render_error`, which the test does not inspect"
+    )]
     let _ = tree.render();
     assert_eq!(
         counts.runs.load(Ordering::SeqCst),

@@ -81,6 +81,10 @@ fn reports_keep_no_typed_text_and_say_whether_the_panic_was_contained() {
     let folder = std::env::temp_dir()
         .join(format!("rustnative-crash-capture-{}", std::process::id()))
         .join("crashes");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&folder);
     crash::install_in(folder.clone(), "1.0.0");
 
@@ -128,5 +132,9 @@ fn reports_keep_no_typed_text_and_say_whether_the_panic_was_contained() {
             && report.message.contains("panicked in a task: a task ended the run on purpose")),
         "a task's panic that ended the run is a crash, not rate-limited: {reports:#?}"
     );
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(folder.parent().unwrap());
 }

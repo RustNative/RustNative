@@ -31,7 +31,12 @@
 //! statically. Allowed at the module level rather than per cast site, since
 //! re-litigating the same already-tested invariant at every one of this
 //! module's several dozen casts would be pure noise, not added safety.
-#![allow(clippy::cast_sign_loss, clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+#![expect(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_possible_truncation,
+    reason = "every cast is preceded by a `.max(0)`/`.min` establishing its range, as the module docs say"
+)]
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

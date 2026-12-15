@@ -260,6 +260,10 @@ impl Component for Guarded {
 fn input_at_a_disabled_or_hidden_node_never_reaches_update() {
     let log: Log = Rc::default();
     let mut tree = rustnative_core::ComponentTree::new(Guarded::new(Rc::clone(&log)));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a render error is kept in the tree's `last_render_error`, which the test does not inspect"
+    )]
     let _ = tree.render();
     // Disabled or hidden directly, through a column, a grid, or a virtual
     // list; bound to a command; or never rendered at all.

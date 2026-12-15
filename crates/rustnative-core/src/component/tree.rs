@@ -359,6 +359,10 @@ impl ComponentTree {
         // directly, matching this crate's existing ergonomics, and a
         // render-time composition mistake should degrade gracefully rather
         // than make construction itself fallible.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the error is kept in `last_render_error`, as said above"
+        )]
         let _ = tree.render();
         tree
     }
@@ -586,6 +590,10 @@ impl ComponentTree {
     pub fn set_environment<T: EnvValue>(&mut self, key: &EnvKey<T>, value: T) {
         self.env_version += 1;
         if self.environment.set(key, value, self.env_version) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
+            )]
             let _ = self.render_pass(false);
             self.reresolve_styles();
         }
@@ -670,6 +678,10 @@ impl ComponentTree {
             changed = true;
         }
         if changed {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
+            )]
             let _ = self.render_pass(false);
             self.reresolve_styles();
         }
@@ -715,6 +727,10 @@ impl ComponentTree {
         for component in stale {
             self.mark_dirty(component, RenderCause::Environment("rustnative.container-size"));
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
+        )]
         let _ = self.render_pass(false);
         true
     }
@@ -790,6 +806,10 @@ impl ComponentTree {
         if !self.message_sink.borrow().is_empty() {
             self.drain_messages();
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
+        )]
         let _ = self.render_pass(false);
         true
     }
@@ -1020,6 +1040,10 @@ impl ComponentTree {
         }
 
         if handled || had_messages {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
+            )]
             let _ = self.render_pass(false);
         }
 
@@ -1084,6 +1108,10 @@ impl ComponentTree {
             // store without delivering a message to anyone.
             if self.stores_changed() || had_messages {
                 let before = self.generation;
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
+                )]
                 let _ = self.render_pass(false);
                 return self.generation != before;
             }
@@ -1168,6 +1196,10 @@ impl ComponentTree {
             }
         }
         if changed || self.stores_changed() || had_messages {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
+            )]
             let _ = self.render_pass(false);
             changed = true;
         }
@@ -1374,7 +1406,10 @@ impl ComponentTree {
     /// move the same allocation to a `.to_owned()` at the call site with no
     /// net reduction, since `ComponentContext::child_with_props` already
     /// produces an owned `String` via `key.into()` before this is reached.
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the key is stored as an owned `String` on every path, as said above"
+    )]
     #[allow(
         clippy::expect_used,
         reason = "an invariant this runtime itself just \n    /// established, not a condition an application can trigger — see \n    /// `crate::component::RenderError` for the line this crate draws between the two"

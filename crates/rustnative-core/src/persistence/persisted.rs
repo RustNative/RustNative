@@ -466,6 +466,10 @@ mod tests {
         let store = MemoryStateStore::new();
         store.save("a/x", b"3").unwrap();
         let value = Persisted::new("a/x".to_owned(), 0u8, cache(&store));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the read only primes the cache; its value is not under test"
+        )]
         let _ = value.get();
         value.set(&3);
         assert!(!value.cache.borrow().is_dirty(), "nothing to write back");
@@ -572,6 +576,10 @@ mod tests {
         value.set(&3);
         assert!(cache.borrow_mut().flush().is_err(), "reported");
         value.set(&4);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the failure was asserted above; this flush only retries"
+        )]
         let _ = cache.borrow_mut().flush();
         assert_eq!(inner.load("a/n").unwrap().as_deref(), Some(&b"\"not a number\""[..]));
     }
@@ -598,7 +606,15 @@ mod tests {
         store.save("a", b"x").unwrap();
         store.save("b", b"y").unwrap();
         let cache = Rc::new(RefCell::new(StateCache::new(Some(Arc::new(store)))));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the read only primes the cache; its value is not under test"
+        )]
         let _ = Persisted::new("a".to_owned(), 0u8, Rc::clone(&cache)).get();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the read only primes the cache; its value is not under test"
+        )]
         let _ = Persisted::new("b".to_owned(), 0u8, Rc::clone(&cache)).get();
         let error = cache.borrow_mut().flush().unwrap_err().to_string();
         assert!(error.contains("`a`") && error.contains("`b`"), "{error}");

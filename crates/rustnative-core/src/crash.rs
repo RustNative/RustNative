@@ -213,6 +213,10 @@ pub fn installed() -> bool {
 /// `writer` writes one at the path it is handed and says whether it did.
 /// The first call wins.
 pub fn set_dump_writer(writer: fn(&Path) -> bool) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the first call wins, as documented; a later writer is dropped"
+    )]
     let _ = DUMP_WRITER.set(writer);
 }
 
@@ -380,7 +384,15 @@ fn prune(directory: &Path, keep: usize) {
         (time.unwrap_or(0), name)
     });
     for report in &reports[..reports.len() - keep] {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_file(report);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_file(report.with_extension("dmp"));
     }
 }
@@ -467,6 +479,10 @@ mod tests {
         let folder = std::env::temp_dir()
             .join(format!("rustnative-crash-{name}-{}", std::process::id()))
             .join("crashes");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&folder);
         folder
     }
@@ -493,6 +509,10 @@ mod tests {
         let kept = reports(&folder);
         assert_eq!(kept.len(), KEPT_REPORTS);
         assert!(kept.iter().all(|report| !report.contained), "the oldest went first");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 
@@ -514,6 +534,10 @@ mod tests {
         let names = std::fs::read_dir(&folder).unwrap().count();
         assert_eq!(names, KEPT_REPORTS, "and the oldest old ones went");
         assert!(!folder.join("1740000000-77.json").exists());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 
@@ -542,6 +566,10 @@ mod tests {
     fn reports_are_read_newest_first_and_others_skipped() {
         let folder =
             std::env::temp_dir().join(format!("rustnative-crash-read-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         for time in [10, 30, 20] {
@@ -565,6 +593,10 @@ mod tests {
         std::fs::write(folder.join("note.txt"), "not a report").unwrap();
         let times: Vec<u64> = reports(&folder).iter().map(|report| report.time).collect();
         assert_eq!(times, [30, 20, 10]);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

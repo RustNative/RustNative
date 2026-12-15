@@ -84,6 +84,10 @@ impl Component for Page {
 #[test]
 fn nodes_passed_through_props_keep_their_identity() {
     let mut tree = ComponentTree::new(Page::new(()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a render error is kept in the tree's `last_render_error`, which the test does not inspect"
+    )]
     let _ = tree.render();
     let view = tree.view();
     let snapshot = TreeSnapshot::from_node(&view).expect("no two nodes share an identity");

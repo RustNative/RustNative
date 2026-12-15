@@ -169,6 +169,10 @@ async fn off_thread<T: Send + 'static>(
     std::thread::Builder::new()
         .name("rustnative-documents".to_owned())
         .spawn(move || {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the receiver may have hung up, and then no one is waiting for the answer"
+            )]
             let _ = sender.send(work());
         })
         .map_err(|error| ServiceError::new(format!("could not start a file thread: {error}")))?;
@@ -205,6 +209,10 @@ mod tests {
         assert_eq!(old, b"the old document", "the old file was never cut short");
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         drop(reader);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_file(path);
     }
 }

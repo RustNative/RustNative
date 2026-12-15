@@ -6,7 +6,12 @@
 //! in range, which this module's own
 //! `measurement_never_panics_on_pathologically_large_input` test exercises
 //! directly.
-#![allow(clippy::cast_sign_loss, clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+#![expect(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_possible_truncation,
+    reason = "every cast is preceded by a `.min`/`.max` establishing its range, as the module docs say"
+)]
 
 use super::geometry::Size;
 use crate::node::NodeKind;

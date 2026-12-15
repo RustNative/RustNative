@@ -49,6 +49,10 @@ fn a_task_panic_that_ends_the_run_leaves_one_report() {
     let folder = std::env::temp_dir()
         .join(format!("rustnative-task-crash-{}", std::process::id()))
         .join("crashes");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&folder);
     crash::install_in(folder.clone(), "1.0.0");
 
@@ -68,5 +72,9 @@ fn a_task_panic_that_ends_the_run_leaves_one_report() {
     assert_eq!(reports.len(), 1, "one report for one panic: {reports:#?}");
     assert!(!reports[0].contained, "it ended the run: {reports:#?}");
     assert!(reports[0].message.contains("a task ended the run on purpose"), "{reports:#?}");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(folder.parent().unwrap());
 }

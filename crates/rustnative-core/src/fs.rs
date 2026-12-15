@@ -97,6 +97,10 @@ fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     drop(file);
     if let Err(error) = written.and_then(|()| retry_sharing(|| std::fs::rename(&temporary, &path)))
     {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
@@ -146,6 +150,10 @@ fn umask() -> u32 {
             .open(&probe)
             .and_then(|file| file.metadata())
             .map(|metadata| metadata.permissions().mode() & 0o777);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_file(&probe);
         // The usual umask when the probe cannot be made.
         mode.map_or(0o022, |mode| !mode & 0o777)
@@ -260,6 +268,10 @@ mod tests {
     fn scratch(name: &str) -> PathBuf {
         let directory =
             std::env::temp_dir().join(format!("rustnative-fs-{name}-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         directory
@@ -339,6 +351,10 @@ mod tests {
         });
         assert_eq!(outcome.unwrap(), 3);
         let mut attempts = 0;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the test counts attempts; the outcome is not under test here"
+        )]
         let _ = retry_sharing(|| {
             attempts += 1;
             Err::<(), _>(io::Error::from_raw_os_error(33))

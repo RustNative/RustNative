@@ -89,6 +89,10 @@ pub fn new_token() -> io::Result<String> {
     let bytes = random_bytes()?;
     Ok(bytes.iter().fold(String::with_capacity(32), |mut token, byte| {
         use std::fmt::Write as _;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(token, "{byte:02x}");
         token
     }))
@@ -128,11 +132,13 @@ impl InspectServer {
                 if connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                     connections.fetch_sub(1, Ordering::SeqCst);
                     let busy = Reply::Error("too many inspection connections".into());
+                    #[expect(clippy::let_underscore_must_use, reason = "the refused client may already be gone; the connection is dropped either way")]
                     let _ = writeln!(stream, "{}", encode(&busy));
                     continue;
                 }
                 let slot = Slot(Arc::clone(&connections));
                 let (sender, wake, token) = (sender.clone(), Arc::clone(&wake), token.clone());
+                #[expect(clippy::let_underscore_must_use, reason = "a connection whose thread cannot be spawned is dropped, which the client sees as a closed connection")]
                 let _ = std::thread::Builder::new()
                     .name("rustnative-inspect-connection".into())
                     .spawn(move || {
@@ -184,6 +190,10 @@ impl InspectServer {
     pub fn poll(&self, mut answer: impl FnMut(&Request) -> Reply) -> usize {
         let mut answered = 0;
         while let Ok(pending) = self.requests.try_recv() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the receiver may have hung up, and then no one is waiting for the answer"
+            )]
             let _ = pending.reply.send(answer(&pending.request));
             answered += 1;
         }
@@ -194,6 +204,10 @@ impl InspectServer {
 impl Drop for InspectServer {
     fn drop(&mut self) {
         if let Some(file) = self.file.take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort cleanup: the path may already be gone"
+            )]
             let _ = std::fs::remove_file(file);
         }
     }
@@ -315,6 +329,10 @@ fn serve(
             Err(error) => {
                 if error.kind() == io::ErrorKind::InvalidData {
                     let refused = Reply::Error(format!("not a request: {error}"));
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the client may already be gone; the connection ends either way"
+                    )]
                     let _ = writeln!(writer, "{}", encode(&refused));
                 }
                 return;
@@ -329,6 +347,10 @@ fn serve(
                 if !secret::constant_time_eq(envelope.token.as_bytes(), token.as_bytes()) =>
             {
                 // Nothing further is read from a client without the token.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the client may already be gone; the connection ends either way"
+                )]
                 let _ = writeln!(writer, "{}", encode(&Reply::Error("wrong token".into())));
                 return;
             }

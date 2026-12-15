@@ -15,6 +15,10 @@ const KEY: &str = "main/editor#draft";
 fn store_with(fixture: &str) -> FileStateStore {
     let directory = std::env::temp_dir()
         .join(format!("rustnative-state-format-{fixture}-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&directory);
     let store = FileStateStore::in_directory(&directory).unwrap();
     store.save(KEY, b"placeholder").unwrap();

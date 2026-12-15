@@ -261,6 +261,10 @@ mod tests {
         // Every prefix of a valid stream but the whole is truncated or
         // decodes fewer frames; none panics.
         for end in 0..bytes.len() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "only that this does not panic is under test, not what it returns"
+            )]
             let _ = decode(&bytes[..end], &TRACE);
         }
         assert_eq!(decode(&[9, 0], &TRACE), Err(CompactError::UnknownMessage(9)));

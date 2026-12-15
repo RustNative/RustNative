@@ -1035,6 +1035,10 @@ impl Application {
         };
         self.theme = theme;
         for entry in self.windows.values_mut() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a render error is kept in that window's tree as `last_render_error` and surfaced by the host"
+            )]
             let _ = entry.components.set_theme(self.theme.clone());
         }
         self.apply_queued_window_commands();

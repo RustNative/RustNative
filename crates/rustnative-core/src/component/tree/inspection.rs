@@ -84,6 +84,10 @@ impl ComponentTree {
             priority: crate::scheduler::Priority::Normal,
         });
         self.drain_messages();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
+        )]
         let _ = self.render_pass(false);
         Ok(())
     }
@@ -157,6 +161,10 @@ impl ComponentTree {
         for id in readers {
             self.dirty.entry(id).or_insert(crate::component::RenderCause::Environment(locale));
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
+        )]
         let _ = self.render_pass(false);
     }
 

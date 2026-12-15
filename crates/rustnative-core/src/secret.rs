@@ -202,6 +202,10 @@ mod tests {
     fn scratch(name: &str) -> PathBuf {
         let path = std::env::temp_dir()
             .join(format!("rustnative-secret-test-{}-{name}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&path);
         path
     }
