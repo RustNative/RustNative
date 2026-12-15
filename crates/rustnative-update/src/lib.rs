@@ -46,6 +46,7 @@
 //! match, and rewrites it strictly, so an installation from before the
 //! strict parser keeps updating and launching.
 
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 use std::cmp::Ordering;

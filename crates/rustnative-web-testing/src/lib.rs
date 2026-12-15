@@ -16,6 +16,7 @@
 //! [`StaticServer`] serves fixed responses on a loopback port, for pages a
 //! test builds itself.
 
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 use std::collections::{HashMap, VecDeque};

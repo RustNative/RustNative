@@ -16,6 +16,7 @@
 //!
 //! The guide is `docs/components.md`; the tokens are `docs/tokens.md`.
 
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod behaviour;

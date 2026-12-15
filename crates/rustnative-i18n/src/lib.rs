@@ -48,6 +48,7 @@
 //! assert_eq!(catalogues.format("pl", "inbox", &[("n", Arg::Number(3))]), "3 wiadomości");
 //! ```
 
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 use std::collections::BTreeMap;

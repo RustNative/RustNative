@@ -15,6 +15,7 @@
 //!
 //! The crate depends on `rustnative-core` alone: a host member adds its own
 //! I/O and nothing here knows which host it is.
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod damage;

@@ -21,6 +21,7 @@
 //! starts off, remembers the person's choice, and an OTLP exporter sends
 //! nothing without it (`docs/telemetry-policy.md`).
 
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod conventions;

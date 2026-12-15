@@ -36,6 +36,7 @@
 //!   `RUSTNATIVE_BLESS=1`.
 //! - The realized model is built from the diff's operations, and in debug
 //!   builds checked against the snapshot after every realization.
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 mod app;

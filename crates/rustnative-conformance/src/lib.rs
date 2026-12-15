@@ -14,6 +14,7 @@
 //!   headless backend in `tests/guarantees.rs`, Windows in its own test
 //!   module over its native harness;
 //! - **layout conformance** (`tests/layout_conformance.rs`).
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod builder_cases;

@@ -15,6 +15,7 @@
 //! - [`device`]: device desired and reported state, and messaging with
 //!   stated delivery guarantees (an in-process broker and MQTT 3.1.1).
 
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 #[cfg(feature = "net")]

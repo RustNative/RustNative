@@ -5,6 +5,7 @@
 //! native spans, so a diagnostic points at the attribute, element, or class
 //! string in the `.rs` file with no remapping. Use them through
 //! `rustnative-core`, which re-exports them.
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 use std::collections::HashMap;

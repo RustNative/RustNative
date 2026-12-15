@@ -7,6 +7,7 @@
 //! compile error with SQLite's own message; the row type is inferred from
 //! the result columns.
 
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 use std::collections::HashMap;

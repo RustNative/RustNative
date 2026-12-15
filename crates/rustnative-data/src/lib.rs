@@ -37,6 +37,7 @@
 //! - [`ImageLoader`]'s disk entries have a new format (they record their
 //!   URL). Entries written before it are fetched again and replaced.
 
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod batch;

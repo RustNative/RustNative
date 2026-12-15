@@ -19,6 +19,7 @@
 //! Everything but the actor contract and its edge adapter needs the
 //! `local` feature (the default): SQLite, and a multi-threaded runtime.
 
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod actor;

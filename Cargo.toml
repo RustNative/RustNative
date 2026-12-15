@@ -160,10 +160,15 @@ cast_possible_truncation = "deny"
 cast_possible_wrap = "deny"
 cast_sign_loss = "deny"
 cast_precision_loss = "deny"
-# Integer arithmetic that can silently wrap in release builds. `warn`, not
-# `deny`: the layout engine is exhaustively saturating, but bookkeeping
-# arithmetic on collection lengths and loop counters is not a hazard worth
-# rewriting.
+# Integer arithmetic that can silently wrap in release builds. Not linted:
+# the layout engine is exhaustively saturating, but bookkeeping arithmetic
+# on collection lengths and loop counters is not a hazard worth rewriting.
+# What catches a wrap instead is running it: `overflow-checks` is on in
+# `dev` and `test` (Cargo's default, stated below) and in `bench`, so
+# benchmarks and an optimized test run panic on overflow rather than
+# wrapping silently. `cargo test --release` uses the `release` profile,
+# which keeps release semantics; the optimized run with checks is
+# `cargo test --profile bench`.
 arithmetic_side_effects = "allow"
 # Indexing that can panic. Slice/map indexing in this workspace is either on
 # a collection the same function just built or guarded by a preceding
@@ -177,3 +182,9 @@ indexing_slicing = "allow"
 # `char_indices`) or carries an `#[allow]` saying why its index is a
 # boundary (a `find` of an ASCII byte, a `char_indices` position).
 string_slice = "warn"
+
+[profile.test]
+overflow-checks = true
+
+[profile.bench]
+overflow-checks = true

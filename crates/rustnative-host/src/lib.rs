@@ -50,6 +50,7 @@
 //! (`rustnative_web::capability`). The headless backend is for tests
 //! (`rustnative-headless`).
 
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 use std::fmt;

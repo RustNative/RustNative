@@ -48,6 +48,7 @@
 //! a container's axis (`flex-row` — it is the element), border widths and
 //! per-side or per-corner values (no typed property), and the cascade's
 //! keywords.
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod capability;

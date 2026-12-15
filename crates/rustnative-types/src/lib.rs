@@ -17,6 +17,7 @@
 //! assert_eq!(Color::from(0x00FF00), Color::rgb(0, 255, 0));
 //! ```
 #![no_std]
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod color;

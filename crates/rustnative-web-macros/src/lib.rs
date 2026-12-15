@@ -5,6 +5,7 @@
 //!   `docs/web/client-subset.md`).
 //! - `#[server]` on an `async fn`: a typed server function, one definition
 //!   whose handler exists only on the server (Web milestone H).
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 use proc_macro::TokenStream;

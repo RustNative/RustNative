@@ -24,6 +24,7 @@
 //! assert!(builder.contains("label_with_layout"));
 //! # Ok::<(), syn::Error>(())
 //! ```
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod ast;
