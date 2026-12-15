@@ -22,6 +22,10 @@ fn run(database: &std::path::Path, crash: Option<&str>) -> std::process::Output 
 
 fn clean(database: &std::path::Path) {
     for suffix in ["", "-wal", "-shm"] {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_file(format!("{}{suffix}", database.display()));
     }
 }

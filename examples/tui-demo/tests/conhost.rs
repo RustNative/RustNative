@@ -155,12 +155,20 @@ impl Drop for Shell {
     fn drop(&mut self) {
         // SAFETY: leaving whatever console this process is attached to.
         unsafe { FreeConsole() };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the console host may already have exited"
+        )]
         let _ = std::process::Command::new("taskkill")
             .args(["/F", "/T", "/PID", &self.0.id().to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only reaps the child; its exit status is not needed here"
+        )]
         let _ = self.0.wait();
     }
 }

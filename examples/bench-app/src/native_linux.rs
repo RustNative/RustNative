@@ -26,6 +26,10 @@ fn wait_for(phase: StartupPhase) {
 fn on_gtk<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> R {
     let (reply, answer) = std::sync::mpsc::channel();
     gtk::glib::MainContext::default().invoke(move || {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the receiver may have hung up, and then no one is waiting for the answer"
+        )]
         let _ = reply.send(work());
     });
     answer.recv().expect("the GTK thread answers")

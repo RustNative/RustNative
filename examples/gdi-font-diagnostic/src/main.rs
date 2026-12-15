@@ -104,5 +104,6 @@ fn main() {
 
     println!();
     println!("Press Enter to exit (so you can inspect this process's handle count first)...");
+    #[expect(clippy::let_underscore_must_use, reason = "only waits for a key press before exiting")]
     let _ = std::io::stdin().read(&mut [0u8]);
 }

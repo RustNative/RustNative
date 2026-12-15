@@ -209,7 +209,10 @@ impl Component for CounterPanel {
             // than collapsed into the wildcard alone, since collapsing it
             // would lose exactly that value for a lint whose concern
             // (identical arm bodies) doesn't apply to documentation intent.
-            #[allow(clippy::match_same_arms)]
+            #[expect(
+                clippy::match_same_arms,
+                reason = "the arms are listed apart to document which events are deliberately ignored"
+            )]
             Event::KeyDown { .. }
             | Event::TextInput { .. }
             | Event::TextChanged { .. }

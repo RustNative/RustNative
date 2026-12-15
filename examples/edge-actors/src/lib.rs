@@ -79,6 +79,10 @@ impl Actor for Document {
 
     async fn alarm(&mut self, context: &ActorContext) {
         self.reminders += 1;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the reminders are kept in memory; storage only survives a restart"
+        )]
         let _ = context.storage().put("reminders", &self.reminders);
     }
 }

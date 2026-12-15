@@ -188,6 +188,10 @@ fn home_script_bytes(unrelated: usize) -> usize {
     let folder =
         std::env::temp_dir().join(format!("rn-web-bench-{}-{unrelated}", std::process::id()));
     let report = site.export(&folder).expect("the export");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&folder);
     report.routes.iter().find(|route| route.path == "/").map_or(0, |route| route.script_bytes)
 }

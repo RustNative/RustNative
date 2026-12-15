@@ -40,6 +40,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     application
         .into_service()
         .serve(listener, async {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "if Ctrl-C cannot be listened for, the demo shuts down at once"
+            )]
             let _ = tokio::signal::ctrl_c().await;
         })
         .await?;

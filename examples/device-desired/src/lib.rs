@@ -183,6 +183,10 @@ impl Cloud {
             // A payload that is not a report, or a report ahead of what
             // the cloud desired, is not recorded.
             if let Ok(report) = decode::<Config>(&message.payload) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a report that cannot be sent now is sent with the next change"
+                )]
                 let _ = self.twin.report(report);
             }
         }
