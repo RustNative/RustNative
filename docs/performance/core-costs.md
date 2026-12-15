@@ -13,7 +13,7 @@ A flat tree of 10,000 labels, and its snapshot:
 
 | Figure | Value |
 |---|---|
-| Tree, per node | 1241 B |
+| Tree, per node | 1225 B |
 | Snapshot, per node | 2367 B |
 | Allocations, per node | 5.0 |
 
@@ -25,7 +25,7 @@ the tree's drop complete for a chain of nested columns:
 | Depth | Stack |
 |---|---|
 | 100 | 67 KiB |
-| 128 (`Node::MAX_DEPTH`) | 67 KiB |
+| 128 (`Node::MAX_DEPTH`) | 131 KiB |
 
 Rendering, layout, and diffing recurse once per level, so a deep
 enough tree would overflow any stack, which aborts the process. The core refuses
@@ -48,10 +48,21 @@ a third.
 
 | Path | 1,000 nodes | 10,000 nodes |
 |---|---|---|
-| Snapshot | 8.34 ms | 74.72 ms |
-| Diff (one leaf changed) | 0.68 ms | 9.81 ms |
-| Layout | 2.06 ms | 12.53 ms |
+| Snapshot | 6.77 ms | 79.59 ms |
+| Diff (one leaf changed) | 1.02 ms | 16.36 ms |
+| Layout | 1.56 ms | 19.56 ms |
 
-These times predate the depth limit: a snapshot now also measures the tree's
-depth first, one more walk over the nodes. Re-measuring is owed on a quiet
-machine (`OWED.md`).
+Those three are the full pipeline a backend that rebuilds each render runs.
+Incrementally (`TreeSnapshot::update` and `LayoutEngine::relayout`, L3-F30),
+one leaf of a balanced tree ten children wide changing to text of the same
+length costs the path to it and the siblings along that path, so the time
+barely grows with the tree:
+
+| Path | 1,111 nodes | 11,111 nodes |
+|---|---|---|
+| Update and relayout (one leaf changed) | 0.39 ms | 0.51 ms |
+
+A change that moves its neighbours lays out what it moves (siblings sharing a
+row's space, say), and a flat list of n children re-plans all n on any change
+among them; a long list belongs in a virtual list. The step-count ratio is the
+budget `update_ratio_1e4_1e3` in `budgets/core.toml`.
