@@ -32,6 +32,11 @@
 //! | declarations | `d…` | a `classes!`/`styles!` set, conditions as media queries and pseudo-classes |
 //! | node | `n…` | a set's width, height, self-alignment, and display, which depend on the parent |
 
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "every result this module discards is a `write!` into a `String`, which cannot fail"
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 

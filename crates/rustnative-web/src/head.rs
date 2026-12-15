@@ -218,10 +218,18 @@ impl Sitemap {
         for (path, modified) in &self.pages {
             let mut location = String::new();
             escape_into(&mut location, &format!("{}{path}", self.base));
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(xml, "  <url><loc>{location}</loc>");
             if let Some(modified) = modified {
                 let mut date = String::new();
                 escape_into(&mut date, modified);
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "formatting into a `String` cannot fail"
+                )]
                 let _ = write!(xml, "<lastmod>{date}</lastmod>");
             }
             xml.push_str("</url>\n");

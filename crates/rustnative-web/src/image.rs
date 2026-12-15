@@ -176,6 +176,10 @@ impl ImageStore {
             if !srcset.is_empty() {
                 srcset.push_str(", ");
             }
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(srcset, "/_rn/img/{hash}-{width}.webp {width}w");
         }
         (largest, srcset)

@@ -206,6 +206,10 @@ impl<M: Send + 'static> Effects<M> {
         self.push("dbPut", json!([store, key, value]), move |services| {
             let storage = services.storage().cloned()?;
             Some(Box::pin(async move {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a fire-and-forget command: the client has no channel to report its failure back"
+                )]
                 let _ = storage.set(name, bytes).await;
                 None
             }))

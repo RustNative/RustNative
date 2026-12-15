@@ -265,6 +265,10 @@ impl Font {
         let gap = f64::from(metrics.leading) / units / adjust * 100.0;
         let family = self.family.replace(['"', '\\'], "");
         let mut css = String::new();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(
             css,
             "@font-face{{font-family:\"{family}\";src:url({url}) format(\"truetype\");font-weight:{};font-display:swap}}\

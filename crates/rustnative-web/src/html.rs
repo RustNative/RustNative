@@ -233,6 +233,7 @@ pub fn render_into(out: &mut String, element: &Element) {
             Child::Element(child) => render_into(out, child),
         }
     }
+    #[expect(clippy::let_underscore_must_use, reason = "formatting into a `String` cannot fail")]
     let _ = write!(out, "</{tag}>");
 }
 

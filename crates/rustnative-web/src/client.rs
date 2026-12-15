@@ -422,6 +422,7 @@ impl<M: Send + 'static> Effects<M> {
         self.push("copy", serde_json::json!([text.clone()]), move |services| {
             let clipboard = services.clipboard().cloned()?;
             Some(Box::pin(async move {
+                #[expect(clippy::let_underscore_must_use, reason = "a fire-and-forget command: the client has no channel to report its failure back")]
                 let _ = clipboard.write_text(text).await;
                 None
             }))
@@ -436,6 +437,7 @@ impl<M: Send + 'static> Effects<M> {
         self.push("store", serde_json::json!([key.clone(), value.clone()]), move |services| {
             let storage = services.storage().cloned()?;
             Some(Box::pin(async move {
+                #[expect(clippy::let_underscore_must_use, reason = "a fire-and-forget command: the client has no channel to report its failure back")]
                 let _ = storage.set(key, value.to_string().into_bytes()).await;
                 None
             }))
@@ -468,6 +470,7 @@ impl<M: Send + 'static> Effects<M> {
         self.push("notify", serde_json::json!([title.clone(), body.clone()]), move |services| {
             let system = services.system().cloned()?;
             Some(Box::pin(async move {
+                #[expect(clippy::let_underscore_must_use, reason = "a fire-and-forget command: the client has no channel to report its failure back")]
                 let _ = system.notify(title, body).await;
                 None
             }))

@@ -105,6 +105,10 @@ fn content_type(path: &str) -> &'static str {
 #[test]
 fn an_exported_site_works_from_a_static_host() {
     let folder = std::env::temp_dir().join(format!("rn-export-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&folder);
     let report = site().export(&folder).unwrap();
 
@@ -189,6 +193,10 @@ fn an_exported_site_works_from_a_static_host() {
             .all(|line| !line.contains("Content Security Policy") && !line.contains("rn:mismatch")),
         "{console:?}"
     );
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&folder);
 }
 

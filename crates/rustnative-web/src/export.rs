@@ -288,6 +288,10 @@ impl Site {
             )
         };
         let mut out = String::new();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(
             out,
             "/*\n  Content-Security-Policy: {}\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  \
@@ -295,6 +299,10 @@ impl Site {
             csp(false)
         );
         for path in wasm_pages {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(
                 out,
                 "{path}\n  ! Content-Security-Policy\n  Content-Security-Policy: {}\n\n",

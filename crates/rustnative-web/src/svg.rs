@@ -3,6 +3,11 @@
 //! before any script runs — rather than pixels painted by script into a
 //! `<canvas>` after load.
 
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "every result this module discards is a `write!` into a `String`, which cannot fail"
+)]
+
 use std::fmt::Write as _;
 
 use rustnative_core::{Color, DrawCommand, DrawList, Paint, Path, PathSegment, RectF, Transform2D};

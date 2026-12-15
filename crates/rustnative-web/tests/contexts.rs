@@ -231,6 +231,10 @@ fn sheet_for(family: &str) -> String {
             weight: 400,
         }));
     let mut sheet = StyleSheet::new();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "only that this does not panic is under test, not what it returns"
+    )]
     let _ = Realizer::new(&mut sheet, "", &node).root(&node);
     sheet.rules_css()
 }
