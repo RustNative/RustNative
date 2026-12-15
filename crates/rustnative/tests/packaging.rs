@@ -48,6 +48,10 @@ fn packaged_project() -> &'static PathBuf {
     PROJECT.get_or_init(|| {
         let parent =
             std::env::temp_dir().join(format!("rustnative-package-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&parent);
         std::fs::create_dir_all(&parent).expect("a scratch folder");
         let created = rustnative()
@@ -177,6 +181,10 @@ fn sha256_of(data: &[u8]) -> String {
     use std::fmt::Write as _;
 
     Sha256::digest(data).iter().fold(String::new(), |mut hex, byte| {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(hex, "{byte:02x}");
         hex
     })
@@ -189,6 +197,10 @@ fn the_msix_packs_and_unpacks_with_the_manifest_rf_toml_describes() {
 
     let makeappx = makeappx().expect("this machine has the Windows SDK: it packed the MSIX");
     let unpacked = package_dir().join("unpacked");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&unpacked);
     let output = Command::new(makeappx)
         .arg("unpack")

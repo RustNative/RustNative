@@ -149,11 +149,19 @@ impl Report {
         let mut out = String::from("Toolchains\n");
         for check in &self.checks {
             let mark = if check.ok { "ok  " } else { "MISS" };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = writeln!(out, "  [{mark}] {:<32} {}", check.name, check.detail);
         }
         out.push_str("\nPlatforms\n");
         for platform in &self.platforms {
             let mark = if platform.ready { "ok  " } else { "--  " };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = writeln!(out, "  [{mark}] {:<32} {}", platform.platform, platform.detail);
         }
         out

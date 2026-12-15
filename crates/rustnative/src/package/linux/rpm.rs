@@ -569,6 +569,10 @@ mod tests {
         );
         let check = run(&["--checksig", "--nosignature"]);
         assert!(check.contains("digests OK"), "{check}");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

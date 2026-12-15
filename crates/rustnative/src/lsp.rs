@@ -630,6 +630,10 @@ pub fn serve(server: &str) -> Result<()> {
             }
             Routed::Client(message) => {
                 let mut out = client_out.lock().unwrap_or_else(PoisonError::into_inner);
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the editor may already have closed the stream, and then no one reads the message"
+                )]
                 let _ = write_message(&mut *out, &message);
             }
             Routed::Drop => {}
@@ -639,7 +643,15 @@ pub fn serve(server: &str) -> Result<()> {
         }
     }
     drop(server_in);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "only reaps the child; its exit status is not needed here"
+    )]
     let _ = child.wait();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the worker's panic, if any, was already reported by the panic hook"
+    )]
     let _ = to_client.join();
     Ok(())
 }
@@ -679,10 +691,18 @@ pub fn echo_server() -> Result<()> {
                     "message": "echo diagnostic"
                 }]}
             });
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the editor may already have closed the stream, and then no one reads the message"
+            )]
             let _ = write_message(&mut out, &notification);
         } else if let Some(id) = message.get("id") {
             let response =
                 json!({ "jsonrpc": "2.0", "id": id, "result": { "echo": message["params"] } });
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the editor may already have closed the stream, and then no one reads the message"
+            )]
             let _ = write_message(&mut out, &response);
         }
     }
@@ -773,6 +793,10 @@ mod tests {
                 .and_then(Value::as_str)
                 .is_some_and(|text| text.contains("ColumnStyle::gap"))
         );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
     }
 

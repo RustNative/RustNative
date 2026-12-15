@@ -23,6 +23,10 @@ const TOKENS: &str = r##"{
 #[test]
 fn a_token_file_becomes_the_theme_block() {
     let project = std::env::temp_dir().join(format!("rustnative-tokens-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&project);
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(
@@ -65,5 +69,9 @@ fn a_token_file_becomes_the_theme_block() {
     assert!(run().status.success());
     let again = std::fs::read_to_string(project.join("app.css")).unwrap();
     assert_eq!(again.matches("tokens:begin").count(), 1, "replaced, not appended");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(project);
 }

@@ -234,6 +234,10 @@ mod tests {
             remapped.contains(&format!("  | {}^^^ expected `i32`", " ".repeat(source_column - 1))),
             "{remapped}"
         );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
     }
 

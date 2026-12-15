@@ -263,6 +263,10 @@ fn build_msix(
         })?;
 
     let layout = msix::layout_directory(output, &config.app.name);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&layout);
     let icon = config.app.icon.as_ref().map(|icon| root.join(icon));
     msix::lay_out(&layout, executable, config, icon.as_deref())?;

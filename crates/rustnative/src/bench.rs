@@ -274,6 +274,10 @@ fn numbers(value: &Value) -> BTreeMap<String, f64> {
 /// target folder so nothing else's cache helps.
 fn build_times(root: &Path) -> Result<BTreeMap<String, f64>> {
     let target = root.join("target").join("bench-build");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&target);
     let build = || {
         let mut command = cargo();
@@ -322,6 +326,10 @@ fn first_run(root: &Path, target: &Path) -> Result<f64> {
     let exe = std::env::current_exe().map_err(io("find rustnative itself"))?;
     // Outside the framework's workspace, as a developer's project is.
     let parent = std::env::temp_dir().join("rustnative-bench-first-run");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&parent);
     std::fs::create_dir_all(&parent).map_err(io("create the first-run folder"))?;
     let started = Instant::now();
@@ -743,6 +751,10 @@ fn serverless(root: &Path) -> Result<BTreeMap<String, f64>> {
     }
     timed_get(port, "/")?;
     measured.insert("lambda_warm_ms".to_owned(), median(warm));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the worker's panic, if any, was already reported by the panic hook"
+    )]
     let _ = emulator.join();
 
     // The edge module: compiled once per host, instantiated per request.

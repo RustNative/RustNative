@@ -155,6 +155,10 @@ fn issue_token(port: u16, kind: TokenKind) -> Result<(String, PathBuf)> {
     // A new file, created private (never an old one whose mode someone else
     // set), then renamed into place so a client never reads half of it.
     let fresh = path.with_extension("token.new");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_file(&fresh);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -444,6 +448,10 @@ pub fn run_update(here: &Path, command: UpdateCommand) -> Result<()> {
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut out, byte| {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(out, "{byte:02x}");
         out
     })

@@ -234,11 +234,19 @@ pub fn desktop_entry(config: &Config, kind: AppKind) -> String {
         ),
     };
     if let Some(description) = &app.description {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = writeln!(entry, "Comment={description}");
     }
     if !app.url_schemes.is_empty() {
         entry.push_str("MimeType=");
         for scheme in &app.url_schemes {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(entry, "x-scheme-handler/{scheme};");
         }
         entry.push('\n');
@@ -530,6 +538,10 @@ pub fn build_appimage(
     let binary = read(executable, "the built executable")?;
     let icon = icon.map(|icon| read(icon, "the icon")).transpose()?;
     let appdir = output.join(format!("{}.AppDir", config.app.name));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&appdir);
     let mut files = installed_files(config, kind, &binary, icon.as_deref(), "usr/");
     // The AppDir's root holds the desktop entry, the icon, and `AppRun`.
@@ -667,6 +679,10 @@ mod tests {
         std::fs::write(&path, desktop_entry(&config(), AppKind::Desktop)).expect("written");
         let output = std::process::Command::new(tool).arg(&path).output().expect("runs");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -692,6 +708,10 @@ mod tests {
         let report = String::from_utf8_lossy(&output.stdout).into_owned()
             + &String::from_utf8_lossy(&output.stderr);
         assert!(!report.lines().any(|line| line.starts_with("E:")), "{report}");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -823,6 +843,10 @@ mod tests {
         };
         assert!(run("-I").contains("Package: notes"));
         assert!(run("-c").contains("./usr/bin/notes"));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&directory);
     }
 
@@ -838,6 +862,10 @@ mod tests {
             build_pacman(&directory, &executable, None, &config, AppKind::Desktop).expect("built");
         let expected = format!("notes-{}-1-{}.pkg.tar", config.app.version, pacman_architecture());
         assert_eq!(pacman.file_name().and_then(|name| name.to_str()), Some(expected.as_str()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

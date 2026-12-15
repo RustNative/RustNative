@@ -14,6 +14,11 @@
 //! - `traceability.json`: requirement ids mapped to the tests that verify
 //!   them, from `// req: ID` annotations in the project's tests.
 
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "every result this module discards is a `write!` into a `String`, which cannot fail"
+)]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;

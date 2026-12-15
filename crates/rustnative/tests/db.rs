@@ -14,6 +14,10 @@ use rustnative_server::db::rusqlite;
 #[test]
 fn migrations_come_from_the_model() {
     let project = std::env::temp_dir().join(format!("rustnative-db-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&project);
     std::fs::create_dir_all(project.join("migrations")).unwrap();
     std::fs::write(
@@ -59,6 +63,10 @@ fn migrations_come_from_the_model() {
         run(&["db", "rollback", "app.db", "--to", "0001_users"])
             .contains("reversed 0002_rename_name")
     );
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(project);
 }
 
@@ -66,6 +74,10 @@ fn migrations_come_from_the_model() {
 /// and a runner that returns whether the command succeeded and its output.
 fn project(name: &str) -> (std::path::PathBuf, impl Fn(&[&str]) -> (bool, String)) {
     let project = std::env::temp_dir().join(format!("rustnative-db-{name}-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&project);
     std::fs::create_dir_all(project.join("migrations")).unwrap();
     std::fs::write(
@@ -125,6 +137,10 @@ fn rollback_to_a_name_not_applied_is_refused_and_reverses_nothing() {
     let (ok, text) = run(&["db", "rollback", "app.db", "--to", "0001_user"]);
     assert!(!ok && text.contains("0001_user"), "{text}");
     assert_eq!(applied(&project.join("app.db")), ["0001_users", "0002_notes"]);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(project);
 }
 
@@ -158,6 +174,10 @@ fn a_database_that_does_not_exist_is_refused_not_created() {
     assert_eq!(std::fs::metadata(project.join("empty.db")).unwrap().len(), 0);
     assert!(run(&["db", "migrate", "prdo.db", "--create"]).0);
     assert_eq!(applied(&project.join("prdo.db")), ["0001_users", "0002_notes"]);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(project);
 }
 
@@ -188,6 +208,10 @@ fn a_possible_rename_is_never_dropped_unasked() {
     assert!(ok, "{text}");
     let up = std::fs::read_to_string(project.join("migrations/0003_rename.up.sql")).unwrap();
     assert!(up.contains("DROP COLUMN name"), "{up}");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(project);
 }
 
@@ -199,6 +223,10 @@ fn diff_refuses_a_history_it_cannot_read() {
     let (ok, text) = run(&["db", "diff", "again", "--rename", "users.name:display_name"]);
     assert!(!ok && text.contains("migrations"), "{text}");
     assert!(!project.join("migrations/0001_again.up.sql").exists());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(project);
 }
 
@@ -216,6 +244,10 @@ fn squash_keeps_deployed_databases_current() {
     let fresh = rusqlite::Connection::open(project.join("fresh.db")).unwrap();
     assert!(fresh.prepare("SELECT id, name FROM users").is_ok());
     assert!(fresh.prepare("SELECT id, title FROM notes").is_ok());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(project);
 }
 
@@ -245,5 +277,9 @@ fn the_first_administrator_is_granted_from_the_command_line() {
     assert!(!ok && text.contains("already"), "a one-time grant: {text}");
     assert_eq!(admins(), ["ada"]);
     drop(connection);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(project);
 }

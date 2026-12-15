@@ -101,11 +101,27 @@ pub fn write_response(
         if name.eq_ignore_ascii_case("content-length") || name.eq_ignore_ascii_case("connection") {
             continue;
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(head, "{name}: {value}\r\n");
     }
     head.push_str("\r\n");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+    )]
     let _ = stream.write_all(head.as_bytes());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+    )]
     let _ = stream.write_all(body);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+    )]
     let _ = stream.flush();
 }
 

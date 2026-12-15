@@ -5,6 +5,11 @@
 //! `rsx!` macro uses, so what `expand` prints is exactly what the compiler
 //! sees and what `fmt` accepts is exactly what the compiler accepts.
 
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "every result this module discards is a `write!` into a `String`, which cannot fail"
+)]
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;

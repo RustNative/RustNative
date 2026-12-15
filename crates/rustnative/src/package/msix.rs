@@ -33,6 +33,10 @@ pub fn manifest(config: &Config) -> String {
     let protocols = app.url_schemes.iter().fold(String::new(), |mut protocols, scheme| {
         use std::fmt::Write as _;
 
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(
             protocols,
             "      <uap:Extension Category=\"windows.protocol\">\n\
@@ -55,6 +59,10 @@ pub fn manifest(config: &Config) -> String {
         .fold(String::new(), |mut out, (element, name)| {
             use std::fmt::Write as _;
 
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = writeln!(out, "    <{element} Name=\"{}\" />", escape(name));
             out
         });

@@ -51,7 +51,12 @@ struct Process(Child);
 
 impl Drop for Process {
     fn drop(&mut self) {
+        #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
         let _ = self.0.kill();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only reaps the child; its exit status is not needed here"
+        )]
         let _ = self.0.wait();
     }
 }
@@ -289,6 +294,10 @@ impl Shapes {
 impl Drop for Shapes {
     fn drop(&mut self) {
         self.processes.clear();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
@@ -559,6 +568,10 @@ fn a_function_deployment_previews_promotes_and_rolls_back() {
     // The control token goes in a per-user directory: this test's own.
     let runtime =
         std::env::temp_dir().join(format!("rustnative-deploy-run-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&runtime);
     let _deployment = Process(
         Command::new(env!("CARGO_BIN_EXE_rustnative"))
@@ -614,5 +627,9 @@ fn a_function_deployment_previews_promotes_and_rolls_back() {
     assert_eq!(served_by(None), "r2");
     deploy(&["rollback"]);
     assert_eq!(served_by(None), "r1");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&runtime);
 }

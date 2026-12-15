@@ -177,6 +177,10 @@ fn fetch(request: &[u8], allowed: &[String], timeout: Duration) -> serde_json::V
     let Ok(mut stream) = TcpStream::connect(authority) else {
         return failed(format!("could not connect to {authority}"));
     };
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "without the timeout the read still ends when the module closes its output"
+    )]
     let _ = stream.set_read_timeout(Some(timeout.max(Duration::from_millis(1))));
     let method = request["method"].as_str().unwrap_or("GET");
     let body = request["body"].as_str().unwrap_or_default();
@@ -186,6 +190,10 @@ fn fetch(request: &[u8], allowed: &[String], timeout: Duration) -> serde_json::V
     );
     for pair in request["headers"].as_array().into_iter().flatten() {
         if let (Some(name), Some(value)) = (pair[0].as_str(), pair[1].as_str()) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(head, "{name}: {value}\r\n");
         }
     }
@@ -194,6 +202,10 @@ fn fetch(request: &[u8], allowed: &[String], timeout: Duration) -> serde_json::V
         return failed("could not send".into());
     }
     let mut response = Vec::new();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the response read so far is what is answered"
+    )]
     let _ = stream.read_to_end(&mut response);
     let split = response
         .windows(4)
@@ -637,6 +649,10 @@ fn linker(engine: &Engine, module: &Module) -> Result<Linker<State>> {
         if let ExternType::Func(ty) = import.ty() {
             let returns_errno = ty.results().len() == 1;
             // Refused (as a duplicate) for the calls defined above.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "an import the linker already defines keeps its definition"
+            )]
             let _ = linker.func_new(WASI, import.name(), ty.clone(), move |_, _, results| {
                 if returns_errno {
                     results[0] = wasmi::Val::I32(ENOSYS);
@@ -812,6 +828,10 @@ impl Host {
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.ceiling);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "fuel metering is enabled on this engine, so setting fuel cannot fail"
+        )]
         let _ = store.set_fuel(fuel);
         let mut memory_bytes = 0;
         let run = self
@@ -884,6 +904,10 @@ pub fn serve_on(listener: &TcpListener, module: &Path, options: WagiOptions) -> 
         }
     }
     for worker in workers {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the worker's panic, if any, was already reported by the panic hook"
+        )]
         let _ = worker.join();
     }
     Ok(())

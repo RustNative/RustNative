@@ -33,6 +33,10 @@ fn stderr(output: &Output) -> String {
 fn project(name: &str) -> PathBuf {
     let parent =
         std::env::temp_dir().join(format!("rustnative-android-{name}-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&parent);
     std::fs::create_dir_all(&parent).unwrap();
     let output = rustnative()

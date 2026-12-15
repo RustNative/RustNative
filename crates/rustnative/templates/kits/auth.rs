@@ -166,6 +166,10 @@ async fn sign_in(
     // The same answer, after the same work, for an unknown name and a
     // wrong password.
     let Some((id, hash, admin)) = row else {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "checked only to spend the same time as for a known name; the answer means nothing"
+        )]
         let _ = password::verify(&credentials.password, UNKNOWN_NAME_HASH);
         return Err(ServerError::unauthorized());
     };

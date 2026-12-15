@@ -127,6 +127,10 @@ impl Runtime {
                 if let Some(sender) = sender {
                     let reply =
                         if outcome == "response" { Ok(request.body) } else { Err(request.body) };
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                    )]
                     let _ = sender.send(reply);
                     write_response(&mut stream, 202, &[], b"");
                     return;
@@ -295,7 +299,12 @@ impl Instance {
 
     fn replace(&mut self) {
         if let Some(mut child) = self.child.take() {
+            #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
             let _ = child.kill();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "only reaps the child; its exit status is not needed here"
+            )]
             let _ = child.wait();
         }
     }
@@ -351,6 +360,10 @@ pub fn serve_on(front: &TcpListener, binary: &Path, options: LambdaOptions) -> R
         }
     }
     for worker in workers {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the worker's panic, if any, was already reported by the panic hook"
+        )]
         let _ = worker.join();
     }
     Ok(())

@@ -29,6 +29,10 @@ fn workspace() -> PathBuf {
 fn scratch(name: &str) -> PathBuf {
     let directory =
         std::env::temp_dir().join(format!("rustnative-cli-{name}-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("a scratch folder");
     directory
@@ -414,6 +418,10 @@ fn the_lsp_proxy_maps_documents_and_diagnostics() {
     );
     send(&mut input, serde_json::json!({ "jsonrpc": "2.0", "method": "exit" }));
     drop(input);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "only reaps the child; its exit status is not needed here"
+    )]
     let _ = child.wait();
 }
 

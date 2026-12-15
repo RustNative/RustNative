@@ -14,6 +14,10 @@ use std::process::{Command, Output};
 
 fn project(name: &str, cargo: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("rustnative-{name}-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(
@@ -73,6 +77,10 @@ fn a_package_is_checked_before_it_is_added() {
 
     let found = run(&root, &["search", "battery"]);
     assert!(text(&found).contains("package-battery 0.1.0"), "{}", text(&found));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -98,7 +106,15 @@ fn kits_are_written_in_order_on_the_server_model() {
     let listing = std::fs::read_to_string(root.join("src/kits/mod.rs")).unwrap();
     assert!(listing.contains("pub mod auth;\npub mod admin;\npub mod commerce;"), "{listing}");
     assert!(std::fs::read_to_string(root.join("src/lib.rs")).unwrap().contains("pub mod kits;"));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(root);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(plain);
 }
 
@@ -124,5 +140,9 @@ fn upgrade_rewrites_in_place_and_reports_the_rest() {
     );
     assert!(text(&upgraded).contains("by hand"), "uncertain places are reported");
     assert!(text(&run(&root, &["upgrade", "--from", "0.1"])).contains("nothing to do"));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(root);
 }

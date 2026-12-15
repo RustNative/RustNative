@@ -54,9 +54,17 @@ pub fn pkginfo(metadata: &Metadata<'_>, installed_bytes: u64, time: u64) -> Stri
     for (name, version) in metadata.depends {
         match version {
             Some(version) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "formatting into a `String` cannot fail"
+                )]
                 let _ = writeln!(info, "depend = {name}>={version}");
             }
             None => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "formatting into a `String` cannot fail"
+                )]
                 let _ = writeln!(info, "depend = {name}");
             }
         }
@@ -221,6 +229,10 @@ mod tests {
         let list = run(&["-Qlp"]);
         assert!(list.contains("notes /usr/bin/notes"), "{list}");
         assert!(!list.contains(".PKGINFO") && !list.contains(".MTREE"), "{list}");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

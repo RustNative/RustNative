@@ -280,6 +280,10 @@ pub fn run(here: &Path, command: &I18nCommand) -> Result<()> {
             let mut added = String::new();
             for (id, places) in uses.iter().filter(|(id, _)| !known.contains(*id)) {
                 let first = &places[0];
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "formatting into a `String` cannot fail"
+                )]
                 let _ = write!(
                     added,
                     "# Used in {}:{}. Write the text.\n{id} = {id}\n\n",
@@ -305,6 +309,10 @@ pub fn run(here: &Path, command: &I18nCommand) -> Result<()> {
                 for (id, message) in
                     bundle.messages.iter().filter(|(id, _)| !translation.messages.contains_key(*id))
                 {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "formatting into a `String` cannot fail"
+                    )]
                     let _ = write!(
                         added,
                         "# needs-translation\n{}\n\n",

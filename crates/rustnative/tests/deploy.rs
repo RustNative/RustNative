@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 
 fn project(name: &str) -> std::path::PathBuf {
     let project = std::env::temp_dir().join(format!("rustnative-{name}-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&project);
     std::fs::create_dir_all(&project).unwrap();
     project
@@ -59,6 +63,10 @@ fn export_writes_every_description() {
         !run(&project, &["deploy", "export", "helm"]).status.success(),
         "an unknown target is refused"
     );
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(project);
 }
 
@@ -125,6 +133,10 @@ fn a_manifest_is_signed_only_with_the_trusted_key() {
     }
     #[cfg(not(windows))]
     let _ = signed;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(project);
 }
 
@@ -132,7 +144,12 @@ struct Process(Child);
 
 impl Drop for Process {
     fn drop(&mut self) {
+        #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
         let _ = self.0.kill();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only reaps the child; its exit status is not needed here"
+        )]
         let _ = self.0.wait();
     }
 }
@@ -213,5 +230,9 @@ fn the_local_control_api_answers_only_this_user_s_cli() {
         .unwrap();
     assert!(!other_user.status.success(), "no token, no control");
     assert!(stdout(&cli(&["status"])).contains(r#""weights":{"r2":100}"#));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(runtime);
 }

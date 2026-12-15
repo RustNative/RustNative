@@ -106,6 +106,7 @@ fn scripted_startup(executable: &Path) -> Result<()> {
             return Ok(());
         }
         if started.elapsed() > STARTUP_TIMEOUT {
+            #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
             let _ = child.kill();
             return Err(Error::Usage(format!(
                 "the scripted startup did not become interactive within {}s",
@@ -122,6 +123,10 @@ pub fn build(project: &Project) -> Result<()> {
     let profdata = llvm_profdata()?;
     let pgo = project.root.join("target").join("pgo");
     let profiles = pgo.join("profiles");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&profiles);
     std::fs::create_dir_all(&profiles)
         .map_err(|cause| Error::Io { what: format!("create {}", profiles.display()), cause })?;

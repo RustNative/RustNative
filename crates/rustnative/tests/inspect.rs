@@ -134,5 +134,9 @@ fn a_recording_is_written_and_turned_into_a_test() {
     );
     assert!(test.contains("fn counter_session()"), "{test}");
     assert!(test.contains("|| my_app::Counter::new(())"), "{test}");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(directory);
 }

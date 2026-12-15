@@ -216,6 +216,10 @@ pub fn run(here: &Path, command: &DbCommand) -> Result<()> {
                 print!(
                     "db: did `{table}.{from}` become `{to}`? A rename keeps its data; otherwise it is dropped. [y/n] "
                 );
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a prompt that cannot be flushed to the terminal is not worth failing the command for"
+                )]
                 let _ = std::io::stdout().flush();
                 let mut answer = String::new();
                 stdin.lock().read_line(&mut answer).map_err(io("read the answer".into()))?;

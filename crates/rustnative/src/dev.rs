@@ -72,8 +72,16 @@ fn log_path(project: &Project) -> PathBuf {
 fn say(project: &Project, message: &str) {
     if terminal_mode() {
         let path = log_path(project);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a log that cannot be opened is skipped; development goes on"
+        )]
         let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
         if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a log that cannot be opened is skipped; development goes on"
+            )]
             let _ = writeln!(file, "{message}");
         }
     } else {
@@ -462,6 +470,10 @@ impl Host {
 
     /// Asks the application to close; a local one that does not is ended.
     fn stop(&mut self, endpoint: &Endpoint) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the running application may already have exited"
+        )]
         let _ = ask(endpoint, &Request::Quit);
         if matches!(self, Self::Android { .. }) {
             // Quitting finishes the activity, flushing state; the process
@@ -472,6 +484,10 @@ impl Host {
             {
                 if let Ok(project) = Project::find(&here) {
                     let package = crate::package::android::application_id(&project.config);
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the application may not be running on the device"
+                    )]
                     let _ = crate::package::android::adb(
                         &toolchain,
                         &["shell", "am", "force-stop", &package],
@@ -483,7 +499,15 @@ impl Host {
             let started = Instant::now();
             while child.try_wait().ok().flatten().is_none() {
                 if started.elapsed() > Duration::from_secs(10) {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the child may already have exited"
+                    )]
                     let _ = child.kill();
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "only reaps the child; its exit status is not needed here"
+                    )]
                     let _ = child.wait();
                     break;
                 }
@@ -516,6 +540,10 @@ fn build(project: &Project) -> Result<Duration> {
         // The build's output would draw over the application: it goes to
         // the log, and only its outcome is reported.
         let path = log_path(project);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a log that cannot be opened is skipped; development goes on"
+        )]
         let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
         let log = std::fs::OpenOptions::new()
             .create(true)
@@ -564,7 +592,15 @@ fn restart(
         refused,
     };
     let record = project.root.join("target").join("rustnative-dev");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the restart record only informs the next run; a failure to keep it is not fatal"
+    )]
     let _ = std::fs::create_dir_all(&record);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the restart record only informs the next run; a failure to keep it is not fatal"
+    )]
     let _ = std::fs::write(
         record.join("last-restart.json"),
         serde_json::to_vec_pretty(&restart).unwrap_or_default(),
@@ -834,6 +870,10 @@ pub fn agent(listen: SocketAddr, max_deployments: Option<usize>) -> Result<()> {
     let token = rustnative_core::inspect::new_token()
         .map_err(|cause| Error::Io { what: "generate the agent's token".into(), cause })?;
     println!("rustnative dev-agent listening on {addr} token {token}");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a prompt that cannot be flushed to the terminal is not worth failing the command for"
+    )]
     let _ = std::io::stdout().flush();
     let folder = secret::user_directory("rustnative-dev-agent");
     let mut running: Option<Running> = None;
@@ -842,6 +882,10 @@ pub fn agent(listen: SocketAddr, max_deployments: Option<usize>) -> Result<()> {
         let Ok(stream) = stream else { continue };
         let reply = serve_deployment(stream.try_clone().ok(), &token, &folder, addr, &mut running);
         if let Ok(mut stream) = stream.try_clone() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+            )]
             let _ = writeln!(stream, "{}", serde_json::to_string(&reply).unwrap_or_default());
         }
         served += 1;
@@ -863,8 +907,17 @@ struct Running {
 
 impl Running {
     fn stop(mut self) {
+        #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
         let _ = self.child.kill();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only reaps the child; its exit status is not needed here"
+        )]
         let _ = self.child.wait();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -922,6 +975,10 @@ fn serve_deployment(
     if let Err(error) =
         secret::create_private_executable(&path).and_then(|mut file| file.write_all(&bytes))
     {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_file(&path);
         return failed(format!("cannot write {}: {error}", path.display()));
     }
@@ -934,6 +991,10 @@ fn serve_deployment(
     let mut child = match child {
         Ok(child) => child,
         Err(error) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort cleanup: the path may already be gone"
+            )]
             let _ = std::fs::remove_file(&path);
             return failed(format!("cannot start {}: {error}", path.display()));
         }

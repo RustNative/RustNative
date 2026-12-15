@@ -115,6 +115,10 @@ pub fn hash_of(data: &[u8]) -> String {
     use std::fmt::Write as _;
 
     Sha256::digest(data).iter().fold(String::new(), |mut hex, byte| {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(hex, "{byte:02x}");
         hex
     })

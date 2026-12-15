@@ -20,11 +20,20 @@ struct Process(Child);
 
 impl Drop for Process {
     fn drop(&mut self) {
+        #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
         let _ = self.0.kill();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only reaps the child; its exit status is not needed here"
+        )]
         let _ = self.0.wait();
         // Stopping `dev` from outside leaves the server it started running
         // (Windows does not stop a process's children with it).
         if cfg!(windows) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "no stray server may be running, which is fine"
+            )]
             let _ = Command::new("taskkill")
                 .args(["/F", "/IM", "hello-web.exe"])
                 .stdout(Stdio::null())
@@ -45,6 +54,10 @@ fn a_new_web_application_develops_in_the_browser() {
         return;
     };
     let parent = std::env::temp_dir().join(format!("rn-new-web-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&parent);
     std::fs::create_dir_all(&parent).unwrap();
     // The framework's own target folder, so its dependencies are built once.
@@ -133,5 +146,9 @@ fn a_new_web_application_develops_in_the_browser() {
         Duration::from_secs(600),
     )
     .unwrap();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&parent);
 }

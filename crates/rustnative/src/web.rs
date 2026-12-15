@@ -137,6 +137,10 @@ pub fn build(
     match (mode, host) {
         (WebMode::Client, _) => {
             let folder = target.join("web/client");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort cleanup: the path may already be gone"
+            )]
             let _ = std::fs::remove_dir_all(&folder);
             let mut command = cargo(&project.root);
             command.arg("run");
@@ -372,10 +376,22 @@ fn write_response(stream: &mut TcpStream, status: u16, headers: &[(String, Strin
         body.len()
     );
     for (name, value) in headers {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(head, "{name}: {value}\r\n");
     }
     head.push_str("\r\n");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+    )]
     let _ = stream.write_all(head.as_bytes());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+    )]
     let _ = stream.write_all(body);
 }
 
@@ -432,10 +448,19 @@ fn announce(state: &Mutex<DevState>, event: &str, data: &str) {
 fn proxy(mut client: TcpStream, state: &Arc<Mutex<DevState>>) {
     let Some((head, _, path)) = read_request_head(&mut client) else { return };
     if path.starts_with("/_rn/dev") {
+        #[expect(clippy::let_underscore_must_use, reason = "best effort: the peer may already have disconnected, and there is no one left to tell")]
         let _ = client.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\n\r\n");
         let error = state.lock().unwrap_or_else(PoisonError::into_inner).error.clone();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+        )]
         let _ = client.write_all(b"event: ready\ndata: \n\n");
         if let Some(error) = error {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+            )]
             let _ = client.write_all(
                 format!("event: error\ndata: {}\n\n", error.replace('\n', "\ndata: ")).as_bytes(),
             );
@@ -475,11 +500,31 @@ fn proxy(mut client: TcpStream, state: &Arc<Mutex<DevState>>) {
         return;
     };
     let forward = std::thread::spawn(move || {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a proxied stream ends when either side closes"
+        )]
         let _ = std::io::copy(&mut client_reader, &mut upstream_writer);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the socket may already be closed by the other side"
+        )]
         let _ = upstream_writer.shutdown(std::net::Shutdown::Write);
     });
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a proxied stream ends when either side closes"
+    )]
     let _ = std::io::copy(&mut upstream, &mut client);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the socket may already be closed by the other side"
+    )]
     let _ = client.shutdown(std::net::Shutdown::Both);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the worker's panic, if any, was already reported by the panic hook"
+    )]
     let _ = forward.join();
 }
 
@@ -568,7 +613,15 @@ pub fn dev(project: &Project, once: bool) -> Result<()> {
         match build_for_dev(project) {
             Ok(()) => {
                 if let Some(mut old) = server.take() {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the child may already have exited"
+                    )]
                     let _ = old.kill();
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "only reaps the replaced child; its exit status is not needed here"
+                    )]
                     let _ = old.wait();
                 }
                 let backend = free_address()?;
@@ -590,6 +643,10 @@ pub fn dev(project: &Project, once: bool) -> Result<()> {
         }
         if once {
             if let Some(mut server) = server {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the child may already have exited"
+                )]
                 let _ = server.kill();
             }
             return Ok(());
@@ -671,6 +728,10 @@ mod tests {
         assert!(get("/../secret").starts_with("HTTP/1.1 400"));
         assert!(get("/missing").starts_with("HTTP/1.1 404"));
         server.join().unwrap();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

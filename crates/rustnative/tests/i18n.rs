@@ -28,6 +28,10 @@ fn stdout(output: &Output) -> String {
 fn project() -> PathBuf {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/i18n-demo");
     let copy = std::env::temp_dir().join(format!("rustnative-i18n-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&copy);
     for folder in ["src", "locales"] {
         std::fs::create_dir_all(copy.join(folder)).unwrap();
@@ -80,5 +84,9 @@ fn the_translator_workflow_reads_both_syntaxes() {
     let shown = stdout(&show);
     assert!(shown.contains("src/lib.rs:") || shown.contains("src\\lib.rs:"), "{shown}");
     assert!(shown.contains("ar: translated") && shown.contains("pl: translated"), "{shown}");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(root);
 }
