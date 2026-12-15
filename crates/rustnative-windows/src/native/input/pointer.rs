@@ -162,7 +162,10 @@ pub(crate) fn deepest_child_at(root: HWND, screen: POINT) -> HWND {
 /// A wheel message's pointer position, which — unlike a button message's —
 /// `WM_MOUSEWHEEL`/`WM_MOUSEHWHEEL` report in *screen* coordinates.
 pub(crate) fn wheel_screen_point(message: &MSG) -> POINT {
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "the words are signed 16-bit screen coordinates, reinterpreted as the `GET_X_LPARAM` macro does"
+    )]
     let point = POINT {
         x: i32::from(loword_signed(message.lParam) as i16),
         y: i32::from(hiword_signed(message.lParam) as i16),
@@ -229,7 +232,10 @@ fn now(runtime: &Runtime) -> std::time::Duration {
 fn mouse_screen_point(message: &MSG) -> POINT {
     // `GET_X_LPARAM`/`GET_Y_LPARAM`: two signed 16-bit client coordinates
     // (negative while captured and outside the window).
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "the words are signed 16-bit client coordinates, reinterpreted as the `GET_X_LPARAM` macro does"
+    )]
     let mut point = POINT {
         x: i32::from(loword_signed(message.lParam) as i16),
         y: i32::from(hiword_signed(message.lParam) as i16),
@@ -290,7 +296,10 @@ fn promoted_from_touch_or_pen() -> bool {
     let extra = unsafe { GetMessageExtraInfo() };
     // Reinterpreting the `LPARAM` bit pattern is exactly the documented
     // check (`(GetMessageExtraInfo() & 0xFFFFFF00) == 0xFF515700`).
-    #[allow(clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "reinterpreting the `LPARAM` bits is the documented signature check"
+    )]
     let bits = extra as usize;
     bits & SIGNATURE_MASK == MI_WP_SIGNATURE
 }
@@ -678,7 +687,10 @@ pub(crate) fn wheel(runtime: &mut Runtime, message: &MSG, under: HWND) -> bool {
     }
     // The high word of `wParam` is the signed wheel delta in `WHEEL_DELTA`
     // units — the same 1/120-notch resolution `WheelDelta::Lines` uses.
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "the high word is the signed wheel delta, reinterpreted as `GET_WHEEL_DELTA_WPARAM` does"
+    )]
     let raw = i32::from(hiword(message.wParam) as i16);
     // Windows: positive `WM_MOUSEWHEEL` means rotated away from the user
     // (content moves up); positive `WM_MOUSEHWHEEL` means tilted right.

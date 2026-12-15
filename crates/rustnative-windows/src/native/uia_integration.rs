@@ -196,6 +196,10 @@ fn with_client<R: Send + 'static>(
         // SAFETY: pairs the initialization above, after every COM object
         // this thread created has been released.
         unsafe { CoUninitialize() };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the receiver may have hung up, and then no one is waiting for the answer"
+        )]
         let _ = sender.send(result);
     });
     let result = pump_until(harness, &receiver, Duration::from_secs(30));
@@ -436,6 +440,10 @@ fn native_uia_live_region_change_is_announced() {
             _id: UIA_EVENT_ID,
         ) -> windows::core::Result<()> {
             let text = sender.as_ref().map(name).unwrap_or_default();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the receiver may have hung up, and then no one is waiting for the answer"
+            )]
             let _ = self.0.lock().unwrap().send(text);
             Ok(())
         }

@@ -27,7 +27,7 @@ use super::super::win32::best_effort;
 /// layout types use. A negative input — which should not occur for a real
 /// window's client-area dimensions — is treated defensively as zero rather
 /// than panicking or wrapping.
-#[allow(clippy::cast_sign_loss)]
+#[expect(clippy::cast_sign_loss, reason = "negative values are clamped to zero first")]
 pub(crate) fn dimension_to_u32(value: i32) -> u32 {
     value.max(0) as u32
 }
@@ -36,7 +36,7 @@ pub(crate) fn dimension_to_u32(value: i32) -> u32 {
 /// wrapping if a `u32` dimension from this framework's layout types
 /// somehow exceeded it, which no real window or scroll range legitimately
 /// does.
-#[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+#[expect(clippy::cast_possible_wrap, reason = "the value is clamped to `i32::MAX` first")]
 pub(crate) fn dimension_to_i32(value: u32) -> i32 {
     value.min(i32::MAX as u32) as i32
 }

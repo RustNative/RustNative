@@ -117,6 +117,10 @@ impl Updater {
         let staging = versions.join(format!("{}.staging", manifest.version));
         // L6-F7: a strict version is one path component, never `..`.
         let target = versions.join(manifest.version.as_str());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging).map_err(io)?;
         for (name, contents) in stored_entries(package)? {
@@ -131,6 +135,10 @@ impl Updater {
             // L6-F7: flushed before the directory rename publishes it.
             write_atomically(&path, &contents)?;
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&target);
         std::fs::rename(&staging, &target).map_err(io)?;
         if matches!(manifest.payload, PayloadKind::Model { .. }) {
@@ -388,6 +396,10 @@ mod tests {
     #[test]
     fn an_update_is_verified_staged_switched_and_rolled_back_when_it_fails() {
         let root = std::env::temp_dir().join(format!("rustnative-update-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
         // Version 1.0.0 is installed (by the 0.0.1 bootstrap) and runs (a
         // program that succeeds).
@@ -445,6 +457,10 @@ mod tests {
             launcher.launch().unwrap(),
             Launch::Ran { version: version("1.0.0"), healthy: true }
         );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -452,6 +468,10 @@ mod tests {
     fn a_model_is_taken_only_by_the_application_versions_it_fits() {
         let root =
             std::env::temp_dir().join(format!("rustnative-update-model-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
         let weights = zip(&[("weights.bin", b"model v2")]);
         let offer = |compatible: &str| {
@@ -475,6 +495,10 @@ mod tests {
             Ok(Decision::UpToDate),
             "the model is now current"
         );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -493,6 +517,10 @@ mod tests {
                 "{name}"
             );
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -503,6 +531,10 @@ mod tests {
         // manifest checked by another installation is refused.
         let root =
             std::env::temp_dir().join(format!("rustnative-update-bound-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
         let package = zip(&[("a.txt", b"hello")]);
         let offered = manifest("2.0.0", &package, 100);
@@ -522,6 +554,10 @@ mod tests {
             ));
         }
         assert!(updater.stage(&taken, &package[..]).is_ok());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -532,6 +568,10 @@ mod tests {
         // `1.0.0` once, rather than refusing to start.
         let root =
             std::env::temp_dir().join(format!("rustnative-update-legacy-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("versions/1")).unwrap();
         std::fs::write(root.join("versions/1/app.exe"), system("whoami.exe")).unwrap();
@@ -543,6 +583,10 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(root.join("current")).unwrap(), "1.0.0");
         assert!(root.join("versions/1.0.0/app.exe").exists());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
     }
 

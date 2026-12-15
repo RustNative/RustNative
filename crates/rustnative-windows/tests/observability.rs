@@ -20,6 +20,10 @@ use rustnative_windows::isolated::{IsolatedWorker, Sandbox};
 fn scratch(name: &str) -> PathBuf {
     let directory =
         std::env::temp_dir().join(format!("rustnative-m51-{name}-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
     directory

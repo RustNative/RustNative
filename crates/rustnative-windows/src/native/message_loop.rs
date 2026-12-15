@@ -275,7 +275,10 @@ fn pre_dispatch(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
 fn track_mouse_leave(hwnd: HWND) {
     // `TRACKMOUSEEVENT` is a small, fixed-layout Win32 struct; its size
     // can never approach `u32::MAX`, so this cannot actually truncate.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "`TRACKMOUSEEVENT` is a small fixed-size struct"
+    )]
     let cb_size = std::mem::size_of::<TRACKMOUSEEVENT>() as u32;
     let mut tracking =
         TRACKMOUSEEVENT { cbSize: cb_size, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
@@ -321,7 +324,10 @@ fn wheel(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
     // reinterpreting that exact `u16` as `i16` is the intentional,
     // documented bit pattern this message defines, not a truncating or
     // wrapping value change.
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "the high word is the signed wheel delta, reinterpreted as `GET_WHEEL_DELTA_WPARAM` does"
+    )]
     let delta = super::util::hiword(message.wParam) as i16;
     runtime.renderer.scroll_container(id, 0, -(i32::from(delta) / 3).clamp(-120, 120));
     // Scrolling past the edge of a virtual list's realized items is the
@@ -338,7 +344,10 @@ fn key_down(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
     // `wParam` for `WM_KEYDOWN` documents its virtual-key code as fitting
     // in the low byte; the truncation this cast could in principle perform
     // never actually happens for any value Win32 delivers here.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a virtual-key code fits the low byte of `wParam`"
+    )]
     let key = key_code(message.wParam as u32);
     if key == rustnative_core::KeyCode::Tab {
         focus_next(runtime, modifiers().shift);
@@ -370,7 +379,10 @@ fn key_down(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
 /// Delivers a key release to the focused component.
 fn key_up(runtime: &mut Runtime, message: &MSG) {
     // As in `key_down`: the virtual-key code occupies the low byte.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a virtual-key code fits the low byte of `wParam`"
+    )]
     let key = key_code(message.wParam as u32);
     let target = focused_node(runtime);
     runtime.dispatch_or_quit(Event::KeyUp { target, key, modifiers: modifiers() });
@@ -390,7 +402,10 @@ fn character(runtime: &mut Runtime, message: &MSG) {
         return;
     }
     // `wParam` for `WM_CHAR` is one UTF-16 code unit in the low word.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "`WM_CHAR` carries one UTF-16 code unit in the low word"
+    )]
     let unit = message.wParam as u16;
     // A character outside the Basic Multilingual Plane (an emoji, CJK
     // Extension B) arrives as two `WM_CHAR`s, one per surrogate (L6-F22).
@@ -480,7 +495,10 @@ fn register_window_class(
     // Already registered (an earlier `run_application`, or a test harness,
     // in this process): `GetClassInfoExW` returns the existing class's atom.
     // `WNDCLASSEXW` is a fixed-size Win32 struct, far below `u32::MAX`.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "`WNDCLASSEXW` is a fixed-size struct far below `u32::MAX`"
+    )]
     let mut existing = windows_sys::Win32::UI::WindowsAndMessaging::WNDCLASSEXW {
         cbSize: std::mem::size_of::<windows_sys::Win32::UI::WindowsAndMessaging::WNDCLASSEXW>()
             as u32,
@@ -933,7 +951,10 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                 // `wParam` for `WM_SIZE` documents its resize-type flag
                 // (`SIZE_MINIMIZED` = 1, `SIZE_MAXIMIZED` = 2, ...) as a
                 // small constant that always fits in `u32`.
-                #[allow(clippy::cast_possible_truncation)]
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "`WM_SIZE`'s resize type is a small constant"
+                )]
                 let state = match wparam as u32 {
                     1 => rustnative_core::WindowPresentation::Minimized,
                     2 => rustnative_core::WindowPresentation::Maximized,
@@ -953,7 +974,10 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                 // 16-bit fields; reinterpreting each extracted `u16` as
                 // `i16` is exactly that documented bit pattern, not a
                 // truncating or wrapping value change.
-                #[allow(clippy::cast_possible_wrap)]
+                #[expect(
+                    clippy::cast_possible_wrap,
+                    reason = "the words are signed 16-bit screen coordinates, reinterpreted as `GET_X_LPARAM` does"
+                )]
                 let position = rustnative_core::Point::new(
                     i32::from(super::util::loword_signed(lparam) as i16),
                     i32::from(super::util::hiword_signed(lparam) as i16),
@@ -1444,7 +1468,7 @@ fn control_color(runtime: &Runtime, wparam: WPARAM, lparam: LPARAM) -> Option<LR
         informational(SetBkColor(hdc, style.background));
         // `TRANSPARENT` is a small, fixed Win32 background-mode constant
         // (value `1`); it can never approach `i32::MAX`.
-        #[allow(clippy::cast_possible_wrap)]
+        #[expect(clippy::cast_possible_wrap, reason = "`TRANSPARENT` is the constant 1")]
         let transparent_mode = TRANSPARENT as i32;
         informational(SetBkMode(hdc, transparent_mode));
     }

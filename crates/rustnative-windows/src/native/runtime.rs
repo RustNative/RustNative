@@ -548,7 +548,10 @@ impl WindowRegistry {
         // tall); `Size`'s fields are `u32` only because layout
         // dimensions are never negative, not because they can exceed
         // `i32`'s range.
-        #[allow(clippy::cast_possible_wrap)]
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "window dimensions are far below `i32::MAX`; `Size` is unsigned only because they are never negative"
+        )]
         let (width, height) = (size.width as i32, size.height as i32);
         // The window's size is logical; it opens at the system's DPI (the
         // primary monitor's), and WM_DPICHANGED resizes it if it lands on

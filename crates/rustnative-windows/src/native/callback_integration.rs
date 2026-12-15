@@ -72,6 +72,10 @@ fn child_panics_in_a_callback_it_does_not_contain() {
 fn scratch(name: &str) -> PathBuf {
     let directory =
         std::env::temp_dir().join(format!("rustnative-callbacks-{name}-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
     directory
@@ -94,6 +98,10 @@ fn reports_of(name: &str) -> Vec<crate::crash::CrashReport> {
     );
     let reports =
         crate::crash::reports(&crate::crash::directory_in(Path::new(&appdata), APP_ID).unwrap());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&appdata);
     reports
 }

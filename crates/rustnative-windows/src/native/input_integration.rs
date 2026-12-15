@@ -237,7 +237,10 @@ fn screen_center(hwnd: HWND) -> POINT {
 fn wheel_wparam(delta: i16) -> WPARAM {
     // The delta is the signed high word; reinterpreting its bits is the
     // documented packing.
-    #[allow(clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "packing the signed delta into the high word is the documented layout"
+    )]
     let bits = delta as u16;
     usize::from(bits) << 16
 }
@@ -668,6 +671,10 @@ fn native_drop_target_negotiates_and_delivers_files() {
         // SAFETY: each was allocated by `SHParseDisplayName` and not freed.
         unsafe { CoTaskMemFree(Some(pidl.cast_const().cast())) };
     }
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -760,7 +767,7 @@ fn native_ime_composition_on_a_focusable_container() {
     harness.send(editor, ime::WM_IME_STARTCOMPOSITION, 0, 0);
     // No IME is guaranteed on a test machine, so the input context holds no
     // result string: the commit is empty, and so no `TextInput` follows.
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(clippy::cast_possible_wrap, reason = "`GCS_RESULTSTR` is a small positive flag")]
     let result_flag = GCS_RESULTSTR as LPARAM;
     harness.send(editor, ime::WM_IME_COMPOSITION, 0, result_flag);
     harness.send(editor, ime::WM_IME_ENDCOMPOSITION, 0, 0);

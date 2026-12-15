@@ -228,8 +228,13 @@ pub(crate) fn assert_matches_golden(directory: &Path, name: &str, actual: &Captu
         std::fs::read(path).ok().and_then(|bytes| Capture::from_bmp(&bytes)).unwrap_or_else(|| {
             let failed = path.with_extension("actual.bmp");
             if let Some(parent) = failed.parent() {
+                #[expect(clippy::let_underscore_must_use, reason = "saving the actual image only helps diagnose a failed comparison, which fails regardless")]
                 let _ = std::fs::create_dir_all(parent);
             }
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "saving the actual image only helps diagnose a failed comparison, which fails regardless"
+            )]
             let _ = std::fs::write(&failed, actual.to_bmp());
             panic!(
                 "no golden {} for this machine class; review the capture written to {} and \
@@ -250,6 +255,10 @@ pub(crate) fn assert_matches_golden(directory: &Path, name: &str, actual: &Captu
     });
     if difference > 0.01 {
         let failed = path.with_extension("actual.bmp");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "saving the actual image only helps diagnose a failed comparison, which fails regardless"
+        )]
         let _ = std::fs::write(&failed, actual.to_bmp());
         panic!(
             "{:.2}% of pixels differ from golden {}; the capture was written to {}",

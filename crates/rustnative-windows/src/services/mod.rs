@@ -82,6 +82,10 @@ where
                     "failed to initialize the dialog STA (HRESULT 0x{initialized:08X})"
                 )))
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the receiver may have hung up, and then no one is waiting for the answer"
+            )]
             let _ = sender.send(result);
         })
         .map_err(|error| {

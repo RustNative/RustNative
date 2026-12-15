@@ -120,7 +120,11 @@ pub(crate) fn handle(runtime: &mut Runtime, hwnd: HWND, message: u32, lparam: LP
         }
         WM_IME_COMPOSITION => {
             // `lParam` carries the `GCS_*` flags saying which strings changed.
-            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+            #[expect(
+                clippy::cast_sign_loss,
+                clippy::cast_possible_truncation,
+                reason = "`lParam` packs the `GCS_*` flags in its low 32 bits"
+            )]
             let flags = lparam as u32;
             if flags & GCS_RESULTSTR != 0 {
                 if let Some(units) = read_string(hwnd, GCS_RESULTSTR) {

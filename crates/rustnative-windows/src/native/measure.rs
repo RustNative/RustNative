@@ -226,7 +226,10 @@ impl WindowsIntrinsicMeasurer {
         // `cast_sign_loss` can't see that guarantee through `.max`, so it
         // is named explicitly here rather than left for a reader to
         // re-derive.
-        #[allow(clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "both dimensions are clamped to be non-negative above"
+        )]
         Size::new(width as u32, height as u32)
     }
 }

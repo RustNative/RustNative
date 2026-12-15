@@ -190,9 +190,17 @@ pub(crate) fn apply(runtime: &mut Runtime) {
             }
             SurfaceCommand::HideTray => hide_tray(runtime),
             SurfaceCommand::JumpList(tasks) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a jump list or taskbar progress that cannot be set leaves the shell as it was; surface commands have no reply channel"
+                )]
                 let _ = set_jump_list(&tasks);
             }
             SurfaceCommand::Progress(progress) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a jump list or taskbar progress that cannot be set leaves the shell as it was; surface commands have no reply channel"
+                )]
                 let _ = set_progress(runtime.window, progress);
             }
             // A balloon has no buttons: a notification with actions shows as

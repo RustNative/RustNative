@@ -90,7 +90,11 @@ fn element_runtime_id(element: NodeId) -> Result<*mut SAFEARRAY> {
     // An element id is an interned local key, a small number; its low 32
     // bits identify it uniquely within its node (the host's own runtime id
     // is what UI Automation prefixes, via `UiaAppendRuntimeId`).
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "a runtime id is a vector of `i32`; the element id only needs to be unique within its node"
+    )]
     let parts = [UiaAppendRuntimeId as i32, element.get() as i32];
     // SAFETY: a two-element `VT_I4` vector; null is allocation failure.
     let array = unsafe { SafeArrayCreateVector(VT_I4, 0, 2) };
@@ -254,7 +258,10 @@ mod com {
                 self.target.window,
                 || {
                     // Screen coordinates arrive as `f64`; pixel positions fit `i32`.
-                    #[allow(clippy::cast_possible_truncation)]
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "screen coordinates fit `i32` pixels"
+                    )]
                     let point = Point::new(x as i32, y as i32);
                     super::super::element_at(&self.target, point)
                 },

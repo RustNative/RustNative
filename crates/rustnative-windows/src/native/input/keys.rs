@@ -15,7 +15,10 @@ pub(crate) fn key_code(vkey: u32) -> KeyCode {
     // almost always a single byte) — the `u32` parameter type exists only
     // because `WPARAM` is `usize`-sized, not because callers ever pass a
     // value this truncation could actually lose.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "virtual-key codes fit 16 bits; `WPARAM` is only wider by type"
+    )]
     match vkey as u16 {
         VK_RETURN => KeyCode::Enter,
         VK_SPACE => KeyCode::Space,
@@ -35,7 +38,10 @@ pub(crate) fn key_code(vkey: u32) -> KeyCode {
         value @ VK_F1..=VK_F24 => {
             // `VK_F1..=VK_F24` is a contiguous 24-code range, so the
             // offset is 0..=23 and the function-key number 1..=24.
-            #[allow(clippy::cast_possible_truncation)]
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "`VK_F1..=VK_F24` gives an offset of 0..=23"
+            )]
             let number = (value - VK_F1 + 1) as u8;
             KeyCode::Function(number)
         }

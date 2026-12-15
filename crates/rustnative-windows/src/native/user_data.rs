@@ -125,7 +125,10 @@ impl BackgroundColorSlot {
         // cannot actually wrap the sign bit despite the wider `isize`
         // parameter `SetWindowLongPtrW` (a generic pointer-sized-value
         // setter) requires.
-        #[allow(clippy::cast_possible_wrap)]
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "a `COLORREF` is 24 bits and fits any `isize`"
+        )]
         let value = colorref as isize;
         // SAFETY: `GWLP_USERDATA` is a documented, always-valid index for
         // any window; storing a plain integer color value performs no
@@ -149,7 +152,11 @@ impl BackgroundColorSlot {
         // some other, incorrect caller is exactly the cross-cutting
         // invariant this module's docs describe as unenforceable by the
         // type system; this cast is not where that would be caught.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the slot only ever holds the `COLORREF` stored above"
+        )]
         let colorref = value as u32;
         colorref
     }

@@ -368,6 +368,10 @@ fn exchange(
     if !headers.is_empty() {
         let headers = headers.iter().fold(String::new(), |mut all, (name, value)| {
             use std::fmt::Write as _;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(all, "{name}: {value}\r\n");
             all
         });
@@ -593,6 +597,10 @@ mod tests {
                 }
                 request.extend_from_slice(&buffer[..read]);
             }
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+            )]
             let _ = stream.write_all(
                 b"HTTP/1.1 201 Created
 X-Test: yes
@@ -645,6 +653,10 @@ ok",
                 if !request.is_empty() {
                     seen.push(String::from_utf8_lossy(&request).into_owned());
                 }
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+                )]
                 let _ = stream.write_all(&answer(port, n));
             }
             seen
@@ -802,7 +814,15 @@ ok",
         let server = std::thread::spawn(move || {
             let Ok((mut stream, _)) = listener.accept() else { return };
             let mut buffer = [0_u8; 1024];
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the test server only drains the request before answering"
+            )]
             let _ = stream.read(&mut buffer);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the test server only drains the request before answering"
+            )]
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n");
             for _ in 0..100 {
                 if stream.write_all(b"x").is_err() {

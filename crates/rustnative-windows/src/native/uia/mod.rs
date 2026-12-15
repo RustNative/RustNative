@@ -509,7 +509,10 @@ pub(crate) fn get_object(
 ) -> Option<LRESULT> {
     // The object id travels in the low 32 bits of `lParam`, as a signed
     // `DWORD`; `UiaRootObjectId` is negative.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the object id is the signed `DWORD` in the low 32 bits of `lParam`"
+    )]
     let object_id = lparam.0 as i32;
     if object_id != UiaRootObjectId {
         return None;

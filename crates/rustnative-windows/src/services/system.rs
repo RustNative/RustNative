@@ -91,7 +91,10 @@ impl rustnative_core::SystemService for WindowsSystem {
             // which happens on the next line.
             let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
             // This struct's size can never approach `u32::MAX`.
-            #[allow(clippy::cast_possible_truncation)]
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a struct size far below `u32::MAX`"
+            )]
             let struct_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
             data.cbSize = struct_size;
             // A real, stable `HWND` (rather than the documented-but-

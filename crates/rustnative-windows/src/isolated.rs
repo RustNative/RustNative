@@ -303,6 +303,10 @@ impl IsolatedWorker {
 
     /// Closes the input (the worker sees end of input).
     pub fn close_input(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the worker may already have exited, and then nothing reads the input"
+        )]
         let _ = self.input.flush();
         // Replace the pipe with a null handle file: dropping it closes it.
         if let Ok(null) = std::fs::File::open("NUL") {

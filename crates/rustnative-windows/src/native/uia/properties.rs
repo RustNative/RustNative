@@ -138,6 +138,10 @@ fn unknown_array(items: &[IUnknown]) -> Option<VARIANT> {
         // is handed, so `item` keeps its own reference.
         let stored = unsafe { SafeArrayPutElement(array, &raw const index, item.as_raw()) };
         if stored.is_err() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "releasing the array on a path that already reports the failed store"
+            )]
             // SAFETY: `array` was created above and has not been handed to
             // a variant; destroying it releases whatever was already stored.
             let _ = unsafe { windows::Win32::System::Ole::SafeArrayDestroy(array) };

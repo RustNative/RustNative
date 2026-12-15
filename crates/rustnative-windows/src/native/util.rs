@@ -29,12 +29,19 @@ pub(crate) fn window_text(hwnd: HWND) -> String {
     // `length` was just checked positive above, so this cannot lose a
     // sign; a window's text length also never approaches `usize`'s
     // range on any platform this crate targets.
-    #[allow(clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "a window text length is non-negative and far below `usize::MAX`"
+    )]
     let mut buffer = vec![0u16; length as usize + 1];
     // A buffer sized from a real `GetWindowTextLengthW` result plus one
     // NUL terminator never approaches `i32::MAX` UTF-16 code units for
     // any window text a real application would ever set.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "the buffer holds one window text plus a terminator, far below `i32::MAX` units"
+    )]
     let capacity = buffer.len() as i32;
     // SAFETY: `hwnd` is the same live HWND validated above; `buffer` is
     // sized `length + 1` wide chars, matching `GetWindowTextW`'s
@@ -45,7 +52,10 @@ pub(crate) fn window_text(hwnd: HWND) -> String {
     // `GetWindowTextW` documents its return value as the number of
     // characters copied, never negative, and never more than `capacity`
     // (== `buffer.len()`) was just given as.
-    #[allow(clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "the copied count is non-negative and at most the capacity given"
+    )]
     let copied_len = copied as usize;
     String::from_utf16_lossy(&buffer[..copied_len])
 }
@@ -62,14 +72,20 @@ pub(crate) fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
 /// specific messages — this helper is only ever called on that
 /// documented basis, not as a general-purpose truncation.
 pub(crate) fn loword(value: usize) -> u16 {
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "masked to 16 bits first: this is the `LOWORD` macro"
+    )]
     let word = (value & 0xffff) as u16;
     word
 }
 
 /// The `HIWORD` macro from `windows.h` — see [`loword`].
 pub(crate) fn hiword(value: usize) -> u16 {
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "masked to 16 bits first: this is the `HIWORD` macro"
+    )]
     let word = ((value >> 16) & 0xffff) as u16;
     word
 }
@@ -83,14 +99,20 @@ pub(crate) fn hiword(value: usize) -> u16 {
 /// result as `i16` themselves, exactly as the C macros' typical call sites
 /// do.
 pub(crate) fn loword_signed(value: isize) -> u16 {
-    #[allow(clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "reinterpreting the bits of a signed `LPARAM` is what `LOWORD` does"
+    )]
     let bits = value as usize;
     loword(bits)
 }
 
 /// [`hiword`] for a signed `LPARAM` — see [`loword_signed`].
 pub(crate) fn hiword_signed(value: isize) -> u16 {
-    #[allow(clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "reinterpreting the bits of a signed `LPARAM` is what `HIWORD` does"
+    )]
     let bits = value as usize;
     hiword(bits)
 }

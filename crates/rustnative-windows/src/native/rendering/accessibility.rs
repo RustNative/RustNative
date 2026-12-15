@@ -61,7 +61,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_TABSTOP,
 };
 
-use super::super::win32::informational;
+use super::super::win32::{ignored_by_contract, informational};
 
 /// The accessible properties this backend projects onto a native control,
 /// derived from a node's portable [`AccessibilityInfo`] and its visible
@@ -235,7 +235,10 @@ pub(crate) fn has_tab_stop(hwnd: HWND) -> bool {
     let current = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
     // `WS_TABSTOP` is a small, fixed Win32 style-bit constant well below
     // `isize::MAX`.
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "`WS_TABSTOP` is a fixed style bit well below `isize::MAX`"
+    )]
     let tabstop_bit = WS_TABSTOP as isize;
     current & tabstop_bit != 0
 }
@@ -253,7 +256,10 @@ fn set_tab_stop(hwnd: HWND, focusable: bool) {
     // `WS_TABSTOP` is a small, fixed Win32 style-bit constant; it can never
     // approach `isize::MAX`/wrap the sign bit on either a 32-bit or 64-bit
     // `isize`.
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "`WS_TABSTOP` is a fixed style bit well below `isize::MAX`"
+    )]
     let tabstop_bit = WS_TABSTOP as isize;
     let next = if focusable { current | tabstop_bit } else { current & !tabstop_bit };
     if next == current {
@@ -339,14 +345,14 @@ mod annotation {
                 // which `ClearHwndProps` reports as an `Err` rather than
                 // treating as a dereference — the annotation table is keyed
                 // by handle value, not by a pointer into the window.
-                let _ = unsafe {
+                super::ignored_by_contract(unsafe {
                     services.ClearHwndProps(
                         handle(hwnd),
                         OBJID_CLIENT,
                         CHILDID_SELF,
                         &ANNOTATED_PROPERTIES,
                     )
-                };
+                });
             }
         }
 
@@ -536,7 +542,10 @@ mod tests {
     fn tab_stop_is_applied_and_removed_symmetrically_on_a_real_window() {
         let window = TestWindow::new();
         // `WS_TABSTOP` is a fixed Win32 constant well below `isize::MAX`.
-        #[allow(clippy::cast_possible_wrap)]
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "`WS_TABSTOP` is a fixed style bit well below `isize::MAX`"
+        )]
         let bit = WS_TABSTOP as isize;
         // SAFETY: `window.hwnd` is a live, test-owned message-only HWND;
         // `GWL_STYLE` is a documented, always-valid index for any window.
@@ -559,7 +568,10 @@ mod tests {
         // SAFETY: as in the test above — a live, test-owned HWND and a
         // documented style index.
         let before = unsafe { GetWindowLongPtrW(window.hwnd, GWL_STYLE) };
-        #[allow(clippy::cast_possible_wrap)]
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "`WS_TABSTOP` is a fixed style bit well below `isize::MAX`"
+        )]
         let bit = WS_TABSTOP as isize;
 
         set_tab_stop(window.hwnd, true);
@@ -587,7 +599,10 @@ mod tests {
         );
         bridge.apply(window.hwnd, &node_for(&node, "go"));
 
-        #[allow(clippy::cast_possible_wrap)]
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "`WS_TABSTOP` is a fixed style bit well below `isize::MAX`"
+        )]
         let bit = WS_TABSTOP as isize;
         // SAFETY: as above.
         let style = unsafe { GetWindowLongPtrW(window.hwnd, GWL_STYLE) };

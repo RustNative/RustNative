@@ -33,7 +33,7 @@ use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 
 use super::super::runtime::Runtime;
-use super::super::win32::best_effort;
+use super::super::win32::{best_effort, ignored_by_contract};
 use super::pointer::{deepest_child_at, interested_ancestor};
 
 /// `CF_UNICODETEXT`.
@@ -121,8 +121,8 @@ fn format(format: u16) -> FORMATETC {
         ptd: std::ptr::null_mut(),
         dwAspect: DVASPECT_CONTENT.0,
         lindex: -1,
-        // `TYMED_HGLOBAL` is a small positive flag.
-        #[allow(clippy::cast_sign_loss)]
+        // `TYMED_HGLOBAL` is a small positive flag (a constant clippy can
+        // see is non-negative).
         tymed: TYMED_HGLOBAL.0 as u32,
     }
 }
@@ -175,7 +175,7 @@ fn read_text(data: &IDataObject) -> Option<String> {
         let text = String::from_utf16_lossy(units);
         // SAFETY: pairs the successful lock above. Unlocking reports the
         // remaining lock count through its error channel, not a failure.
-        let _ = unsafe { GlobalUnlock(global) };
+        ignored_by_contract(unsafe { GlobalUnlock(global) });
         Some(text)
     };
     // SAFETY: as in `read_files`.

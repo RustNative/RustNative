@@ -186,7 +186,10 @@ mod com {
                 }
                 // A range value's precision is `f32` throughout the portable
                 // model; UI Automation's `f64` narrows to it here.
-                #[allow(clippy::cast_possible_truncation)]
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "range values are `f32` throughout the portable model"
+                )]
                 let narrowed = value as f32;
                 perform(&self.target, AccessibleAction::SetRangeValue(Scalar::new(narrowed)))
             })

@@ -111,6 +111,10 @@ impl Drop for MemoryWatcher {
             "the thread is leaked",
         );
         if let Some(thread) = self.thread.take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the worker's panic, if any, was already reported by the panic hook"
+            )]
             let _ = thread.join();
         }
         // SAFETY: the thread has exited; nothing else holds the event.

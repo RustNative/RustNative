@@ -461,7 +461,10 @@ pub(crate) fn set_opacity(hwnd: HWND, opacity: f32) {
     // `GWL_EXSTYLE` is a documented, always-valid index.
     let current = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
     // `WS_EX_LAYERED` is a single fixed style bit, far below `isize::MAX`.
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "`WS_EX_LAYERED` is a fixed style bit well below `isize::MAX`"
+    )]
     let layered = WS_EX_LAYERED as isize;
     let opaque = opacity >= 1.0;
     let next = if opaque { current & !layered } else { current | layered };

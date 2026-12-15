@@ -319,6 +319,10 @@ mod tests {
         // the count for reasons unrelated to this crate (a lazily created
         // window station object, say), so the baseline is taken after the
         // code path has run once rather than before.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only runs the code path once to settle the baseline handle count"
+        )]
         let _ = build_native_menu(&oversized);
         let baseline = live_user_objects();
 

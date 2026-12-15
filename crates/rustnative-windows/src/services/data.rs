@@ -60,6 +60,10 @@ fn first_frame(bytes: &[u8]) -> Result<FirstFrame<'_>, String> {
     // multithreaded apartment is joined once and kept: "already
     // initialized" (in either model) is fine, since WIC's factory is
     // free-threaded.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "an apartment already initialized, in either model, is fine, as said above"
+    )]
     // SAFETY: no reserved argument; a documented apartment constant.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let message = |error: windows::core::Error| error.message();

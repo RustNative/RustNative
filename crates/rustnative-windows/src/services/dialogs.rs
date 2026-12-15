@@ -101,7 +101,10 @@ const ERROR_CANCELLED_HRESULT: i32 = {
     // definition) — the bit-pattern reinterpretation this cast performs
     // is exactly the value Microsoft's own documentation specifies, not
     // an accidental wraparound.
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "the documented `HRESULT` bit pattern, deliberately reinterpreted as `i32`"
+    )]
     let value = 0x8007_04C7u32 as i32;
     value
 };
