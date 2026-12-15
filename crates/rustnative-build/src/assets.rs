@@ -81,6 +81,10 @@ pub fn assets_source(directory: &Path) -> std::io::Result<String> {
         let relative =
             path.strip_prefix(directory).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         let short = digest.iter().take(4).fold(String::new(), |mut short, byte| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(short, "{byte:02x}");
             short
         });
@@ -88,6 +92,10 @@ pub fn assets_source(directory: &Path) -> std::io::Result<String> {
             Some((stem, extension)) => format!("{stem}.{short}.{extension}"),
             None => format!("{relative}.{short}"),
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = writeln!(
             source,
             "    ::rustnative_server::assets::Asset {{ path: {relative:?}, hashed: {hashed:?}, content_type: {:?}, integrity: \"sha256-{}\", bytes: include_bytes!({:?}) }},",

@@ -41,11 +41,17 @@ pub fn script(resources: &Resources) -> String {
     if let Some(icon) = &resources.icon_file {
         // Id 1: the first icon in an executable is the one Explorer, the
         // taskbar, and Alt+Tab use.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(script, "1 ICON \"{}\"\n\n", escape(icon));
     }
     // 1 is `CREATEPROCESS_MANIFEST_RESOURCE_ID`, the manifest an executable
     // is activated with; 24 is `RT_MANIFEST`.
+    #[expect(clippy::let_underscore_must_use, reason = "formatting into a `String` cannot fail")]
     let _ = write!(script, "1 24 \"{}\"\n\n", escape(&resources.manifest_file));
+    #[expect(clippy::let_underscore_must_use, reason = "formatting into a `String` cannot fail")]
     let _ = write!(
         script,
         "1 VERSIONINFO\n\

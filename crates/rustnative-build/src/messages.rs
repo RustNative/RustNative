@@ -128,6 +128,7 @@ fn generate(
             format!("(\"{locale}\", include_str!({:?}))", path.display().to_string())
         })
         .collect();
+    #[expect(clippy::let_underscore_must_use, reason = "formatting into a `String` cannot fail")]
     let _ = writeln!(
         out,
         "/// Every locale's catalogue, parsed once (checked when the application was built).
@@ -168,8 +169,16 @@ pub fn catalogues() -> ::std::sync::Arc<::rustnative_core::i18n::Catalogues> {{
         let doc =
             message.comment.clone().unwrap_or_else(|| format!("`{id}` in locales/{source}.ftl."));
         for line in doc.lines() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = writeln!(out, "/// {line}");
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = writeln!(
             out,
             "#[must_use]

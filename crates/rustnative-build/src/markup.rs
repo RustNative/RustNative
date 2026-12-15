@@ -100,14 +100,26 @@ pub fn compile_tree(src: &Path, out: &Path) -> Result<Vec<PathBuf>, Vec<RsxFailu
                     source_path.strip_prefix(src).unwrap_or(&source_path).with_extension("rs");
                 let target = out.join(relative);
                 if let Some(parent) = target.parent() {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a missing directory makes the `fs::write` below fail, which is reported"
+                    )]
                     let _ = std::fs::create_dir_all(parent);
                 }
                 // Unchanged output is not rewritten, so `rustc` does not
                 // see a newer file and rebuild for nothing.
                 if std::fs::read_to_string(&target).ok().as_deref() != Some(output.code.as_str()) {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a failed write leaves the previous output, which `include!` then reports as stale or missing; the build script has no channel for a warning besides that"
+                    )]
                     let _ = std::fs::write(&target, &output.code);
                 }
                 let map_path = PathBuf::from(format!("{}.map", target.display()));
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the source map only improves diagnostics; a build does not fail without it"
+                )]
                 let _ = std::fs::write(map_path, output.map.to_json());
                 written.push(target);
             }
@@ -148,6 +160,10 @@ mod tests {
         let app = std::fs::read_to_string(out.join("app.rs")).expect("lowered");
         assert!(app.contains("::rustnative_core::rsx!(<Label"));
         assert!(out.join("screens/home.rs.map").exists());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -161,6 +177,10 @@ mod tests {
         let failures = compile_tree(&src, &root.join("out")).expect_err("no context");
         let text = failures[0].to_string();
         assert!(text.contains("bad.rsx:2:5:"), "{text}");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&root);
     }
 }

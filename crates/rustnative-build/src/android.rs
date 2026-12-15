@@ -11,6 +11,11 @@
 //! every build and never edited by hand (`C63`); the same input writes the
 //! same bytes.
 
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "every result this module discards is a `write!` into a `String`, which cannot fail"
+)]
+
 use std::fmt::Write as _;
 
 /// A home-screen widget the application declares (`[[android.widgets]]`).
