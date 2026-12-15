@@ -16,6 +16,11 @@
 //! a `string` argument is borrowed for the call and a returned one is the
 //! host's to free with `<library>_string_free`.
 
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "every result this module discards is a `write!` into a `String`, which cannot fail"
+)]
+
 use std::fmt::Write as _;
 
 use crate::idl::{Idl, Param, Receiver, Service, Threading, Type};
@@ -508,10 +513,10 @@ pub fn rust(idl: &Idl) -> String {
         .collect();
     let _ = writeln!(
         out,
-        "/// Exports the C interface of `{library}.ril`, implemented by the given\n/// types (one per service, in declaration order).\n#[allow(unused_macros)]\nmacro_rules! export_{library} {{\n    ({} $(,)?) => {{",
+        "/// Exports the C interface of `{library}.ril`, implemented by the given\n/// types (one per service, in declaration order).\n#[allow(unused_macros, reason = \"a library may export its services without invoking this macro\")]\nmacro_rules! export_{library} {{\n    ({} $(,)?) => {{",
         types.join(", ")
     );
-    let attributes = "        #[unsafe(no_mangle)]\n        #[allow(non_snake_case, clippy::must_use_candidate, clippy::missing_safety_doc)]";
+    let attributes = "        #[unsafe(no_mangle)]\n        #[allow(non_snake_case, clippy::must_use_candidate, clippy::missing_safety_doc, reason = \"C entry points: their names follow the IDL, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)\")]";
     let _ = writeln!(
         out,
         "{attributes}\n        pub extern \"C\" fn {library}_last_error() -> *const ::core::ffi::c_char {{\n            ::rustnative_interop::runtime::last_error()\n        }}\n\n{attributes}\n        pub unsafe extern \"C\" fn {library}_string_free(value: *mut ::core::ffi::c_char) {{\n            // SAFETY: the header's contract: `value` is null or a string this library returned.\n            unsafe {{ ::rustnative_interop::runtime::free_string(value) }}\n        }}\n"
