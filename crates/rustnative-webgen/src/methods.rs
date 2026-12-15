@@ -2561,6 +2561,10 @@ impl Cx<'_> {
                         } else {
                             None
                         };
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "an optional trailing comma: parsing it cannot fail"
+                        )]
                         let _ = input.parse::<Option<syn::Token![,]>>();
                         Ok((expr, pat, guard))
                     },
@@ -2585,15 +2589,27 @@ impl Cx<'_> {
                 let mut inner = String::new();
                 for (name, value, ty) in bindings {
                     let variable = self.bind(&name, ty);
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "formatting into a `String` cannot fail"
+                    )]
                     let _ = writeln!(inner, "const {variable} = {value};");
                 }
                 match &mut guard {
                     Some(guard) => {
                         let guard_value = self.expr(guard, Some(&Ty::Bool))?;
                         inner.push_str(&guard_value.pre.join("\n"));
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "formatting into a `String` cannot fail"
+                        )]
                         let _ = write!(inner, "\n{result} = {};", guard_value.js);
                     }
                     None => {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "formatting into a `String` cannot fail"
+                        )]
                         let _ = write!(inner, "{result} = true;");
                     }
                 }

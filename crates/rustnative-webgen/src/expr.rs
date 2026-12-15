@@ -157,6 +157,10 @@ impl Cx<'_> {
     pub fn stmt(&mut self, statement: &mut syn::Stmt) {
         match statement {
             syn::Stmt::Local(local) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "an unsupported local was already recorded as a diagnostic by `local`"
+                )]
                 let _ = self.local(local);
             }
             syn::Stmt::Expr(expr, _) => self.statement_expr(expr),
@@ -332,6 +336,10 @@ impl Cx<'_> {
                 result
             }
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the value is consumed only to end its borrow; errors were recorded as diagnostics"
+        )]
         let _ = result;
     }
 
@@ -727,6 +735,10 @@ impl Cx<'_> {
             pre.push(format!("let {target} = {};", left.js));
             let condition = if symbol == "&&" { target.clone() } else { format!("!{target}") };
             let mut inner = right.pre.join("\n");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(inner, "\n{target} = {};", right.js);
             pre.push(format!("if ({condition}) {{\n{inner}\n}}"));
             return Ok(seq(pre, target, Ty::Bool));

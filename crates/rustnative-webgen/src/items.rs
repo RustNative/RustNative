@@ -353,6 +353,10 @@ fn derives(attrs: &[syn::Attribute]) -> Vec<String> {
     let mut out = Vec::new();
     for attr in attrs {
         if attr.path().is_ident("derive") {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a derive list it cannot read contributes no names; rustc reports the malformed attribute itself"
+            )]
             let _ = attr.parse_nested_meta(|meta| {
                 out.push(crate::ty::last_segment(&meta.path));
                 Ok(())
@@ -366,6 +370,7 @@ fn derives(attrs: &[syn::Attribute]) -> Vec<String> {
 /// generated code reads fields by their Rust names.
 fn check_serde(attrs: &[syn::Attribute], errors: &mut Vec<syn::Error>) {
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
+        #[expect(clippy::let_underscore_must_use, reason = "a derive list it cannot read contributes no names; rustc reports the malformed attribute itself")]
         let _ = attr.parse_nested_meta(|meta| {
             let name = crate::ty::last_segment(&meta.path);
             if !matches!(name.as_str(), "default" | "deny_unknown_fields") {
