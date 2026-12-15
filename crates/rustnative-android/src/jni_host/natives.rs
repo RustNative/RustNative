@@ -26,6 +26,10 @@ pub(crate) unsafe fn on_load(vm: *mut jni::sys::JavaVM, main: Option<fn()>) -> j
     // SAFETY: the runtime's own VM pointer, valid for the process (the
     // caller's contract).
     let Ok(vm) = (unsafe { jni::JavaVM::from_raw(vm) }) else { return -1 };
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "set once at load; a second call keeps the first value"
+    )]
     let _ = super::VM.set(vm);
     crate::entry::set_main(main);
     let Some(vm) = super::VM.get() else { return -1 };

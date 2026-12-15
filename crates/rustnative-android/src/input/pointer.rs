@@ -627,8 +627,12 @@ mod platform {
         else {
             return;
         };
-        let _ =
-            call_static(Class::Views, "claimSequence", "(Landroid/view/View;)V", &[Arg::Obj(view)]);
+        crate::jni_host::best_effort(
+            Class::Views,
+            "claimSequence",
+            "(Landroid/view/View;)V",
+            &[Arg::Obj(view)],
+        );
     }
 
     /// Points the long-press timer at the earliest pending deadline.

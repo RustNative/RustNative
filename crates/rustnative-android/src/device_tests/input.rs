@@ -86,6 +86,10 @@ fn seen() -> String {
 pub(super) fn a_key_reaches_the_application(instrumentation: &Instrumentation) {
     launch();
     // KEYCODE_A.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the test asserts on the effect below, not on what the call returns"
+    )]
     let _ = call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(29)]);
     instrumentation.wait_for("the key", Duration::from_secs(5), || {
         on_main(|| {
@@ -99,6 +103,10 @@ pub(super) fn system_back_is_the_back_command_while_it_is_enabled(
 ) {
     launch();
     let depth = || on_main(|| with_kept(|harness| harness.text("depth").unwrap_or_default()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the test asserts on the effect below, not on what the call returns"
+    )]
     let _ = call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(4)]);
     instrumentation.wait_for("back", Duration::from_secs(5), move || {
         on_main(|| with_kept(|harness| harness.text("depth").as_deref() == Some("1")))
@@ -122,6 +130,10 @@ pub(super) fn a_controller_button_reaches_the_node_that_wants_it(
 ) {
     launch();
     // KEYCODE_BUTTON_A.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the test asserts on the effect below, not on what the call returns"
+    )]
     let _ = call(&instrumentation.0, "gamepadButton", "(I)V", &[Arg::Int(96)]);
     instrumentation.wait_for("the button", Duration::from_secs(5), || {
         on_main(|| {
@@ -141,6 +153,10 @@ pub(super) fn an_input_method_composes_into_a_custom_text_target(
     on_main(|| {
         with_kept(|harness| {
             let editor = harness.expect("editor");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the test asserts on the effect below, not on what the call returns"
+            )]
             let _ = call(&editor, "requestFocus", "()Z", &[]);
             harness.pump();
             let connected = java(

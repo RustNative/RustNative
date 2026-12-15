@@ -133,6 +133,10 @@ mod plumbing {
             return;
         }
         if let Some(sender) = with_pending(|pending| pending.remove(&token)) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the receiver may have hung up, and then no one is waiting for the answer"
+            )]
             let _ = sender.send(answer);
         }
     }
@@ -219,6 +223,10 @@ mod plumbing {
         std::thread::Builder::new()
             .name("rustnative-service".into())
             .spawn(move || {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                )]
                 let _ = reply.send(work());
             })
             .map_err(|error| {

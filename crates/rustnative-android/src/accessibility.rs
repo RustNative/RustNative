@@ -286,7 +286,7 @@ mod platform {
                 let previous = if fresh { None } else { self.applied.get(&node.id) };
                 if previous != Some(&next) {
                     let view = object.view.clone();
-                    let _ = crate::mappers::apply(
+                    if let Err(error) = crate::mappers::apply(
                         &view,
                         node,
                         crate::mappers::MappedProperty::Accessibility,
@@ -314,7 +314,13 @@ mod platform {
                             }
                             Ok(())
                         },
-                    );
+                    ) {
+                        // The view keeps its previous accessibility state;
+                        // the failure is logged, as `best_effort` does.
+                        crate::log::warn(&format!(
+                            "applying accessibility properties failed ({error}); continuing"
+                        ));
+                    }
                     // An assertive region speaks its change at once; a polite
                     // one is read by the service when it gets to it.
                     if next.live == LiveRegion::Assertive

@@ -352,6 +352,10 @@ pub(crate) fn pending_exception(env: &mut JNIEnv<'_>) -> Option<String> {
         return None;
     }
     let throwable = env.exception_occurred().ok();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "clearing a pending exception cannot meaningfully fail; the exception itself is what is reported"
+    )]
     let _ = env.exception_clear();
     let throwable = throwable?;
     let text = env
@@ -359,6 +363,10 @@ pub(crate) fn pending_exception(env: &mut JNIEnv<'_>) -> Option<String> {
         .ok()
         .and_then(|value| value.l().ok())
         .and_then(|object| read_string(env, &JString::from(object)));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "clearing a pending exception cannot meaningfully fail; the exception itself is what is reported"
+    )]
     let _ = env.exception_clear();
     Some(text.unwrap_or_else(|| "a Java exception".to_owned()))
 }
@@ -583,8 +591,16 @@ pub(crate) fn guard<R: Default>(entry: &'static str, body: impl FnOnce() -> R) -
             let text = format!("a panic reached the JNI boundary in {entry}: {message}");
             crate::log::error(&text);
             if !crate::backend::panicked(message) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a failure to throw leaves the log line above as the record"
+                )]
                 let _ = with_env(|env| {
                     // A failure to throw leaves the log line as the record.
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a failure to throw leaves the log line above as the record"
+                    )]
                     let _ = env.throw_new("java/lang/Error", &text);
                     Ok(())
                 });

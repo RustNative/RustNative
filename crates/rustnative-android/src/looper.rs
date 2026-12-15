@@ -50,6 +50,10 @@ pub(crate) fn install() {
     if MAIN_THREAD.get().is_some() {
         return;
     }
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "set once at load; a second call keeps the first value"
+    )]
     let _ = MAIN_THREAD.set(std::thread::current().id());
     let mut ends = [0 as c_int; 2];
     // SAFETY: `ends` is two writable ints, as `pipe2` requires.
@@ -119,6 +123,10 @@ pub(crate) fn on_main<R: Send + 'static>(task: impl FnOnce() -> R + Send + 'stat
     let (reply, answer) = std::sync::mpsc::channel();
     post(move || {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the receiver may have hung up, and then no one is waiting for the answer"
+        )]
         let _ = reply.send(outcome);
     });
     match answer.recv() {

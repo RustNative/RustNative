@@ -85,6 +85,10 @@ impl PermissionService for AndroidPermissions {
             abandon(token);
             return Ok(current);
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only waits for the dialog to close; the state is read again below"
+        )]
         let _ = answer.await;
         self.state(permission)
     }

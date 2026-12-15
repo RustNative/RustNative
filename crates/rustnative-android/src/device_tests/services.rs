@@ -242,6 +242,10 @@ pub(super) fn a_dismissed_document_picker_answers_none(instrumentation: &Instrum
         std::thread::sleep(Duration::from_millis(200));
     }
     std::thread::sleep(Duration::from_millis(500));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the test asserts on the effect below, not on what the call returns"
+    )]
     let _ = call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(4)]);
     let chosen = picker.join().expect("the picker thread").expect("answered");
     assert_eq!(chosen, None, "backing out chooses nothing");

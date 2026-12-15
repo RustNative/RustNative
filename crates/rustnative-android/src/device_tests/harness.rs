@@ -191,6 +191,10 @@ impl Harness {
     /// Clicks `key`'s view the way a tap does (`View.performClick`).
     pub(crate) fn click(&self, key: &str) {
         let view = self.expect(key);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the test asserts on the effect below, not on what the call returns"
+        )]
         let _ = call(&view, "performClick", "()Z", &[]);
         self.pump();
     }
@@ -328,6 +332,10 @@ impl Instrumentation {
     /// Brings the test activity back in front (a screen reader's tutorial
     /// can cover it when the screen reader starts).
     pub(crate) fn bring_to_front(&self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the test asserts on the effect below, not on what the call returns"
+        )]
         let _ = call(&self.0, "bringToFront", "()V", &[]);
     }
 
@@ -338,6 +346,10 @@ impl Instrumentation {
 
     /// Waits until the main thread is idle.
     pub(crate) fn wait_idle(&self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the test asserts on the effect below, not on what the call returns"
+        )]
         let _ = call(&self.0, "waitForIdleSync", "()V", &[]);
     }
 }

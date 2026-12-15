@@ -572,6 +572,10 @@ impl Muted {
     pub(crate) fn new() -> Self {
         let previous = MUTED.with(|muted| muted.replace(true));
         if !previous {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "muting only suppresses echo events; if it fails, the echo is filtered again on arrival"
+            )]
             let _ = crate::jni_host::set_static_bool(Class::Bridge, "muted", true);
         }
         Self { previous }
@@ -582,6 +586,10 @@ impl Drop for Muted {
     fn drop(&mut self) {
         MUTED.with(|muted| muted.set(self.previous));
         if !self.previous {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "muting only suppresses echo events; if it fails, the echo is filtered again on arrival"
+            )]
             let _ = crate::jni_host::set_static_bool(Class::Bridge, "muted", false);
         }
     }

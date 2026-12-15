@@ -201,6 +201,10 @@ mod tests {
     fn installed(name: &str, current: &str) -> AndroidUpdater {
         let directory = std::env::temp_dir()
             .join(format!("rustnative-android-update-{name}-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&directory);
         let keys = [TrustedKey::new(&public_key(&SECRET)).expect("a key")];
         AndroidUpdater::new(directory, APP, &keys, current).expect("an updater")

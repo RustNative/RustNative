@@ -33,6 +33,10 @@ thread_local! {
 
 /// Records the application's `main` (from `JNI_OnLoad`).
 pub(crate) fn set_main(main: Option<fn()>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "set once at load; a second call keeps the first value"
+    )]
     let _ = MAIN.set(main);
 }
 

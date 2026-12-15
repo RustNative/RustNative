@@ -190,6 +190,10 @@ const TESTS: &[(&str, Test)] = &[
 ];
 
 fn report(instrumentation: &JavaRef, name: &str, status: i32, message: Option<&str>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "reporting a test result is best effort: the instrumentation may already be finishing"
+    )]
     let _ = call(
         instrumentation,
         "report",

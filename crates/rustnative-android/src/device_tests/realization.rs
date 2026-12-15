@@ -145,6 +145,10 @@ pub(super) fn typing_reports_each_change_and_the_framework_never_echoes(_: &Inst
         let harness = Harness::launch(gallery());
         let field = harness.expect("field");
         for text in ["h", "hi"] {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the test asserts on the effect below, not on what the call returns"
+            )]
             let _ = crate::jni_host::call(
                 &field,
                 "setText",
@@ -178,6 +182,10 @@ pub(super) fn controls_report_and_stay_controlled(_: &Instrumentation) {
         assert!(checked("toggle"), "a refused change is undone");
         // A value the person sets on the seek bar arrives as `ValueChanged`.
         let slider = harness.expect("slider");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the test asserts on the effect below, not on what the call returns"
+        )]
         let _ = crate::jni_host::call(&slider, "setProgress", "(I)V", &[Arg::Int(7)]);
         harness.pump();
         // `setProgress` from code is not the person's (`fromUser` is false),
@@ -279,6 +287,10 @@ impl Component for Waiter {
             let (reply, answer) = tokio::sync::oneshot::channel();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(50));
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                )]
                 let _ = reply.send(42);
             });
             let _ = context.spawn(async move { answer.await.unwrap_or(0) });
@@ -432,6 +444,10 @@ impl Driver for AndroidDriver<'_> {
     fn type_text(&mut self, key: &str, text: &str) {
         let field = self.harness.expect(key);
         for character in text.chars() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the test asserts on the effect below, not on what the call returns"
+            )]
             let _ = crate::jni_host::call(
                 &field,
                 "append",
