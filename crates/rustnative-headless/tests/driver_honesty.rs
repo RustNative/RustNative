@@ -257,6 +257,10 @@ fn a_tree_with_a_duplicate_key_fails() {
 #[should_panic(expected = "RUSTNATIVE_BLESS=1")]
 fn a_missing_preview_golden_fails() {
     let directory = std::env::temp_dir().join(format!("rn-missing-golden-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
     let _ = std::fs::remove_dir_all(&directory);
     let previews = [rustnative_core::preview::Preview::new("lonely", || Node::label("a", "A"))];
     rustnative_headless::preview_goldens(&previews, &directory);

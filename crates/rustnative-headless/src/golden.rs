@@ -138,6 +138,10 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         std::fs::write(&path, "same\n").expect("write");
         check_golden(&path, "same\n");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
         let _ = std::fs::remove_dir_all(&dir);
     }
 

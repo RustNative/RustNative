@@ -211,11 +211,23 @@ impl std::error::Error for QueryError {}
 pub(crate) fn describe(node: &RealizedNode) -> String {
     let mut text = format!("{:?}", node.accessibility.role());
     if let Some(name) = &node.name {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(text, " {name:?}");
     } else if let Some(shown) = &node.text {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(text, " text={shown:?}");
     }
     if let Some(key) = &node.key {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(text, " (key {key:?})");
     }
     if node.disabled {

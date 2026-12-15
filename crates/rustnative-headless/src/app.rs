@@ -373,6 +373,10 @@ impl HeadlessApp {
         for id in ids {
             if let (Some(window), Some(tree)) = (self.app.window_for(id), self.trees.get(&id)) {
                 let size = tree.size();
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "formatting into a `String` cannot fail"
+                )]
                 let _ = writeln!(out, "window {:?} {}x{}", window.title(), size.width, size.height);
                 out.push_str(&tree.describe());
             }
