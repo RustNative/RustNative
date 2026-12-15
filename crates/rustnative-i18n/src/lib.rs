@@ -532,6 +532,10 @@ fn write_pattern(
             Element::Variable(name) => match argument(name) {
                 Some(value) => out.push_str(&value.to_string()),
                 None => {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "formatting into a `String` cannot fail"
+                    )]
                     let _ = write!(out, "{{${name}}}");
                 }
             },
@@ -541,6 +545,10 @@ fn write_pattern(
                     write_pattern(out, term, locale, bundle, args, depth + 1);
                 }
                 _ => {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "formatting into a `String` cannot fail"
+                    )]
                     let _ = write!(out, "{{-{name}}}");
                 }
             },
