@@ -23,6 +23,10 @@ fn random_hex(bytes: usize) -> String {
     let mut out = String::new();
     while out.len() < bytes * 2 {
         let value = std::collections::hash_map::RandomState::new().build_hasher().finish();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(out, "{value:016x}");
     }
     out.truncate(bytes * 2);

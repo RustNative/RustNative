@@ -58,6 +58,10 @@ impl FileExporter {
 
     fn write(&self, value: &Value) {
         let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "an exporter must not fail the instrumented code; a line that cannot be written is lost"
+        )]
         let _ = writeln!(file, "{value}");
     }
 }

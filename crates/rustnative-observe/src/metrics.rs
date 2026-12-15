@@ -1,6 +1,11 @@
 //! Metrics: counters and histograms, rendered in the Prometheus text
 //! format (what `rustnative-server` serves at `/metrics`).
 
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "every result this module discards is a `write!` into a `String`, which cannot fail"
+)]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
