@@ -487,6 +487,10 @@ mod tests {
 ";
         for end in 0..=file.len() {
             if file.is_char_boundary(end) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "only that this does not panic is under test, not what it returns"
+                )]
                 let _ = parse(&file[..end]);
             }
         }

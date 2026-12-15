@@ -75,6 +75,10 @@ pub fn css_string(text: &str) -> String {
                 out.push(c);
             }
             c if c.is_control() || matches!(c, '<' | '>' | '&') => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "formatting into a `String` cannot fail"
+                )]
                 let _ = write!(out, "\\{:x} ", u32::from(c));
             }
             c => out.push(c),
@@ -229,8 +233,16 @@ pub fn grouped<'a>(
 /// media when it has any.
 pub fn wrap(rules: &mut String, media: &[String], selector: &str, body: &str) {
     if media.is_empty() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(rules, "&{selector}{{{body}}}");
     } else {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = write!(rules, "@media {}{{&{selector}{{{body}}}}}", media.join(" and "));
     }
 }
@@ -251,6 +263,10 @@ pub fn declaration_rules(set: DeclarationSet) -> Option<String> {
         for declaration in group {
             let property = declaration.declaration.property;
             let value = value_css(property, &declaration.declaration.value);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
             let _ = write!(body, "{}:{value};", property.css_name());
         }
         wrap(&mut rules, &media, &selector, &body);

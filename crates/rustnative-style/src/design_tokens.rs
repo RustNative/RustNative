@@ -235,6 +235,10 @@ pub fn import(json: &str) -> Result<Imported, String> {
             }
             None => String::new(),
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
         let _ = writeln!(css, "  --{variable}: {value};{note}");
     }
     css.push_str("}\n");
