@@ -79,13 +79,22 @@ impl<P: Serialize + DeserializeOwned + Clone + Send + Sync + 'static> Authentica
                 .header("authorization")
                 .and_then(|value| value.strip_prefix("Bearer "))
                 .map(str::to_owned);
+            if let Some(signer) = &self.tokens {
+                if request.value::<crate::deferred::OwnerKey>().is_none() {
+                    request.insert(crate::deferred::OwnerKey(signer.owner_key()));
+                }
+            }
             let principal = match (from_token, &self.tokens) {
                 (Some(token), Some(signer)) => {
                     let claims = signer.verify(&token).ok_or_else(ServerError::unauthorized)?;
-                    Some(
-                        serde_json::from_str::<P>(&claims.subject)
-                            .map_err(|_| ServerError::unauthorized())?,
-                    )
+                    let principal = serde_json::from_str::<P>(&claims.subject)
+                        .map_err(|_| ServerError::unauthorized())?;
+                    // The deferred-write owner of a token client (`L7-F6`),
+                    // canonical as the session's is.
+                    if let Ok(value) = serde_json::to_value(&principal) {
+                        request.insert(crate::deferred::TokenPrincipal(value.to_string()));
+                    }
+                    Some(principal)
                 }
                 _ => request
                     .value::<session::Session>()

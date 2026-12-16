@@ -184,32 +184,67 @@ async function call(request) {
 
 let replaying = null;
 
-/// Delivers the queued calls, oldest first: a call is removed when the
-/// server has answered it (whatever the answer — a repeat of a call that
-/// already ran is answered from the server's record of it, and one queued
-/// under another owner is refused unrun), kept when the network is still
-/// not there, and dropped unsent once it has expired.
+/// Whether `response` says the call has not run and may later: the server
+/// is busy or failing (`429`, `5xx`; a `5xx` releases the call's key), or
+/// it runs another build (`409` "version").
+async function notYet(response) {
+  if (response.status === 429 || response.status >= 500) return true;
+  if (response.status !== 409) return false;
+  try { return (await response.clone().json()).error === "version"; } catch (_) { return false; }
+}
+
+/// Asks to be woken to try the queue again.
+function later(delay) {
+  try { self.registration.sync.register("rn-calls"); } catch (_) { /* no Background Sync */ }
+  setTimeout(() => { replay(); }, Math.max(delay, 1000));
+}
+
+/// Delivers the queued calls, oldest first, in order. A call is removed
+/// once the server has given it a definite answer: it ran (or had run: a
+/// repeat is answered from the server's record), or it was refused —
+/// queued under another owner, or another `4xx`. It is kept, and tried
+/// again after a growing delay, when the network is not there or the
+/// server answers "not yet" (`notYet`); while it waits, the calls after it
+/// wait too. A version `409` also tells the pages (`rn:stale-calls`): the
+/// calls were made for an earlier build, and wait until they expire. A
+/// call is dropped unsent once it has expired.
 function replay() {
   replaying ??= (async () => {
+    let wait = 0;
     try {
       const calls = await store("calls", "readonly", (all) => all.getAll());
       for (const saved of calls) {
-        if (!(saved.expires > Date.now())) {
+        const now = Date.now();
+        if (!(saved.expires > now)) {
           await store("calls", "readwrite", (all) => all.delete(saved.id));
           continue;
         }
+        if (saved.next > now) { wait = saved.next - now; break; }
         let response;
         try {
           response = await fetch(saved.url, { method: "POST", headers: saved.headers, body: saved.body, credentials: "same-origin" });
         } catch (_) {
-          return;
+          break;
+        }
+        await owned(response);
+        if (await notYet(response)) {
+          if (response.status === 409) {
+            for (const client of await self.clients.matchAll()) client.postMessage({ type: "rn:stale-calls" });
+          }
+          // Still queued (an owner change may have dropped it meanwhile)?
+          if (await store("calls", "readonly", (all) => all.get(saved.id))) {
+            const tries = (saved.tries || 0) + 1;
+            wait = Math.min(2 ** tries * 5000, 60 * 60 * 1000);
+            await store("calls", "readwrite", (all) => all.put({ ...saved, tries, next: Date.now() + wait }));
+          }
+          break;
         }
         await store("calls", "readwrite", (all) => all.delete(saved.id));
-        await owned(response);
       }
     } finally {
       replaying = null;
     }
+    if (wait > 0) later(wait);
   })();
   return replaying;
 }

@@ -27,12 +27,33 @@
 //!   when the mutation is made, the same on every attempt — after a lost
 //!   response, after a restart. A handler sends it as the
 //!   `idempotency-key` header, and a `RustNative` server runs the write once.
-//! - **An owner**: who was signed in when it was made
-//!   ([`QueryClient::set_owner`]). It is sent only while the same owner is
-//!   signed in, and naming another owner — signing out, or in as someone
-//!   else — drops the previous owner's queued mutations unsent.
+//! - **An owner** ([`Owner`], named with [`QueryClient::set_owner`]): who
+//!   was signed in when the mutation was made. For a signed-in person it is
+//!   the owner a `RustNative` server names in the `x-rn-owner` header of
+//!   its answers; a handler sends it back as `x-rn-owner`
+//!   ([`MutationRequest::owner`]), and the server refuses, unrun, a write
+//!   whose owner is not the request's. On the client:
+//!   - [`Owner::Unknown`] is the default: until the application names the
+//!     owner (it has restored its session, say), nothing is sent and
+//!     nothing is dropped; mutations made meanwhile belong to the first
+//!     owner named.
+//!   - A mutation is sent only while the owner it was made under is the
+//!     owner named now: one person's queue is never sent for another.
+//!   - Naming another owner after a known one — signing out, or in as
+//!     someone else — drops the previous owner's queued mutations unsent.
+//!     Naming one after [`Owner::Unknown`] (at startup) drops nothing.
 //! - **An expiry**: a mutation still queued a day after it was made is
 //!   dropped unsent (the server remembers a key for two).
+//!
+//! # Migration (2026-12)
+//!
+//! [`MutationRequest`] gains `key` and `owner`, [`QueuedMutation`] gains
+//! `key`, `owner`, and `expires`, and [`MutationStatus`] gains `dropped` and
+//! `unsaved` (struct literals must name them; `Default` covers the
+//! status). A queue stored by an earlier version has no keys or expiry: it
+//! is dropped unsent on upgrade (counted in `dropped`), as a write without a
+//! key could run twice. Until the application calls
+//! [`QueryClient::set_owner`], queued mutations are held, not sent.
 //!
 //! Dropped mutations are counted in [`MutationStatus::dropped`]. A queue the
 //! store could not read is never overwritten: a transient read error is
@@ -135,6 +156,22 @@ pub struct MutationRequest {
     /// The mutation's idempotency key, the same on every attempt: send it
     /// as the `idempotency-key` header.
     pub key: String,
+    /// The owner it was made under, as the server named it: send it as the
+    /// `x-rn-owner` header (`None`: it was made signed out).
+    pub owner: Option<String>,
+}
+
+/// Who is signed in, as the client knows it ([`QueryClient::set_owner`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Owner {
+    /// Not known yet: nothing is sent, nothing is dropped.
+    #[default]
+    Unknown,
+    /// No one is signed in.
+    SignedOut,
+    /// Someone is signed in: the owner the server named for them (the
+    /// `x-rn-owner` header of a `RustNative` server's answers).
+    Principal(String),
 }
 
 /// A mutation waiting in the offline queue.
@@ -151,7 +188,7 @@ pub struct QueuedMutation {
     pub key: String,
     /// The owner it was made under ([`QueryClient::set_owner`]).
     #[serde(default)]
-    pub owner: Option<String>,
+    pub owner: Owner,
     /// When it expires, in milliseconds since the Unix epoch; a mutation
     /// stored without one (by an earlier version) has expired.
     #[serde(default)]
@@ -223,7 +260,10 @@ pub(crate) struct Mutations {
     store: Option<Arc<dyn StateStore>>,
     /// Whether the stored queue has been read (always, without a store).
     loaded: bool,
-    owner: Option<String>,
+    owner: Owner,
+    /// The keys of mutations made in this run while the owner was unknown:
+    /// the first owner named adopts them.
+    unowned: std::collections::HashSet<String>,
     replaying: bool,
 }
 
@@ -241,7 +281,8 @@ impl Default for Mutations {
             queue: VecDeque::new(),
             store: None,
             loaded: true,
-            owner: None,
+            owner: Owner::Unknown,
+            unowned: std::collections::HashSet::new(),
             replaying: false,
         }
     }
@@ -357,22 +398,39 @@ impl QueryClient {
         true
     }
 
-    /// Names who is signed in (`None`: no one). Mutations are queued under
-    /// the owner named when they are made and sent only while that owner
-    /// is signed in; naming another owner drops the others' queued
-    /// mutations unsent, so signing out clears the queue. Name the owner
-    /// before the client goes online, so the queue is not sent first.
-    pub fn set_owner(&self, owner: Option<String>) {
-        let dropped = {
+    /// Names who is signed in; see the [module documentation](self).
+    /// Mutations are sent only while the owner they were made under is the
+    /// owner named; naming another owner after a known one drops the
+    /// previous owner's queued mutations (signing out clears the queue), and
+    /// naming one after [`Owner::Unknown`] drops nothing and adopts the
+    /// mutations made meanwhile.
+    pub fn set_owner(&self, owner: Owner) {
+        let (dropped, changed) = {
             let mut mutations = self.inner.mutations.borrow_mut();
+            let previous = std::mem::replace(&mut mutations.owner, owner);
             let before = mutations.queue.len();
-            mutations.queue.retain(|queued| queued.owner == owner);
-            mutations.owner = owner;
-            before - mutations.queue.len()
+            let changed = previous != mutations.owner;
+            if previous == Owner::Unknown {
+                let unowned = std::mem::take(&mut mutations.unowned);
+                let current = mutations.owner.clone();
+                for queued in &mut mutations.queue {
+                    if queued.owner == Owner::Unknown && unowned.contains(&queued.key) {
+                        queued.owner = current.clone();
+                    }
+                }
+            } else if changed {
+                mutations.queue.retain(|queued| queued.owner != previous);
+            }
+            (before - mutations.queue.len(), changed)
         };
         if dropped > 0 {
             self.inner.cache.update(move |cache| cache.mutations.dropped += dropped);
+        }
+        if changed {
             self.persist_queue();
+            if self.is_online() {
+                self.replay_offline();
+            }
         }
     }
 
@@ -402,16 +460,22 @@ impl QueryClient {
                 snapshots.push((key, before));
             }
         }
+        let owner = self.inner.mutations.borrow().owner.clone();
         let queued = QueuedMutation {
             kind,
             payload,
             invalidates,
             key: fresh_key(),
-            owner: self.inner.mutations.borrow().owner.clone(),
+            owner: owner.clone(),
             expires: now_millis()
                 .saturating_add(u64::try_from(QUEUE_LIFETIME.as_millis()).unwrap_or(u64::MAX)),
         };
-        if self.is_online() {
+        if owner == Owner::Unknown {
+            // Not sent until the owner is known; the first owner named
+            // adopts it.
+            self.inner.mutations.borrow_mut().unowned.insert(queued.key.clone());
+            self.enqueue(queued);
+        } else if self.is_online() {
             self.send(queued, snapshots, false);
         } else {
             self.enqueue(queued);
@@ -495,6 +559,10 @@ impl QueryClient {
             payload: mutation.payload.clone(),
             force: false,
             key: mutation.key.clone(),
+            owner: match &mutation.owner {
+                Owner::Principal(owner) => Some(owner.clone()),
+                Owner::Unknown | Owner::SignedOut => None,
+            },
         };
         loop {
             match handler(request.clone()).await {
@@ -558,7 +626,11 @@ impl QueryClient {
             mutations.queue.retain(|queued| queued.expires > now);
             let expired = before - mutations.queue.len();
             let owner = mutations.owner.clone();
-            (expired, mutations.queue.iter().find(|queued| queued.owner == owner).cloned())
+            // Nothing is sent while the owner is unknown.
+            let next = (owner != Owner::Unknown)
+                .then(|| mutations.queue.iter().find(|queued| queued.owner == owner).cloned())
+                .flatten();
+            (expired, next)
         };
         if expired > 0 {
             self.inner.cache.update(move |cache| cache.mutations.dropped += expired);

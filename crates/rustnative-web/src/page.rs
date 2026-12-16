@@ -570,7 +570,8 @@ fn stylesheet_url(cx: &PageContext, css: &str) -> String {
 }
 
 fn style(out: &mut String, nonce: &str, css: &str) {
-    out.push_str("<style nonce=\"");
+    // `data-rn`: the framework's own, which client navigation replaces.
+    out.push_str("<style data-rn nonce=\"");
     escape_into(out, nonce);
     out.push_str("\">");
     // `</style` inside the text would end the element; rules never hold it,

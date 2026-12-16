@@ -18,7 +18,7 @@ use rustnative_core::{
     Scheduler, Services, StateStore, Theme,
 };
 use rustnative_data::{
-    BatchLoader, ConflictPolicy, Mutation, MutationError, Page, Pages, Query, QueryClient,
+    BatchLoader, ConflictPolicy, Mutation, MutationError, Owner, Page, Pages, Query, QueryClient,
     QueryError, QueryKey, QueryState, Revalidate,
 };
 
@@ -276,6 +276,7 @@ fn an_equal_result_keeps_its_identity_and_re_renders_nobody() {
 fn optimistic_updates_apply_at_once_and_roll_back_when_rejected() {
     let mut app = Harness::new(&["a"], &["milk"]);
     let client = client();
+    client.set_owner(Owner::SignedOut);
     client.register_mutation("add", |request| async move {
         let item = request.payload.as_str().unwrap_or_default().to_owned();
         if item == "poison" { Err(MutationError::Rejected("no".into())) } else { Ok(()) }
@@ -296,6 +297,7 @@ fn offline_mutations_are_queued_durably_and_sent_in_order_on_reconnect() {
     let store = Arc::new(MemoryStateStore::new());
     let mut app = Harness::new(&["a"], &["milk"]);
     let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
     let sent = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let log = Arc::clone(&sent);
     client.register_mutation("add", move |request| {
@@ -350,6 +352,7 @@ fn a_conflict_is_resolved_by_the_merge_policy() {
             }
         }
     });
+    client.set_owner(Owner::SignedOut);
     client.mutate(Mutation::new("rename", "mine"));
     app.settle();
     assert_eq!(*sent.lock(), ["mine+theirs"]);
@@ -360,37 +363,60 @@ fn a_conflict_is_resolved_by_the_merge_policy() {
 // could not read (`L8-F7`)
 // ---------------------------------------------------------------------
 
-/// A server that runs each idempotency key once, as a `RustNative` server
-/// does: the keys it has run, and the effects it has applied.
-#[derive(Default)]
-struct KeyedServer {
-    keys: Vec<String>,
-    effects: Vec<String>,
-}
-
 #[test]
 fn a_write_whose_answer_was_lost_has_one_effect_when_it_is_sent_again() {
-    // U30 / L8-F8: the server applies the write, the answer is lost, the
-    // client queues it and sends it again.
+    // U30 / L8-F8, against a RustNative server: the server applies the
+    // write, the answer is lost, the client queues it and sends it again
+    // with the same key and owner.
+    use rustnative_server::{ServerApp, post};
     let mut app = Harness::new(&["a"], &["milk"]);
     let client = client();
-    let server = Arc::new(parking_lot::Mutex::new(KeyedServer::default()));
+    let runtime =
+        Arc::new(tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap());
+    let effects = Arc::new(AtomicU32::new(0));
+    let applied = Arc::clone(&effects);
+    let service = ServerApp::new()
+        .route(
+            "/add",
+            post(move || {
+                let applied = Arc::clone(&applied);
+                async move {
+                    applied.fetch_add(1, Ordering::SeqCst);
+                    "added"
+                }
+            })
+            .csrf_exempt()
+            .public(),
+        )
+        .route("/hello", post(|| async { "hello" }).csrf_exempt().public())
+        .into_service();
+    // The client learns its owner from an answer (`x-rn-owner`).
+    let hello = http::Request::post("/hello").body(bytes::Bytes::new()).unwrap();
+    let owner = runtime.block_on(service.handle(hello, None)).headers()["x-rn-owner"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    client.set_owner(Owner::Principal(owner));
     let attempts = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let (shared, log) = (Arc::clone(&server), Arc::clone(&attempts));
+    let log = Arc::clone(&attempts);
     client.register_mutation("add", move |request| {
-        let (server, log) = (Arc::clone(&shared), Arc::clone(&log));
+        let (service, runtime, log) = (service.clone(), Arc::clone(&runtime), Arc::clone(&log));
         async move {
-            log.lock().push(request.key.clone());
-            let mut server = server.lock();
-            let first = log.lock().len() == 1;
-            if !server.keys.contains(&request.key) {
-                server.keys.push(request.key.clone());
-                server.effects.push(request.payload.as_str().unwrap_or_default().to_owned());
+            let mut call = http::Request::post("/add").header("idempotency-key", &request.key);
+            if let Some(owner) = &request.owner {
+                call = call.header("x-rn-owner", owner);
             }
-            if first {
-                Err(MutationError::Unreachable("the answer was lost".into()))
-            } else {
+            let call = call.body(bytes::Bytes::from(request.payload.to_string())).unwrap();
+            let answer = runtime.block_on(service.handle(call, None));
+            let mut log = log.lock();
+            log.push((request.key.clone(), answer.status().as_u16()));
+            if log.len() == 1 {
+                return Err(MutationError::Unreachable("the answer was lost".into()));
+            }
+            if answer.status().is_success() {
                 Ok(())
+            } else {
+                Err(MutationError::Rejected(answer.status().to_string()))
             }
         }
     });
@@ -401,9 +427,9 @@ fn a_write_whose_answer_was_lost_has_one_effect_when_it_is_sent_again() {
     app.settle();
     let attempts = attempts.lock().clone();
     assert_eq!(attempts.len(), 2, "sent twice");
-    assert_eq!(attempts[0], attempts[1], "with one key");
-    assert_eq!(attempts[0].len(), 32, "a 128-bit key");
-    assert_eq!(server.lock().effects, ["eggs"], "one effect");
+    assert_eq!(attempts[0].0, attempts[1].0, "with one key");
+    assert_eq!(attempts[1].1, 200, "the second answered from the server's record");
+    assert_eq!(effects.load(Ordering::SeqCst), 1, "one effect");
     assert_eq!(client.queued_mutations(), []);
 }
 
@@ -423,12 +449,12 @@ fn a_mutation_queued_by_one_person_is_never_sent_for_the_next() {
             Ok(())
         }
     });
-    client.set_owner(Some("alice".into()));
+    client.set_owner(Owner::Principal("alice".into()));
     client.set_online(false);
     client.mutate(Mutation::new("add", "alice's"));
     app.settle();
-    assert_eq!(client.queued_mutations()[0].owner.as_deref(), Some("alice"));
-    client.set_owner(Some("bob".into()));
+    assert_eq!(client.queued_mutations()[0].owner, Owner::Principal("alice".into()));
+    client.set_owner(Owner::Principal("bob".into()));
     client.set_online(true);
     app.settle();
     assert_eq!(*sent.lock(), Vec::<String>::new(), "nothing is sent");
@@ -446,7 +472,7 @@ fn an_expired_mutation_and_one_stored_without_a_key_are_dropped_unsent() {
         .save(
             rustnative_data::mutation::OFFLINE_QUEUE_KEY,
             br#"[{"kind":"add","payload":"old","invalidates":[]},
-                {"kind":"add","payload":"stale","invalidates":[],"key":"k","owner":null,"expires":1}]"#,
+                {"kind":"add","payload":"stale","invalidates":[],"key":"k","owner":"SignedOut","expires":1}]"#,
         )
         .unwrap();
     let mut app = Harness::new(&["a"], &["milk"]);
@@ -458,12 +484,59 @@ fn an_expired_mutation_and_one_stored_without_a_key_are_dropped_unsent() {
         count.fetch_add(1, Ordering::SeqCst);
         async { Ok(()) }
     });
+    client.set_owner(Owner::SignedOut);
     client.set_online(false);
     client.set_online(true);
     app.settle();
     assert_eq!(sent.load(Ordering::SeqCst), 0);
     assert_eq!(client.queued_mutations(), []);
     assert_eq!(client.store().read(|cache| cache.mutations().dropped), 2);
+}
+
+#[test]
+fn a_queue_waits_for_its_owner_and_is_never_dropped_at_startup() {
+    // Review finding 3: until the owner is known nothing is sent and
+    // nothing is dropped; then only the owner's own mutations are sent.
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let earlier = QueryClient::new().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    earlier.set_owner(Owner::Principal("alice".into()));
+    earlier.set_online(false);
+    earlier.mutate(Mutation::new("add", "alice's"));
+
+    // The next run: the owner is not known yet.
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    let sent = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let log = Arc::clone(&sent);
+    client.register_mutation("add", move |request| {
+        let log = Arc::clone(&log);
+        async move {
+            log.lock().push((
+                request.payload.as_str().unwrap_or_default().to_owned(),
+                request.owner.clone(),
+            ));
+            Ok(())
+        }
+    });
+    client.set_online(false);
+    client.set_online(true);
+    client.mutate(Mutation::new("add", "made before sign-in"));
+    app.settle();
+    assert_eq!(*sent.lock(), [], "nothing is sent while the owner is unknown");
+    assert_eq!(client.queued_mutations().len(), 2);
+
+    // Bob's session is restored: Alice's mutation is kept, not sent; the
+    // one made meanwhile is Bob's.
+    client.set_owner(Owner::Principal("bob".into()));
+    app.settle();
+    assert_eq!(*sent.lock(), [("made before sign-in".to_owned(), Some("bob".to_owned()))]);
+    assert_eq!(client.queued_mutations().len(), 1, "Alice's is kept");
+    assert_eq!(client.store().read(|cache| cache.mutations().dropped), 0);
+
+    // Bob signs out and Alice signs in: Bob's would be dropped, Alice's sent.
+    client.set_owner(Owner::Principal("alice".into()));
+    app.settle();
+    assert_eq!(sent.lock().last().unwrap(), &("alice's".to_owned(), Some("alice".to_owned())));
 }
 
 /// A store whose reads fail until `failures` reaches zero.

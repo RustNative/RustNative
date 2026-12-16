@@ -38,7 +38,8 @@ pub struct RequestInfo {
     /// Who made it, as an opaque digest the server derives from who is
     /// signed in (`rustnative_server::deferred`): what the runtime keys an
     /// island's kept state by, so the next person on a shared browser does
-    /// not start from the previous one's (`L7-F9`).
+    /// not start from the previous one's (`L7-F9`). Migration (2026-12):
+    /// new; struct literals name it (`..RequestInfo::default()` covers it).
     pub owner: String,
 }
 

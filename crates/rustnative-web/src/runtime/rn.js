@@ -2694,6 +2694,7 @@ export async function start(restored = null) {
   if (!data) return;
   const page = JSON.parse(data.textContent);
   Object.assign(config, page.config || {});
+  forgetOtherOwners();
   census.created += document.querySelectorAll("[data-rn-i] [id], [data-rn-i][id]").length;
   // Generated modules receive this runtime's own namespace.
   const runtime = await import(import.meta.url);
@@ -2795,6 +2796,22 @@ function persistKey(name) {
   return config.owner ? `rn:persist:${config.owner}:${name}` : `rn:persist:${name}`;
 }
 
+/// Removes the kept island state of other owners, and the state kept
+/// before it was kept per owner (`rn:persist:<name>`): it belongs to
+/// whoever used the browser before, and is never read again.
+function forgetOtherOwners() {
+  if (!config.owner) return;
+  try {
+    const mine = `rn:persist:${config.owner}:`;
+    const stale = [];
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (key && key.startsWith("rn:persist:") && !key.startsWith(mine)) stale.push(key);
+    }
+    for (const key of stale) localStorage.removeItem(key);
+  } catch (_) { /* storage refused */ }
+}
+
 /// A stylesheet from another document, through the CSS object model: the
 /// page's policy allows it with no nonce.
 function adoptCss(text) {
@@ -2852,9 +2869,10 @@ export async function go(url, push = true) {
   prefetches = 0;
   saveEntry();
   teardown();
-  // The first page's own styles leave with it; each later page's are
-  // adopted in place of the one before.
-  document.querySelectorAll("style").forEach((style) => style.remove());
+  // The first page's own styles (the framework's, `data-rn`) leave with
+  // it; each later page's are adopted in place of the one before. Styles
+  // other code inserted stay.
+  document.querySelectorAll("style[data-rn]").forEach((style) => style.remove());
   adoptPageCss([...next.querySelectorAll("style")].map((style) => style.textContent));
   // A stylesheet the next page links (a static export's): linked here too,
   // once.
@@ -3157,6 +3175,11 @@ function serviceWorker() {
     });
   }, (error) => console.error("rn: the service worker did not register", error));
   navigator.serviceWorker.addEventListener("controllerchange", () => { if (updating) location.reload(); });
+  // Calls queued for an earlier build wait until they expire: the page may
+  // tell the person (`rn:stale-calls`).
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    if (event.data && event.data.type === "rn:stale-calls") document.dispatchEvent(new CustomEvent("rn:stale-calls"));
+  });
   const replay = () => { if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage("rn:replay"); };
   window.addEventListener("online", replay);
   if (navigator.onLine) replay();

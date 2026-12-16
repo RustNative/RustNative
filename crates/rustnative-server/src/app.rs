@@ -73,6 +73,8 @@ pub struct ServerApp {
     #[cfg(feature = "serve")]
     upgrades: Vec<(String, Upgrade)>,
     pub(crate) web: Arc<crate::web::WebAssets>,
+    deferred: Option<Arc<dyn crate::deferred::DeferredStore>>,
+    owner_key: Option<[u8; 32]>,
 }
 
 impl Default for ServerApp {
@@ -98,6 +100,8 @@ impl ServerApp {
             openapi: None,
             extra: Vec::new(),
             cache: crate::cache::ResponseCache::new(),
+            deferred: None,
+            owner_key: None,
             #[cfg(feature = "serve")]
             upgrades: Vec::new(),
             web: Arc::default(),
@@ -224,6 +228,26 @@ impl ServerApp {
         self
     }
 
+    /// Records the idempotency keys of deferred writes in `store`
+    /// (`crate::deferred`) instead of this process's memory: what a
+    /// service run as several instances, or one that must deduplicate
+    /// across restarts, needs.
+    #[must_use]
+    pub fn deferred_store(mut self, store: Arc<dyn crate::deferred::DeferredStore>) -> Self {
+        self.deferred = Some(store);
+        self
+    }
+
+    /// The key deferred-write owners are digested under when neither
+    /// sessions nor bearer tokens give one (`crate::deferred`); without it
+    /// the service makes a random key when it starts, so every owner
+    /// changes on a restart.
+    #[must_use]
+    pub fn owner_key(mut self, key: &crate::config::Secret<[u8; 32]>) -> Self {
+        self.owner_key = Some(crate::deferred::derive_key(key.expose()));
+        self
+    }
+
     /// Adds middleware that runs before routing.
     #[must_use]
     pub fn before(mut self, middleware: Before) -> Self {
@@ -309,10 +333,24 @@ impl ServerApp {
     /// The application as a service, to serve or to mount.
     #[must_use]
     pub fn into_service(self) -> AppService {
+        let deferred = self.deferred.clone().unwrap_or_else(|| {
+            Arc::new(crate::deferred::MemoryStore::default())
+                as Arc<dyn crate::deferred::DeferredStore>
+        });
+        let owner_key = self.owner_key.unwrap_or_else(|| {
+            let mut key = [0; 32];
+            if getrandom::getrandom(&mut key).is_err() {
+                // No randomness: every owner digest still differs by who is
+                // signed in; only its secrecy is lost.
+                key = crate::deferred::derive_key(&[0; 32]);
+            }
+            key
+        });
         AppService(Arc::new(Inner {
             app: self,
             limiter: RateLimiter::default(),
-            replays: crate::deferred::Replays::default(),
+            deferred,
+            owner_key,
             requests: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             micros: AtomicU64::new(0),
@@ -323,7 +361,8 @@ impl ServerApp {
 pub(crate) struct Inner {
     pub(crate) app: ServerApp,
     limiter: RateLimiter,
-    replays: crate::deferred::Replays,
+    deferred: Arc<dyn crate::deferred::DeferredStore>,
+    owner_key: [u8; 32],
     requests: AtomicU64,
     errors: AtomicU64,
     micros: AtomicU64,
@@ -523,14 +562,22 @@ impl AppService {
                 return fail(error);
             }
         }
-        // Deferred writes (`crate::deferred`): every response of an
-        // offline-capable application names its owner, and a write queued
-        // under another owner is refused before anything runs (`L7-F6`).
-        let offline =
-            app.web.pwa.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
-        let owner = crate::deferred::owner(&context);
+        // Deferred writes (`crate::deferred`): every answer no shared cache
+        // keeps names its owner, and a write queued under another owner is
+        // refused before anything runs (`L7-F6`, `L8-F8`).
+        let owner_key = &self.0.owner_key;
+        let owner = crate::deferred::owner(&context, owner_key);
+        // Only on answers no shared cache keeps: a cached answer must not
+        // name one person's owner to another (whose worker would then drop
+        // their queued writes).
         let with_owner = |mut response: Response, owner: &str| {
-            if offline {
+            let shared = matches!(parts.method, Method::GET | Method::HEAD)
+                && !response
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.contains("no-store") || value.contains("private"));
+            if !shared {
                 if let Ok(value) = HeaderValue::from_str(owner) {
                     response.headers_mut().insert(crate::deferred::OWNER, value);
                 }
@@ -561,20 +608,29 @@ impl AppService {
             }
         }
         // A write repeating an idempotency key runs once (`L7-F6`, `L8-F8`).
-        let mut claim = crate::deferred::Claim { replays: &self.0.replays, id: None };
+        let mut settle = crate::deferred::Settle {
+            store: self.0.deferred.as_ref(),
+            owner: owner.clone(),
+            key: None,
+        };
         if context.method != Method::GET && context.method != Method::HEAD {
             if let Some(key) = context.headers.get(crate::deferred::IDEMPOTENCY_KEY) {
                 let Some(key) = key.to_str().ok().filter(|key| !key.is_empty() && key.len() <= 128)
                 else {
                     return fail(ServerError::bad_request("The idempotency key is not valid"));
                 };
-                match self.0.replays.begin(&owner, key) {
-                    crate::deferred::Begin::Answer(mut response) => {
-                        secure_headers(response.headers_mut(), &app.security, "", false);
-                        return with_owner(response, &owner);
-                    }
-                    crate::deferred::Begin::Run(id) => claim.id = Some(id),
+                let fingerprint = crate::deferred::fingerprint(
+                    context.method.as_str(),
+                    &context.path,
+                    &context.query,
+                    &context.body,
+                );
+                let claim = self.0.deferred.claim(&owner, key, fingerprint);
+                if let Some(mut response) = crate::deferred::answer(claim) {
+                    secure_headers(response.headers_mut(), &app.security, "", false);
+                    return with_owner(response, &owner);
                 }
+                settle.key = Some(key.to_owned());
             }
         }
 
@@ -604,7 +660,7 @@ impl AppService {
         let guard = ScopeGuard(scope);
         let cached = cache_key.as_ref().and_then(|(key, _, _)| app.cache.get(key));
         let hit = cached.is_some();
-        let request = crate::web::request_info(&after_context, &nonce, &csrf);
+        let request = crate::web::request_info(&after_context, &nonce, &csrf, &owner);
         let explain = app.web.explain.load(Ordering::Relaxed)
             && after_context.query.split('&').any(|pair| pair == "_rn_explain");
         // What the handler reads decides whether its output may be shared;
@@ -642,14 +698,12 @@ impl AppService {
         if let Some(error) = response.extensions().get::<ServerError>().cloned() {
             response = error.render(wants_json);
         }
-        if let Some(id) = claim.id.take() {
-            self.0.replays.finish(&id, &response, streaming);
-        }
+        settle.answered(&response, streaming);
         for middleware in &app.after {
             middleware(&after_context, &mut response);
         }
         // The owner after the handler: signing in or out changes it.
-        let mut response = with_owner(response, &crate::deferred::owner(&after_context));
+        let mut response = with_owner(response, &crate::deferred::owner(&after_context, owner_key));
         let wasm = response.extensions().get::<crate::security::WasmPage>().is_some();
         secure_headers(response.headers_mut(), &app.security, &nonce, wasm);
         if issued {

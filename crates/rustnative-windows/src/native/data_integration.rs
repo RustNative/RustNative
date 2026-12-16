@@ -11,7 +11,7 @@ use rustnative_core::{
     Application, Component, ComponentContext, Event, Node, NodeId, Size, SupervisionPolicy, Window,
     WindowId,
 };
-use rustnative_data::{Mutation, MutationError, Query, QueryClient, QueryError, QueryState};
+use rustnative_data::{Mutation, MutationError, Owner, Query, QueryClient, QueryError, QueryState};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
 
@@ -48,6 +48,8 @@ impl Component for Board {
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let client = context.provide_scoped_with(|| {
             let client = QueryClient::new();
+            // No sign-in here: mutations are sent as signed out.
+            client.set_owner(Owner::SignedOut);
             client.register_mutation("add", |_| async {
                 // Slow enough that the optimistic item is seen first.
                 std::thread::sleep(Duration::from_millis(100));

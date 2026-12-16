@@ -43,6 +43,11 @@ impl TokenSigner {
         Self { key }
     }
 
+    /// The key deferred-write owners are digested under (`crate::deferred`).
+    pub(crate) fn owner_key(&self) -> [u8; 32] {
+        crate::deferred::derive_key(self.key.expose())
+    }
+
     fn sign(&self, payload: &str) -> Option<Vec<u8>> {
         let mut mac = HmacSha256::new_from_slice(self.key.expose()).ok()?;
         mac.update(payload.as_bytes());

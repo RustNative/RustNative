@@ -68,7 +68,7 @@ pub use image::{ImageDecoder, ImageLoader, PortableDecoder, fitted};
 pub use machine::{MachineState, StateMachine, StateScope};
 pub use migrate::{MigrationError, Migrations, Planned, VersionedStore};
 pub use mutation::{
-    ConflictPolicy, Mutation, MutationError, MutationRequest, MutationStatus, QueuedMutation,
+    ConflictPolicy, Mutation, MutationError, MutationRequest, MutationStatus, Owner, QueuedMutation,
 };
 pub use operation::{Operation, OperationState, Progress};
 pub use query::{

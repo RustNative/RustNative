@@ -93,6 +93,15 @@ rustnative deploy export systemd      # the system read-only to the service, its
   volume). Move the state to a database the instances share before
   scaling out; the response cache, rate limiter, and server-interactive
   sessions are per instance too.
+- **Deferred writes.** The record of idempotency keys that makes a
+  replayed offline write run once (`rustnative_server::deferred`) is, by
+  default, one process's memory: a service run as several instances, or
+  one that must deduplicate across restarts (a deploy is when clients come
+  back and replay), needs a shared store given to
+  `ServerApp::deferred_store`. Without one, a write replayed to another
+  instance, or after a restart, runs again. Give `ServerApp::owner_key` a
+  stable key too when the application has neither sessions nor bearer
+  tokens, or every restart refuses the writes queued before it.
 - **Pinned images.** Images are tagged with `rustnative.toml`'s version,
   never `latest`, so a revision is what its name says.
 - **Building the image.** This needs Docker. `rustnative deploy export

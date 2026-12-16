@@ -23,3 +23,7 @@ parking_lot.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros"] }
+# A RustNative server, to send offline mutations to (U30).
+rustnative-server.workspace = true
+http = "1"
+bytes = "1"

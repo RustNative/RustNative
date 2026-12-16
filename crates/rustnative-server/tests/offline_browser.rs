@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rustnative_core::{Component, ComponentContext, Event, Node};
+use rustnative_core::{Component, ComponentContext, Event, Node, classes};
 use rustnative_server::auth::PRINCIPAL_KEY;
 use rustnative_server::auth::session::{Session, Sessions};
 use rustnative_server::config::Secret;
@@ -114,6 +114,69 @@ impl Component for Home {
     }
 }
 
+/// A page whose island keeps its state (`persist`).
+struct Kept;
+
+impl Component for Kept {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("kept", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let island = context.child_with_props::<Client<sender::Sender, true>, _>(
+            "sender",
+            sender::Sender::default(),
+            Client::new,
+        );
+        Node::column("kept", [island])
+    }
+}
+
+/// A page with a style of its own.
+struct Tinted;
+
+impl Component for Tinted {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("tinted", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let island = context.child_with_props::<Client<sender::Sender>, _>(
+            "sender",
+            sender::Sender::default(),
+            Client::new,
+        );
+        let tint = Node::label("tint", "Tinted").with_class(classes!("bg-blue-500"));
+        Node::column("tinted", [tint, island])
+    }
+}
+
+async fn kept() -> Page {
+    Page::new::<Kept>(Head::new("Kept", "A page whose island keeps its state."), ()).lang("en")
+}
+
+async fn tinted() -> Page {
+    Page::new::<Tinted>(Head::new("Tinted", "A page with a style of its own."), ()).lang("en")
+}
+
 async fn home() -> Page {
     Page::new::<Home>(
         Head::new("Offline", "A page served to a real browser by the offline tests."),
@@ -148,6 +211,13 @@ fn serve(delivered: Arc<AtomicUsize>) -> (String, AppService) {
 
 const WAIT: Duration = Duration::from_secs(20);
 
+/// The browser tests of this file run one at a time: several browsers
+/// emulating the network for their service workers at once interfere.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn rt() -> String {
     format!("import('{}')", rustnative_web::runtime::runtime_url("/_rn/"))
 }
@@ -162,6 +232,7 @@ fn wait_for(what: &str, condition: impl Fn() -> bool) {
 
 #[test]
 fn an_offline_application_in_a_browser() {
+    let _alone = one_at_a_time();
     let Some(browser) = browser_or_skip("an_offline_application_in_a_browser") else { return };
     let delivered = Arc::new(AtomicUsize::new(0));
     let (origin, service) = serve(Arc::clone(&delivered));
@@ -254,6 +325,8 @@ fn serve_signed(seen: Arc<Seen>, hold: Duration) -> (String, AppService) {
         }))
         .route("/", get(home).public())
         .route("/sign-in/:name", get(sign_in).public())
+        .route("/kept", get(kept).public())
+        .route("/tinted", get(tinted).public())
         .function::<sender::Record>(
             server_fn_with::<sender::Record, Session, _, _>(move |count: i32, session: Session| {
                 let seen = Arc::clone(&seen);
@@ -351,6 +424,7 @@ fn controlled_as(page: &rustnative_web_testing::Page, origin: &str, name: &str) 
 
 #[test]
 fn a_call_queued_by_one_person_never_runs_for_the_next() {
+    let _alone = one_at_a_time();
     // U33: Alice queues a call offline; Bob signs in on the same browser
     // before the network is back (the reproduction of verify12
     // `sw_replay`, where it ran as Bob).
@@ -397,10 +471,14 @@ fn a_call_queued_by_one_person_never_runs_for_the_next() {
     }
     std::thread::sleep(Duration::from_millis(1000));
     assert_eq!(*seen.ran.lock().unwrap(), Vec::<String>::new(), "nothing ran for Bob");
+    // It reached the server once, and the server refused it (`403`): the
+    // refusal is the server's, not only the worker's.
+    assert_eq!(seen.attempts.load(Ordering::SeqCst), 1, "one attempt, refused");
 }
 
 #[test]
 fn a_call_whose_answer_was_lost_runs_once() {
+    let _alone = one_at_a_time();
     // U30: the call reaches the server and runs; the network drops before
     // the answer arrives, so the worker queues it and sends it again.
     let Some(browser) = browser_or_skip("a_call_whose_answer_was_lost_runs_once") else { return };
@@ -429,4 +507,136 @@ fn a_call_whose_answer_was_lost_runs_once() {
     }
     std::thread::sleep(Duration::from_millis(1000));
     assert_eq!(*seen.ran.lock().unwrap(), ["alice"], "one effect");
+}
+
+// ---------------------------------------------- L7-F9 web runtime ----
+
+#[test]
+fn an_application_below_a_prefix_has_a_worker_for_its_own_addresses() {
+    let _alone = one_at_a_time();
+    // L7-F9: the worker's scope, its server calls, and the manifest are the
+    // application's, not the whole origin's.
+    let Some(browser) =
+        browser_or_skip("an_application_below_a_prefix_has_a_worker_for_its_own_addresses")
+    else {
+        return;
+    };
+    let runtime =
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let service = ServerApp::new()
+        .prefix("/app")
+        .route("/", get(home).public())
+        .pwa(Pwa::new("Prefixed").short_name("Prefixed"))
+        .into_service();
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || runtime.block_on(service.serve(listener, std::future::pending())));
+    let origin = format!("http://localhost:{port}");
+    let page = browser.page().unwrap();
+    page.goto(&format!("{origin}/app/")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+    let scope = page
+        .eval("navigator.serviceWorker.getRegistration().then((found) => found.scope)")
+        .unwrap();
+    assert_eq!(scope, serde_json::json!(format!("{origin}/app/")));
+    let script = page.eval("navigator.serviceWorker.controller.scriptURL").unwrap();
+    assert_eq!(script, serde_json::json!(format!("{origin}/app/_rn/sw.js")));
+    let outside = page
+        .eval(&format!(
+            "navigator.serviceWorker.getRegistration('{origin}/other/').then((found) => found === undefined)"
+        ))
+        .unwrap();
+    assert_eq!(outside, serde_json::json!(true), "no worker for the rest of the origin");
+    let manifest = page.call("Page.getAppManifest", serde_json::json!({})).unwrap();
+    assert!(manifest["url"].as_str().unwrap().ends_with("/app/manifest.webmanifest"), "{manifest}");
+    assert!(manifest["data"].as_str().unwrap().contains("\"scope\":\"/app/\""), "{manifest}");
+    // A server call made through the worker reaches the prefixed address.
+    page.goto(&format!("{origin}/app/")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+}
+
+#[test]
+fn kept_island_state_belongs_to_the_person_who_kept_it() {
+    let _alone = one_at_a_time();
+    // L7-F9: on a shared browser the next person starts afresh, and the
+    // previous person's kept state is removed.
+    let Some(browser) = browser_or_skip("kept_island_state_belongs_to_the_person_who_kept_it")
+    else {
+        return;
+    };
+    let seen = Arc::new(Seen::default());
+    let (origin, _service) = serve_signed(seen, Duration::ZERO);
+    let page = browser.page().unwrap();
+    page.goto(&format!("{origin}/sign-in/alice")).unwrap();
+    page.goto(&format!("{origin}/kept")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    // State kept before it was kept per person: removed on load.
+    page.eval("localStorage.setItem('rn:persist:legacy', '{}')").unwrap();
+    page.click("#i0-add").unwrap();
+    page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+    page.goto(&format!("{origin}/kept")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+    assert_eq!(
+        page.eval("localStorage.getItem('rn:persist:legacy')").unwrap(),
+        serde_json::Value::Null
+    );
+
+    // Bob signs in on the same browser.
+    page.goto(&format!("{origin}/sign-in/bob")).unwrap();
+    page.goto(&format!("{origin}/kept")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    assert_eq!(page.eval("document.getElementById('i0-count').textContent").unwrap(), "0");
+    let left = page
+        .eval("Object.keys(localStorage).filter((key) => key.startsWith('rn:persist:')).length")
+        .unwrap();
+    assert_eq!(left, serde_json::json!(0), "Alice's kept state is gone");
+}
+
+#[test]
+fn client_navigation_keeps_only_the_shown_pages_styles() {
+    let _alone = one_at_a_time();
+    // L7-F9: a page left by client navigation takes its stylesheets with
+    // it; styles other code inserted stay.
+    let Some(browser) = browser_or_skip("client_navigation_keeps_only_the_shown_pages_styles")
+    else {
+        return;
+    };
+    let seen = Arc::new(Seen::default());
+    let (origin, _service) = serve_signed(seen, Duration::ZERO);
+    let rules = "[...document.querySelectorAll('style'), ...document.adoptedStyleSheets.map((sheet) => ({ sheet }))]\
+                 .flatMap((style) => [...style.sheet.cssRules].map((rule) => rule.cssText)).sort().join('\\n')";
+    let page = browser.page().unwrap();
+    page.goto(&format!("{origin}/")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    let fresh = page.eval(rules).unwrap();
+
+    page.goto(&format!("{origin}/tinted")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    page.eval("const mine = document.createElement('style'); mine.id = 'mine'; mine.textContent = '.mine { color: red; }'; document.head.appendChild(mine); true").unwrap();
+    let rt = rt();
+    for _ in 0..3 {
+        for path in ["/", "/tinted"] {
+            page.eval(&format!(
+                "(async () => {{ await (await {rt}).go('{origin}{path}'); return true; }})()"
+            ))
+            .unwrap();
+            page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT)
+                .unwrap();
+        }
+    }
+    page.eval(&format!("(async () => {{ await (await {rt}).go('{origin}/'); return true; }})()"))
+        .unwrap();
+    page.wait_until(
+        "document.getElementById('i0-count') !== null && !document.querySelector('[id$=\"tint\"]')",
+        WAIT,
+    )
+    .unwrap();
+    assert!(
+        page.eval("document.getElementById('mine') !== null").unwrap().as_bool().unwrap(),
+        "another's style stays"
+    );
+    page.eval("document.getElementById('mine').remove(); true").unwrap();
+    assert_eq!(page.eval(rules).unwrap(), fresh, "the same rules as a fresh load of the page");
 }

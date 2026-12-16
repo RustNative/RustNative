@@ -2400,8 +2400,11 @@ name = "rustnative-data"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
+ "http",
  "parking_lot",
  "rustnative-core",
+ "rustnative-server",
  "serde",
  "serde_json",
  "tokio",

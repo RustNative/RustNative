@@ -197,6 +197,8 @@ impl Sealer {
 #[derive(Clone)]
 pub struct Sessions {
     sealer: Sealer,
+    /// The key deferred-write owners are digested under (`crate::deferred`).
+    owner_key: [u8; 32],
     lifetime: Duration,
     revoked: Option<Revocation>,
 }
@@ -210,7 +212,12 @@ impl Sessions {
     /// change.
     #[must_use]
     pub fn new(key: &Secret<[u8; 32]>, lifetime: Duration) -> Self {
-        Self { sealer: Sealer::new(key), lifetime, revoked: None }
+        Self {
+            sealer: Sealer::new(key),
+            owner_key: crate::deferred::derive_key(key.expose()),
+            lifetime,
+            revoked: None,
+        }
     }
 
     /// Also accepts cookies sealed with `keys` — the keys this one
@@ -272,6 +279,7 @@ impl Sessions {
                 data: Arc::new(Mutex::new(data)),
                 changed: Arc::new(Mutex::new(rotated)),
             });
+            request.insert(crate::deferred::OwnerKey(reader.owner_key));
             Ok(())
         });
         let after: crate::app::After =

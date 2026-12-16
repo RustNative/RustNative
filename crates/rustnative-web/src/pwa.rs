@@ -17,10 +17,26 @@
 //!   idempotency key, so the server runs it once even when an attempt's
 //!   answer was lost; the owner it was queued under, so it never runs in
 //!   another person's session; and an expiry of a day. At most 100 calls
-//!   wait. When the owner the server names changes (signing in or out),
-//!   the worker drops the kept pages and the previous owner's calls;
+//!   wait; past that a call is answered `503` and not queued. A queued
+//!   call is removed once the server answers it definitely (it ran, or is
+//!   refused); it is kept and tried again, after a growing delay, on `429`,
+//!   `5xx`, and a version `409` (a new build: the pages hear
+//!   `rn:stale-calls`, and the call waits until it expires). When the owner
+//!   the server names changes (signing in or out), the worker drops the
+//!   kept pages and the previous owner's calls;
 //! - the worker's scope is the application's own addresses (its prefix,
 //!   when it is mounted below one);
+//! - persistent islands keep their state per owner, and the state of other
+//!   owners is removed when a page loads.
+//!
+//! Migration (2026-12): [`Pwa::manifest`] and [`Pwa::head`] take the
+//! application's base. Calls queued by an earlier worker (no key, owner, or
+//! expiry) are dropped unsent when the new worker first opens its queue,
+//! and island state kept before it was kept per owner
+//! (`rn:persist:<name>`) is removed, not read: once, on upgrade.
+//!
+//! The application also gets:
+//!
 //! - an update flow: a new build's worker waits; the runtime announces it
 //!   (`rn:update`), and applying it (`rn.applyUpdate()`) reloads the page
 //!   with its islands' state kept;

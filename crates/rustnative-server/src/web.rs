@@ -319,7 +319,12 @@ impl crate::ServerApp {
 }
 
 /// The request as a page render sees it.
-pub(crate) fn request_info(context: &RequestContext, nonce: &str, csrf: &str) -> RequestInfo {
+pub(crate) fn request_info(
+    context: &RequestContext,
+    nonce: &str,
+    csrf: &str,
+    owner: &str,
+) -> RequestInfo {
     // The headers a page may read: never the cookie or authorization.
     let headers = context
         .headers
@@ -344,7 +349,7 @@ pub(crate) fn request_info(context: &RequestContext, nonce: &str, csrf: &str) ->
         csrf: csrf.to_owned(),
         nonce: nonce.to_owned(),
         limits: context.value::<rustnative_web::HostLimits>().cloned().unwrap_or_default(),
-        owner: crate::deferred::owner(context),
+        owner: owner.to_owned(),
     }
 }
 

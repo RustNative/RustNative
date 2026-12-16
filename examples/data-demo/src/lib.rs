@@ -208,6 +208,8 @@ pub fn make_client(
         Some(store) => client.with_offline_queue(store, ConflictPolicy::ServerWins),
         None => client,
     };
+    // The demo has no sign-in: its mutations are sent as signed out.
+    client.set_owner(rustnative_data::Owner::SignedOut);
     let http = http.clone();
     client.register_mutation("add", move |request| {
         let http = http.clone();
