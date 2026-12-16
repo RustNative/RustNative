@@ -1,0 +1,90 @@
+name: Nightly
+
+# The long runs that do not fit a push: an hour of every fuzz target (plan
+# task 1.4), and once a week the fuzzing canary, which must crash. A
+# separate workflow, so the schedule does not rerun every job in `ci.yml`.
+on:
+  schedule:
+    - cron: '0 2 * * *'
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz-nightly:
+    name: fuzz an hour (${{ matrix.target }})
+    if: github.event.schedule != '0 3 * * 0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - style_sheet
+          - style_value
+          - style_color
+          - style_shadow
+          - i18n_catalogue
+          - interop_idl
+          - tui_decode
+          - mqtt_packet
+          - inspect_compact
+          - update_manifest
+          - markup
+          - wire_decode
+          - drawlist_raster
+          - web_render
+          - live_wire
+          - server_request
+          - passkey_cbor
+          - session_cookie
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          key: fuzz
+      - name: cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      # The corpus each run grows, kept between nights per target.
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: fuzz ${{ matrix.target }} for an hour
+        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=3600 -max_len=65536
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+
+  fuzz-canary:
+    # U19/E12: a target with a planted crash under `--cfg fuzzing_canary`.
+    # The job passes only when fuzzing finds it, so a pipeline that stopped
+    # reporting crashes fails here.
+    name: fuzz canary (must crash)
+    if: github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: the canary crashes within five minutes
+        env:
+          RUSTFLAGS: --cfg fuzzing_canary
+        run: |
+          if cargo fuzz run canary -- -max_total_time=300; then
+            echo "the planted crash was not found: fuzzing reports nothing" >&2
+            exit 1
+          fi
+          ls fuzz/artifacts/canary/crash-*
+

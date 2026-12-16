@@ -57,6 +57,8 @@ wasmi = { version = "0.46", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 serde_json = "1"
+# The config and LSP property tests.
+proptest = "1"
 # The serverless and equivalence tests: the example in every shape, in Edge.
 web-notes = { path = "../../examples/web-notes" }
 rustnative-web-testing.workspace = true

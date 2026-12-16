@@ -5,3 +5,5 @@
 *.png binary
 # Byte-exact fixtures: the persisted-state formats hold NUL separators.
 crates/rustnative-core/tests/fixtures/state/*.state binary
+# Fuzz seeds are bytes, line endings included.
+fuzz/corpus/** binary

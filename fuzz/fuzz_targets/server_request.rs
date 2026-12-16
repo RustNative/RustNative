@@ -1,0 +1,69 @@
+//! What a server reads from a request's text: the first byte picks the
+//! reader — a form body or query string (into a map and into typed
+//! fields), the `Cookie` lines, `X-Forwarded-For` behind a trusted proxy,
+//! and `traceparent`.
+#![no_main]
+use std::collections::HashMap;
+use std::net::IpAddr;
+
+use http::{HeaderMap, HeaderValue};
+use libfuzzer_sys::fuzz_target;
+use rustnative_observe::trace::SpanContext;
+use rustnative_server::Security;
+use rustnative_web::request::{MAX_FIELDS, form_pairs, from_pairs};
+
+#[derive(serde::Deserialize)]
+#[allow(dead_code, reason = "only parsed")]
+struct Fields {
+    name: Option<String>,
+    count: Option<i64>,
+    ratio: Option<f64>,
+    on: Option<bool>,
+    tags: Option<Vec<String>>,
+}
+
+/// One header per line of `text`, under `name`.
+fn headers(name: &'static str, text: &[u8]) -> HeaderMap {
+    let mut map = HeaderMap::new();
+    for line in text.split(|&byte| byte == b'\n') {
+        if let Ok(value) = HeaderValue::from_bytes(line) {
+            map.append(name, value);
+        }
+    }
+    map
+}
+
+fuzz_target!(|data: &[u8]| {
+    let Some((&pick, rest)) = data.split_first() else { return };
+    let text = String::from_utf8_lossy(rest);
+    match pick % 4 {
+        0 => {
+            if let Ok(pairs) = form_pairs(&text) {
+                assert!(pairs.len() <= MAX_FIELDS);
+                let _ = from_pairs::<HashMap<String, String>>(pairs.clone());
+                let _ = from_pairs::<Fields>(pairs);
+            }
+        }
+        1 => {
+            let map = headers("cookie", rest);
+            for name in ["__Host-session", "_csrf", "a", ""] {
+                if let Some(value) = rustnative_server::fuzzing::cookie(&map, name) {
+                    assert!(!value.contains(';'), "a cookie value runs into the next pair");
+                }
+            }
+        }
+        2 => {
+            let proxy: IpAddr = [10, 0, 0, 1].into();
+            let security = Security { trusted_proxies: vec![proxy], ..Security::default() };
+            let map = headers("x-forwarded-for", rest);
+            let client = security.client_address(Some(proxy), &map);
+            assert!(client.is_some(), "a known peer always yields a client");
+            assert!(security.client_address(None, &map).is_none());
+        }
+        _ => {
+            if let Some(context) = SpanContext::from_traceparent(&text) {
+                assert_eq!(SpanContext::from_traceparent(&context.traceparent()), Some(context));
+            }
+        }
+    }
+});

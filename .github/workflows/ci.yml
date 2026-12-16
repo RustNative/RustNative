@@ -404,3 +404,53 @@ jobs:
         run: cargo test --workspace -- --ignored --skip native_pointer_hover_follows_the_real_cursor --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed
       - name: cargo clippy (native backend included)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  fuzz-smoke:
+    # Plan task 1.4: a minute of every fuzz target (`fuzz/`) per push. Not
+    # blocking until it has been green for a week; then drop
+    # `continue-on-error`. The hour-long runs are `nightly.yml`.
+    name: fuzz smoke (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - style_sheet
+          - style_value
+          - style_color
+          - style_shadow
+          - i18n_catalogue
+          - interop_idl
+          - tui_decode
+          - mqtt_packet
+          - inspect_compact
+          - update_manifest
+          - markup
+          - wire_decode
+          - drawlist_raster
+          - web_render
+          - live_wire
+          - server_request
+          - passkey_cbor
+          - session_cookie
+    env:
+      # The fuzz build's own flags; the workspace's `-D warnings` is for
+      # the stable build.
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          key: fuzz
+      - name: cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: fuzz ${{ matrix.target }} for 60 s
+        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=60 -max_len=65536
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}

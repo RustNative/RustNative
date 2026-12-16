@@ -854,4 +854,98 @@ mod tests {
         assert_eq!(range["start"]["character"], json!(start + 1));
         assert_eq!(range["end"]["character"], json!(start + 8));
     }
+
+    // Selected by `-- property` (the nightly 100 000-case run).
+    mod property {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Markup and Rust fragments, so generated documents reach the
+        /// markup, class-string, and structural-edit paths, not only
+        /// documents that fail to tokenize.
+        const PIECES: &[&str] = &[
+            "fn view() -> Node {\n",
+            "rsx! {",
+            "<Column key=\"a\" gap=4>",
+            "</Column>",
+            "<Label text=\"x\" />",
+            "<Button text={label} class=\"p-2 hover:bg-",
+            "\"",
+            "{",
+            "}",
+            "\n",
+            "\r\n",
+            " ",
+            "<",
+            "/>",
+            "=",
+            "é",
+            "\u{1F600}",
+            "class=\"",
+            "</",
+        ];
+
+        const METHODS: &[&str] = &[
+            "textDocument/completion",
+            "textDocument/hover",
+            "textDocument/definition",
+            "textDocument/didChange",
+            "textDocument/references",
+            "rustnative/setAttribute",
+            "rustnative/removeElement",
+            "rustnative/insertElement",
+            "rustnative/moveElement",
+        ];
+
+        fn document() -> impl Strategy<Value = String> {
+            prop::collection::vec(
+                prop_oneof![prop::sample::select(PIECES).prop_map(str::to_owned), ".{0,3}"],
+                0..40,
+            )
+            .prop_map(|pieces| pieces.concat())
+        }
+
+        fn position() -> impl Strategy<Value = Value> {
+            (0u64..12, 0u64..120)
+                .prop_map(|(line, character)| json!({ "line": line, "character": character }))
+        }
+
+        fn request() -> impl Strategy<Value = (&'static str, Value, Value, Value, u64, String)> {
+            (prop::sample::select(METHODS), position(), position(), position(), 0u64..6, document())
+        }
+
+        proptest! {
+            #[test]
+            fn any_document_and_request_is_answered_without_a_panic(
+                rsx in any::<bool>(),
+                text in document(),
+                requests in prop::collection::vec(request(), 0..6),
+                frame in prop::collection::vec(any::<u8>(), 0..64),
+            ) {
+                // The LSP proxy's handlers on generated documents (plan task
+                // 1.4's `lsp` target, as a property test: the CLI is a binary
+                // crate the fuzz workspace cannot link).
+                let uri = if rsx { "file:///rn-lsp-property/src/app.rsx" } else { "file:///rn-lsp-property/src/app.rs" };
+                let mut state = State::default();
+                let open = json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri, "languageId": "rsx", "version": 1, "text": text } } });
+                let _ = state.route_client(open);
+                for (id, (method, at, start, end, index, new_text)) in requests.into_iter().enumerate() {
+                    let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": {
+                        "textDocument": { "uri": uri, "version": id + 2 },
+                        "position": at, "parent": start,
+                        "contentChanges": [{ "range": { "start": start, "end": end }, "text": new_text }],
+                        "index": index, "name": "text", "value": "\"B\"", "markup": new_text,
+                    } });
+                    let _ = state.route_client(message);
+                    let lowered = state.documents.get(uri).map(|document| document.lowered_uri.clone());
+                    let published = json!({ "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
+                        "uri": lowered.unwrap_or_else(|| uri.to_owned()),
+                        "diagnostics": [{ "range": { "start": start, "end": end }, "message": "x" }],
+                    } });
+                    let _ = state.route_server(published);
+                }
+                let _ = read_message(&mut BufReader::new(frame.as_slice()));
+            }
+        }
+    }
 }

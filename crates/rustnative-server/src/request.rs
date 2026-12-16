@@ -114,12 +114,7 @@ impl RequestContext {
 
     /// A cookie's value, for the pipeline's own use before the handler.
     pub(crate) fn cookie_unnoted(&self, name: &str) -> Option<&str> {
-        self.headers.get_all(http::header::COOKIE).iter().find_map(|value| {
-            value.to_str().ok()?.split(';').find_map(|pair| {
-                let (key, value) = pair.trim().split_once('=')?;
-                (key == name).then_some(value)
-            })
-        })
+        cookie_in(&self.headers, name)
     }
 
     /// A value a middleware attached to this request (the session, the
@@ -246,6 +241,16 @@ fn pairs_to<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> Result<T, Serv
     // text — so a numeric-looking value for a text field stays text.
     rustnative_web::request::from_pairs(pairs)
         .map_err(|error| ServerError::bad_request(format!("Invalid input: {error}")))
+}
+
+/// Cookie `name`'s value in `headers`' `Cookie` lines.
+pub(crate) fn cookie_in<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get_all(http::header::COOKIE).iter().find_map(|value| {
+        value.to_str().ok()?.split(';').find_map(|pair| {
+            let (key, value) = pair.trim().split_once('=')?;
+            (key == name).then_some(value)
+        })
+    })
 }
 
 /// The query string, parsed; more than

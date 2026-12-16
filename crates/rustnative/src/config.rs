@@ -461,4 +461,35 @@ url-schemes = ["demo"]
         let text = toml::to_string_pretty(&template).expect("serializable");
         assert_eq!(config(&text).expect("re-parses"), template);
     }
+
+    // Selected by `-- property` (the nightly 100 000-case run).
+    mod property {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn any_edit_of_a_config_file_is_read_or_refused_without_a_panic(
+                edits in prop::collection::vec((any::<prop::sample::Index>(), any::<bool>(), r"\PC{0,24}"), 0..6),
+            ) {
+                // `rustnative.toml` (plan task 1.4's `config` target, as a
+                // property test: the CLI is a binary crate the fuzz
+                // workspace cannot link). Each edit replaces a line's value
+                // or inserts a line, starting from the template.
+                let template = toml::to_string_pretty(&Config::template("demo")).expect("serializable");
+                let mut lines: Vec<String> = template.lines().map(str::to_owned).collect();
+                for (at, replace, text) in edits {
+                    let at = at.index(lines.len() + 1);
+                    match lines.get_mut(at) {
+                        Some(line) if replace => {
+                            let key = line.split_once('=').map_or("", |(key, _)| key).to_owned();
+                            *line = format!("{key}= {text}");
+                        }
+                        _ => lines.insert(at, text),
+                    }
+                }
+                let _ = config(&lines.join("\n"));
+            }
+        }
+    }
 }

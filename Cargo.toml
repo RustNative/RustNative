@@ -4,6 +4,9 @@ members = [
     "crates/*",
     "examples/*",
 ]
+# The fuzz targets are their own workspace (`fuzz/Cargo.toml`): built only
+# by `cargo fuzz`, never by the stable build.
+exclude = ["fuzz"]
 
 [workspace.package]
 edition = "2024"

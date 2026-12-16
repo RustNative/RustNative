@@ -1,0 +1,181 @@
+# The fuzz targets (plan task 1.4): one per reader of untrusted input. Its
+# own workspace, so `libfuzzer-sys` never enters the main build; run with
+# `cargo +nightly fuzz run <target>` (see `fuzz/README` in CI:
+# `.github/workflows/ci.yml` job `fuzz-smoke`, `nightly.yml` `fuzz-nightly`).
+# A new target is a file in `fuzz_targets/` and a `[[bin]]` entry here.
+[package]
+name = "rustnative-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[lints.rust]
+# `canary` plants a crash only under `--cfg fuzzing_canary` (the weekly
+# job that proves the fuzzing pipeline still reports a crash).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(fuzzing_canary)"] }
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rustnative-core = { path = "../crates/rustnative-core" }
+rustnative-drawlist = { path = "../crates/rustnative-drawlist" }
+rustnative-i18n = { path = "../crates/rustnative-i18n" }
+rustnative-interop = { path = "../crates/rustnative-interop" }
+rustnative-markup = { path = "../crates/rustnative-markup" }
+rustnative-observe = { path = "../crates/rustnative-observe" }
+rustnative-server = { path = "../crates/rustnative-server", default-features = false, features = ["fuzzing"] }
+rustnative-style = { path = "../crates/rustnative-style" }
+rustnative-sync = { path = "../crates/rustnative-sync" }
+rustnative-tui = { path = "../crates/rustnative-tui" }
+rustnative-update = { path = "../crates/rustnative-update" }
+rustnative-web = { path = "../crates/rustnative-web" }
+ed25519-dalek = "2"
+# The `web_render` oracle: a real HTML tokenizer reads what was rendered.
+html5ever = "0.39"
+http = "1"
+proc-macro2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+syn = { version = "2", features = ["full"] }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "style_sheet"
+path = "fuzz_targets/style_sheet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "style_value"
+path = "fuzz_targets/style_value.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "style_color"
+path = "fuzz_targets/style_color.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "style_shadow"
+path = "fuzz_targets/style_shadow.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i18n_catalogue"
+path = "fuzz_targets/i18n_catalogue.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "interop_idl"
+path = "fuzz_targets/interop_idl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tui_decode"
+path = "fuzz_targets/tui_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mqtt_packet"
+path = "fuzz_targets/mqtt_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "inspect_compact"
+path = "fuzz_targets/inspect_compact.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_manifest"
+path = "fuzz_targets/update_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "markup"
+path = "fuzz_targets/markup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_decode"
+path = "fuzz_targets/wire_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "drawlist_raster"
+path = "fuzz_targets/drawlist_raster.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "web_render"
+path = "fuzz_targets/web_render.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "live_wire"
+path = "fuzz_targets/live_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_request"
+path = "fuzz_targets/server_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "passkey_cbor"
+path = "fuzz_targets/passkey_cbor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_cookie"
+path = "fuzz_targets/session_cookie.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "canary"
+path = "fuzz_targets/canary.rs"
+test = false
+doc = false
+bench = false

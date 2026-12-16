@@ -46,6 +46,9 @@ pub mod deferred;
 #[cfg(feature = "serve")]
 pub mod deploy;
 pub mod functions;
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod handler;
 pub mod head;
 #[cfg(feature = "db")]

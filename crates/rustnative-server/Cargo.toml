@@ -75,3 +75,6 @@ web = []
 health = []
 # `/metrics` in the Prometheus text format.
 metrics = []
+# Hidden entry points into private readers, for the fuzz targets in
+# `fuzz/` only: not part of the API.
+fuzzing = []

@@ -263,6 +263,13 @@ impl Sessions {
         Some((data, rotated))
     }
 
+    /// Whether `sealed` opens as a session (the `session_cookie` fuzz
+    /// target's way in).
+    #[cfg(feature = "fuzzing")]
+    pub(crate) fn opens(&self, sealed: &str) -> bool {
+        self.open(sealed).is_some()
+    }
+
     fn seal(&self, data: &Data) -> Option<String> {
         self.sealer.seal(COOKIE_PURPOSE, &serde_json::to_vec(data).ok()?)
     }
