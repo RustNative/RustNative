@@ -1,0 +1,30 @@
+# LeakSanitizer suppressions for the GTK backend's tests under ASan
+# (plan Task 1.14 step 2): `LSAN_OPTIONS=suppressions=tools/sanitizers/glib.supp`.
+# GLib, GObject, GTK and the libraries under them keep process-lifetime
+# caches (type registrations, quarks, the font and icon caches, the EGL/Mesa
+# driver) that they never free by design; they are reported as leaks at
+# exit. Only those libraries are suppressed: a leak whose allocation stack
+# passes only through RustNative's own code is still reported, but a
+# GObject RustNative forgets to unref is hidden (it is allocated inside
+# libgobject); that is why this job stays non-blocking. Narrow an entry
+# when a real leak hides behind it.
+leak:libglib-2.0.so
+leak:libgobject-2.0.so
+leak:libgio-2.0.so
+leak:libgtk-4.so
+leak:libgdk_pixbuf-2.0.so
+leak:libpango-1.0.so
+leak:libpangoft2-1.0.so
+leak:libpangocairo-1.0.so
+leak:libharfbuzz.so
+leak:libfontconfig.so
+leak:libfreetype.so
+leak:libcairo.so
+leak:libgraphene-1.0.so
+leak:libepoxy.so
+leak:libEGL_mesa.so
+leak:libGLX_mesa.so
+leak:libgallium
+leak:libdbus-1.so
+leak:libatk-bridge-2.0.so
+leak:libatspi.so

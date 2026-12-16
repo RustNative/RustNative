@@ -1,0 +1,11 @@
+# cargo-nextest profiles (plan Task 1.6). `ci` is what the weekly flake
+# job runs twenty times: no retries (a retry would hide the flake being
+# measured), no fail-fast (every test's result counts), and a JUnit file per
+# run for the pass-count aggregation (`tools/gate/flakes.py`).
+[profile.ci]
+retries = 0
+fail-fast = false
+failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "junit.xml"

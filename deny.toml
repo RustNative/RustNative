@@ -17,7 +17,25 @@ allow = [
 confidence-threshold = 0.8
 
 [bans]
-multiple-versions = "warn"
+# Two versions of one crate in the lockfile is refused (L11-F4). Each
+# exception names the version that is held back and why; when its holder
+# moves, `cargo deny check` reports the skip as unmatched and it goes.
+# (`clippy.toml`'s `allowed-duplicate-crates` covers the three that clippy
+# sees inside one build; the lockfile has four.)
+multiple-versions = "deny"
+skip = [
+    # curve25519-dalek-derive (the updater's ed25519) and glib-macros (the
+    # Linux backend) are still on syn 2; the rest of the graph is on syn 3.
+    { crate = "syn@2.0.119", reason = "curve25519-dalek-derive and glib-macros have not moved to syn 3" },
+    # jni 0.21 (the Android backend) pins windows-sys 0.45.
+    { crate = "windows-sys@0.45.0", reason = "jni 0.21 pins windows-sys 0.45" },
+    # wayland-backend 0.3 (GTK's Wayland side, the Linux backend) uses
+    # downcast-rs 1; wasmi 0.46 (the CLI's WASI runner) uses 2.
+    { crate = "downcast-rs@1.2.1", reason = "wayland-backend 0.3 has not moved to downcast-rs 2" },
+    # rand_core 0.6 (under p256/elliptic-curve, the server's passkeys) uses
+    # getrandom 0.2; everything else is on 0.3.
+    { crate = "getrandom@0.2.17", reason = "the RustCrypto elliptic-curve 0.13 stack is on rand_core 0.6" },
+]
 wildcards = "deny"
 # A path-only dev-dependency on an example is dropped by `cargo publish`;
 # the examples themselves are `publish = false`.

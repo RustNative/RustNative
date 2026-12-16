@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Quarantined tests and gates, each with an owner and an expiry.
+
+Usage: python3 -I tools/ratchets/quarantine.py
+           [--skip | --nextest-filter | --wallclock [--update] | --self-test]
+
+`quarantine.toml` holds two kinds of entry (plan Task 1.6, gap E14):
+
+- `[[test]]`: a test kept out of CI runs, named `<package>::<path>`.
+  `--skip` prints libtest's `--skip <last path segment>` for each entry,
+  `--nextest-filter` one nextest filter expression excluding them all; CI
+  passes these instead of naming tests.
+- `[[gate]]`: a CI job that does not block (`continue-on-error: true`). A
+  gate is never deleted to unblock master: it is quarantined here. New
+  heavy jobs land quarantined too, until their first green runs.
+
+With no option, the check (CI's lint job): fails when an entry's `expires`
+date has passed, when a `[[gate]]` names a job that is not
+`continue-on-error: true` in its workflow, or when a job is
+`continue-on-error: true` with no `[[gate]]` entry. So nothing stays
+non-blocking or skipped past a date without someone renewing it in a diff.
+
+`--wallclock` counts `thread::sleep`, `Instant::now()` and
+`SystemTime::now()` in every file under `crates/*/tests` and fails when a
+file's count is above the one recorded in `quarantine.wallclock.txt` (a
+file not listed has a limit of 0): a test that reads the wall clock is
+quarantined from the deterministic suite until it moves to an injected
+clock. `--update` lowers the recorded counts and never raises one.
+"""
+import datetime
+import pathlib
+import re
+import sys
+import tomllib
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+WALLCLOCK = re.compile(r"thread::sleep|Instant::now\(\)|SystemTime::now\(\)")
+JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(#.*)?$")
+NON_BLOCKING = re.compile(r"^    continue-on-error:\s*true\s*(#.*)?$")
+
+
+def non_blocking_jobs(workflow_text):
+    """Job ids whose job-level `continue-on-error` is `true`."""
+    jobs, current, in_jobs = set(), None, False
+    for line in workflow_text.splitlines():
+        if line.startswith("jobs:"):
+            in_jobs = True
+            continue
+        if in_jobs and line and not line.startswith((" ", "#")):
+            in_jobs = False
+        if not in_jobs:
+            continue
+        match = JOB.match(line)
+        if match:
+            current = match.group(1)
+        elif current and NON_BLOCKING.match(line):
+            jobs.add(current)
+    return jobs
+
+
+def problems(entries, workflows, today):
+    found = []
+    for kind in ("test", "gate"):
+        for entry in entries.get(kind, []):
+            label = entry.get("name") or entry.get("job")
+            missing = [key for key in ("owner", "expires", "reason") if key not in entry]
+            if missing:
+                found.append(f"{kind} {label}: missing {', '.join(missing)}")
+            elif entry["expires"] < today:
+                found.append(f"{kind} {label}: quarantine expired {entry['expires']} (owner {entry['owner']})")
+    gated = {(entry["workflow"], entry["job"]) for entry in entries.get("gate", [])}
+    for name, text in workflows.items():
+        for job in sorted(non_blocking_jobs(text)):
+            if (name, job) not in gated:
+                found.append(f"{name}: job {job} is continue-on-error with no [[gate]] entry")
+    for name, job in sorted(gated):
+        if job not in non_blocking_jobs(workflows.get(name, "")):
+            found.append(f"gate {name}:{job}: no such continue-on-error job (remove the entry)")
+    return found
+
+
+def skip_args(entries):
+    return [arg for entry in entries.get("test", []) for arg in ("--skip", entry["name"].rsplit("::", 1)[-1])]
+
+
+def nextest_filter(entries):
+    terms = [
+        f"(package({entry['name'].split('::', 1)[0]}) & test({entry['name'].split('::', 1)[1]}))"
+        for entry in entries.get("test", [])
+    ]
+    return f"not ({' | '.join(terms)})" if terms else "all()"
+
+
+def wallclock_counts(root):
+    counts = {}
+    for path in sorted(root.glob("crates/*/tests/**/*.rs")):
+        hits = len(WALLCLOCK.findall(path.read_text(encoding="utf-8")))
+        if hits:
+            counts[path.relative_to(root).as_posix()] = hits
+    return counts
+
+
+def read_limits(text):
+    limits = {}
+    for line in text.splitlines():
+        if line.strip() and not line.startswith("#"):
+            count, path = line.split(maxsplit=1)
+            limits[path] = int(count)
+    return limits
+
+
+def wallclock_over(counts, limits):
+    return [f"{path}: {count} wall-clock reads, limit {limits.get(path, 0)}"
+            for path, count in counts.items() if count > limits.get(path, 0)]
+
+
+def wallclock(update):
+    limits_file = HERE / "quarantine.wallclock.txt"
+    text = limits_file.read_text(encoding="utf-8")
+    limits, counts = read_limits(text), wallclock_counts(ROOT)
+    over = wallclock_over(counts, limits)
+    if update:
+        header = [line for line in text.splitlines() if line.startswith("#")]
+        kept = {path: min(limit, counts.get(path, 0)) for path, limit in limits.items()}
+        body = [f"{count} {path}" for path, count in sorted(kept.items()) if count]
+        limits_file.write_text("\n".join(header + body) + "\n", encoding="utf-8", newline="\n")
+    lower = [path for path, limit in limits.items() if counts.get(path, 0) < limit]
+    if lower and not update:
+        print(f"wallclock: {len(lower)} file(s) below their limit; lower with --wallclock --update")
+    print("\n".join(over) or "wallclock: no test file reads the wall clock more than recorded")
+    return 1 if over else 0
+
+
+def self_test():
+    today = datetime.date(2026, 12, 1)
+    workflow = (
+        "on: push\njobs:\n  lint:\n    runs-on: x\n    steps:\n      - run: a\n"
+        "        continue-on-error: true\n  heavy:\n    continue-on-error: true\n"
+        "  other:\n    continue-on-error: true # quarantined\n"
+    )
+    assert non_blocking_jobs(workflow) == {"heavy", "other"}, non_blocking_jobs(workflow)
+    entries = tomllib.loads(
+        '[[test]]\nname = "rustnative-windows::native::hover"\nowner = "a"\nexpires = 2026-11-30\nreason = "r"\n'
+        '[[test]]\nname = "rustnative-core::tree::moves"\nowner = "a"\nexpires = 2027-01-01\nreason = "r"\n'
+        '[[gate]]\nworkflow = "ci.yml"\njob = "heavy"\nowner = "a"\nexpires = 2027-01-01\nreason = "r"\n'
+        '[[gate]]\nworkflow = "ci.yml"\njob = "gone"\nowner = "a"\nexpires = 2027-01-01\nreason = "r"\n'
+    )
+    found = problems(entries, {"ci.yml": workflow}, today)
+    assert found == [
+        "test rustnative-windows::native::hover: quarantine expired 2026-11-30 (owner a)",
+        "ci.yml: job other is continue-on-error with no [[gate]] entry",
+        "gate ci.yml:gone: no such continue-on-error job (remove the entry)",
+    ], found
+    assert skip_args(entries) == ["--skip", "hover", "--skip", "moves"]
+    assert nextest_filter(entries) == (
+        "not ((package(rustnative-windows) & test(native::hover)) | (package(rustnative-core) & test(tree::moves)))"
+    )
+    assert nextest_filter({}) == "all()"
+    assert wallclock_over({"a.rs": 2, "b.rs": 1}, read_limits("# h\n2 a.rs\n")) == ["b.rs: 1 wall-clock reads, limit 0"]
+    print("quarantine self-test: ok")
+    return 0
+
+
+def main(args):
+    if args[:1] == ["--self-test"]:
+        return self_test()
+    if args[:1] == ["--wallclock"]:
+        return wallclock("--update" in args)
+    entries = tomllib.loads((HERE / "quarantine.toml").read_text(encoding="utf-8"))
+    if args[:1] == ["--skip"]:
+        # One line and no newline: Windows' `\r\n` would otherwise end up
+        # in the last argument of a shell's `$(…)`.
+        sys.stdout.write(" ".join(skip_args(entries)))
+        return 0
+    if args[:1] == ["--nextest-filter"]:
+        sys.stdout.write(nextest_filter(entries))
+        return 0
+    if args:
+        sys.exit(__doc__)
+    workflows = {path.name: path.read_text(encoding="utf-8") for path in sorted((ROOT / ".github/workflows").glob("*.yml"))}
+    found = problems(entries, workflows, datetime.date.today())
+    print("\n".join(found) or "quarantine: every entry is current and every non-blocking job is listed")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

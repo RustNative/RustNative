@@ -1,0 +1,27 @@
+# Weekly update pull requests, one grouped PR per ecosystem (plan Task
+# 1.13). Actions are pinned to commit SHAs with the tag as a comment;
+# Dependabot moves both. `rust-toolchain.toml` is moved by hand, with the
+# lint fixes a new release needs.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly
+    groups:
+      fuzz:
+        patterns: ["*"]

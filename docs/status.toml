@@ -1,0 +1,81 @@
+# Every target triple RustNative claims to build for (gap E11), the CI
+# runner that checks it, and the `cargo check` arguments that say what is
+# checked there. CI's `targets` job runs, for each entry on its runner,
+# `rustup target add <triple>` then `cargo check --target <triple> <check…>`
+# (`tools/gate/targets.py`). A triple not listed under `[[target]]` is not
+# supported; the ones people ask about are named under `[unsupported]`.
+# `tools/gate/targets.py --lint` fails when a workflow names a triple that is
+# in neither list.
+
+[[target]]
+triple = "x86_64-unknown-linux-gnu"
+runner = "ubuntu"
+check = ["--workspace", "--all-targets"]
+
+[[target]]
+triple = "x86_64-pc-windows-msvc"
+runner = "windows"
+check = ["--workspace", "--all-targets"]
+
+[[target]]
+triple = "aarch64-linux-android"
+runner = "ubuntu"
+check = ["-p", "rustnative-android"]
+
+[[target]]
+triple = "armv7-linux-androideabi"
+runner = "ubuntu"
+check = ["-p", "rustnative-android"]
+
+[[target]]
+triple = "x86_64-linux-android"
+runner = "ubuntu"
+check = ["-p", "rustnative-android"]
+
+[[target]]
+triple = "i686-linux-android"
+runner = "ubuntu"
+check = ["-p", "rustnative-android"]
+
+# A WebAssembly subtree inside a page (docs/web/wasm-subtrees.md).
+[[target]]
+triple = "wasm32-unknown-unknown"
+runner = "ubuntu"
+check = ["-p", "web-subtree"]
+
+# Edge functions and serverless modules (docs/web/deploy.md).
+[[target]]
+triple = "wasm32-wasip1"
+runner = "ubuntu"
+check = ["-p", "edge-actors", "--no-default-features"]
+
+# The no_std value types, bare metal with neither std nor alloc.
+[[target]]
+triple = "thumbv7em-none-eabihf"
+runner = "ubuntu"
+check = ["-p", "rustnative-types"]
+
+# No Apple backend exists yet: the portable crates build there, and
+# `rustnative-host` builds to its "no backend" placeholder.
+[[target]]
+triple = "aarch64-apple-darwin"
+runner = "macos"
+check = ["-p", "rustnative-core", "-p", "rustnative-host", "-p", "rustnative-headless", "-p", "rustnative-components", "-p", "rustnative-data", "-p", "rustnative-update", "-p", "rustnative-server", "-p", "rustnative-sync", "-p", "rustnative-tui", "-p", "rustnative-drawlist"]
+
+[[target]]
+triple = "aarch64-apple-ios"
+runner = "macos"
+check = ["-p", "rustnative-core", "-p", "rustnative-host", "-p", "rustnative-components", "-p", "rustnative-update"]
+
+[unsupported]
+reason = "never built by CI; may work, but nothing says so"
+triples = [
+    "aarch64-pc-windows-msvc",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-ios-sim",
+    "x86_64-unknown-linux-musl",
+    # Only the Wine cross-test (`tools/windows-cross-test.sh`) builds it, as
+    # a fast signal for the MSVC backend; it is not shipped.
+    "x86_64-pc-windows-gnu",
+]

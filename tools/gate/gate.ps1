@@ -1,0 +1,21 @@
+# Runs one cargo command from the repository root, logs it, and prints a
+# compact summary: failures, compiler errors and warnings, and the count of
+# passing test binaries. The whole gate is `tools/gate/gate.sh` (Git Bash).
+#
+#   powershell -File tools/gate/gate.ps1 <log-name> <cargo args...>
+#
+# The log is target/gate/<log-name>.log (or $env:GATE_OUT/<log-name>.log).
+# Exits with cargo's exit code.
+param([Parameter(Mandatory = $true)][string]$name)
+$cargoArgs = $args
+Set-Location (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+$out = if ($env:GATE_OUT) { $env:GATE_OUT } else { "target\gate" }
+New-Item -ItemType Directory -Force $out | Out-Null
+$log = Join-Path $out "$name.log"
+& cargo @cargoArgs *> $log
+$code = $LASTEXITCODE
+Select-String -Path $log -CaseSensitive -Pattern '\.\.\. FAILED|test result: FAILED|panicked at|^error(\[|:)|^warning:' |
+    Select-Object -First 40 | ForEach-Object { $_.Line }
+$ok = (Select-String -Path $log -CaseSensitive -Pattern '^test result: ok').Count
+"exit=$code ok-binaries=$ok log=$log"
+exit $code

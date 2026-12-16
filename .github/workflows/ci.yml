@@ -9,7 +9,7 @@ name: CI
 # surface of `rustnative-windows` (errors, the `Platform` trait impl
 # signature, service traits). `test-windows` (a real Windows runner) is what
 # builds and tests the real Win32 window backend; the Linux-hosted
-# `windows-cross-wine` signal is disabled below until it works.
+# `windows-cross-wine` signal runs non-blocking (quarantined) beside it.
 on:
   push:
   pull_request:
@@ -32,17 +32,19 @@ jobs:
     name: fmt + clippy (ubuntu)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.99.1
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
-      - name: cargo fmt --check
-        run: cargo fmt --all -- --check
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      # The same script contributors run (`tools/gate/gate.sh`, Task 1.15):
+      # fmt, clippy, the ratchets, quarantine expiry and wall-clock reads,
+      # SHA-pinned actions, and the claimed-targets list.
+      - name: tools/gate/gate.sh lint
+        run: tools/gate/gate.sh lint
       - name: counted-pattern ratchets
         run: |
           python3 -I tools/ratchets/count.py --self-test
@@ -52,16 +54,21 @@ jobs:
     name: build + test (ubuntu)
     runs-on: ubuntu-latest
     env:
+      # The runner has Chrome and Node: the browser tests and the client
+      # translator's differential tests must run, not skip (L11-F2).
+      RUSTNATIVE_BROWSER_REQUIRED: "1"
+      RUSTNATIVE_NODE_REQUIRED: "1"
       # Every property test runs this many cases here (plan task 1.5), on
       # one platform; `nightly.yml` runs them with 100 000.
       PROPTEST_CASES: 1024
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.99.1
           # The serverless and web tests build these.
           targets: wasm32-unknown-unknown, wasm32-wasip1
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
       - name: cargo check
@@ -79,9 +86,11 @@ jobs:
     name: Linux backend (GTK 4 on Xvfb)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK, libsoup, and the session's services
         run: |
           sudo apt-get update
@@ -89,6 +98,11 @@ jobs:
           sudo locale-gen en_NZ.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 tr_TR.UTF-8
       - name: cargo test -p rustnative-linux -p adoption-gtk (Xvfb)
         run: tools/linux-session.sh xvfb cargo test -p rustnative-linux -p adoption-gtk
+      - name: the session script stops its display server (L4-F22)
+        run: |
+          tools/linux-session.sh xvfb true
+          sleep 1
+          ! pgrep -af 'Xvfb :9[0-8] -screen 0 1600x1000x24'
 
   linux-backend-distros:
     # The same tests on the other two package families: Fedora (RPM) and
@@ -115,9 +129,11 @@ jobs:
     steps:
       - name: GTK, libsoup, and the session's services
         run: ${{ matrix.setup }}
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.distro }}
       - name: cargo test -p rustnative-linux -p adoption-gtk (Xvfb)
@@ -138,17 +154,18 @@ jobs:
     env:
       RUSTNATIVE_ANDROID_API: "26"
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.99.1
           components: clippy
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android, i686-linux-android
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-java@v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
         with:
           gradle-version: "8.10.2"
       - name: The SDK platform and build tools
@@ -176,7 +193,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: the device suite on an emulator
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           arch: x86_64
@@ -189,10 +206,16 @@ jobs:
   msrv:
     name: MSRV (1.85)
     runs-on: ubuntu-latest
+    env:
+      # `rust-toolchain.toml` pins the development toolchain; this job
+      # builds with the floor instead.
+      RUSTUP_TOOLCHAIN: "1.85"
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.85
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.85
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
       - name: cargo check (MSRV)
@@ -204,9 +227,10 @@ jobs:
     name: no_std value types (thumbv7em-none-eabihf)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.99.1
           targets: thumbv7em-none-eabihf
       - name: cargo build rustnative-types (bare metal)
         run: cargo build -p rustnative-types --target thumbv7em-none-eabihf
@@ -219,9 +243,11 @@ jobs:
     name: headless backend (ubuntu, and one core)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo test -p rustnative-headless
         run: cargo test -p rustnative-headless
       - name: cargo test -p rustnative-headless (one core)
@@ -234,9 +260,11 @@ jobs:
     name: "terminal backend (ubuntu: pty, tmux, ssh)"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: tmux and an SSH server
         run: sudo apt-get update && sudo apt-get install -y tmux openssh-server
       - name: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo
@@ -285,12 +313,13 @@ jobs:
             bench: cargo run --release -p rustnative-cli -- bench --target serverless --check
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.99.1
           # The serverless budgets build the edge and WASI modules.
           targets: wasm32-unknown-unknown, wasm32-wasip1
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: budgets-${{ matrix.target }}
       - name: GTK 4, libsoup 3, and a virtual session (the workspace builds the Linux backend)
@@ -298,7 +327,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev xvfb xdotool dbus dbus-x11 at-spi2-core gnome-keyring
       - name: rustnative bench --check
         run: ${{ matrix.bench }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: budget-report-${{ matrix.target }}
@@ -312,11 +341,12 @@ jobs:
     name: portable crates (macOS and iOS, cargo check)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.99.1
           targets: aarch64-apple-ios
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo check (macOS)
         run: cargo check -p rustnative-core -p rustnative-host -p rustnative-headless -p rustnative-components -p rustnative-data -p rustnative-update -p rustnative-server -p rustnative-sync
       - name: cargo check -p rustnative-tui (the Unix terminal on macOS; its tests are owed to a Mac, docs/tui.md)
@@ -328,63 +358,71 @@ jobs:
     name: cargo-deny + cargo-audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@cargo-deny
-      - uses: taiki-e/install-action@cargo-audit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-deny
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-audit
       - name: cargo deny check
         run: cargo deny check
       - name: cargo audit
         run: cargo audit
 
-  # This isn't working properly with GitHub Actions
-  # windows-cross-wine:
-  #   name: Windows cross-compile + Wine (ubuntu, fast signal)
-  #   runs-on: ubuntu-latest
-  #   # Complements `test-windows` below rather than replacing it: this job
-  #   # proves `rustnative-windows`'s native module compiles, links, and
-  #   # behaves plausibly under Wine on every push/PR, using only Ubuntu
-  #   # runner minutes and without waiting on the (often busier)
-  #   # `windows-latest` runner queue — see `tools/windows-cross-test.sh` for
-  #   # exactly what "behaves plausibly under Wine" does and does not verify
-  #   # relative to real Windows.
-  #   #
-  #   # RUSTFLAGS is cleared for this job: the workflow-level `-D warnings`
-  #   # would otherwise apply to `-Z build-std`'s from-source compilation of
-  #   # `core`/`alloc`/`std` themselves, which this repository does not
-  #   # control the warning-cleanliness of.
-  #   env:
-  #     RUSTFLAGS: ""
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - uses: dtolnay/rust-toolchain@stable
-  #       with:
-  #         components: clippy
-  #     - uses: Swatinem/rust-cache@v2
-  #     - name: install mingw-w64 + wine
-  #       run: |
-  #         sudo dpkg --add-architecture i386
-  #         sudo apt-get update
-  #         sudo apt-get install -y gcc-mingw-w64-x86-64 wine wine64
-  #     - name: cross-compile + run tests under Wine
-  #       run: ./tools/windows-cross-test.sh
-  #     - name: cross-compile clippy under Wine's toolchain
-  #       run: |
-  #         RUSTC_BOOTSTRAP=1 cargo clippy \
-  #           -Z build-std=core,alloc,std,panic_abort,test \
-  #           --target x86_64-pc-windows-gnu --workspace --all-targets \
-  #           -- -D warnings
+  windows-cross-wine:
+    # The MSVC backend cross-compiled for windows-gnu and run under Wine on
+    # Ubuntu, a fast signal beside `test-windows` (`tools/windows-cross-test.sh`
+    # says what "behaves plausibly under Wine" does and does not verify).
+    # It was commented out as "not working properly" on Actions; it is back,
+    # quarantined (`tools/ratchets/quarantine.toml`), so its failures are
+    # visible and owned instead of invisible (L11-F5).
+    #
+    # RUSTFLAGS is cleared: the workflow's `-D warnings` would otherwise
+    # apply to `-Z build-std`'s compilation of `core`/`alloc`/`std`.
+    name: Windows cross-compile + Wine (ubuntu, fast signal)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+          components: clippy, rust-src
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: install mingw-w64 + wine
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 wine wine64 xvfb imagemagick
+      - name: cross-compile + run tests under Wine
+        run: ./tools/windows-cross-test.sh
+      - name: cross-compile clippy under Wine's toolchain
+        run: |
+          RUSTC_BOOTSTRAP=1 cargo clippy \
+            -Z build-std=core,alloc,std,panic_abort,test \
+            --target x86_64-pc-windows-gnu --workspace --all-targets \
+            -- -D warnings
 
   test-windows:
     name: build + test (windows, native backend)
     runs-on: windows-latest
+    env:
+      # The runner has Edge, Chrome and Node (L11-F2).
+      RUSTNATIVE_BROWSER_REQUIRED: "1"
+      RUSTNATIVE_NODE_REQUIRED: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.99.1
           components: clippy
           # The serverless and web tests build these.
           targets: wasm32-unknown-unknown, wasm32-wasip1
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo check (native backend included)
         run: cargo check --workspace --all-targets
       - name: cargo test (native backend included)
@@ -392,7 +430,7 @@ jobs:
       # A visual golden is kept per machine class (`native::capture`); a
       # failed or missing one leaves its capture as `*.actual.bmp`, which is
       # what gets reviewed and committed.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: windows-golden-captures
@@ -401,18 +439,20 @@ jobs:
       # Tests that need the interactive desktop's real cursor or the system
       # clipboard are `#[ignore]`d so a restricted local shell reports them
       # as not run instead of failing or silently passing; the runner's
-      # interactive session can run them, so it does — all but real-cursor
-      # hover, where `SetCursorPos` succeeds but no mouse message reaches the
-      # test window; it is owed to an attended desktop (BUILD_STATUS.md).
+      # interactive session can run them, so it does — all but the tests in
+      # `tools/ratchets/quarantine.toml` (each with an owner and an expiry;
+      # real-cursor hover is there) and the two Android packaging tests,
+      # which need the SDK and run in the `android` job.
       - name: cargo test (interactive-desktop tests)
-        run: cargo test --workspace -- --ignored --skip native_pointer_hover_follows_the_real_cursor --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed
+        shell: bash
+        run: cargo test --workspace -- --ignored $(python -I tools/ratchets/quarantine.py --skip) --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed
       - name: cargo clippy (native backend included)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
   fuzz-smoke:
     # Plan task 1.4: a minute of every fuzz target (`fuzz/`) per push. Not
     # blocking until it has been green for a week; then drop
-    # `continue-on-error`. The hour-long runs are `nightly.yml`.
+    # `continue-on-error`. The longer runs are `nightly.yml`.
     name: fuzz smoke (${{ matrix.target }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -443,13 +483,15 @@ jobs:
       # The fuzz build's own flags; the workspace's `-D warnings` is for
       # the stable build.
       RUSTFLAGS: ""
+      # Over the pinned `rust-toolchain.toml`: cargo-fuzz needs nightly.
+      RUSTUP_TOOLCHAIN: nightly-2026-12-01
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # A dated nightly, so a new one cannot break the fuzz build unseen.
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: nightly-2026-12-01
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
           key: fuzz
@@ -457,8 +499,193 @@ jobs:
         run: cargo install cargo-fuzz --version 0.13.2 --locked
       - name: fuzz ${{ matrix.target }} for 60 s
         run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=60 -max_len=65536
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: fuzz-crash-${{ matrix.target }}
           path: fuzz/artifacts/${{ matrix.target }}
+
+  apple-tui-tests:
+    # The terminal backend's tests on a Mac, which `docs/tui.md` says are
+    # owed: the unit tests, then the real-terminal ones under macOS's
+    # `script` (BSD syntax). Quarantined until its first green runs (L11-F5).
+    name: terminal backend tests (macOS)
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo
+        run: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo
+      - name: the real-terminal tests under a pty of a known size
+        run: script -q /dev/null sh -c "stty cols 100 rows 30; cargo test -p rustnative-tui --test real_terminal -- --include-ignored --skip over_ssh"
+
+  features:
+    # Plan task 1.1: every feature combination, to depth 2, builds — on
+    # Ubuntu for the portable crates and the Linux backend, on Windows for
+    # the Windows backend. Without dev-dependencies, so a feature that only
+    # builds because a test pulled something in is caught.
+    name: feature combinations (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            packages: --workspace --exclude rustnative-windows --exclude rustnative-android
+          - os: windows-latest
+            packages: -p rustnative-windows
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: features
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-hack
+      - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: cargo hack check --feature-powerset --depth 2
+        run: cargo hack check ${{ matrix.packages }} --feature-powerset --depth 2 --no-dev-deps
+
+  targets:
+    # Gap E11: every target triple `docs/status.toml` claims gets a
+    # `cargo check --target` on the runner the file names; a triple it
+    # does not list is unsupported (`tools/gate/targets.py`).
+    name: claimed targets (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}-latest
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu, windows, macos]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: targets
+      - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: cargo check --target, for each claimed triple
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+            source tools/android-env.sh
+          fi
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/gate/targets.py ${{ matrix.runner }}
+
+  latest-stable:
+    # L11.10: `rust-toolchain.toml` pins the toolchain; this lane runs
+    # clippy with the newest stable so a new release's lints are seen here
+    # before the pin moves. Non-blocking by design (`quarantine.toml`).
+    name: clippy on the newest stable (${{ matrix.os }}, early warning)
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+      - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  coverage:
+    # Plan task 1.8: line coverage of the portable crates, and at least 80 %
+    # of the lines this push changed covered (compared with the previous
+    # commit: work lands directly on master). Non-blocking for two weeks.
+    name: coverage of changed lines (ubuntu)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: coverage
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-llvm-cov
+      - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: cargo llvm-cov
+        # The GTK backend's tests need a display (`linux-backend`); the
+        # Windows and Android backends do not build their tests here.
+        run: cargo llvm-cov --workspace --exclude rustnative-windows --exclude rustnative-android --exclude rustnative-linux --lcov --output-path lcov.info
+      - name: diff-cover, 80 % of the changed lines
+        run: |
+          pipx install diff-cover==12.0.0
+          diff-cover lcov.info --compare-branch=HEAD~1 --fail-under=80
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: coverage-lcov
+          path: lcov.info
+
+  mutants-diff:
+    # Plan task 1.8: mutation testing of the lines this push changed. A
+    # surviving mutant in the update channel or the server's auth, security
+    # and cache code fails the job (once it is out of quarantine);
+    # elsewhere the survivors are reported only. Whole crates run weekly
+    # (`nightly.yml`).
+    name: mutants on the changed lines (ubuntu)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: mutants
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-mutants
+      - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: the security-critical set (blocking)
+        run: |
+          git diff HEAD~1 -- crates/rustnative-update crates/rustnative-server/src/auth crates/rustnative-server/src/security.rs crates/rustnative-server/src/cache.rs > critical.diff
+          if [ -s critical.diff ]; then cargo mutants --in-diff critical.diff --no-shuffle --output mutants-critical; fi
+      - name: everything else that changed (report only)
+        continue-on-error: true
+        run: |
+          git diff HEAD~1 -- crates ':!crates/rustnative-update' ':!crates/rustnative-server/src/auth' ':!crates/rustnative-server/src/security.rs' ':!crates/rustnative-server/src/cache.rs' ':!crates/rustnative-windows' ':!crates/rustnative-android' > rest.diff
+          if [ -s rest.diff ]; then cargo mutants --in-diff rest.diff --no-shuffle --output mutants-rest; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: mutants-diff
+          path: mutants-*/mutants.out
+          if-no-files-found: ignore

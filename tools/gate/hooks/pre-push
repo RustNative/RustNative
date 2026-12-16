@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# The fast gate before a push (L11 Q7: direct commits to master stay, so
+# this is what keeps master green between CI runs). Opt in once per clone:
+#
+#   git config core.hooksPath tools/gate/hooks
+#
+# Runs `tools/gate/gate.sh lint` (fmt, clippy, ratchets, quarantine, pinned
+# actions), then the tests of every crate under crates/ or examples/ whose
+# files changed between the upstream (or origin/master) and HEAD.
+# `git push --no-verify` skips it.
+set -eu
+cd "$(dirname "$0")/../.."
+tools/gate/gate.sh lint
+base="$(git rev-parse --verify --quiet '@{u}' || git rev-parse --verify --quiet origin/master || true)"
+[ -n "$base" ] || { echo "pre-push: no upstream to compare with; tests skipped"; exit 0; }
+packages=()
+for dir in $(git diff --name-only "$base"...HEAD -- crates examples | cut -d/ -f1-2 | sort -u); do
+    [ -f "$dir/Cargo.toml" ] || continue
+    packages+=(-p "$(sed -n 's/^name = "\(.*\)"/\1/p' "$dir/Cargo.toml" | head -1)")
+done
+if [ ${#packages[@]} -eq 0 ]; then
+    echo "pre-push: no crate changed; tests skipped"
+    exit 0
+fi
+echo "pre-push: cargo test ${packages[*]}"
+if [ "$(uname -s)" = Linux ] && [[ " ${packages[*]} " == *" rustnative-linux "* ]]; then
+    tools/linux-session.sh xvfb cargo test "${packages[@]}"
+else
+    cargo test "${packages[@]}"
+fi

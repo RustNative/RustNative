@@ -1,9 +1,13 @@
 name: Nightly
 
-# The long runs that do not fit a push: an hour of every fuzz target, the
-# property tests at 100 000 cases (plan tasks 1.4 and 1.5), and once a week
-# the fuzzing canary, which must crash. A separate workflow, so the schedule
-# does not rerun every job in `ci.yml`.
+# The long runs that do not fit a push. Nightly: every fuzz target, the
+# property tests at 100 000 cases (plan tasks 1.4 and 1.5), Miri and the
+# sanitizers (task 1.14). Weekly (Sunday, the second cron): the fuzzing
+# canary, which must crash, twenty runs of the test suite for flakes (1.6),
+# whole-crate mutation testing (1.8), and Application Verifier (1.14). A
+# separate workflow, so the schedule does not rerun every job in `ci.yml`.
+# What all of it costs, and the rule when it costs too much:
+# `docs/quality/ci-budget.md` (gap E13).
 on:
   schedule:
     - cron: '0 2 * * *'
@@ -18,10 +22,17 @@ env:
 
 jobs:
   fuzz-nightly:
-    name: fuzz an hour (${{ matrix.target }})
+    # Four minutes a target, not the hour task 1.4 set: eighteen hours of
+    # fuzzing a night broke the nightly budget, and E13's rule is to cut
+    # per-target time before any job (`docs/quality/ci-budget.md`). The
+    # corpus is kept between nights, so the search continues where it was.
+    name: fuzz (${{ matrix.target }})
     if: github.event.schedule != '0 3 * * 0'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 20
+    env:
+      # Over the pinned `rust-toolchain.toml`: cargo-fuzz needs nightly.
+      RUSTUP_TOOLCHAIN: nightly-2026-12-01
     strategy:
       fail-fast: false
       matrix:
@@ -45,26 +56,26 @@ jobs:
           - passkey_cbor
           - session_cookie
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # A dated nightly, so a new one cannot break the fuzz build unseen.
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: nightly-2026-12-01
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
           key: fuzz
       - name: cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked
       # The corpus each run grows, kept between nights per target.
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
-      - name: fuzz ${{ matrix.target }} for an hour
-        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=3600 -max_len=65536
-      - uses: actions/upload-artifact@v4
+      - name: fuzz ${{ matrix.target }} for four minutes
+        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=240 -max_len=65536
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: fuzz-crash-${{ matrix.target }}
@@ -78,10 +89,12 @@ jobs:
     if: github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-01
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # A dated nightly, so a new one cannot break the fuzz build unseen.
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: nightly-2026-12-01
       - name: cargo-fuzz
@@ -107,12 +120,287 @@ jobs:
     env:
       PROPTEST_CASES: 100000
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
       - name: property modules
         run: cargo test --workspace --exclude rustnative-linux --release -- property
       - name: rustnative-core property_tests
         run: cargo test -p rustnative-core --release --test property_tests
+
+  miri:
+    # Plan task 1.14: the pure-Rust crates' tests under Miri, which reports
+    # undefined behaviour in unsafe code (and in what it calls). Interop's
+    # runtime tests call no C (its `extern "C"` functions are Rust), so
+    # none is skipped; a test Miri cannot run (a socket, a process) gets
+    # `#[cfg_attr(miri, ignore = "<why>")]`. Blocking for core after its
+    # first green week (`tools/ratchets/quarantine.toml`).
+    name: Miri (types, core, interop)
+    if: github.event.schedule != '0 3 * * 0'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 75
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-01
+      # The tests read files, the clock and the environment.
+      MIRIFLAGS: -Zmiri-disable-isolation
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly-2026-12-01
+          components: miri, rust-src
+      - run: cargo miri setup
+      - name: cargo miri test
+        run: cargo miri test -p rustnative-types -p rustnative-core -p rustnative-interop
+
+  asan:
+    # Plan task 1.14: use-after-free, overflow and leaks in the crates
+    # whose unsafe code is their own (the terminal's termios and signals,
+    # the interop handle tables). The GTK backend is `asan-gtk`.
+    name: AddressSanitizer (terminal, interop)
+    if: github.event.schedule != '0 3 * * 0'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-01
+      RUSTFLAGS: -Zsanitizer=address
+      RUSTDOCFLAGS: -Zsanitizer=address
+      ASAN_OPTIONS: detect_leaks=1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly-2026-12-01
+          components: rust-src
+      - name: cargo test -p rustnative-tui -p rustnative-interop
+        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-tui -p rustnative-interop
+
+  asan-gtk:
+    # The GTK backend under AddressSanitizer, on Xvfb. GLib and GTK keep
+    # process-lifetime caches LeakSanitizer reports at exit;
+    # `tools/sanitizers/glib.supp` suppresses those libraries. Decision
+    # (task 1.14 step 4): this job stays non-blocking until the
+    # suppressions have been stable for a month, because they also hide a
+    # GObject RustNative forgets to unref.
+    name: AddressSanitizer (GTK backend on Xvfb)
+    if: github.event.schedule != '0 3 * * 0'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-01
+      RUSTFLAGS: -Zsanitizer=address
+      RUSTDOCFLAGS: -Zsanitizer=address
+      ASAN_OPTIONS: detect_leaks=1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly-2026-12-01
+          components: rust-src
+      - name: GTK, libsoup, and the session's services
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev xvfb xdotool dbus dbus-x11 at-spi2-core gnome-keyring locales
+          sudo locale-gen en_NZ.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 tr_TR.UTF-8
+      - name: cargo test -p rustnative-linux (Xvfb)
+        run: LSAN_OPTIONS="suppressions=$PWD/tools/sanitizers/glib.supp" tools/linux-session.sh xvfb cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-linux
+
+  tsan-core:
+    # Plan task 1.14: data races in the core's scheduler, executor and
+    # wakers. Blocking after its first green week; the crates with their
+    # own locks are `tsan`.
+    name: ThreadSanitizer (core)
+    if: github.event.schedule != '0 3 * * 0'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-01
+      RUSTFLAGS: -Zsanitizer=thread
+      RUSTDOCFLAGS: -Zsanitizer=thread
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly-2026-12-01
+          components: rust-src
+      - name: cargo test -p rustnative-core
+        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-core
+
+  tsan:
+    # Data races in the crates that share state across threads and tokio
+    # tasks.
+    name: ThreadSanitizer (server, sync, observe)
+    if: github.event.schedule != '0 3 * * 0'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-01
+      RUSTFLAGS: -Zsanitizer=thread
+      RUSTDOCFLAGS: -Zsanitizer=thread
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly-2026-12-01
+          components: rust-src
+      - name: cargo test -p rustnative-server -p rustnative-sync -p rustnative-observe
+        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-server -p rustnative-sync -p rustnative-observe
+
+  appverif:
+    # Plan task 1.14 step 5: the Windows backend's tests under Application
+    # Verifier (Handles, Heaps, Locks), the Windows answer to the
+    # sanitizers. Weekly, and non-blocking (E2) until a clean baseline
+    # exists: Windows runners are noisy.
+    name: Application Verifier (Windows backend)
+    if: github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: appverif
+      - name: tools/sanitizers/appverif.ps1
+        shell: pwsh
+        run: tools/sanitizers/appverif.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: appverif-logs
+          path: target/appverif
+          if-no-files-found: ignore
+
+  flake:
+    # Plan task 1.6: the whole suite twenty times, alternating one thread
+    # and sixty-four, with no retries (`.config/nextest.toml` profile
+    # `ci`). Any test that passed fewer than twenty times is filed on the
+    # open `flaky` issue for its OS (opened if there is none). Weekly, not
+    # nightly as the task says: forty runs a night broke the budget
+    # (`docs/quality/ci-budget.md`). Quarantined tests are left out.
+    name: flakes, twenty runs (${{ matrix.os }})
+    if: github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 330
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: python3
+            # The GTK backend's tests need a display: `linux-backend` runs them.
+            packages: --workspace --exclude rustnative-linux
+          - os: windows-latest
+            python: python
+            packages: --workspace
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: flake
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest
+      - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: twenty runs
+        shell: bash
+        run: |
+          filter="$(${{ matrix.python }} -I tools/ratchets/quarantine.py --nextest-filter)"
+          mkdir -p flake-junit
+          for run in $(seq 1 20); do
+            if [ $((run % 2)) -eq 1 ]; then threads=1; else threads=64; fi
+            cargo nextest run ${{ matrix.packages }} --profile ci --test-threads "$threads" -E "$filter" || true
+            cp target/nextest/ci/junit.xml "flake-junit/run-$run.xml"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: flake-junit-${{ matrix.os }}
+          path: flake-junit
+      - name: file the flakes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ${{ matrix.python }} -I tools/gate/flakes.py 20 flake-junit/*.xml > flaky.md
+          [ -s flaky.md ] || { echo "no flakes"; exit 0; }
+          cat flaky.md
+          title="Flaky tests (${{ matrix.os }})"
+          gh label create flaky --color B60205 --description "fails some of twenty runs" --force
+          number="$(gh issue list --label flaky --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          { echo "Run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} on $(git rev-parse --short HEAD):"; echo; cat flaky.md; } > body.md
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file body.md
+          else
+            gh issue create --label flaky --title "$title" --body-file body.md
+          fi
+          exit 1
+
+  mutants-weekly:
+    # Plan task 1.8: whole-crate mutation testing for the small crates with
+    # pure logic, and the server's security-critical files. The scores are
+    # in the run summary and the artifact; `docs/quality/mutation-scores.md`
+    # is updated by hand when they are reviewed (no bot commits to master).
+    name: mutants (${{ matrix.package }})
+    if: github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: rustnative-types
+          - package: rustnative-update
+          - package: rustnative-i18n
+          - package: rustnative-markup
+          - package: rustnative-style
+          - package: rustnative-server
+            files: --file 'crates/rustnative-server/src/auth/**' --file crates/rustnative-server/src/security.rs --file crates/rustnative-server/src/cache.rs
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: mutants-${{ matrix.package }}
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-mutants
+      - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: cargo mutants -p ${{ matrix.package }}
+        run: cargo mutants -p ${{ matrix.package }} ${{ matrix.files }} --no-shuffle --output mutants
+      - name: score
+        if: always()
+        run: |
+          count() { if [ -f "mutants/mutants.out/$1.txt" ]; then wc -l < "mutants/mutants.out/$1.txt"; else echo 0; fi; }
+          echo "| ${{ matrix.package }} | $(count caught) caught | $(count missed) missed | $(count timeout) timeout | $(count unviable) unviable |" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: mutants-${{ matrix.package }}
+          path: mutants/mutants.out

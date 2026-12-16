@@ -1,0 +1,35 @@
+# Test files that read the wall clock (`thread::sleep`, `Instant::now()`,
+# `SystemTime::now()`), seeded 2026-12-16 at their counts then (plan Task
+# 1.6 step 4). `python3 -I tools/ratchets/quarantine.py --wallclock` fails
+# when a file goes above its count, or a file not listed reads the clock at
+# all; move a test to an injected clock (`ManualClock`, tokio's paused time)
+# and lower the count with `--wallclock --update`. Format: `<count> <path>`.
+2 crates/rustnative-core/tests/component_lifecycle.rs
+2 crates/rustnative-core/tests/core_costs.rs
+8 crates/rustnative-core/tests/inspection.rs
+3 crates/rustnative-core/tests/panic_containment.rs
+2 crates/rustnative-data/tests/persistence.rs
+3 crates/rustnative-durable/tests/queues.rs
+1 crates/rustnative-headless/tests/incremental_budget.rs
+2 crates/rustnative-server/tests/accept_errors.rs
+1 crates/rustnative-server/tests/app.rs
+2 crates/rustnative-server/tests/deploy.rs
+8 crates/rustnative-server/tests/jobs.rs
+13 crates/rustnative-server/tests/listener.rs
+1 crates/rustnative-server/tests/loading_browser.rs
+12 crates/rustnative-server/tests/offline_browser.rs
+1 crates/rustnative-server/tests/pages.rs
+2 crates/rustnative-server/tests/serverless.rs
+1 crates/rustnative-sync/tests/crdt.rs
+2 crates/rustnative-sync/tests/device.rs
+6 crates/rustnative-sync/tests/live.rs
+1 crates/rustnative-sync/tests/mqtt_access.rs
+2 crates/rustnative-sync/tests/mqtt_limits.rs
+1 crates/rustnative-sync/tests/replica.rs
+6 crates/rustnative-tui/tests/pty/mod.rs
+6 crates/rustnative-tui/tests/real_terminal.rs
+1 crates/rustnative-windows/tests/observability.rs
+2 crates/rustnative/tests/deploy.rs
+3 crates/rustnative/tests/inspect.rs
+8 crates/rustnative/tests/serverless.rs
+2 crates/rustnative/tests/web_dev.rs

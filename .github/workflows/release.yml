@@ -1,0 +1,115 @@
+name: Release
+
+# Plan task 1.13 step 5 (L11-F4): a tag `v*` builds the `rustnative` CLI for
+# Linux and Windows, writes a CycloneDX SBOM for it, attests the build's
+# provenance, and attaches all of it to the GitHub release. `reproducible`
+# builds the Linux CLI twice, from two checkout paths, and fails unless the
+# two binaries are byte-identical; a mismatch leaves a diffoscope report.
+# `workflow_dispatch` runs everything but the release upload, as a dry run.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: CLI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            binary: rustnative
+            asset: rustnative-x86_64-unknown-linux-gnu
+          - os: windows-latest
+            binary: rustnative.exe
+            asset: rustnative-x86_64-pc-windows-msvc.exe
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-cyclonedx
+      - name: cargo build --release -p rustnative-cli
+        run: cargo build --release --locked -p rustnative-cli
+      - name: the binary and its SBOM
+        shell: bash
+        run: |
+          mkdir dist
+          cp "target/release/${{ matrix.binary }}" "dist/${{ matrix.asset }}"
+          cargo cyclonedx --manifest-path crates/rustnative/Cargo.toml --format json --override-filename rustnative-cli.cdx
+          cp crates/rustnative/rustnative-cli.cdx.json "dist/${{ matrix.asset }}.cdx.json"
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: dist/${{ matrix.asset }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.asset }}
+          path: dist
+
+  reproducible:
+    # The same commit built twice, in two directories, must give the same
+    # bytes: paths are remapped and every timestamp comes from the commit.
+    name: reproducible Linux CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: first
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: second/tree
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - name: build twice
+        run: |
+          export SOURCE_DATE_EPOCH="$(git -C first log -1 --format=%ct)"
+          for tree in first second/tree; do
+            (cd "$tree" && RUSTFLAGS="--remap-path-prefix=$PWD=. --remap-path-prefix=$HOME=~" cargo build --release --locked -p rustnative-cli)
+          done
+          sha256sum first/target/release/rustnative second/tree/target/release/rustnative | tee sums.txt
+          [ "$(cut -d' ' -f1 sums.txt | sort -u | wc -l)" = 1 ]
+      - name: diffoscope report
+        if: failure()
+        run: |
+          sudo apt-get update && sudo apt-get install -y diffoscope
+          diffoscope --html diffoscope.html first/target/release/rustnative second/tree/target/release/rustnative || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: diffoscope
+          path: diffoscope.html
+
+  release:
+    name: attach to the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, reproducible]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+      - name: gh release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md."
+          gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber

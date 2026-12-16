@@ -1,3 +1,8 @@
+# The toolchain local builds and CI share (L11-F3). Pinned, so a new stable
+# release cannot change lints under `-D warnings` with no code change; CI's
+# `latest-stable` job (non-blocking) is the early warning, and Dependabot
+# does not bump this file: move it by hand with the clippy fixes the new
+# release needs. The MSRV (1.85) is checked by CI's `msrv` job.
 [toolchain]
-channel = "stable"
+channel = "1.99.1"
 components = ["clippy", "rustfmt"]
