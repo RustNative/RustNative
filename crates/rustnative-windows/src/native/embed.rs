@@ -70,12 +70,12 @@ use std::marker::PhantomData;
 use rustnative_core::{Application, WindowId};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, IsWindow, MSG, PostQuitMessage, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    IsWindow, MSG, PostQuitMessage, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
 };
 
 use super::app::OleApartment;
 use super::message_loop::register_window_classes;
-use super::runtime::WindowRegistry;
+use super::runtime::OwnedRegistry;
 use super::util::module_instance;
 use super::win32::{best_effort, ignored_by_contract};
 use crate::Error;
@@ -102,6 +102,11 @@ pub(crate) fn request_quit(code: i32) {
     }
 }
 
+/// Whether a host's loop, not the framework's, drives this thread.
+pub(crate) fn host_owns_loop() -> bool {
+    HOST_LOOPS.with(Cell::get) > 0
+}
+
 struct HostLoop;
 
 impl HostLoop {
@@ -123,8 +128,9 @@ impl Drop for HostLoop {
 /// [`crate::WindowsPlatform::with_external`] for as long as it runs; see the
 /// module documentation for the loop the host writes.
 pub struct ExternalLoop<'a> {
-    // Dropped first: the windows go before the loop marker and OLE.
-    registry: Box<WindowRegistry>,
+    // Dropped first: the windows go before the loop marker and OLE
+    // (dropping it destroys them; see `OwnedRegistry`).
+    registry: OwnedRegistry,
     _host: HostLoop,
     _ole: OleApartment,
     _application: PhantomData<&'a mut Application>,
@@ -156,14 +162,13 @@ impl<'a> ExternalLoop<'a> {
         // there — so the drop that destroys the windows always happens
         // (nothing outside `run` can own it, and so nothing can forget it):
         // point 1 of `native::context`'s module documentation.
-        let mut registry = Box::new(unsafe { WindowRegistry::new(application) });
-        registry.embed_parent = parent;
-        let mut guest = Self { registry, _host: host, _ole: ole, _application: PhantomData };
+        let registry = unsafe { OwnedRegistry::new(application, parent) };
+        let guest = Self { registry, _host: host, _ole: ole, _application: PhantomData };
         // Through the one entry and the panic guard, as `run_application`
         // does; refused when started from inside one of this backend's own
         // callbacks. On failure `guest` is dropped, which destroys what was
-        // created.
-        super::message_loop::start(contains, &mut guest.registry)?;
+        // created and discards what was postponed for it.
+        super::message_loop::start(contains, &guest.registry)?;
         Ok(guest)
     }
 
@@ -182,7 +187,10 @@ impl<'a> ExternalLoop<'a> {
 
     /// Whether the application asked to end — its primary window closed,
     /// or a native error — and with which code. The host decides what that
-    /// means for its own loop.
+    /// means for its own loop, but should end it soon: after a panic the
+    /// application's policy ends the run (`PanicPolicy::Terminate`), the
+    /// framework only records it here, and the work it had queued for its
+    /// windows is still delivered while the host keeps dispatching.
     #[must_use]
     pub fn finished(&self) -> Option<i32> {
         QUIT_REQUESTED.with(Cell::get)
@@ -191,16 +199,18 @@ impl<'a> ExternalLoop<'a> {
     /// The first native failure a window recorded, if any.
     #[must_use]
     pub fn error(&self) -> Option<&Error> {
-        self.registry
+        let registry = self.registry.get();
+        registry
             .error
             .as_ref()
-            .or_else(|| self.registry.runtimes.values().find_map(|runtime| runtime.error.as_ref()))
+            .or_else(|| registry.runtimes.values().find_map(|runtime| runtime.error.as_ref()))
     }
 
     /// The native window realizing `id`, while it exists.
     #[must_use]
     pub fn window(&self, id: WindowId) -> Option<HWND> {
         self.registry
+            .get()
             .runtimes
             .get(&id)
             .filter(|runtime| !runtime.destroyed)
@@ -209,34 +219,11 @@ impl<'a> ExternalLoop<'a> {
 
     fn primary(&self) -> Option<HWND> {
         self.registry
+            .get()
             .runtimes
             .get(&WindowId::PRIMARY)
             .filter(|runtime| !runtime.destroyed)
             .map(|runtime| runtime.window)
-    }
-}
-
-impl Drop for ExternalLoop<'_> {
-    fn drop(&mut self) {
-        let windows: Vec<HWND> = self
-            .registry
-            .runtimes
-            .values()
-            .filter(|runtime| !runtime.destroyed)
-            .map(|runtime| runtime.window)
-            .collect();
-        for hwnd in windows {
-            // SAFETY: `hwnd` is a window this registry created and still
-            // owns; destroying it runs its own `WM_DESTROY` teardown (which,
-            // for an embedded root, ends nothing but itself).
-            best_effort(
-                unsafe { DestroyWindow(hwnd) } != 0,
-                "DestroyWindow",
-                "the window outlives its runtime",
-            );
-        }
-        // Anything still postponed was for the windows just destroyed.
-        super::context::discard_postponed();
     }
 }
 

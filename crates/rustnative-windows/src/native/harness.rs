@@ -57,7 +57,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::message_loop::{LoopStep, handle_message, register_window_classes};
 use super::registry::NativeObject;
-use super::runtime::{Runtime, WindowRegistry};
+use super::runtime::{OwnedRegistry, Runtime, WindowRegistry};
 use super::util::module_instance;
 use crate::Error;
 
@@ -88,11 +88,14 @@ pub(crate) fn exclusive() -> MutexGuard<'static, ()> {
 /// Drives an [`Application`] through the real Win32 backend for a bounded
 /// number of messages.
 pub(crate) struct NativeHarness {
-    /// Boxed so the registry's address is fixed for its whole life: every
-    /// `Runtime` it creates holds a `HostRef<WindowRegistry>` back to it
-    /// (see `native::app::run_application`, which boxes it for the same
-    /// reason), and moving this harness must not invalidate those.
-    registry: Box<WindowRegistry>,
+    /// Owned as `run_application` owns it (`OwnedRegistry`): dropping it
+    /// destroys the windows this harness created and discards what was
+    /// postponed for them, so a second harness on the same thread starts
+    /// clean.
+    registry: OwnedRegistry,
+    /// Dropped after `registry`: empties the thread's queue of what the
+    /// teardown posted.
+    _drain: DrainQueue,
     /// Set once `WM_QUIT` has been seen, so a test can assert that the
     /// backend asked to exit (the panic boundary's observable effect).
     quit: bool,
@@ -102,29 +105,12 @@ pub(crate) struct NativeHarness {
     _lock: MutexGuard<'static, ()>,
 }
 
-impl Drop for NativeHarness {
-    /// Destroys the windows this harness created and discards what their
-    /// teardown queued (the primary window's `WM_QUIT` among it), so a
-    /// second harness on the same thread starts clean — without this, a
-    /// window would outlive the `Runtime` its `GWLP_USERDATA` points at.
+/// Removes, without dispatching, whatever is left in this thread's queue
+/// when it is dropped.
+struct DrainQueue;
+
+impl Drop for DrainQueue {
     fn drop(&mut self) {
-        let windows: Vec<HWND> = self
-            .registry
-            .runtimes
-            .values()
-            .filter(|runtime| !runtime.destroyed)
-            .map(|runtime| runtime.window)
-            .collect();
-        for hwnd in windows {
-            // SAFETY: `hwnd` is a window this harness's registry created and
-            // still owns; `IsWindow` accepts any handle value.
-            unsafe {
-                if IsWindow(hwnd) != 0 {
-                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
-                }
-            }
-        }
-        super::context::discard_postponed();
         let mut message = MSG::default();
         // SAFETY: `message` is writable; removing without dispatching.
         while unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0
@@ -134,6 +120,11 @@ impl Drop for NativeHarness {
 }
 
 impl NativeHarness {
+    /// The registry, read between messages.
+    fn registry(&self) -> &WindowRegistry {
+        self.registry.get()
+    }
+
     /// Attaches to `application`, creating every window it currently wants
     /// open, and pumps until the UI has settled.
     ///
@@ -157,10 +148,13 @@ impl NativeHarness {
 
         let ole = super::app::OleApartment::enter();
         // SAFETY: forwarded from this function's own contract above.
-        let registry = Box::new(unsafe { WindowRegistry::new(application) });
-        let mut harness = Self { registry, quit: false, _ole: ole, _lock: lock };
+        let registry = unsafe { OwnedRegistry::new(application, std::ptr::null_mut()) };
+        let mut harness =
+            Self { registry, _drain: DrainQueue, quit: false, _ole: ole, _lock: lock };
         // Through the one entry, as `run_application` does.
-        super::context::exclusive(|| harness.registry.sync())
+        harness
+            .registry
+            .with(WindowRegistry::sync)
             .expect("no callback holds the state while a harness attaches")
             .expect("bringing up the application's initial windows");
         harness.pump();
@@ -237,7 +231,7 @@ impl NativeHarness {
     /// Every window id the backend currently has a `Runtime` for, including
     /// ones already torn down (see [`Self::is_destroyed`]).
     pub(crate) fn window_ids(&self) -> Vec<WindowId> {
-        let mut ids: Vec<_> = self.registry.runtimes.keys().copied().collect();
+        let mut ids: Vec<_> = self.registry().runtimes.keys().copied().collect();
         ids.sort_unstable_by_key(|id| id.get());
         ids
     }
@@ -253,7 +247,7 @@ impl NativeHarness {
     ///
     /// Panics if `id` names no window the backend created.
     pub(crate) fn with_runtime<R>(&self, id: WindowId, f: impl FnOnce(&Runtime) -> R) -> R {
-        f(self.registry.runtimes.get(&id).expect("the harness was asked about an unknown window"))
+        f(self.registry().runtimes.get(&id).expect("the harness was asked about an unknown window"))
     }
 
     /// Runs `f` against one window's `Runtime` mutably — for tests that
@@ -268,14 +262,16 @@ impl NativeHarness {
         id: WindowId,
         f: impl FnOnce(&mut Runtime) -> R,
     ) -> R {
-        let runtime = self
-            .registry
-            .runtimes
-            .get_mut(&id)
-            .expect("the harness was asked about an unknown window");
         // Through the one entry, like any callback: what `f` sends is
         // postponed until it returns.
-        let result = super::context::exclusive(|| f(runtime))
+        let result = self
+            .registry
+            .with(|registry| {
+                f(registry
+                    .runtimes
+                    .get_mut(&id)
+                    .expect("the harness was asked about an unknown window"))
+            })
             .expect("no callback holds the state between pumps");
         self.pump();
         result
@@ -315,7 +311,7 @@ impl NativeHarness {
 
     /// Whether the backend has torn this window's native window down.
     pub(crate) fn is_destroyed(&self, id: WindowId) -> bool {
-        self.registry.runtimes.get(&id).is_none_or(|runtime| runtime.destroyed)
+        self.registry().runtimes.get(&id).is_none_or(|runtime| runtime.destroyed)
     }
 
     /// The native error a window recorded, if any. This is what
@@ -325,7 +321,7 @@ impl NativeHarness {
         // A failure reconciling the window set is the registry's
         // (`run_application` reports it the same way).
         self.with_runtime(id, |runtime| runtime.error.as_ref().map(ToString::to_string))
-            .or_else(|| self.registry.error.as_ref().map(ToString::to_string))
+            .or_else(|| self.registry().error.as_ref().map(ToString::to_string))
     }
 
     /// The `HWND` realizing `key`'s node in `window`, if the backend

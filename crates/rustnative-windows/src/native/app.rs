@@ -5,7 +5,7 @@
 use rustnative_core::Application;
 
 use super::message_loop::{register_window_classes, run_message_loop};
-use super::runtime::WindowRegistry;
+use super::runtime::OwnedRegistry;
 use super::util::module_instance;
 use super::win32::best_effort;
 use crate::Error;
@@ -114,31 +114,21 @@ pub(crate) fn run_application(
     // 44); requests are answered when the primary window's loop is woken.
     let _ = application.enable_inspection_from_env();
 
-    // SAFETY: `application` is borrowed for the whole of this function,
-    // and `registry` — along with every `Runtime` it creates, each of which
-    // captures a copy of the same borrow — is dropped at the end of it,
-    // after `run_message_loop` has returned. That is exactly point 1 of
-    // `native::context`'s module documentation, which `WindowRegistry::new`
-    // requires its caller to establish.
-    //
-    // The `Box` is load-bearing, not a convenience. Each `Runtime` the
-    // registry creates holds a `HostRef<WindowRegistry>` pointing at the
-    // registry's address (so it can reconcile the window set after a
-    // dispatch), and those references are captured during `sync`. Behind a
-    // `Box`, the registry's address is fixed at allocation and stays valid
-    // however the owning handle is later moved — the invariant becomes
-    // structural rather than a fact about this one function's body.
-    //
-    // (The panic policy is read first, before the registry takes the
-    // borrow.)
+    // The panic policy is read first, before the registry takes the borrow.
     let contains = super::message_loop::start_contains(application);
-    // SAFETY: as stated above.
-    let mut registry = Box::new(unsafe { WindowRegistry::new(application) });
+    // SAFETY: `application` is borrowed for the whole of this function, and
+    // `registry` — along with every `Runtime` it creates, each of which
+    // captures a copy of the same borrow — is dropped before it is used
+    // again (the `Lifecycle::Terminating` below), on every path out,
+    // including a failed start: point 1 of `native::context`'s module
+    // documentation. Dropping it destroys whatever windows are still open.
+    let registry = unsafe { OwnedRegistry::new(application, std::ptr::null_mut()) };
     // Through the one entry, under the panic guard: a window's creation
     // sends it messages, and those are postponed rather than run under this
     // borrow. Refused when `run` was called from inside one of this
-    // backend's callbacks.
-    super::message_loop::start(contains, &mut registry)?;
+    // backend's callbacks. On failure `registry` is dropped, which tears
+    // down what was created.
+    super::message_loop::start(contains, &registry)?;
     // The first window exists, its tree realized.
     rustnative_core::perf::mark(rustnative_core::perf::StartupPhase::FirstFrame);
     if let Some(url) = launch_url {
@@ -151,14 +141,18 @@ pub(crate) fn run_application(
     let looped = run_message_loop();
     super::teardown::restore(&super::teardown::policy());
 
-    // Anything still postponed was for windows that are gone.
-    super::context::discard_postponed();
-    let mut failure = looped.err().or_else(|| registry.error.take());
-    for runtime in registry.runtimes.drain().map(|(_, runtime)| runtime) {
-        if let Some(error) = runtime.error {
+    let mut failure = looped.err();
+    registry.with(|registry| {
+        let recorded = registry
+            .error
+            .take()
+            .into_iter()
+            .chain(registry.runtimes.values_mut().filter_map(|runtime| runtime.error.take()));
+        for error in recorded {
             failure.get_or_insert(error);
         }
-    }
+    });
+    // Destroys any window still open and drops what was postponed for it.
     drop(registry);
     // Every window is gone: the application is terminating. State is
     // flushed (and components told) whether the loop ended cleanly or not,

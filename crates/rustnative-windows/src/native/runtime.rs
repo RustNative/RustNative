@@ -45,6 +45,9 @@ pub(crate) struct Runtime {
     pub(crate) hovered: Option<NodeId>,
     pub(crate) pressed: Option<NodeId>,
     pub(crate) destroyed: bool,
+    /// Set while its owner tears the run down (`OwnedRegistry`): the
+    /// window's destruction then ends nothing, as the run is over.
+    pub(crate) tearing_down: bool,
     /// Whether this is the root of a tree embedded in a host's window
     /// (`EmbeddedRoot`): a child window whose destruction does not end
     /// the application and whose placement is the host's.
@@ -393,6 +396,9 @@ pub(crate) struct WindowRegistry {
     /// The first failure reconciling the window set, which no runtime was
     /// there to record (`sync_registry`).
     pub(crate) error: Option<Error>,
+    /// The one pointer to this registry (`OwnedRegistry`), which every
+    /// `Runtime` it creates keeps a copy of.
+    this: Option<HostRef<WindowRegistry>>,
 }
 
 impl WindowRegistry {
@@ -413,6 +419,7 @@ impl WindowRegistry {
             creating: std::collections::HashSet::new(),
             embed_parent: std::ptr::null_mut(),
             error: None,
+            this: None,
         }
     }
 
@@ -515,14 +522,10 @@ impl WindowRegistry {
             (WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, owner)
         };
 
-        // SAFETY: `self` is borrowed mutably for this call and lives in
-        // `run_application`'s stack frame for the whole message loop (point
-        // 2 of `native::context`'s module docs), so it outlives every
-        // `Runtime` this creates. `self` is not used through the original
-        // borrow while a `Runtime` might dereference this copy: the only
-        // access path is `sync_registry`, which runs only when no runtime is
-        // borrowed and inside the one hold of the framework's state.
-        let registry = unsafe { HostRef::new(self) };
+        // The pointer every access to the registry goes through, so the
+        // runtime's copy and this `&mut self` (itself made from it) never
+        // stand for two different paths to the registry.
+        let registry = self.this;
         let mut runtime = Box::new(Runtime {
             application: self.application,
             window_id: id,
@@ -531,11 +534,12 @@ impl WindowRegistry {
             window: std::ptr::null_mut(),
             focused: None,
             error: None,
-            registry: Some(registry),
+            registry,
             menu_commands: HashMap::new(),
             hovered: None,
             pressed: None,
             destroyed: false,
+            tearing_down: false,
             embedded,
             input: InputState::default(),
             animation: AnimationState::default(),
@@ -702,4 +706,93 @@ fn input_pending() -> bool {
     // SAFETY: a plain query of this thread's queue.
     let status = unsafe { GetQueueStatus(QS_INPUT) };
     status >> 16 != 0
+}
+
+/// Owns a run's `WindowRegistry` (`run_application`, a guest loop, the test
+/// harness) and is the only path to it.
+///
+/// Every access, the owner's own included, goes through the one pointer
+/// the runtimes keep copies of (`HostRef::from_box`), inside the one entry
+/// to the framework's state. Dropping it tears the run down whatever ended
+/// it, a failed start included: every window still open is destroyed while
+/// its runtime still exists, so no window is left with a slot pointing at
+/// freed memory, and work postponed for those windows is discarded.
+pub(crate) struct OwnedRegistry {
+    registry: HostRef<WindowRegistry>,
+}
+
+impl OwnedRegistry {
+    /// Borrows `application` for the run, as [`WindowRegistry::new`].
+    ///
+    /// # Safety
+    ///
+    /// As [`WindowRegistry::new`]: `application` must outlive the returned
+    /// value, and must not be used while it lives.
+    pub(crate) unsafe fn new(application: &mut Application, embed_parent: HWND) -> Self {
+        // SAFETY: `WindowRegistry::new`'s contract is this function's; the
+        // registry was just made, so nothing else can reach it yet.
+        unsafe {
+            let registry = HostRef::from_box(Box::new(WindowRegistry::new(application)));
+            registry.with(|this| {
+                this.this = Some(registry);
+                this.embed_parent = embed_parent;
+            });
+            Self { registry }
+        }
+    }
+
+    /// Runs `f` against the registry through the one entry: `None` when a
+    /// callback holds the framework's state.
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut WindowRegistry) -> R) -> Option<R> {
+        // SAFETY: the registry lives until `self` is dropped, and inside
+        // `exclusive` nothing else borrows it.
+        super::context::exclusive(|| unsafe { self.registry.with(f) })
+    }
+
+    /// A shared view between messages, for accessors that answer from it.
+    pub(crate) fn get(&self) -> &WindowRegistry {
+        // SAFETY: the registry lives until `self` is dropped, and this is
+        // called between messages (the owner is not reachable from inside a
+        // callback), so nothing holds a `&mut` to it; the view lives no
+        // longer than `self`.
+        unsafe { &*self.registry.as_ptr() }
+    }
+}
+
+impl Drop for OwnedRegistry {
+    fn drop(&mut self) {
+        let windows = self
+            .with(|registry| {
+                registry
+                    .runtimes
+                    .values_mut()
+                    .filter(|runtime| !runtime.destroyed)
+                    .map(|runtime| {
+                        runtime.tearing_down = true;
+                        runtime.window
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for hwnd in windows {
+            // SAFETY: windows this registry created, destroyed with nothing
+            // borrowed so their own `WM_DESTROY` reaches their runtimes;
+            // `IsWindow` accepts any handle value.
+            unsafe {
+                if windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) != 0 {
+                    best_effort(
+                        windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd) != 0,
+                        "DestroyWindow(teardown)",
+                        "the window outlives its runtime",
+                    );
+                }
+            }
+        }
+        // Anything still postponed was for the windows just destroyed.
+        super::context::discard_postponed();
+        // SAFETY: the pointer `HostRef::from_box` leaked in `new`, freed
+        // once; the runtimes that hold copies go with it, and their windows
+        // are gone.
+        drop(unsafe { Box::from_raw(self.registry.as_ptr()) });
+    }
 }

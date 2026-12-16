@@ -237,6 +237,14 @@ pub(crate) fn needs_replacement(registry: &NativeObjectRegistry, node: &TreeNode
 /// The text is also compared before writing, so an unchanged value neither
 /// disturbs the caret nor raises a notification in the first place.
 pub(crate) fn update_text(registry: &NativeObjectRegistry, node: &TreeNode) -> Result<bool, Error> {
+    // The framework's own write: what the control sends about it (an
+    // `EDIT`'s `EN_CHANGE`) is muted (`native::context::quietly`), never
+    // reported as the person's edit. Only the write itself: a mapper around
+    // it runs unmuted.
+    crate::native::context::quietly(|| update_text_quietly(registry, node))
+}
+
+fn update_text_quietly(registry: &NativeObjectRegistry, node: &TreeNode) -> Result<bool, Error> {
     let Some(object) = registry.get(node.id) else {
         return Ok(false);
     };
@@ -255,7 +263,7 @@ pub(crate) fn update_text(registry: &NativeObjectRegistry, node: &TreeNode) -> R
                 _ => None,
             };
             // An `EDIT`-backed control raises `EN_CHANGE` for text written
-            // here; the caller suppresses that one notification.
+            // here; `update_text` writes it quietly.
             let edited = match control {
                 rustnative_core::Control::Spinner { value, .. } => {
                     window_text(hwnd) != value.to_string()

@@ -138,13 +138,30 @@ impl<T> HostRef<T> {
     ///
     /// The referent must outlive every use of this `HostRef` and of every
     /// copy of it — in this crate, that means it must outlive the message
-    /// loop, which points 1-3 of the module documentation establish for
-    /// both of its two uses. While any copy of this `HostRef` may still be
+    /// loop, which point 1 of the module documentation establishes for the
+    /// `Application`. While any copy of this `HostRef` may still be
     /// dereferenced, the caller must not use the original `&mut T` (or
     /// create another `&mut T` to the same value by any other route);
-    /// [`HostRef::with`] is the only sanctioned access path.
+    /// [`HostRef::with`] is the only sanctioned access path. (The
+    /// `WindowRegistry`, which its owner also reads, is made with
+    /// [`HostRef::from_box`] instead, so that the owner reads through the
+    /// same pointer.)
     pub(crate) unsafe fn new(value: &mut T) -> Self {
         Self { ptr: NonNull::from(value), _owner: PhantomData }
+    }
+
+    /// Takes ownership of `value` and hands out the one pointer every
+    /// access to it — its owner's included — goes through, so no access
+    /// through one path invalidates another (`native::runtime::OwnedRegistry`).
+    /// Its owner frees it (`OwnedRegistry`'s `Drop`).
+    pub(crate) fn from_box(value: Box<T>) -> Self {
+        Self { ptr: NonNull::from(Box::leak(value)), _owner: PhantomData }
+    }
+
+    /// The pointer itself, for the owner of a referent made by
+    /// [`HostRef::from_box`]: to read through it, and to free it.
+    pub(crate) const fn as_ptr(self) -> *mut T {
+        self.ptr.as_ptr()
     }
 
     /// Runs `f` with a unique borrow of the referent.
@@ -156,9 +173,9 @@ impl<T> HostRef<T> {
     /// calls `with` on a `HostRef` to the same value — for the
     /// `Application` and `WindowRegistry` this crate stores, that means a
     /// nested Win32 dispatch inside `f` must not re-enter the same
-    /// accessor. Every caller runs inside [`exclusive`] (through
-    /// [`with_runtime`], or directly where a run or guest loop starts), so
-    /// a nested dispatch is refused before it could.
+    /// accessor. So `with` must run inside [`exclusive`] (through
+    /// [`with_runtime`], `sync_registry`, or `OwnedRegistry::with`): there a
+    /// nested dispatch is refused before it could reach the same value.
     pub(crate) unsafe fn with<R>(self, f: impl FnOnce(&mut T) -> R) -> R {
         // SAFETY: `ptr` is non-null by construction and, per this
         // function's documented contract plus points 1-3 of the module
@@ -406,6 +423,12 @@ fn run_postponed() {
     while let Some(work) = LATER.with(|later| later.borrow_mut().pop_front()) {
         work();
     }
+}
+
+/// Whether no work is postponed on this thread.
+#[cfg(test)]
+pub(crate) fn postponed_is_empty() -> bool {
+    LATER.with(|later| later.borrow().is_empty())
 }
 
 /// Drops postponed work that was never run, when the windows it was for

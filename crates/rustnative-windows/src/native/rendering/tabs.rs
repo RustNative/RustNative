@@ -61,9 +61,12 @@ pub(crate) fn sync(hwnd: HWND, tabs: &Tabs) {
 
 /// Selects tab `index` without raising a selection notification.
 pub(crate) fn select(hwnd: HWND, index: usize) {
-    // SAFETY: `hwnd` is a live tab control; `TCM_SETCURSEL` takes an index
-    // and returns the previous one.
-    informational(unsafe { SendMessageW(hwnd, TCM_SETCURSEL, index, 0) });
+    // The framework's own write: muted (`native::context::quietly`).
+    crate::native::context::quietly(|| {
+        // SAFETY: `hwnd` is a live tab control; `TCM_SETCURSEL` takes an
+        // index and returns the previous one.
+        informational(unsafe { SendMessageW(hwnd, TCM_SETCURSEL, index, 0) });
+    });
 }
 
 /// The tab the control currently has selected, if any.

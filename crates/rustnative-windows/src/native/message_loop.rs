@@ -27,9 +27,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::container::container_proc;
-use super::context::{
-    busy, quiet, quietly, root_window, when_free, with_runtime, with_runtime_when_free,
-};
+use super::context::{busy, quiet, root_window, when_free, with_runtime, with_runtime_when_free};
 use super::input::pointer::{
     LONG_PRESS_TIMER_ID, MOUSE_POINTER_ID, WM_FRAMEWORK_CAPTURE_LOST, WM_POINTERCAPTURECHANGED,
 };
@@ -569,12 +567,9 @@ pub(crate) fn guarded<R>(
 /// callback nested in it — a window's creation sends it messages — follows
 /// the application's policy like any other. Refused when started from
 /// inside one of this backend's own callbacks.
-pub(crate) fn start(
-    contains: bool,
-    registry: &mut super::runtime::WindowRegistry,
-) -> Result<(), Error> {
+pub(crate) fn start(contains: bool, registry: &super::runtime::OwnedRegistry) -> Result<(), Error> {
     rustnative_core::panic::guarded("start", contains, || {
-        super::context::exclusive(|| registry.sync()).ok_or(Error::Reentered)?
+        registry.with(super::runtime::WindowRegistry::sync).ok_or(Error::Reentered)?
     })
     .unwrap_or_else(|message| {
         Err(Error::ComponentPanicked { message, context: NativeContext::none() })
@@ -624,8 +619,8 @@ pub(crate) fn poison_runtime_and_quit(hwnd: HWND, message: String) {
         return;
     }
     // Work postponed before the panic waits until the policy is decided and
-    // applied, and is dropped when the run ends: nothing reaches the
-    // application after a fatal panic.
+    // applied, and is dropped when the run ends: under the framework's own
+    // loop nothing reaches the application after a fatal panic.
     super::context::holding_postponed(|| apply_panic_policy(hwnd, message));
 }
 
@@ -646,7 +641,7 @@ fn apply_panic_policy(hwnd: HWND, message: String) {
         (action, runtime.window)
     });
     let Some((action, window)) = decided else {
-        super::context::discard_postponed();
+        discard_if_ending();
         quit_message_loop();
         return;
     };
@@ -671,7 +666,7 @@ fn apply_panic_policy(hwnd: HWND, message: String) {
                     .with_handle(runtime.window as usize);
                 runtime.error = Some(Error::ComponentPanicked { message, context });
             });
-            super::context::discard_postponed();
+            discard_if_ending();
             quit_message_loop();
         }
         PanicAction::CloseWindow(_) => {
@@ -697,6 +692,16 @@ fn apply_panic_policy(hwnd: HWND, message: String) {
         // panic interrupted is rebuilt whole by the next one
         // (`Renderer::start_over`, L6-F23).
         _ => {}
+    }
+}
+
+/// After a fatal panic: drops the queued work when the run really ends,
+/// which is when the framework owns the loop. Under a host's loop the end
+/// is only recorded (`ExternalLoop::finished`) and the host decides when to
+/// stop, so its windows keep the work queued for them until then.
+fn discard_if_ending() {
+    if !super::embed::host_owns_loop() {
+        super::context::discard_postponed();
     }
 }
 
@@ -867,10 +872,21 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                 }
             } else if !quiet() {
                 // Read when it runs: postponed, the control has its state of
-                // then (L6-F21).
+                // then (L6-F21). A manual check box's click is the one
+                // exception: what it means is the opposite of what the box
+                // showed when it was clicked, which a render in between could
+                // change, so that is read now.
+                let shown_checked = notification_code == BN_CLICKED
+                    && super::rendering::native_controls::is_checked(control);
                 with_runtime_when_free("control", hwnd, move |runtime| {
                     if let Some(id) = runtime.renderer.registry.id_for_hwnd(control) {
-                        control_notification(runtime, id, notification_code, control);
+                        control_notification(
+                            runtime,
+                            id,
+                            notification_code,
+                            control,
+                            shown_checked,
+                        );
                     }
                 });
             }
@@ -1153,7 +1169,11 @@ fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
             ignored_by_contract(unsafe { EnableWindow(runtime.modal_parent, 1) });
         }
         // An embedded root going away ends nothing but itself.
-        if runtime.window_id == rustnative_core::WindowId::PRIMARY && !runtime.embedded {
+        // Nor does one its owner destroys as it tears the run down.
+        if runtime.window_id == rustnative_core::WindowId::PRIMARY
+            && !runtime.embedded
+            && !runtime.tearing_down
+        {
             super::embed::request_quit(0);
         }
     });
@@ -1306,7 +1326,7 @@ fn tab_selected(runtime: &mut Runtime, control: HWND) {
     let selected = runtime.renderer.snapshot.get(id).and_then(|node| node.tabs.as_ref());
     if let Some(tabs) = selected {
         if tabs.selected() != index {
-            quietly(|| super::rendering::tabs::select(control, tabs.selected()));
+            super::rendering::tabs::select(control, tabs.selected());
         }
     }
 }
@@ -1329,9 +1349,9 @@ fn resync_control(runtime: &mut Runtime, id: rustnative_core::NodeId) {
     if let Some(control) = runtime.renderer.snapshot.get(id).and_then(|node| node.control.clone()) {
         // Forget what was shown: the person changed the control since.
         super::rendering::native_controls::forget(hwnd);
-        // The framework's own write: the `EN_CHANGE` a spinner or multiline
-        // field sends about it is muted.
-        quietly(|| super::rendering::native_controls::sync(hwnd, companion, &control));
+        // The framework's own write: `sync` mutes the `EN_CHANGE` a spinner
+        // or multiline field sends about it.
+        super::rendering::native_controls::sync(hwnd, companion, &control);
     }
 }
 
@@ -1370,6 +1390,7 @@ fn native_control_command(
     id: rustnative_core::NodeId,
     notification_code: u32,
     control: HWND,
+    shown_checked: bool,
 ) -> bool {
     let Some(NativeObject::Control { tag, .. }) = runtime.renderer.registry.get(id) else {
         return false;
@@ -1379,10 +1400,7 @@ fn native_control_command(
         ("check", BN_CLICKED) => {
             // A manual check box does not change itself: the new state is
             // the opposite of what it shows.
-            Some(Event::Toggled {
-                target: id,
-                on: !super::rendering::native_controls::is_checked(control),
-            })
+            Some(Event::Toggled { target: id, on: !shown_checked })
         }
         ("radio", BN_CLICKED) => Some(Event::Toggled { target: id, on: true }),
         // A link realized as clickable text (no Common Controls 6).
@@ -1423,8 +1441,9 @@ fn control_notification(
     id: rustnative_core::NodeId,
     notification_code: u32,
     control: HWND,
+    shown_checked: bool,
 ) {
-    if native_control_command(runtime, id, notification_code, control) {
+    if native_control_command(runtime, id, notification_code, control, shown_checked) {
         return;
     }
     if notification_code == BN_CLICKED {
@@ -1435,7 +1454,7 @@ fn control_notification(
         return;
     }
     // A text change this renderer itself wrote via `SetWindowTextW` never
-    // arrives here: it is sent inside the renderer's `quietly` scope.
+    // arrives here: `controls::update_text` writes it `quietly`.
     let is_text_input = runtime
         .renderer
         .registry

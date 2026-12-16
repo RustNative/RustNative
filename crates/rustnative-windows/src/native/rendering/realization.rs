@@ -192,13 +192,12 @@ impl Renderer {
         }
         // Before the operations: removing a node forgets its rectangle.
         self.matched = rustnative_core::matched_geometry(&self.snapshot, &self.layout, &next);
-        // The renderer's own writes: what the controls send about them is
-        // muted, never reported as the person's edit (`native::context`).
-        crate::native::context::quietly(|| {
-            diff.operations()
-                .iter()
-                .try_for_each(|operation| self.apply_operation(operation, window))
-        })?;
+        // The writes these make to the native controls are muted where they
+        // happen (`controls::update_text`, `native_controls::sync`,
+        // `tabs::select`); mappers and foreign factories run unmuted.
+        for operation in diff.operations() {
+            self.apply_operation(operation, window)?;
+        }
         // Whatever no insertion took back is not coming back (see
         // `rendering::pool`).
         if !self.pool.is_empty() {
@@ -615,8 +614,8 @@ impl Renderer {
             return Err(error);
         }
         self.apply_semantics_and_style(node);
-        // The `EN_CHANGE` this write sends is muted: it runs inside
-        // `render`'s `quietly` scope (`native::context`).
+        // The `EN_CHANGE` this write sends is muted where it is written
+        // (`controls::update_text`).
         controls::update_text(&self.registry, node)?;
         Ok(true)
     }

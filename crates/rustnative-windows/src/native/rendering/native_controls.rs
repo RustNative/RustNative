@@ -245,6 +245,12 @@ fn system_time(date: CalendarDate) -> SYSTEMTIME {
 /// Makes the window show `control`. Idempotent: an unchanged control is
 /// not touched.
 pub(crate) fn sync(hwnd: HWND, companion: Option<HWND>, control: &Control) {
+    // The framework's own write: what the control sends about it is muted
+    // (`native::context::quietly`), never reported as the person's edit.
+    crate::native::context::quietly(|| sync_loudly(hwnd, companion, control));
+}
+
+fn sync_loudly(hwnd: HWND, companion: Option<HWND>, control: &Control) {
     let previous = SHOWN.with(|shown| shown.borrow_mut().insert(hwnd as isize, control.clone()));
     if previous.as_ref() == Some(control) {
         return;

@@ -762,3 +762,95 @@ fn a_window_destroyed_inside_a_dispatch_hands_back_the_windows_the_application_l
     assert!(alive(first), "the lent window outlived the window it was lent to");
     destroy(first);
 }
+
+// ---------------------------------------------------------------------------
+// Fix round 2: a start that fails leaves nothing behind (review N1)
+// ---------------------------------------------------------------------------
+
+/// A window whose first render panics: its one node is made by a foreign
+/// factory that panics. (A component's own `view` cannot fail the start:
+/// the first render realizes the tree `Application::new` already built.)
+struct Broken;
+
+impl Component for Broken {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [Node::foreign(
+                "boom",
+                "boom",
+                rustnative_core::LayoutStyle::new()
+                    .width(rustnative_core::SizeMode::Fixed(60))
+                    .height(rustnative_core::SizeMode::Fixed(20)),
+            )],
+        )
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+fn broken_application() -> Application {
+    crate::register_foreign("boom", Size::new(60, 20), |_| {
+        panic!("the first render panicked");
+    });
+    Application::new(Broken::new(()), counter_window("broken"))
+}
+
+fn no_primary_window_left(what: &str) {
+    let orphan = crate::native_window_handle(WindowId::PRIMARY);
+    assert!(
+        orphan.is_none_or(|hwnd| !alive(hwnd)),
+        "{what}: a window outlived the runtime its slot points at"
+    );
+    assert!(
+        super::context::postponed_is_empty(),
+        "{what}: work for freed runtimes is still queued"
+    );
+}
+
+// L6-F21 (re-review 1, N1)
+#[test]
+fn a_run_or_guest_whose_first_render_panics_leaves_no_window_and_no_work_behind() {
+    use rustnative_core::Platform as _;
+    let _lock = super::harness::exclusive();
+
+    let mut application = broken_application();
+    let failed = crate::WindowsPlatform::new().run(&mut application);
+    assert!(failed.is_err(), "{failed:?}");
+    drop(application);
+    no_primary_window_left("run");
+
+    let mut application = broken_application();
+    let failed = crate::WindowsPlatform::new().with_external(&mut application, |_| ());
+    assert!(failed.is_err(), "{failed:?}");
+    drop(application);
+    no_primary_window_left("guest");
+
+    // The thread runs on cleanly.
+    let props = CountProps { clicks: Rc::default() };
+    let mut application = Application::new(Counter::new(props), counter_window("after"));
+    let primary = crate::WindowsPlatform::new()
+        .with_external(&mut application, |guest| {
+            let mut message = MSG::default();
+            // SAFETY: an ordinary host loop over this thread's queue.
+            unsafe {
+                while PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    if !guest.handle_message(&message).unwrap_or(false) {
+                        TranslateMessage(&raw const message);
+                        DispatchMessageW(&raw const message);
+                    }
+                }
+            }
+            guest.window(WindowId::PRIMARY)
+        })
+        .expect("a guest after the failed starts");
+    assert!(primary.is_some());
+}
