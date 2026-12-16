@@ -26,6 +26,9 @@ env:
   # crates carry `#![deny(missing_docs)]`; this is what makes the rest of
   # rustdoc's lints equally binding.
   RUSTDOCFLAGS: -D warnings
+  # Every property test runs this many cases on each push (plan task 1.5);
+  # `nightly.yml` runs them with 100 000.
+  PROPTEST_CASES: 1024
 
 jobs:
   lint:

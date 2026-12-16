@@ -419,57 +419,62 @@ fn hostile_tree(text: &str) -> Element {
         .child(Element::new(&named).text("inside"))
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+// Selected by `-- property` (the nightly 100 000-case run).
+mod property {
+    use super::*;
 
-    #[test]
-    fn application_text_never_adds_an_element_or_attribute(
-        text in "(\\PC|[<>\"'`&=/ \u{0}\u{2028}\t\n]|</script>|]]>|javascript:|on[a-z]+=|-->){0,24}"
-    ) {
-        // L7-F1, L7-F3, task 5.1: the rendered structure is the one a
-        // placeholder renders, apart from the parts named by the text (an
-        // attribute name, a tag), which are written only when they are
-        // plain names, and an image address that is not a `SafeUrl`.
-        let html = rustnative_web::html::render(&hostile_tree(&text));
-        let placeholder = rustnative_web::html::render(&hostile_tree("p"));
-        let (mut found, mut expected) = (structure(&html), structure(&placeholder));
-        let named = format!("zz{text}");
-        let plain =
-            named.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'));
-        for (tag, names) in &mut found {
-            if *tag == named {
-                "zzp".clone_into(tag);
-            } else if *tag == format!("/{named}") {
-                "/zzp".clone_into(tag);
-            }
-            for name in names.iter_mut() {
-                if *name == named {
-                    "zzp".clone_into(name);
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn application_text_never_adds_an_element_or_attribute(
+            text in "(\\PC|[<>\"'`&=/ \u{0}\u{2028}\t\n]|</script>|]]>|javascript:|on[a-z]+=|-->){0,24}"
+        ) {
+            // L7-F1, L7-F3, task 5.1: the rendered structure is the one a
+            // placeholder renders, apart from the parts named by the text (an
+            // attribute name, a tag), which are written only when they are
+            // plain names, and an image address that is not a `SafeUrl`.
+            let html = rustnative_web::html::render(&hostile_tree(&text));
+            let placeholder = rustnative_web::html::render(&hostile_tree("p"));
+            let (mut found, mut expected) = (structure(&html), structure(&placeholder));
+            let named = format!("zz{text}");
+            let plain =
+                named.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'));
+            for (tag, names) in &mut found {
+                if *tag == named {
+                    "zzp".clone_into(tag);
+                } else if *tag == format!("/{named}") {
+                    "/zzp".clone_into(tag);
+                }
+                for name in names.iter_mut() {
+                    if *name == named {
+                        "zzp".clone_into(name);
+                    }
                 }
             }
-        }
-        if rustnative_web::SafeUrl::parse(&text).is_none() && !text.starts_with("data:image/") {
+            if rustnative_web::SafeUrl::parse(&text).is_none() && !text.starts_with("data:image/") {
+                for (tag, names) in &mut expected {
+                    if tag == "img" {
+                        names.retain(|name| name != "src");
+                    }
+                }
+            }
+            // A tag that is not a plain name, or has a prefix, is written as a
+            // `span`; an attribute name that is not a plain name is left out.
             for (tag, names) in &mut expected {
-                if tag == "img" {
-                    names.retain(|name| name != "src");
+                if !plain || named.contains(':') {
+                    if tag == "zzp" {
+                        "span".clone_into(tag);
+                    } else if tag == "/zzp" {
+                        "/span".clone_into(tag);
+                    }
+                }
+                if !plain {
+                    names.retain(|name| name != "zzp");
                 }
             }
+            proptest::prop_assert_eq!(found, expected, "{}", html);
         }
-        // A tag that is not a plain name, or has a prefix, is written as a
-        // `span`; an attribute name that is not a plain name is left out.
-        for (tag, names) in &mut expected {
-            if !plain || named.contains(':') {
-                if tag == "zzp" {
-                    "span".clone_into(tag);
-                } else if tag == "/zzp" {
-                    "/span".clone_into(tag);
-                }
-            }
-            if !plain {
-                names.retain(|name| name != "zzp");
-            }
-        }
-        proptest::prop_assert_eq!(found, expected, "{}", html);
     }
 }
 

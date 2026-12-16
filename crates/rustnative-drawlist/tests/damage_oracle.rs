@@ -145,44 +145,49 @@ fn list(ops: &[Op]) -> DrawList {
     })
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+// Selected by `-- property` (the nightly 100 000-case run).
+mod property {
+    use super::*;
 
-    #[test]
-    fn repainting_the_damage_equals_repainting_everything(
-        frames in prop::collection::vec(prop::collection::vec(op(), 0..8), 1..6),
-        order in any::<u64>(),
-    ) {
-        let mut shown = Grid::new();
-        for ops in &frames {
-            let next = list(ops);
-            let expected = full(&next);
-            let mut changed: Vec<(i32, i32)> = (0..HEIGHT)
-                .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
-                .filter(|&(x, y)| shown.cells[index(x, y)] != expected.cells[index(x, y)])
-                .collect();
-            // A host learns of damage in no particular order.
-            let len = changed.len();
-            for i in 0..len {
-                let j = usize::try_from(order.rotate_left(u32::try_from(i % 64).unwrap_or(0)))
-                    .unwrap_or(0) % len;
-                changed.swap(i, j);
-            }
-            let mut damage = Region::new();
-            for (x, y) in changed {
-                damage.add(GridRect::new(x, y, 1, 1));
-            }
-            for rect in damage.take().rects() {
-                for y in rect.y..rect.bottom() {
-                    for x in rect.x..rect.right() {
-                        shown.cells[index(x, y)] = Cell::Empty;
-                    }
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn repainting_the_damage_equals_repainting_everything(
+            frames in prop::collection::vec(prop::collection::vec(op(), 0..8), 1..6),
+            order in any::<u64>(),
+        ) {
+            let mut shown = Grid::new();
+            for ops in &frames {
+                let next = list(ops);
+                let expected = full(&next);
+                let mut changed: Vec<(i32, i32)> = (0..HEIGHT)
+                    .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                    .filter(|&(x, y)| shown.cells[index(x, y)] != expected.cells[index(x, y)])
+                    .collect();
+                // A host learns of damage in no particular order.
+                let len = changed.len();
+                for i in 0..len {
+                    let j = usize::try_from(order.rotate_left(u32::try_from(i % 64).unwrap_or(0)))
+                        .unwrap_or(0) % len;
+                    changed.swap(i, j);
                 }
-                shown.bounds = *rect;
-                rasterize(&next, CANVAS, CELL, &mut shown);
-                shown.bounds = CANVAS;
+                let mut damage = Region::new();
+                for (x, y) in changed {
+                    damage.add(GridRect::new(x, y, 1, 1));
+                }
+                for rect in damage.take().rects() {
+                    for y in rect.y..rect.bottom() {
+                        for x in rect.x..rect.right() {
+                            shown.cells[index(x, y)] = Cell::Empty;
+                        }
+                    }
+                    shown.bounds = *rect;
+                    rasterize(&next, CANVAS, CELL, &mut shown);
+                    shown.bounds = CANVAS;
+                }
+                prop_assert_eq!(&shown, &expected, "frame {:?}", ops);
             }
-            prop_assert_eq!(&shown, &expected, "frame {:?}", ops);
         }
     }
 }

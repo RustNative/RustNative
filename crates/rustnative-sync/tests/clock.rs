@@ -48,34 +48,39 @@ fn a_full_counter_moves_to_the_next_millisecond_instead_of_repeating() {
     assert!(second > first, "two local stamps are never equal: {first:?} {second:?}");
 }
 
-proptest! {
-    // Task 8.4: an injected wall clock that jumps forwards and backwards.
-    #[test]
-    fn stamps_only_go_forwards_whatever_the_wall_clock_does(
-        steps in prop::collection::vec((any::<bool>(), 0u64..5_000, any::<bool>(), 0u64..120_000), 1..60)
-    ) {
-        let (clock, manual) = clock(1);
-        let mut last = clock.now();
-        for (back, jump, remote, ahead) in steps {
-            let now = manual.now();
-            let jump = Duration::from_millis(jump);
-            manual.set(if back { now.saturating_sub(jump) } else { now + jump });
-            if remote {
-                // Some within the bound, some beyond it.
-                let wall = last.wall + ahead;
-                #[expect(clippy::let_underscore_must_use, reason = "only that this does not panic is under test, not what it returns")]
-                let _ = clock.observe(Hlc { wall, counter: 0, replica: 2 });
+// Selected by `-- property` (the nightly 100 000-case run).
+mod property {
+    use super::*;
+
+    proptest! {
+        // Task 8.4: an injected wall clock that jumps forwards and backwards.
+        #[test]
+        fn stamps_only_go_forwards_whatever_the_wall_clock_does(
+            steps in prop::collection::vec((any::<bool>(), 0u64..5_000, any::<bool>(), 0u64..120_000), 1..60)
+        ) {
+            let (clock, manual) = clock(1);
+            let mut last = clock.now();
+            for (back, jump, remote, ahead) in steps {
+                let now = manual.now();
+                let jump = Duration::from_millis(jump);
+                manual.set(if back { now.saturating_sub(jump) } else { now + jump });
+                if remote {
+                    // Some within the bound, some beyond it.
+                    let wall = last.wall + ahead;
+                    #[expect(clippy::let_underscore_must_use, reason = "only that this does not panic is under test, not what it returns")]
+                    let _ = clock.observe(Hlc { wall, counter: 0, replica: 2 });
+                }
+                let stamp = clock.now();
+                prop_assert!(stamp > last, "{stamp:?} after {last:?}");
+                let physical = u64::try_from((EPOCH + manual.now()).as_millis()).unwrap();
+                // Measured from physical time, not from the last stamp: a clock
+                // that bounded drift from its own last stamp would creep ahead.
+                prop_assert!(
+                    stamp.wall <= (physical + 60_000).max(last.wall + 1),
+                    "bounded drift: {stamp:?}, physical {physical}, after {last:?}"
+                );
+                last = stamp;
             }
-            let stamp = clock.now();
-            prop_assert!(stamp > last, "{stamp:?} after {last:?}");
-            let physical = u64::try_from((EPOCH + manual.now()).as_millis()).unwrap();
-            // Measured from physical time, not from the last stamp: a clock
-            // that bounded drift from its own last stamp would creep ahead.
-            prop_assert!(
-                stamp.wall <= (physical + 60_000).max(last.wall + 1),
-                "bounded drift: {stamp:?}, physical {physical}, after {last:?}"
-            );
-            last = stamp;
         }
     }
 }

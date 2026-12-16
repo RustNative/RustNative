@@ -80,48 +80,53 @@ fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
-proptest! {
-    #[test]
-    fn replicated_types_converge_under_any_delivery(
-        replicas in 3usize..=5,
-        steps in prop::collection::vec(step(), 1..120),
-    ) {
-        let mut states = vec![State::default(); replicas];
-        let mut wall = vec![0u64; replicas];
-        let mut queue: Vec<(usize, State)> = Vec::new();
-        for step in steps {
-            match step {
-                Step::Edit(replica, kind, value) => {
-                    let replica = replica % replicas;
-                    wall[replica] += 1;
-                    let at = Hlc { wall: wall[replica], counter: 0, replica: replica as u64 + 1 };
-                    states[replica].edit(kind, value, at);
-                }
-                Step::Send(from, to) => queue.push((to % replicas, states[from % replicas].clone())),
-                Step::Deliver(at, keep) => {
-                    if !queue.is_empty() {
-                        let at = at % queue.len();
-                        let (to, state) =
-                            if keep { queue[at].clone() } else { queue.swap_remove(at) };
-                        states[to].merge(&state);
+// Selected by `-- property` (the nightly 100 000-case run).
+mod property {
+    use super::*;
+
+    proptest! {
+        #[test]
+        fn replicated_types_converge_under_any_delivery(
+            replicas in 3usize..=5,
+            steps in prop::collection::vec(step(), 1..120),
+        ) {
+            let mut states = vec![State::default(); replicas];
+            let mut wall = vec![0u64; replicas];
+            let mut queue: Vec<(usize, State)> = Vec::new();
+            for step in steps {
+                match step {
+                    Step::Edit(replica, kind, value) => {
+                        let replica = replica % replicas;
+                        wall[replica] += 1;
+                        let at = Hlc { wall: wall[replica], counter: 0, replica: replica as u64 + 1 };
+                        states[replica].edit(kind, value, at);
+                    }
+                    Step::Send(from, to) => queue.push((to % replicas, states[from % replicas].clone())),
+                    Step::Deliver(at, keep) => {
+                        if !queue.is_empty() {
+                            let at = at % queue.len();
+                            let (to, state) =
+                                if keep { queue[at].clone() } else { queue.swap_remove(at) };
+                            states[to].merge(&state);
+                        }
                     }
                 }
             }
-        }
-        // Deliver what is still in flight, then one round of anti-entropy.
-        for (to, state) in queue {
-            states[to].merge(&state);
-        }
-        let mut all = State::default();
-        for state in &states {
-            all.merge(state);
-        }
-        for state in &mut states {
-            state.merge(&all);
-        }
-        for state in &states[1..] {
-            prop_assert_eq!(state, &states[0]);
-            prop_assert_eq!(state.text.text(), states[0].text.text());
+            // Deliver what is still in flight, then one round of anti-entropy.
+            for (to, state) in queue {
+                states[to].merge(&state);
+            }
+            let mut all = State::default();
+            for state in &states {
+                all.merge(state);
+            }
+            for state in &mut states {
+                state.merge(&all);
+            }
+            for state in &states[1..] {
+                prop_assert_eq!(state, &states[0]);
+                prop_assert_eq!(state.text.text(), states[0].text.text());
+            }
         }
     }
 }
@@ -177,65 +182,70 @@ fn sync_step() -> impl Strategy<Value = SyncStep> {
     ]
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+// Selected by `-- property` (the nightly 100 000-case run).
+mod property_synced {
+    use super::*;
 
-    #[test]
-    fn synced_collections_converge_whatever_the_order_of_syncs(
-        replicas in 3usize..=5,
-        authority in any::<bool>(),
-        steps in prop::collection::vec(sync_step(), 1..60),
-    ) {
-        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        runtime.block_on(async {
-            let policy = if authority {
-                ConflictPolicy::ServerAuthority
-            } else {
-                ConflictPolicy::LastWriterWins
-            };
-            let server = Arc::new(Mutex::new(
-                SyncServer::new().collection::<Note>(policy, 1, Access::Everyone),
-            ));
-            let links: Vec<Twice> = (0..replicas)
-                .map(|index| Twice {
-                    inner: InMemory::new(Arc::clone(&server), format!("user-{index}")),
-                    twice: AtomicBool::new(false),
-                })
-                .collect();
-            let mut collections: Vec<SyncedCollection<Note>> = (0..replicas)
-                .map(|index| SyncedCollection::new(Arc::new(HlcClock::new(index as u64 + 1))))
-                .collect();
-            for step in steps {
-                match step {
-                    SyncStep::Put(replica, id, value) => {
-                        let note = Note { id: format!("n{id}"), text: format!("{value}") };
-                        collections[replica % replicas].put(&note).unwrap();
-                    }
-                    SyncStep::Delete(replica, id) => {
-                        collections[replica % replicas].delete(&format!("n{id}"));
-                    }
-                    SyncStep::Sync(replica, twice) => {
-                        let replica = replica % replicas;
-                        links[replica].twice.store(twice, Ordering::SeqCst);
-                        #[expect(clippy::let_underscore_must_use, reason = "a round may fail while links are partitioned; convergence is asserted after")]
-                        let _ = collections[replica].sync(&links[replica]).await;
-                    }
-                    SyncStep::Online(replica, online) => {
-                        links[replica % replicas].inner.set_online(online);
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+        #[test]
+        fn synced_collections_converge_whatever_the_order_of_syncs(
+            replicas in 3usize..=5,
+            authority in any::<bool>(),
+            steps in prop::collection::vec(sync_step(), 1..60),
+        ) {
+            let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            runtime.block_on(async {
+                let policy = if authority {
+                    ConflictPolicy::ServerAuthority
+                } else {
+                    ConflictPolicy::LastWriterWins
+                };
+                let server = Arc::new(Mutex::new(
+                    SyncServer::new().collection::<Note>(policy, 1, Access::Everyone),
+                ));
+                let links: Vec<Twice> = (0..replicas)
+                    .map(|index| Twice {
+                        inner: InMemory::new(Arc::clone(&server), format!("user-{index}")),
+                        twice: AtomicBool::new(false),
+                    })
+                    .collect();
+                let mut collections: Vec<SyncedCollection<Note>> = (0..replicas)
+                    .map(|index| SyncedCollection::new(Arc::new(HlcClock::new(index as u64 + 1))))
+                    .collect();
+                for step in steps {
+                    match step {
+                        SyncStep::Put(replica, id, value) => {
+                            let note = Note { id: format!("n{id}"), text: format!("{value}") };
+                            collections[replica % replicas].put(&note).unwrap();
+                        }
+                        SyncStep::Delete(replica, id) => {
+                            collections[replica % replicas].delete(&format!("n{id}"));
+                        }
+                        SyncStep::Sync(replica, twice) => {
+                            let replica = replica % replicas;
+                            links[replica].twice.store(twice, Ordering::SeqCst);
+                            #[expect(clippy::let_underscore_must_use, reason = "a round may fail while links are partitioned; convergence is asserted after")]
+                            let _ = collections[replica].sync(&links[replica]).await;
+                        }
+                        SyncStep::Online(replica, online) => {
+                            links[replica % replicas].inner.set_online(online);
+                        }
                     }
                 }
-            }
-            for (collection, link) in collections.iter_mut().zip(&links) {
-                link.inner.set_online(true);
-                collection.sync(link).await.unwrap();
-            }
-            for (collection, link) in collections.iter_mut().zip(&links) {
-                collection.sync(link).await.unwrap();
-                assert_eq!(collection.pending(), 0);
-            }
-            for collection in &collections[1..] {
-                assert_eq!(collection.list(), collections[0].list());
-            }
-        });
+                for (collection, link) in collections.iter_mut().zip(&links) {
+                    link.inner.set_online(true);
+                    collection.sync(link).await.unwrap();
+                }
+                for (collection, link) in collections.iter_mut().zip(&links) {
+                    collection.sync(link).await.unwrap();
+                    assert_eq!(collection.pending(), 0);
+                }
+                for collection in &collections[1..] {
+                    assert_eq!(collection.list(), collections[0].list());
+                }
+            });
+        }
     }
 }

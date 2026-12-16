@@ -81,25 +81,30 @@ fn valid() -> impl Strategy<Value = String> {
         })
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(4096))]
+// Selected by `-- property` (the nightly 100 000-case run).
+mod property {
+    use super::*;
 
-    #[test]
-    fn the_parser_accepts_exactly_what_semver_accepts(text in text(piece(), piece())) {
-        let ours = text.parse::<Version>();
-        let oracle = semver::Version::parse(&text);
-        prop_assert_eq!(ours.is_ok(), oracle.is_ok(), "{:?}: ours {:?}, semver {:?}", text, ours, oracle);
-        if let Ok(ours) = ours {
-            prop_assert_eq!(ours.as_str(), text.as_str());
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        #[test]
+        fn the_parser_accepts_exactly_what_semver_accepts(text in text(piece(), piece())) {
+            let ours = text.parse::<Version>();
+            let oracle = semver::Version::parse(&text);
+            prop_assert_eq!(ours.is_ok(), oracle.is_ok(), "{:?}: ours {:?}, semver {:?}", text, ours, oracle);
+            if let Ok(ours) = ours {
+                prop_assert_eq!(ours.as_str(), text.as_str());
+            }
         }
-    }
 
-    #[test]
-    fn precedence_is_semvers(left in valid(), right in valid()) {
-        let (ours_left, ours_right) = (left.parse::<Version>().unwrap(), right.parse::<Version>().unwrap());
-        let (oracle_left, oracle_right) =
-            (semver::Version::parse(&left).unwrap(), semver::Version::parse(&right).unwrap());
-        prop_assert_eq!(ours_left.precedence(&ours_right), oracle_left.cmp_precedence(&oracle_right), "{} vs {}", left, right);
+        #[test]
+        fn precedence_is_semvers(left in valid(), right in valid()) {
+            let (ours_left, ours_right) = (left.parse::<Version>().unwrap(), right.parse::<Version>().unwrap());
+            let (oracle_left, oracle_right) =
+                (semver::Version::parse(&left).unwrap(), semver::Version::parse(&right).unwrap());
+            prop_assert_eq!(ours_left.precedence(&ours_right), oracle_left.cmp_precedence(&oracle_right), "{} vs {}", left, right);
+        }
     }
 }
 

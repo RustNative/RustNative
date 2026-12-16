@@ -73,42 +73,47 @@ fn sequence(replica: u64, ops: &[(u8, u8)]) -> Rga<char> {
     text
 }
 
-proptest! {
-    #[test]
-    fn counters_merge_lawfully(a in operations(), b in operations(), c in operations()) {
-        let (a, b, c) = (counters(1, &a), counters(2, &b), counters(3, &c));
-        laws(&a.0, &b.0, &c.0);
-        laws(&a.1, &b.1, &c.1);
-    }
+// Selected by `-- property` (the nightly 100 000-case run).
+mod property {
+    use super::*;
 
-    #[test]
-    fn sets_merge_lawfully(a in operations(), b in operations(), c in operations()) {
-        laws(&set(1, &a), &set(2, &b), &set(3, &c));
-    }
+    proptest! {
+        #[test]
+        fn counters_merge_lawfully(a in operations(), b in operations(), c in operations()) {
+            let (a, b, c) = (counters(1, &a), counters(2, &b), counters(3, &c));
+            laws(&a.0, &b.0, &c.0);
+            laws(&a.1, &b.1, &c.1);
+        }
 
-    #[test]
-    fn maps_merge_lawfully(a in operations(), b in operations(), c in operations()) {
-        laws(&map(1, &a), &map(2, &b), &map(3, &c));
-    }
+        #[test]
+        fn sets_merge_lawfully(a in operations(), b in operations(), c in operations()) {
+            laws(&set(1, &a), &set(2, &b), &set(3, &c));
+        }
 
-    #[test]
-    fn sequences_merge_lawfully(a in operations(), b in operations(), c in operations()) {
-        let (a, b, c) = (sequence(1, &a), sequence(2, &b), sequence(3, &c));
-        laws(&a, &b, &c);
-        // And the visible text agrees too, whatever the order.
-        let mut ab = a.clone();
-        ab.merge(&b);
-        let mut ba = b.clone();
-        ba.merge(&a);
-        prop_assert_eq!(ab.text(), ba.text());
-        // The order kept as elements arrive is the order rebuilt from them.
-        let rebuilt: Rga<char> = serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
-        prop_assert_eq!(rebuilt.text(), a.text());
-    }
+        #[test]
+        fn maps_merge_lawfully(a in operations(), b in operations(), c in operations()) {
+            laws(&map(1, &a), &map(2, &b), &map(3, &c));
+        }
 
-    #[test]
-    fn registers_merge_lawfully(x in 0u64..20, y in 0u64..20, z in 0u64..20) {
-        laws(&LwwRegister::new(1, stamp(x, 1)), &LwwRegister::new(2, stamp(y, 2)), &LwwRegister::new(3, stamp(z, 3)));
+        #[test]
+        fn sequences_merge_lawfully(a in operations(), b in operations(), c in operations()) {
+            let (a, b, c) = (sequence(1, &a), sequence(2, &b), sequence(3, &c));
+            laws(&a, &b, &c);
+            // And the visible text agrees too, whatever the order.
+            let mut ab = a.clone();
+            ab.merge(&b);
+            let mut ba = b.clone();
+            ba.merge(&a);
+            prop_assert_eq!(ab.text(), ba.text());
+            // The order kept as elements arrive is the order rebuilt from them.
+            let rebuilt: Rga<char> = serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
+            prop_assert_eq!(rebuilt.text(), a.text());
+        }
+
+        #[test]
+        fn registers_merge_lawfully(x in 0u64..20, y in 0u64..20, z in 0u64..20) {
+            laws(&LwwRegister::new(1, stamp(x, 1)), &LwwRegister::new(2, stamp(y, 2)), &LwwRegister::new(3, stamp(z, 3)));
+        }
     }
 }
 

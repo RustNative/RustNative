@@ -1,8 +1,9 @@
 name: Nightly
 
-# The long runs that do not fit a push: an hour of every fuzz target (plan
-# task 1.4), and once a week the fuzzing canary, which must crash. A
-# separate workflow, so the schedule does not rerun every job in `ci.yml`.
+# The long runs that do not fit a push: an hour of every fuzz target, the
+# property tests at 100 000 cases (plan tasks 1.4 and 1.5), and once a week
+# the fuzzing canary, which must crash. A separate workflow, so the schedule
+# does not rerun every job in `ci.yml`.
 on:
   schedule:
     - cron: '0 2 * * *'
@@ -88,3 +89,23 @@ jobs:
           fi
           ls fuzz/artifacts/canary/crash-*
 
+  property-nightly:
+    # Plan task 1.5: every property test at 100 000 cases. Property tests
+    # live in a `property` module (so `-- property` selects them), apart
+    # from `rustnative-core`'s `property_tests` file, which is nothing else.
+    name: property tests (100 000 cases)
+    if: github.event.schedule != '0 3 * * 0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      PROPTEST_CASES: 100000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: property modules
+        run: cargo test --workspace --exclude rustnative-linux --release -- property
+      - name: rustnative-core property_tests
+        run: cargo test -p rustnative-core --release --test property_tests

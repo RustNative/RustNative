@@ -134,37 +134,42 @@ fn step() -> impl Strategy<Value = Step> {
     prop_oneof![(0..3_usize).prop_map(Step::Toggle), (0..60_u64).prop_map(Step::Advance)]
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+// Selected by `-- property` (the nightly 100 000-case run).
+mod property {
+    use super::*;
 
-    #[test]
-    fn no_task_delivers_after_its_owner_unmounts(steps in proptest::collection::vec(step(), 1..40)) {
-        let journal = Journal::default();
-        let root = journal.clone();
-        let mut app = HeadlessApp::launch(Window::new("board", Size::new(300, 400)), move || Board::new(root.clone()));
-        for step in &steps {
-            match step {
-                Step::Toggle(slot) => app.click(&Query::key(format!("toggle-{slot}"))).unwrap(),
-                Step::Advance(ms) => app.advance(Duration::from_millis(*ms)),
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn no_task_delivers_after_its_owner_unmounts(steps in proptest::collection::vec(step(), 1..40)) {
+            let journal = Journal::default();
+            let root = journal.clone();
+            let mut app = HeadlessApp::launch(Window::new("board", Size::new(300, 400)), move || Board::new(root.clone()));
+            for step in &steps {
+                match step {
+                    Step::Toggle(slot) => app.click(&Query::key(format!("toggle-{slot}"))).unwrap(),
+                    Step::Advance(ms) => app.advance(Duration::from_millis(*ms)),
+                }
             }
-        }
-        // Let everything still pending come due.
-        app.advance(Duration::from_millis(500));
-        let records = journal.records.borrow().clone();
-        for (index, record) in records.iter().enumerate() {
-            if let Record::Unmounted(id) = record {
-                prop_assert!(
-                    !records[index..].contains(&Record::Delivered(*id)),
-                    "instance {id} received its task after unmounting: {records:?}"
-                );
+            // Let everything still pending come due.
+            app.advance(Duration::from_millis(500));
+            let records = journal.records.borrow().clone();
+            for (index, record) in records.iter().enumerate() {
+                if let Record::Unmounted(id) = record {
+                    prop_assert!(
+                        !records[index..].contains(&Record::Delivered(*id)),
+                        "instance {id} received its task after unmounting: {records:?}"
+                    );
+                }
             }
-        }
-        // Not vacuous: every instance never unmounted received its task.
-        for record in &records {
-            if let Record::Mounted(id) = record {
-                let unmounted = records.contains(&Record::Unmounted(*id));
-                let delivered = records.contains(&Record::Delivered(*id));
-                prop_assert!(unmounted || delivered, "instance {id} neither delivered nor unmounted: {records:?}");
+            // Not vacuous: every instance never unmounted received its task.
+            for record in &records {
+                if let Record::Mounted(id) = record {
+                    let unmounted = records.contains(&Record::Unmounted(*id));
+                    let delivered = records.contains(&Record::Delivered(*id));
+                    prop_assert!(unmounted || delivered, "instance {id} neither delivered nor unmounted: {records:?}");
+                }
             }
         }
     }

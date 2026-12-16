@@ -1546,10 +1546,15 @@ mod tests {
         ]
     }
 
-    proptest! {
-        #[test]
-        fn arbitrary_cells_obey_the_order_laws(a in cell(), b in cell(), c in cell()) {
-            laws(&a, &b, &c);
+    // Selected by `-- property` (the nightly 100 000-case run).
+    mod property {
+        use super::*;
+
+        proptest! {
+            #[test]
+            fn arbitrary_cells_obey_the_order_laws(a in cell(), b in cell(), c in cell()) {
+                laws(&a, &b, &c);
+            }
         }
     }
 }
