@@ -26,9 +26,6 @@ env:
   # crates carry `#![deny(missing_docs)]`; this is what makes the rest of
   # rustdoc's lints equally binding.
   RUSTDOCFLAGS: -D warnings
-  # Every property test runs this many cases on each push (plan task 1.5);
-  # `nightly.yml` runs them with 100 000.
-  PROPTEST_CASES: 1024
 
 jobs:
   lint:
@@ -54,6 +51,10 @@ jobs:
   test-linux:
     name: build + test (ubuntu)
     runs-on: ubuntu-latest
+    env:
+      # Every property test runs this many cases here (plan task 1.5), on
+      # one platform; `nightly.yml` runs them with 100 000.
+      PROPTEST_CASES: 1024
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -414,6 +415,7 @@ jobs:
     # `continue-on-error`. The hour-long runs are `nightly.yml`.
     name: fuzz smoke (${{ matrix.target }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -443,13 +445,16 @@ jobs:
       RUSTFLAGS: ""
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      # A dated nightly, so a new one cannot break the fuzz build unseen.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-01
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz
           key: fuzz
       - name: cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
       - name: fuzz ${{ matrix.target }} for 60 s
         run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=60 -max_len=65536
       - uses: actions/upload-artifact@v4

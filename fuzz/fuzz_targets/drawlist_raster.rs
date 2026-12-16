@@ -1,7 +1,8 @@
 //! The cell rasterizer on any draw list: the input is read as a sequence
 //! of drawing commands (any coordinates, including NaN and infinities,
 //! unbalanced scopes, huge strokes), rasterized onto a small grid that
-//! records every unit drawn. Nothing may be drawn outside the grid.
+//! records every unit drawn. Nothing may be drawn, and no text clipped,
+//! outside the grid.
 #![no_main]
 use libfuzzer_sys::arbitrary::{Result, Unstructured};
 use libfuzzer_sys::fuzz_target;
@@ -21,7 +22,18 @@ impl RasterTarget for Grid {
         assert!((0..40).contains(&x) && (0..12).contains(&y), "drew ({x}, {y}) off the grid");
     }
 
-    fn text(&mut self, _x: i32, _y: i32, _text: &str, _rows: f32, _color: Color, _clip: GridRect) {}
+    fn text(&mut self, _x: i32, _y: i32, _text: &str, _rows: f32, _color: Color, clip: GridRect) {
+        // Text is drawn only inside `clip`, so the clip is what must stay on the grid.
+        if clip.width > 0 && clip.height > 0 {
+            assert!(
+                clip.x >= 0
+                    && clip.y >= 0
+                    && clip.x + clip.width <= 40
+                    && clip.y + clip.height <= 12,
+                "text clipped to {clip:?}, off the grid"
+            );
+        }
+    }
 }
 
 fn number(input: &mut Unstructured<'_>) -> Result<f32> {

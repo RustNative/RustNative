@@ -24,3 +24,10 @@ pub fn cbor(bytes: &[u8]) -> Option<usize> {
 pub fn session_opens(sessions: &Sessions, sealed: &str) -> bool {
     sessions.opens(sealed)
 }
+
+/// `plain` sealed the way `sessions` seals its cookie, so a fuzz target
+/// reaches the session data's reading past the seal.
+#[must_use]
+pub fn session_seal(sessions: &Sessions, plain: &[u8]) -> Option<String> {
+    sessions.seal_bytes(plain)
+}

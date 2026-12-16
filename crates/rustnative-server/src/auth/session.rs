@@ -270,6 +270,13 @@ impl Sessions {
         self.open(sealed).is_some()
     }
 
+    /// `plain` sealed as a session cookie is (the `session_cookie` fuzz
+    /// target's way past the seal, whatever the cookie's purpose).
+    #[cfg(feature = "fuzzing")]
+    pub(crate) fn seal_bytes(&self, plain: &[u8]) -> Option<String> {
+        self.sealer.seal(COOKIE_PURPOSE, plain)
+    }
+
     fn seal(&self, data: &Data) -> Option<String> {
         self.sealer.seal(COOKIE_PURPOSE, &serde_json::to_vec(data).ok()?)
     }

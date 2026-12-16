@@ -46,13 +46,16 @@ jobs:
           - session_cookie
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      # A dated nightly, so a new one cannot break the fuzz build unseen.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-01
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz
           key: fuzz
       - name: cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
       # The corpus each run grows, kept between nights per target.
       - uses: actions/cache@v4
         with:
@@ -74,11 +77,15 @@ jobs:
     name: fuzz canary (must crash)
     if: github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      # A dated nightly, so a new one cannot break the fuzz build unseen.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-01
       - name: cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
       - name: the canary crashes within five minutes
         env:
           RUSTFLAGS: --cfg fuzzing_canary

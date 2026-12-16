@@ -1,7 +1,7 @@
 //! What a server reads from a request's text: the first byte picks the
 //! reader — a form body or query string (into a map and into typed
-//! fields), the `Cookie` lines, `X-Forwarded-For` behind a trusted proxy,
-//! and `traceparent`.
+//! fields), the `Cookie` lines (against a reference reading),
+//! `X-Forwarded-For` behind a trusted proxy, and `traceparent`.
 #![no_main]
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -33,6 +33,22 @@ fn headers(name: &'static str, text: &[u8]) -> HeaderMap {
     map
 }
 
+/// The reference reading of cookie `name`: the first `;`-separated pair,
+/// in header order, that is `name=value` once the spaces and tabs around it
+/// are dropped (RFC 6265 § 5.4's `cookie-string`).
+fn cookie<'a>(map: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    for header in map.get_all("cookie") {
+        let Ok(text) = header.to_str() else { continue };
+        for pair in text.split(';') {
+            let pair = pair.trim_matches([' ', '\t']);
+            if let Some(value) = pair.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')) {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((&pick, rest)) = data.split_first() else { return };
     let text = String::from_utf8_lossy(rest);
@@ -47,9 +63,7 @@ fuzz_target!(|data: &[u8]| {
         1 => {
             let map = headers("cookie", rest);
             for name in ["__Host-session", "_csrf", "a", ""] {
-                if let Some(value) = rustnative_server::fuzzing::cookie(&map, name) {
-                    assert!(!value.contains(';'), "a cookie value runs into the next pair");
-                }
+                assert_eq!(rustnative_server::fuzzing::cookie(&map, name), cookie(&map, name));
             }
         }
         2 => {

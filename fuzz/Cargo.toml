@@ -1,7 +1,8 @@
 # The fuzz targets (plan task 1.4): one per reader of untrusted input. Its
 # own workspace, so `libfuzzer-sys` never enters the main build; run with
-# `cargo +nightly fuzz run <target>` (see `fuzz/README` in CI:
-# `.github/workflows/ci.yml` job `fuzz-smoke`, `nightly.yml` `fuzz-nightly`).
+# `cargo +nightly fuzz run <target>` (in CI: `.github/workflows/ci.yml` job
+# `fuzz-smoke`, `nightly.yml` `fuzz-nightly`), or on stable without a
+# sanitizer with `tools/fuzz-stable.sh`.
 # A new target is a file in `fuzz_targets/` and a `[[bin]]` entry here.
 [package]
 name = "rustnative-fuzz"
