@@ -9,7 +9,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::{Called, ComponentTree, RenderCause};
-use crate::identity::{ComponentId, NodeId};
+use crate::identity::ComponentId;
+use crate::node::Node;
 use crate::scheduler::TaskHandle;
 use crate::state::Store;
 
@@ -93,56 +94,134 @@ impl ComponentTree {
     /// Suspends the task scopes of components whose output is hidden, and
     /// resumes those shown again (see [`crate::scheduler::suspend`]).
     pub(super) fn update_visibility(&mut self) {
-        let mut hidden_nodes: HashMap<NodeId, bool> = HashMap::new();
+        let all = self.components.keys().copied().collect::<Vec<_>>();
+        if let Some(root) = self.root_view.clone() {
+            self.walk_visibility(&root, (false, false, false), &all);
+        }
+    }
+
+    /// [`Self::update_visibility`] for the components that rendered and
+    /// those inside them, which is all a render can have hidden or shown:
+    /// each is walked from where it sits, as recorded the last time
+    /// (L3-F30). The first render, a render of the root, and a background
+    /// change walk everything.
+    pub(super) fn update_visibility_of(&mut self, rendered: &[ComponentId]) {
+        if self.backgrounded
+            || rendered.contains(&ComponentId::ROOT)
+            || !self.above.contains_key(&ComponentId::ROOT)
+        {
+            self.update_visibility();
+            return;
+        }
+        let set: HashSet<ComponentId> = rendered.iter().copied().collect();
+        let top = |id: ComponentId| {
+            let mut current = self.parents.get(&id);
+            while let Some(parent) = current {
+                if set.contains(parent) {
+                    return false;
+                }
+                current = self.parents.get(parent);
+            }
+            true
+        };
+        let tops = set.iter().copied().filter(|id| top(*id)).collect::<Vec<_>>();
+        for id in tops {
+            let Some(view) = self.components.get(&id).and_then(|entry| entry.view.clone()) else {
+                continue;
+            };
+            let above = self.above.get(&id).copied().unwrap_or((false, false, false));
+            let mut scope = vec![id];
+            let mut index = 0;
+            while let Some(component) = scope.get(index).copied() {
+                index += 1;
+                if let Some(entry) = self.components.get(&component) {
+                    scope.extend(entry.children.values().copied());
+                }
+            }
+            self.walk_visibility(&view, above, &scope);
+        }
+    }
+
+    /// Walks `view`, which sits under nodes that hide it and make it inert
+    /// as `above` says (with whether its root is hidden by its parent's
+    /// placement), recording where each component found in it sits, and
+    /// suspends or resumes the components of `scope` by what it finds.
+    fn walk_visibility(&mut self, view: &Node, above: (bool, bool, bool), scope: &[ComponentId]) {
+        let commands = &self.commands;
+        let disabled_command = |node: &Node| {
+            node.command().is_some_and(|id| {
+                commands.state(id, &[]).is_some_and(|command| !command.is_enabled())
+            })
+        };
         let mut shown: HashSet<ComponentId> = HashSet::new();
         let mut authored: HashSet<ComponentId> = HashSet::new();
-        if let Some(root) = &self.root_view {
-            root.visit(&mut |node, parent, _| {
-                let hidden = node.is_hidden()
-                    || parent.and_then(|p| hidden_nodes.get(&p).copied()).unwrap_or(false);
-                hidden_nodes.insert(node.id(), hidden);
-                if let Some((owner, _)) = self.node_owners.get(&node.id()) {
-                    authored.insert(*owner);
-                    if !hidden {
-                        shown.insert(*owner);
-                    }
+        let mut placed: Vec<(ComponentId, (bool, bool, bool))> = Vec::new();
+        let (hidden_above, inert_above, imposed) = above;
+        let mut pending = vec![(view, hidden_above, inert_above, imposed)];
+        while let Some((node, parent_hidden, parent_inert, imposed)) = pending.pop() {
+            let hidden = parent_hidden || imposed || node.is_hidden();
+            let inert = parent_inert || hidden || node.is_disabled() || disabled_command(node);
+            if let Some((owner, _)) = self.node_owners.get(&node.id()) {
+                authored.insert(*owner);
+                if !hidden {
+                    shown.insert(*owner);
                 }
-            });
+                // A component's root as its parent placed it: what sits
+                // above it, and whether the placement hides it.
+                let own_root = self.components.get(owner).and_then(|entry| entry.view.as_ref());
+                if own_root.is_some_and(|root| root.id() == node.id()) {
+                    let own_hidden = own_root.is_some_and(Node::is_hidden);
+                    let imposed_here = imposed || (node.is_hidden() && !own_hidden);
+                    placed.push((*owner, (parent_hidden, parent_inert, imposed_here)));
+                }
+            }
+            for child in node.child_nodes().iter().rev() {
+                pending.push((child, hidden, inert, false));
+            }
+        }
+        for (owner, place) in placed {
+            self.above.insert(owner, place);
         }
         // A component that authors no node of its own shares its parent's
-        // visibility.
-        let ids = self.components.keys().copied().collect::<Vec<_>>();
-        let visible = |id: ComponentId| {
-            let mut current = id;
-            loop {
+        // visibility; one outside the walk keeps what it had.
+        let in_scope: HashSet<ComponentId> = scope.iter().copied().collect();
+        let mut hidden_now: HashMap<ComponentId, bool> = HashMap::new();
+        for id in scope {
+            let mut current = *id;
+            let hidden = loop {
                 if authored.contains(&current) {
-                    return shown.contains(&current);
+                    break !shown.contains(&current);
+                }
+                if !in_scope.contains(&current) {
+                    break self.hidden.contains(&current);
                 }
                 match self.parents.get(&current) {
                     Some(parent) => current = *parent,
-                    None => return true,
+                    None => break false,
                 }
-            }
-        };
-        let hidden = ids
-            .iter()
-            .copied()
-            .filter(|id| self.backgrounded || !visible(*id))
-            .collect::<HashSet<_>>();
-        for id in &ids {
-            let Some(entry) = self.components.get(id) else { continue };
-            let now_hidden = hidden.contains(id);
-            if now_hidden != self.hidden.contains(id) {
+            };
+            hidden_now.insert(*id, self.backgrounded || hidden);
+        }
+        for (id, now_hidden) in hidden_now {
+            let Some(entry) = self.components.get(&id) else { continue };
+            if now_hidden != self.hidden.contains(&id) {
                 if now_hidden {
                     entry.task_scope.suspend();
                 } else {
                     entry.task_scope.resume();
                 }
             }
+            if now_hidden {
+                self.hidden.insert(id);
+            } else {
+                self.hidden.remove(&id);
+            }
         }
-        self.hidden = hidden;
+        if scope.len() == self.components.len() {
+            let components = &self.components;
+            self.hidden.retain(|id| components.contains_key(id));
+        }
     }
-
     /// The components whose tasks are suspended because they are hidden.
     #[must_use]
     pub fn suspended_components(&self) -> Vec<String> {

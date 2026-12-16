@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 
 use rustnative_core::{
-    AnimatedProperty, AnimatedValue, ControlState, Frame, LayoutEngine, LayoutResult, NodeId,
+    AnimatedProperty, AnimatedValue, ControlState, Frame, LayoutCache, LayoutEngine, NodeId,
     NodeKind, Overflow, Point, Rect, Scalar, Size, StyleOverride, Theme, Transition, TreeDiff,
     TreeNode, TreeOp, TreeSnapshot, VirtualRange, VisualStyle,
 };
@@ -114,6 +114,9 @@ pub(crate) struct Renderer {
     /// UI Automation — see `rendering::accessibility` and `native::uia`.
     pub(crate) accessibility: AccessibilityBridge,
     layout_engine: LayoutEngine,
+    /// What layout keeps between passes, so a render lays out only what
+    /// its diff can have moved (L3-F30).
+    layout_cache: LayoutCache,
     /// Right-to-left, as applied to the native objects (see
     /// `rendering::direction`).
     pub(crate) direction: super::direction::DirectionState,
@@ -159,6 +162,7 @@ impl Renderer {
             surface_changes: Vec::new(),
             accessibility: AccessibilityBridge::default(),
             layout_engine: LayoutEngine,
+            layout_cache: LayoutCache::default(),
             direction: super::direction::DirectionState::default(),
         }
     }
@@ -171,27 +175,29 @@ impl Renderer {
         window: HWND,
         theme: &Theme,
     ) -> Result<(), Error> {
-        let next =
-            TreeSnapshot::from_node_with_theme(root, theme).map_err(|error| match error {
-                rustnative_core::TreeError::DuplicateNodeId(id) => {
-                    Error::DuplicateNodeId { node: id }
-                }
-                rustnative_core::TreeError::TooDeep { limit } => Error::TreeTooDeep { limit },
-            })?;
+        // Which item each list is scrolled to, captured against the tree
+        // that is still on screen, before the snapshot moves on: once the
+        // operations below have run, the items that answered that question
+        // may be gone.
+        self.capture_anchors();
+        // The snapshot is brought up to date in place, visiting only what
+        // changed (L3-F30); on an error it stays as it was.
+        let diff = self.snapshot.update(root, Some(theme)).map_err(|error| match error {
+            rustnative_core::TreeError::DuplicateNodeId(id) => Error::DuplicateNodeId { node: id },
+            rustnative_core::TreeError::TooDeep { limit } => Error::TreeTooDeep { limit },
+        })?;
+        self.layout_cache.absorb(&self.snapshot, &diff);
 
         self.interrupted = true;
-        let diff = TreeDiff::between(&self.snapshot, &next);
         self.styles.set_theme(theme.clone());
         let restyle_all = std::mem::take(&mut self.restyle_all);
-        // Which item each list is scrolled to, captured against the tree
-        // that is still on screen: once the operations below have run, the
-        // items that answered that question may be gone.
         let layout_invalidated = diff.invalidates_layout();
-        if layout_invalidated {
-            self.capture_anchors();
+        if !layout_invalidated {
+            // Nothing moved, so no list needs putting back.
+            self.virtual_lists.forget_anchors();
         }
         // Before the operations: removing a node forgets its rectangle.
-        self.matched = rustnative_core::matched_geometry(&self.snapshot, &self.layout, &next);
+        self.matched = rustnative_core::matched_geometry_of(&diff, &self.layout, &self.snapshot);
         // The writes these make to the native controls are muted where they
         // happen (`controls::update_text`, `native_controls::sync`,
         // `tabs::select`); mappers and foreign factories run unmuted.
@@ -204,8 +210,7 @@ impl Renderer {
             self.pool.drain();
         }
 
-        self.collect_appearance_transitions(&next);
-        self.snapshot = next;
+        self.collect_appearance_transitions(&diff);
         // A system setting changed (high contrast, text scale): every
         // realized style follows it, on the objects that already exist.
         if restyle_all {
@@ -213,7 +218,7 @@ impl Renderer {
                 self.apply_control_style(&node);
             }
         }
-        self.virtual_lists.sync(&self.snapshot);
+        self.virtual_lists.sync_changes(&diff);
         if self.accessibility.commit(window, &self.snapshot, &self.registry) {
             crate::native::uia::schedule(window);
         }
@@ -283,13 +288,31 @@ impl Renderer {
         );
         let measurer =
             WindowsIntrinsicMeasurer { window, text_scale: self.styles.text_scale(), dpi };
-        let output = self.measure_and_lay_out(size, &measurer);
+        let changed = self.measure_and_lay_out(size, &measurer);
+        // A pass that laid everything out (the first, or a new measurer)
+        // places everything; otherwise only what it laid out can have moved.
+        let everything = changed.len() >= self.snapshot.len() || self.positioned.is_empty();
 
-        self.collect_geometry_transitions(&output.rects);
-        self.layout = output.rects;
+        self.collect_geometry_transitions(&changed);
+        let result = self.layout_cache.result();
+        for id in &changed {
+            match result.rects.get(id) {
+                Some(rect) => {
+                    self.layout.insert(*id, *rect);
+                }
+                None => {
+                    self.layout.remove(id);
+                }
+            }
+        }
         let snapshot = &self.snapshot;
-        self.scroll
-            .adopt_layout(output.scroll_ranges, output.content_sizes, |id| snapshot.contains(id));
+        // ponytail: hands the scroll state every container's range, a copy
+        // the size of the containers; a by-id update if it shows in a profile.
+        self.scroll.adopt_layout(
+            result.scroll_ranges.clone(),
+            result.content_sizes.clone(),
+            |id| snapshot.contains(id),
+        );
         if !self.virtual_lists.is_empty() {
             self.resolve_anchors();
             self.update_visible_ranges();
@@ -302,7 +325,12 @@ impl Renderer {
         // Layout is a distinct phase: only after the native tree is fully
         // reconciled do we apply geometry to every object. This makes layout
         // independent of reconciliation order.
-        for id in self.snapshot.nodes().map(|node| node.id).collect::<Vec<_>>() {
+        let ids: Vec<NodeId> = if everything {
+            self.snapshot.nodes().map(|node| node.id).collect()
+        } else {
+            changed.into_iter().collect()
+        };
+        for id in ids {
             self.position_node(id);
         }
         self.collect_surface_changes();
@@ -397,24 +425,26 @@ impl Renderer {
         &mut self,
         size: Size,
         measurer: &WindowsIntrinsicMeasurer,
-    ) -> LayoutResult {
-        let output = self.layout_engine.layout_result_with(
-            &self.snapshot,
+    ) -> std::collections::HashSet<NodeId> {
+        let Self { layout_engine, layout_cache, snapshot, virtual_lists, .. } = self;
+        // Every diff was absorbed as it was applied, so no diff here.
+        layout_engine.relayout(
+            layout_cache,
+            snapshot,
             size,
             measurer,
-            self.virtual_lists.extents(),
+            virtual_lists.extents(),
+            None,
         );
-        if !self.virtual_lists.record(&output.measured_items) {
-            return output;
+        let mut changed = layout_cache.changed().clone();
+        let items = layout_cache.result().measured_items.clone();
+        if virtual_lists.record(&items) {
+            let extents = virtual_lists.extents();
+            layout_engine.relayout(layout_cache, snapshot, size, measurer, extents, None);
+            changed.extend(layout_cache.changed().iter().copied());
         }
-        self.layout_engine.layout_result_with(
-            &self.snapshot,
-            size,
-            measurer,
-            self.virtual_lists.extents(),
-        )
+        changed
     }
-
     /// Remembers which item sits at the top of each virtual list's
     /// viewport, so the render about to run can be made to leave it there.
     fn capture_anchors(&mut self) {
@@ -960,17 +990,17 @@ impl Renderer {
     /// Finds the appearance transitions a render started: a node that
     /// declared one, whose property the new tree changed.
     ///
-    /// Collected into a local list first because the comparison borrows the
-    /// *old* snapshot while the result belongs to this renderer.
-    fn collect_appearance_transitions(&mut self, next: &TreeSnapshot) {
+    /// Only the nodes the diff updated can have changed, and the diff keeps
+    /// what each was before (L3-F30); a node appearing does not transition:
+    /// there is nothing on screen to move from.
+    fn collect_appearance_transitions(&mut self, diff: &TreeDiff) {
         let mut found = Vec::new();
-        for node in next.nodes() {
+        for operation in diff.operations() {
+            let TreeOp::Update(node) = operation else { continue };
             if node.transitions.is_empty() {
                 continue;
             }
-            let Some(previous) = self.snapshot.get(node.id) else {
-                // A node appearing does not transition: there is nothing on
-                // screen to move from.
+            let Some(previous) = diff.previous(node.id) else {
                 continue;
             };
             let overrides = self.animated.get(node.id);
@@ -1035,9 +1065,11 @@ impl Renderer {
         self.animated.set(request.node, request.property, Some(request.from));
     }
 
-    fn collect_geometry_transitions(&mut self, next: &HashMap<NodeId, Rect>) {
+    fn collect_geometry_transitions(&mut self, changed: &std::collections::HashSet<NodeId>) {
+        let next = &self.layout_cache.result().rects;
         let mut geometry = Vec::new();
-        for node in self.snapshot.nodes() {
+        // Only what this pass laid out can have moved.
+        for node in changed.iter().filter_map(|id| self.snapshot.get(*id)) {
             if node.transitions.is_empty() {
                 continue;
             }

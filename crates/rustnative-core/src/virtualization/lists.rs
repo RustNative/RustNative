@@ -63,27 +63,51 @@ impl VirtualLists {
     /// under a different policy.
     pub fn sync(&mut self, snapshot: &TreeSnapshot) {
         for node in snapshot.nodes() {
-            let Some(style) = node.virtualization else {
-                continue;
-            };
-            match self.meta.get_mut(&node.id) {
-                Some(meta) if meta.style.extent == style.extent => {
-                    meta.style = style;
-                    if let Some(extents) = self.extents.get_mut(&node.id) {
-                        extents.set_count(style.item_count);
-                    }
-                }
-                _ => {
-                    self.extents.insert(node.id, style.extents());
-                    self.meta.insert(
-                        node.id,
-                        ListMeta { style, range: VirtualRange::EMPTY, anchor: None },
-                    );
-                }
+            if let Some(style) = node.virtualization {
+                self.sync_one(node.id, style);
             }
         }
         self.extents.retain(|id, _| snapshot.contains(*id));
         self.meta.retain(|id, _| snapshot.contains(*id));
+    }
+
+    /// [`Self::sync`] from the operations that changed the snapshot, for a
+    /// backend that updates its snapshot in place: only the lists an
+    /// operation touched are looked at (L3-F30).
+    pub fn sync_changes(&mut self, diff: &crate::reconcile::TreeDiff) {
+        use crate::reconcile::TreeOp;
+        for operation in diff.operations() {
+            match operation {
+                TreeOp::Insert(node) | TreeOp::Update(node) => {
+                    if let Some(style) = node.virtualization {
+                        self.sync_one(node.id, style);
+                    } else {
+                        self.extents.remove(&node.id);
+                        self.meta.remove(&node.id);
+                    }
+                }
+                TreeOp::Remove(node) => {
+                    self.extents.remove(&node.id);
+                    self.meta.remove(&node.id);
+                }
+                TreeOp::Move { .. } => {}
+            }
+        }
+    }
+
+    fn sync_one(&mut self, id: NodeId, style: VirtualListStyle) {
+        match self.meta.get_mut(&id) {
+            Some(meta) if meta.style.extent == style.extent => {
+                meta.style = style;
+                if let Some(extents) = self.extents.get_mut(&id) {
+                    extents.set_count(style.item_count);
+                }
+            }
+            _ => {
+                self.extents.insert(id, style.extents());
+                self.meta.insert(id, ListMeta { style, range: VirtualRange::EMPTY, anchor: None });
+            }
+        }
     }
 
     /// Records what layout measured, reporting whether any of it moved an
@@ -167,6 +191,14 @@ impl VirtualLists {
             };
             let (offset, _) = along(meta.style.axis, offset_of(*id), Rect::new(0, 0, 0, 0));
             meta.anchor = ScrollAnchor::capture(offset, extents, |index| item_at(*id, index));
+        }
+    }
+
+    /// Drops every captured anchor, for a render that turned out to move
+    /// nothing (so there is nothing to put back).
+    pub fn forget_anchors(&mut self) {
+        for meta in self.meta.values_mut() {
+            meta.anchor = None;
         }
     }
 

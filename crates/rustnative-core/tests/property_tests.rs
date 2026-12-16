@@ -802,27 +802,54 @@ mod layout_laws {
 // Incremental = full (L3-F30): updating a snapshot in place with the next
 // tree gives exactly the snapshot and the operations a fresh snapshot and
 // a full diff give, and relaying out from the last pass's cache gives
-// exactly a fresh layout, whatever was edited.
+// exactly a fresh layout, whatever was edited — text that changes length,
+// nodes hidden and shown, layout styles, kinds changed under a kept key,
+// grids, and virtual lists whose measured extents change between passes.
 // ---------------------------------------------------------------------
 
 #[allow(clippy::expect_used, reason = "a failed expectation in a test is the test failing")]
 mod incremental_reconcile {
-    use std::collections::HashMap;
-
     use proptest::prelude::*;
 
     use rustnative_core::{
-        DefaultIntrinsicMeasurer, LayoutCache, LayoutEngine, Node, Size, Theme, TreeDiff,
-        TreeSnapshot,
+        AccessibilityInfo, AccessibilityRole, AccessibilityTree, Alignment, ColumnStyle,
+        DefaultIntrinsicMeasurer, EdgeInsets, GridStyle, ItemExtent, LayoutCache, LayoutDirection,
+        LayoutEngine, LayoutStyle, Node, RowStyle, Size, SizeMode, Theme, Track, TreeDiff,
+        TreeSnapshot, VirtualListStyle, VirtualLists,
     };
+
+    /// What a container lays its children out as.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        Column,
+        Row,
+        Grid,
+        List,
+    }
 
     /// A tree's shape with its keys; `build` turns it into nodes, and
     /// `rebuild` does the same while sharing every subtree that did not
     /// change with an earlier build, as a component runtime does.
     #[derive(Debug, Clone, PartialEq)]
     enum Shape {
-        Leaf { key: u32, text: u8, hidden: bool },
-        Container { key: u32, row: bool, children: Vec<Shape> },
+        Leaf { key: u32, text: u8, hidden: bool, style: u8 },
+        Container { key: u32, kind: Kind, hidden: bool, style: u8, children: Vec<Shape> },
+    }
+
+    /// One of a handful of layout styles, by number.
+    fn layout(style: u8) -> LayoutStyle {
+        let plain = LayoutStyle::new();
+        match style % 9 {
+            1 => plain.width(SizeMode::Fixed(50)),
+            2 => plain.width(SizeMode::Auto).margin(EdgeInsets::all(3)),
+            3 => plain.height(SizeMode::Fixed(40)),
+            4 => plain.width(SizeMode::Auto).align_self(Alignment::End),
+            5 => plain.direction(LayoutDirection::Rtl),
+            6 => plain.height(SizeMode::Fill),
+            7 => plain.margin(EdgeInsets { top: 1, end: 4, bottom: 2, start: 0 }),
+            8 => plain.width(SizeMode::Auto).align_self(Alignment::Center),
+            _ => plain,
+        }
     }
 
     impl Shape {
@@ -833,65 +860,121 @@ mod incremental_reconcile {
         }
 
         fn build(&self) -> Node {
+            self.assemble(self.child_shapes().iter().map(Self::build).collect())
+        }
+
+        fn child_shapes(&self) -> &[Self] {
             match self {
-                Self::Leaf { key, text, hidden } => {
-                    Node::label(format!("k{key}"), format!("t{text}")).hidden(*hidden)
-                }
-                Self::Container { key, row, children } => {
-                    let children = children.iter().map(Self::build);
-                    if *row {
-                        Node::row(format!("k{key}"), children)
-                    } else {
-                        Node::column(format!("k{key}"), children)
-                    }
+                Self::Leaf { .. } => &[],
+                Self::Container { children, .. } => children,
+            }
+        }
+
+        /// This node around `children`, already built.
+        fn assemble(&self, children: Vec<Node>) -> Node {
+            match self {
+                Self::Leaf { key, text, hidden, style } => Node::label_with_layout(
+                    format!("k{key}"),
+                    "w".repeat(usize::from(*text % 12) + 1),
+                    layout(*style),
+                )
+                .hidden(*hidden),
+                Self::Container { key, kind, hidden, style, .. } => {
+                    let key = format!("k{key}");
+                    let layout = layout(*style);
+                    let node = match kind {
+                        Kind::Column => {
+                            Node::column_with_layout(key, children, layout, ColumnStyle::new())
+                        }
+                        Kind::Row => Node::row_with_layout(key, children, layout, RowStyle::new()),
+                        Kind::Grid => Node::grid(
+                            key,
+                            GridStyle::new([Track::Auto, Track::Fraction(1), Track::Fixed(30)])
+                                .gap(2),
+                            layout,
+                            children,
+                        ),
+                        Kind::List => {
+                            let count = children.len() + 5;
+                            let items = children
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, child)| child.with_item_index(index));
+                            Node::virtual_list_with_layout(
+                                key,
+                                VirtualListStyle::new(count, ItemExtent::Estimated(20)),
+                                layout.height(SizeMode::Fixed(120)),
+                                items,
+                            )
+                        }
+                    };
+                    node.hidden(*hidden)
                 }
             }
         }
 
         /// `self` built, reusing `old` (built from `before`) wherever the
-        /// two shapes agree.
+        /// two shapes agree; a container whose own fields are unchanged is
+        /// rebuilt around its children, sharing those that did not change.
         fn rebuild(&self, before: &Self, old: &Node) -> Node {
             if self == before {
                 return old.clone();
             }
-            match (self, before, old) {
-                (
-                    Self::Container { key, row, children },
-                    Self::Container { key: old_key, row: old_row, children: old_children },
-                    Node::Column(_) | Node::Row(_),
-                ) if key == old_key && row == old_row => {
-                    let old_nodes = match old {
-                        Node::Column(column) => column.children(),
-                        Node::Row(row) => row.children(),
-                        _ => &[],
-                    };
-                    let children = children.iter().map(|child| {
-                        old_children
-                            .iter()
-                            .zip(old_nodes)
-                            .find(|(shape, _)| shape.key() == child.key())
-                            .map_or_else(
-                                || child.build(),
-                                |(shape, node)| child.rebuild(shape, node),
-                            )
-                    });
-                    if *row {
-                        Node::row(format!("k{key}"), children)
-                    } else {
-                        Node::column(format!("k{key}"), children)
-                    }
-                }
-                _ => self.build(),
+            let (
+                Self::Container { key, kind, children, .. },
+                Self::Container { key: old_key, kind: old_kind, children: old_children, .. },
+            ) = (self, before)
+            else {
+                return self.build();
+            };
+            if key != old_key || kind != old_kind || *kind == Kind::List {
+                return self.build();
             }
+            let old_nodes = match old {
+                Node::Column(column) => column.children(),
+                Node::Row(row) => row.children(),
+                _ => &[],
+            };
+            let children = children
+                .iter()
+                .map(|child| {
+                    old_children
+                        .iter()
+                        .zip(old_nodes)
+                        .find(|(shape, _)| shape.key() == child.key())
+                        .map_or_else(|| child.build(), |(shape, node)| child.rebuild(shape, node))
+                })
+                .collect();
+            self.assemble(children)
         }
     }
 
     fn shape() -> impl Strategy<Value = Shape> {
-        let leaf =
-            (0u8..4, any::<bool>()).prop_map(|(text, hidden)| Shape::Leaf { key: 0, text, hidden });
+        let leaf = (0u8..12, any::<bool>(), 0u8..9).prop_map(|(text, hidden, style)| Shape::Leaf {
+            key: 0,
+            text,
+            hidden: hidden && text % 4 == 0,
+            style,
+        });
         leaf.prop_recursive(4, 40, 5, |inner| {
-            (any::<bool>(), proptest::collection::vec(inner, 0..5))
-                .prop_map(|(row, children)| Shape::Container { key: 0, row, children })
+            (
+                prop_oneof![
+                    4 => Just(Kind::Column),
+                    4 => Just(Kind::Row),
+                    1 => Just(Kind::Grid),
+                    1 => Just(Kind::List),
+                ],
+                any::<bool>(),
+                0u8..9,
+                proptest::collection::vec(inner, 0..5),
+            )
+                .prop_map(|(kind, hidden, style, children)| Shape::Container {
+                    key: 0,
+                    kind,
+                    hidden: hidden && style % 5 == 0,
+                    style,
+                    children,
+                })
         })
     }
 
@@ -913,24 +996,26 @@ mod incremental_reconcile {
     }
 
     /// One edit, chosen by `choice`, at a container picked by `at` (in
-    /// preorder): change a leaf, add or remove a child, swap two children,
-    /// move a child into another container, or replace a child with a
-    /// fresh subtree.
+    /// preorder): change a leaf's text length; add, remove, swap, move, or
+    /// replace a child; change a child's kind under its key (a list
+    /// becoming a label, a row becoming a column); hide or show a child;
+    /// or change a child's layout style.
     fn edit(shape: &mut Shape, choice: u8, at: usize, other: usize, fresh: &Shape, next: &mut u32) {
         let containers = count_containers(shape);
         if containers == 0 {
             if let Shape::Leaf { text, .. } = shape {
-                *text = text.wrapping_add(1);
+                *text = text.wrapping_add(5);
             }
             return;
         }
         let mut moved = None;
         with_container(shape, at % containers, &mut |children| {
             let len = children.len();
-            match choice % 6 {
+            let pick = other % len.max(1);
+            match choice % 9 {
                 0 => {
-                    if let Some(Shape::Leaf { text, .. }) = children.get_mut(other % len.max(1)) {
-                        *text = text.wrapping_add(1);
+                    if let Some(Shape::Leaf { text, .. }) = children.get_mut(pick) {
+                        *text = text.wrapping_add(5);
                     }
                 }
                 1 => {
@@ -939,15 +1024,49 @@ mod incremental_reconcile {
                     children.insert(other % (len + 1), fresh);
                 }
                 2 if len > 0 => {
-                    children.remove(other % len);
+                    children.remove(pick);
                 }
-                3 if len > 1 => children.swap(other % len, (other / 7) % len),
-                4 if len > 0 => moved = Some(children.remove(other % len)),
+                3 if len > 1 => children.swap(pick, (other / 7) % len),
+                4 if len > 0 => moved = Some(children.remove(pick)),
                 5 if len > 0 => {
                     let mut fresh = fresh.clone();
                     number(&mut fresh, next);
-                    children[other % len] = fresh;
+                    children[pick] = fresh;
                 }
+                6 if len > 0 => {
+                    let child = &mut children[pick];
+                    *child = match child {
+                        Shape::Leaf { key, style, .. } => Shape::Container {
+                            key: *key,
+                            kind: Kind::Column,
+                            hidden: false,
+                            style: *style,
+                            children: Vec::new(),
+                        },
+                        Shape::Container { key, kind: Kind::Row, hidden, style, children } => {
+                            Shape::Container {
+                                key: *key,
+                                kind: Kind::Column,
+                                hidden: *hidden,
+                                style: *style,
+                                children: std::mem::take(children),
+                            }
+                        }
+                        Shape::Container { key, style, .. } => {
+                            Shape::Leaf { key: *key, text: 3, hidden: false, style: *style }
+                        }
+                    };
+                }
+                7 if len > 0 => match &mut children[pick] {
+                    Shape::Leaf { hidden, .. } | Shape::Container { hidden, .. } => {
+                        *hidden = !*hidden;
+                    }
+                },
+                8 if len > 0 => match &mut children[pick] {
+                    Shape::Leaf { style, .. } | Shape::Container { style, .. } => {
+                        *style = style.wrapping_add(1 + u8::try_from(other % 8).expect("below 8"));
+                    }
+                },
                 _ => {}
             }
         });
@@ -1009,17 +1128,30 @@ mod incremental_reconcile {
         proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), shape()), 1..4)
     }
 
+    /// The root, numbered, wrapped in a plain column so the root key never
+    /// changes kind.
+    fn root(mut shape: Shape, next: &mut u32) -> Shape {
+        number(&mut shape, next);
+        Shape::Container {
+            key: u32::MAX,
+            kind: Kind::Column,
+            hidden: false,
+            style: 0,
+            children: vec![shape],
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(512))]
 
         #[test]
         fn an_updated_snapshot_equals_a_fresh_one_and_says_the_same(
-            mut before in shape(),
+            before in shape(),
             edits in edits(),
             themed in any::<bool>(),
         ) {
             let mut next = 0;
-            number(&mut before, &mut next);
+            let before = root(before, &mut next);
             let theme = Theme::default();
             let theme = themed.then_some(&theme);
             let old = before.build();
@@ -1028,6 +1160,7 @@ mod incremental_reconcile {
                 None => TreeSnapshot::from_node(&old),
             }
             .expect("unique keys");
+            let mut accessible = AccessibilityTree::from_snapshot(&snapshot);
             let mut after = before.clone();
             for (choice, at, other, fresh) in edits {
                 edit(&mut after, choice, at, other, &fresh, &mut next);
@@ -1043,26 +1176,33 @@ mod incremental_reconcile {
             prop_assert_eq!(&snapshot, &full);
             prop_assert_eq!(sorted(&diff), sorted(&expected));
             prop_assert_eq!(diff.invalidates_layout(), expected.invalidates_layout());
+            accessible.update(&snapshot, &diff);
+            prop_assert_eq!(accessible, AccessibilityTree::from_snapshot(&full));
         }
 
         /// Incremental relayout = full layout: after any edits, laying out
         /// again from the cache of the previous pass, told only the diff,
         /// gives exactly a fresh layout of the edited tree — at the same
-        /// window size or a new one.
+        /// window size or a new one, with every virtual list's extents
+        /// learning from what was measured in between.
         #[test]
         fn an_incremental_relayout_equals_a_full_layout(
-            mut before in shape(),
+            before in shape(),
             rounds in proptest::collection::vec((edits(), 0u32..900, 0u32..900), 1..4),
         ) {
             let mut next = 0;
-            number(&mut before, &mut next);
+            let mut before = root(before, &mut next);
             let engine = LayoutEngine::new();
-            let extents = HashMap::new();
+            let mut lists = VirtualLists::default();
             let mut tree = before.build();
             let mut snapshot = TreeSnapshot::from_node(&tree).expect("unique keys");
+            lists.sync(&snapshot);
             let mut cache = LayoutCache::default();
             let start = Size::new(500, 400);
-            engine.relayout(&mut cache, &snapshot, start, &DefaultIntrinsicMeasurer, &extents, None);
+            let first = engine
+                .relayout(&mut cache, &snapshot, start, &DefaultIntrinsicMeasurer, lists.extents(), None)
+                .clone();
+            lists.record(&first.measured_items);
             for (edits, width, height) in rounds {
                 let mut after = before.clone();
                 for (choice, at, other, fresh) in edits {
@@ -1071,6 +1211,7 @@ mod incremental_reconcile {
                 tree = after.rebuild(&before, &tree);
                 before = after;
                 let diff = snapshot.update(&tree, None).expect("unique keys");
+                lists.sync(&snapshot);
                 let size = Size::new(width, height);
                 let incremental = engine
                     .relayout(
@@ -1078,15 +1219,45 @@ mod incremental_reconcile {
                         &snapshot,
                         size,
                         &DefaultIntrinsicMeasurer,
-                        &extents,
+                        lists.extents(),
                         Some(&diff),
                     )
                     .clone();
-                let full =
-                    engine.layout_result_with(&snapshot, size, &DefaultIntrinsicMeasurer, &extents);
-                prop_assert_eq!(incremental, full);
+                let full = engine.layout_result_with(
+                    &snapshot,
+                    size,
+                    &DefaultIntrinsicMeasurer,
+                    lists.extents(),
+                );
+                prop_assert_eq!(&incremental, &full);
+                let physical = full.physical_rects(&snapshot, LayoutDirection::Rtl);
+                for node in snapshot.nodes() {
+                    prop_assert_eq!(
+                        incremental.physical_rect(&snapshot, LayoutDirection::Rtl, node.id),
+                        physical.get(&node.id).copied()
+                    );
+                }
+                lists.record(&incremental.measured_items);
             }
         }
+    }
+
+    /// The structure a role-less container is flattened through.
+    #[test]
+    fn a_role_less_container_is_flattened_by_an_update_too() {
+        let quiet = AccessibilityInfo::new(AccessibilityRole::None);
+        let view = |text: &str| {
+            Node::column(
+                "root",
+                [Node::column("wrap", [Node::label("a", text), Node::label("b", "b")])
+                    .with_accessibility(quiet.clone())],
+            )
+        };
+        let mut snapshot = TreeSnapshot::from_node(&view("one")).expect("unique");
+        let mut accessible = AccessibilityTree::from_snapshot(&snapshot);
+        let diff = snapshot.update(&view("two"), None).expect("unique");
+        accessible.update(&snapshot, &diff);
+        assert_eq!(accessible, AccessibilityTree::from_snapshot(&snapshot));
     }
 }
 

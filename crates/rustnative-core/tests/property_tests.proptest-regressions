@@ -5,3 +5,6 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc fec61555b0d125e64e405c20c70470150a696209e593590368076952b850feab # shrinks to min_width = 150, extra_width = 0, min_height = 0, extra_height = 0, viewport_width = 0, viewport_height = 0
+cc 525766d576329f22cb405d1fcb876fbbe0d04dff99565ba2693a2738b80adea3 # shrinks to before = Container { key: 0, kind: Column, hidden: false, style: 0, children: [] }, edits = [(69, 3391230210008868962, 0, Leaf { key: 0, text: 0, hidden: false, style: 0 })], themed = false
+cc b2ed86d88bd35f6fbb9369199e1b40763d13db84d45ce1516f1b2a18860dd87b # shrinks to before = Container { key: 0, kind: Grid, hidden: false, style: 0, children: [Leaf { key: 0, text: 0, hidden: false, style: 0 }] }, rounds = [([(96, 5681779376059430664, 0, Leaf { key: 0, text: 0, hidden: false, style: 0 })], 0, 0)]
+cc 611f81beb18f25f3587aaffc7f10fa62adf9e890b42663feec20134a51c31fcd # shrinks to before = Container { key: 0, kind: Column, hidden: false, style: 0, children: [Leaf { key: 0, text: 1, hidden: false, style: 1 }] }, rounds = [([(78, 3198540319692337865, 0, Leaf { key: 0, text: 0, hidden: false, style: 0 })], 146, 0)]

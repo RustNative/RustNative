@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use rustnative_core::{
-    AnimatedProperty, AnimatedValue, Frame, NodeId, Point, Rect, Size, Transition, TreeSnapshot,
+    AnimatedProperty, AnimatedValue, Frame, NodeId, Point, Rect, Size, Transition, TreeDiff, TreeOp,
 };
 
 use super::controls;
@@ -46,13 +46,16 @@ impl Renderer {
     /// Finds the appearance transitions `next` starts against the tree on
     /// screen, and pins each at its starting value so applying `next` does
     /// not make it jump before the first frame.
-    pub(crate) fn collect_appearance_transitions(&mut self, next: &TreeSnapshot) {
+    pub(crate) fn collect_appearance_transitions(&mut self, diff: &TreeDiff) {
         let mut found = Vec::new();
-        for node in next.nodes() {
+        // Only the nodes the diff updated can have changed, and it keeps
+        // what each was (L3-F30).
+        for operation in diff.operations() {
+            let TreeOp::Update(node) = operation else { continue };
             if node.transitions.is_empty() {
                 continue;
             }
-            let Some(previous) = self.snapshot.get(node.id) else { continue };
+            let Some(previous) = diff.previous(node.id) else { continue };
             let overrides = self.animated.get(node.id);
             for declared in &node.transitions {
                 let (from, to) = match declared.property {

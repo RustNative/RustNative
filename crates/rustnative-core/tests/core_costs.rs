@@ -279,6 +279,11 @@ fn the_documented_costs_hold() {
          | Tree, per node | {tree:.0} B |\n\
          | Snapshot, per node | {snapshot:.0} B |\n\
          | Allocations, per node | {allocations:.1} |\n\n\
+         A snapshot also keeps each container's child list alive, so the tree it was\n\
+         built from stays in memory while the snapshot does (it is what lets an update\n\
+         skip an unchanged subtree); a runtime that renders through a snapshot keeps\n\
+         that tree anyway, but a host that built a tree only to snapshot it no longer\n\
+         frees it. The snapshot row does not count it.\n\n\
          ## Stack\n\n\
          The smallest thread stack, to 4 KiB, on which a snapshot, a diff, a layout, and\n\
          the tree's drop complete for a chain of nested columns:\n\n\
@@ -294,13 +299,19 @@ fn the_documented_costs_hold() {
          leaves most of the default 1 MiB main-thread stack on Windows for those, and\n\
          `tests/depth.rs` runs every core pass at the limit on a 1 MiB thread in a debug\n\
          build. A real screen is tens of levels deep.\n\n\
-         Both release figures are the floor of the measurement (about the smallest\n\
-         thread stack), now that walking, copying, and dropping a tree do not recurse:\n\
-         they no longer show a per-level cost. What sets the limit is a debug build,\n\
+         Walking, copying, and dropping a tree do not recurse, so what remains per level\n\
+         is the passes that do: at 100 levels that stays under the measurement's floor\n\
+         (about the smallest thread stack), and at 128 the layout pass, whose frame\n\
+         grew with the incremental cache's bookkeeping, shows above it — still an\n\
+         eighth of the default 1 MiB main-thread stack. What sets the limit is a debug build,\n\
          measured by bisection at 256 levels: a render needed 1,039 KiB and a layout\n\
          655 KiB, so at 128 levels a render takes about half of 1 MiB and a layout about\n\
          a third.\n\n\
          ## Worst-case time\n\n\
+         Measured while other builds loaded the machine, so these times are upper\n\
+         bounds: load accounts for most of the 1.6 times the earlier quiet figures that\n\
+         the diff and layout rows show, and the full layout pass also gained per-node\n\
+         bookkeeping for the incremental cache. A quiet re-measure is owed (OWED.md).\n\n\
          | Path | 1,000 nodes | 10,000 nodes |\n|---|---|---|\n\
          | Snapshot | {} | {} |\n\
          | Diff (one leaf changed) | {} | {} |\n\

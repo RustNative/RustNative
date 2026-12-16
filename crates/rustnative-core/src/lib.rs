@@ -384,6 +384,7 @@ pub use animation::{
     AnimatedOverrides, AnimatedProperty, AnimatedValue, Animation, AnimationId, AnimationOwner,
     Easing, Fill, Finished, Frame, FrameClock, ManualFrameClock, MatchedGeometry, MotionPreference,
     NodeOverrides, ReducedMotion, Repeat, TickOutput, Timeline, Transition, matched_geometry,
+    matched_geometry_of,
 };
 pub use application::Application;
 pub use capability::{Capability, PlatformCapabilities, SurfaceKind};

@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use gtk::prelude::*;
 use rustnative_core::{
-    AnimatedProperty, AnimatedValue, Frame, NodeId, Point, Rect, Size, Transition, TreeSnapshot,
+    AnimatedProperty, AnimatedValue, Frame, NodeId, Point, Rect, Size, Transition, TreeDiff, TreeOp,
 };
 
 use super::realization::Renderer;
@@ -44,16 +44,18 @@ impl Renderer {
         std::mem::take(&mut self.removed_nodes)
     }
 
-    /// Finds the appearance transitions `next` starts against the tree on
-    /// screen, and pins each at its starting value so applying `next` does
-    /// not make it jump before the first frame.
-    pub(crate) fn collect_appearance_transitions(&mut self, next: &TreeSnapshot) {
+    /// Finds the appearance transitions `diff` starts against the tree on
+    /// screen, and pins each at its starting value so applying it does not
+    /// make it jump before the first frame. Only the nodes it updated can
+    /// have changed, and it keeps what each was (L3-F30).
+    pub(crate) fn collect_appearance_transitions(&mut self, diff: &TreeDiff) {
         let mut found = Vec::new();
-        for node in next.nodes() {
+        for operation in diff.operations() {
+            let TreeOp::Update(node) = operation else { continue };
             if node.transitions.is_empty() {
                 continue;
             }
-            let Some(previous) = self.snapshot.get(node.id) else { continue };
+            let Some(previous) = diff.previous(node.id) else { continue };
             let overrides = self.animated.get(node.id);
             for declared in &node.transitions {
                 let (from, to) = match declared.property {
@@ -269,17 +271,9 @@ impl Renderer {
         let overrides = self.animated.get(node.id);
         let mut css = String::new();
         if let Some(foreground) = overrides.foreground {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "formatting into a `String` cannot fail"
-            )]
             let _ = write!(css, "color: {}; ", styling::css_color(foreground));
         }
         if let Some(background) = overrides.background {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "formatting into a `String` cannot fail"
-            )]
             let _ = write!(
                 css,
                 "background-color: {}; background-image: none; ",

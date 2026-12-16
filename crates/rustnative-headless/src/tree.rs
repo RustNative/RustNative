@@ -9,9 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, AccessibilityTree, LayoutEngine, Node, NodeId, NodeKind,
-    Overflow, Point, Rect, ResolvedStyle, Size, Tabs, Theme, TreeDiff, TreeNode, TreeOp,
-    TreeSnapshot, VirtualLists, VirtualRange,
+    AccessibilityInfo, AccessibilityRole, AccessibilityTree, LayoutCache, LayoutEngine, Node,
+    NodeId, NodeKind, Overflow, Point, Rect, ResolvedStyle, Size, Tabs, Theme, TreeDiff, TreeNode,
+    TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
 };
 
 use crate::measure::HeadlessMeasurer;
@@ -121,6 +121,16 @@ pub struct HeadlessTree {
     nodes: HashMap<NodeId, RealizedNode>,
     order: Vec<NodeId>,
     snapshot: TreeSnapshot,
+    /// What layout keeps between passes, so a pass redoes only what changed.
+    cache: LayoutCache,
+
+    /// The window size, direction, and safe area last realized for: a
+    /// change to any places every node again.
+    placement: Option<(Size, rustnative_core::LayoutDirection, rustnative_core::EdgeInsets)>,
+    /// Which nodes each node labels (its text names them).
+    labelled: HashMap<NodeId, HashSet<NodeId>>,
+    /// Whether the objects' structure changed since `order` was computed.
+    order_changed: bool,
     accessibility: AccessibilityTree,
     size: Size,
     stats: RealizationStats,
@@ -135,6 +145,12 @@ impl HeadlessTree {
     /// realized before: objects whose identity survives are updated in
     /// place, the rest are created or destroyed, exactly as a native
     /// backend applies a [`TreeDiff`].
+    ///
+    /// Each pass costs what changed (L3-F30): the snapshot is updated in
+    /// place, layout redoes only what the operations can have moved, and
+    /// only the nodes an operation touched, layout moved, or whose name
+    /// depends on one, are realized again — with their descendants only
+    /// where a position, clip, or visibility they inherit changed.
     #[allow(clippy::panic, reason = "an unrealizable tree must fail the test")]
     pub(crate) fn realize(
         &mut self,
@@ -147,140 +163,208 @@ impl HeadlessTree {
     ) {
         // A tree no backend can realize fails the test, rather than leaving
         // the previous realization on screen as if it were this one (L4-F6).
-        let snapshot = match TreeSnapshot::from_node_with_theme(view, theme) {
-            Ok(snapshot) => snapshot,
+        let diff = match self.snapshot.update(view, Some(theme)) {
+            Ok(diff) => diff,
             Err(error) => panic!("the rendered tree cannot be realized: {error}"),
         };
-        let diff = TreeDiff::between(&self.snapshot, &snapshot);
-        if self.apply(&diff, &snapshot) {
+        let touched = self.apply(&diff);
+        if !diff.operations().is_empty() {
             self.stats.updates += 1;
         }
         // The shadow: what the operations built must be what the snapshot
-        // says. A field the diff cannot see fails here, in every test.
+        // says, for every object they touched. A field the diff cannot see
+        // fails here, in every test.
         #[cfg(debug_assertions)]
-        self.check_against(&snapshot);
+        self.check_against(&diff, &touched);
 
         // What each virtual list has measured is kept across realizations,
         // as every backend keeps it (L4-F5), not rebuilt from the estimate.
-        self.lists.sync(&snapshot);
+        self.lists.sync_changes(&diff);
         // Content stays clear of the safe area (`keys::SAFE_AREA`): the
         // root is laid out in what remains, and placed inside the insets.
         let inner = Size::new(
             size.width.saturating_sub(u32::try_from(safe_area.horizontal().max(0)).unwrap_or(0)),
             size.height.saturating_sub(u32::try_from(safe_area.vertical().max(0)).unwrap_or(0)),
         );
+
         let engine = LayoutEngine::new();
-        let mut layout =
-            engine.layout_result_with(&snapshot, inner, &measurer, self.lists.extents());
+        let extents = self.lists.extents();
+        engine.relayout(&mut self.cache, &self.snapshot, inner, &measurer, extents, Some(&diff));
+        let mut moved: HashSet<NodeId> = self.cache.changed().clone();
         // Measuring realized items can move offsets; one more pass places
         // them where they now belong (a measurement does not depend on where
         // the item was placed, so one is enough).
-        if self.lists.record(&layout.measured_items) {
-            layout = engine.layout_result_with(&snapshot, inner, &measurer, self.lists.extents());
+        let items = self.cache.result().measured_items.clone();
+        if self.lists.record(&items) {
+            let extents = self.lists.extents();
+            // The tree has not changed since the pass above: no diff.
+            engine.relayout(&mut self.cache, &self.snapshot, inner, &measurer, extents, None);
+            moved.extend(self.cache.changed().iter().copied());
         }
-        if let Some(root) = snapshot.ordered_nodes().first().map(|node| node.id) {
-            if let Some(rect) = layout.rects.get_mut(&root) {
-                rect.x += safe_area.left(direction);
-                rect.y += safe_area.top;
-            }
-        }
-        let accessibility = AccessibilityTree::from_snapshot(&snapshot);
-        // This backend has no host mirroring of its own, so it places the
-        // physical (mirrored) rectangles — see `LayoutResult::physical_rects`.
-        let physical = layout.physical_rects(&snapshot, direction);
+        self.accessibility.update(&self.snapshot, &diff);
 
+        let snapshot = &self.snapshot;
         if self
             .focused
             .is_some_and(|id| !snapshot.contains(id) || snapshot.is_effectively_hidden(id))
         {
-            self.focused = None;
+            self.set_focused(None);
         }
 
-        let mut nodes = HashMap::new();
-        let mut order = Vec::new();
-        for id in self.applied_order() {
-            let node = &self.objects[&id];
-            let rect = physical.get(&node.id).copied().unwrap_or_default();
-            let (parent_origin, parent_visible) =
-                node.parent.and_then(|parent| nodes.get(&parent)).map_or(
-                    (Point::new(0, 0), Rect::new(0, 0, i32::MAX, i32::MAX)),
-                    |parent: &RealizedNode| {
-                        let scroll = parent.scroll;
-                        (
-                            Point::new(
-                                parent.window_rect.x - scroll.x,
-                                parent.window_rect.y - scroll.y,
-                            ),
-                            parent.visible_rect,
-                        )
-                    },
-                );
-            let window_rect = Rect::new(
-                parent_origin.x + rect.x,
-                parent_origin.y + rect.y,
-                rect.width,
-                rect.height,
-            );
-            let visible_rect = intersect(window_rect, parent_visible);
-            let visible_rect = match node
-                .column_style
-                .map(|style| style.overflow)
-                .or(node.row_style.map(|style| style.overflow))
-            {
-                Some(Overflow::Visible) => window_rect,
-                _ => visible_rect,
-            };
-            let scroll_range =
-                layout.scroll_ranges.get(&node.id).copied().unwrap_or(Size::new(0, 0));
-            let scroll = self
-                .scroll
-                .get(&node.id)
-                .copied()
-                .map_or(Point::new(0, 0), |offset| clamp_scroll(offset, scroll_range));
-            let text = if node.kind == NodeKind::TextInput {
-                self.native_values.get(&node.id).cloned()
-            } else {
-                node.text.clone()
-            };
-            let realized = RealizedNode {
-                id: node.id,
-                key: node.id.local_key(),
-                kind: node.kind,
-                parent: node.parent,
-                children: self.children.get(&Some(node.id)).cloned().unwrap_or_default(),
-                text,
-                rect,
-                window_rect,
-                visible_rect,
-                accessibility: node.accessibility.clone(),
-                name: accessibility.name_of(node.id),
-                disabled: node.disabled,
-                hidden: self.is_effectively_hidden(node.id),
-                focused: self.focused == Some(node.id),
-                style: node.visual_style.clone(),
-                opacity: node.opacity.get(),
-                tabs: node.tabs.clone(),
-                control: node.control.clone(),
-                scroll,
-                scroll_range,
-                item_index: node.item_index,
-            };
-            order.push(node.id);
-            nodes.insert(node.id, realized);
+        // What to realize again.
+        let everything = self.placement != Some((size, direction, safe_area));
+        self.placement = Some((size, direction, safe_area));
+        let mut again: Vec<NodeId> = if everything {
+            self.objects.keys().copied().collect()
+        } else {
+            let mut again: HashSet<NodeId> = moved;
+            again.extend(touched.into_iter().flatten());
+            for operation in diff.operations() {
+                match operation {
+                    TreeOp::Insert(node) | TreeOp::Update(node) | TreeOp::Remove(node) => {
+                        again.insert(node.id);
+                    }
+                    TreeOp::Move { id, .. } => {
+                        again.insert(*id);
+                    }
+                }
+            }
+            // A node named by another's text is named again.
+            let named: Vec<NodeId> =
+                again.iter().filter_map(|id| self.labelled.get(id)).flatten().copied().collect();
+            again.extend(named);
+            again.into_iter().collect()
+        };
+        for id in &again {
+            if !self.objects.contains_key(id) {
+                self.nodes.remove(id);
+            }
         }
-        self.nodes = nodes;
-        self.order = order;
-        self.snapshot = snapshot;
-        self.accessibility = accessibility;
+        again.retain(|id| self.objects.contains_key(id));
+        // Parents first, so each child is placed inside its parent's new
+        // rectangle; a child is realized again only when something it
+        // inherits changed.
+        let depth = |id: NodeId| {
+            let mut depth = 0usize;
+            let mut current = self.objects.get(&id).and_then(|node| node.parent);
+            while let Some(parent) = current {
+                depth += 1;
+                current = self.objects.get(&parent).and_then(|node| node.parent);
+            }
+            depth
+        };
+        let mut queue: std::collections::BTreeMap<usize, Vec<NodeId>> =
+            std::collections::BTreeMap::new();
+        for id in again {
+            queue.entry(depth(id)).or_default().push(id);
+        }
+        let mut done = HashSet::new();
+        while let Some((level, ids)) = queue.pop_first() {
+            for id in ids {
+                if !done.insert(id) {
+                    continue;
+                }
+                if self.realize_node(id, direction, safe_area) {
+                    let children = self.children.get(&Some(id)).cloned().unwrap_or_default();
+                    queue.entry(level + 1).or_default().extend(children);
+                }
+            }
+        }
+        if self.order_changed || everything {
+            self.order = self.applied_order();
+            self.order_changed = false;
+        }
         self.size = size;
+    }
+
+    /// Realizes object `id` again from the snapshot, its layout, and its
+    /// parent's realized geometry; returns whether anything its children
+    /// inherit (window position, clip, visibility, scroll) changed.
+    fn realize_node(
+        &mut self,
+        id: NodeId,
+        direction: rustnative_core::LayoutDirection,
+        safe_area: rustnative_core::EdgeInsets,
+    ) -> bool {
+        let Some(node) = self.objects.get(&id) else { return false };
+        let layout = self.cache.result();
+        // This backend has no host mirroring of its own, so it places the
+        // physical (mirrored) rectangles — see `LayoutResult::physical_rects`.
+        let mut rect = layout.physical_rect(&self.snapshot, direction, id).unwrap_or_default();
+        if node.parent.is_none() {
+            rect.x += safe_area.left(direction);
+            rect.y += safe_area.top;
+        }
+        let parent = node.parent.and_then(|parent| self.nodes.get(&parent));
+        let (parent_origin, parent_visible, parent_hidden) = parent.map_or(
+            (Point::new(0, 0), Rect::new(0, 0, i32::MAX, i32::MAX), false),
+            |parent: &RealizedNode| {
+                let scroll = parent.scroll;
+                (
+                    Point::new(parent.window_rect.x - scroll.x, parent.window_rect.y - scroll.y),
+                    parent.visible_rect,
+                    parent.hidden,
+                )
+            },
+        );
+        let window_rect =
+            Rect::new(parent_origin.x + rect.x, parent_origin.y + rect.y, rect.width, rect.height);
+        let visible_rect = intersect(window_rect, parent_visible);
+        let visible_rect = match node
+            .column_style
+            .map(|style| style.overflow)
+            .or(node.row_style.map(|style| style.overflow))
+        {
+            Some(Overflow::Visible) => window_rect,
+            _ => visible_rect,
+        };
+        let scroll_range = layout.scroll_ranges.get(&id).copied().unwrap_or(Size::new(0, 0));
+        let scroll = self
+            .scroll
+            .get(&id)
+            .copied()
+            .map_or(Point::new(0, 0), |offset| clamp_scroll(offset, scroll_range));
+        let text = if node.kind == NodeKind::TextInput {
+            self.native_values.get(&id).cloned()
+        } else {
+            node.text.clone()
+        };
+        let realized = RealizedNode {
+            id,
+            key: id.local_key(),
+            kind: node.kind,
+            parent: node.parent,
+            children: self.children.get(&Some(id)).cloned().unwrap_or_default(),
+            text,
+            rect,
+            window_rect,
+            visible_rect,
+            accessibility: node.accessibility.clone(),
+            name: self.accessibility.name_of(id),
+            disabled: node.disabled,
+            hidden: parent_hidden || node.hidden,
+            focused: self.focused == Some(id),
+            style: node.visual_style.clone(),
+            opacity: node.opacity.get(),
+            tabs: node.tabs.clone(),
+            control: node.control.clone(),
+            scroll,
+            scroll_range,
+            item_index: node.item_index,
+        };
+        let inherited =
+            |node: &RealizedNode| (node.window_rect, node.visible_rect, node.hidden, node.scroll);
+        let changed = self.nodes.get(&id).is_none_or(|old| inherited(old) != inherited(&realized));
+        self.nodes.insert(id, realized);
+        changed
     }
 
     /// Applies `diff` to the objects exactly as the native backends do:
     /// creation, in-place update, reparenting, and destruction, each from
     /// its operation alone; then every parent an operation touched takes
-    /// its children's order from `next` (the Android and GTK `reorder`).
-    /// Returns whether anything changed.
-    fn apply(&mut self, diff: &TreeDiff, next: &TreeSnapshot) -> bool {
+    /// its children's order from the snapshot (the Android and GTK
+    /// `reorder`). Returns the parents it touched.
+    fn apply(&mut self, diff: &TreeDiff) -> HashSet<Option<NodeId>> {
         let mut touched = HashSet::new();
         for op in diff.operations() {
             match op {
@@ -289,10 +373,16 @@ impl HeadlessTree {
                     touched.insert(node.parent);
                     self.children.entry(node.parent).or_default().push(node.id);
                     self.apply_rendered_value(node);
+                    self.label(node.id, None, node.accessibility.labelled_by_node());
                     self.objects.insert(node.id, node.clone());
                 }
                 TreeOp::Update(node) => {
                     self.apply_rendered_value(node);
+                    let old = self
+                        .objects
+                        .get(&node.id)
+                        .and_then(|old| old.accessibility.labelled_by_node());
+                    self.label(node.id, old, node.accessibility.labelled_by_node());
                     if let Some(object) = self.objects.get_mut(&node.id) {
                         // Where the object sits is a `Move`'s to change.
                         let parent = object.parent;
@@ -317,6 +407,7 @@ impl HeadlessTree {
                             siblings.retain(|child| *child != node.id);
                         }
                         touched.insert(object.parent);
+                        self.label(node.id, object.accessibility.labelled_by_node(), None);
                     }
                     self.children.remove(&Some(node.id));
                     self.native_values.remove(&node.id);
@@ -325,13 +416,38 @@ impl HeadlessTree {
                 }
             }
         }
-        for parent in touched.into_iter().flatten() {
-            let order: Vec<NodeId> = next.children_of(parent).map(|child| child.id).collect();
-            if let Some(children) = self.children.get_mut(&Some(parent)) {
-                children.sort_by_key(|id| order.iter().position(|other| other == id));
+        for parent in &touched {
+            let Some(parent) = parent else {
+                continue;
+            };
+            let order: HashMap<NodeId, usize> = self
+                .snapshot
+                .children_of(*parent)
+                .enumerate()
+                .map(|(index, child)| (child.id, index))
+                .collect();
+            if let Some(children) = self.children.get_mut(&Some(*parent)) {
+                children.sort_by_key(|id| order.get(id).copied());
             }
         }
-        !diff.operations().is_empty()
+        self.order_changed |= !touched.is_empty();
+        touched
+    }
+
+    /// Keeps the index of which nodes each node's text names: `id` was
+    /// labelled by `old` and is now labelled by `new`.
+    fn label(&mut self, id: NodeId, old: Option<NodeId>, new: Option<NodeId>) {
+        if let Some(old) = old {
+            if let Some(sources) = self.labelled.get_mut(&old) {
+                sources.remove(&id);
+                if sources.is_empty() {
+                    self.labelled.remove(&old);
+                }
+            }
+        }
+        if let Some(new) = new {
+            self.labelled.entry(new).or_default().insert(id);
+        }
     }
 
     /// A text field keeps what the person typed until a render supplies a
@@ -360,47 +476,72 @@ impl HeadlessTree {
         order
     }
 
-    /// Whether object `id` is hidden, by its own flag or an ancestor's.
-    fn is_effectively_hidden(&self, id: NodeId) -> bool {
-        let mut current = self.objects.get(&id);
-        while let Some(object) = current {
-            if object.hidden {
-                return true;
-            }
-            current = object.parent.and_then(|parent| self.objects.get(&parent));
-        }
-        false
-    }
-
-    /// The debug shadow (L4.1): the objects the operations built, compared
-    /// with the snapshot they were meant to realize, field by field.
+    /// The debug shadow (L4.1): every object the operations touched,
+    /// compared with the snapshot it was meant to realize, field by field,
+    /// and every list of children they touched, in order. What no operation
+    /// touched was checked when it was last touched.
     ///
     /// # Panics
     ///
     /// When they differ: an object is missing, left over, stale in a named
     /// field, or has its children out of order.
     #[cfg(debug_assertions)]
-    fn check_against(&self, snapshot: &TreeSnapshot) {
+    fn check_against(&self, diff: &TreeDiff, touched: &HashSet<Option<NodeId>>) {
+        let snapshot = &self.snapshot;
         let name = |id: NodeId| id.local_key().unwrap_or_else(|| format!("{id:?}"));
         let mut problems = Vec::new();
-        for expected in snapshot.nodes() {
-            match self.objects.get(&expected.id) {
-                None => problems.push(format!("#{} was never created", name(expected.id))),
+        let mut lists: HashSet<NodeId> = touched.iter().flatten().copied().collect();
+        // A small tree — every test's — is checked whole, so a change no
+        // operation reported is caught too; a large one, where that would
+        // cost the tree on every pass, is checked where operations landed.
+        // ponytail: the threshold keeps the budget tests honest; a sampled
+        // whole check if a large-tree test ever needs the full net.
+        if self.objects.len() <= 1_000 {
+            for expected in snapshot.nodes() {
+                match self.objects.get(&expected.id) {
+                    None => problems.push(format!("#{} was never created", name(expected.id))),
+                    Some(applied) => {
+                        let stale = stale_fields(applied, expected);
+                        if !stale.is_empty() {
+                            problems.push(format!("#{} is stale in {stale:?}", name(expected.id)));
+                        }
+                    }
+                }
+                lists.insert(expected.id);
+            }
+            for id in self.objects.keys().filter(|id| !snapshot.contains(**id)) {
+                problems.push(format!("#{} was never destroyed", name(*id)));
+            }
+        }
+        for op in diff.operations() {
+            let id = match op {
+                TreeOp::Remove(node) => {
+                    if self.objects.contains_key(&node.id) {
+                        problems.push(format!("#{} was never destroyed", name(node.id)));
+                    }
+                    continue;
+                }
+                TreeOp::Insert(node) | TreeOp::Update(node) => node.id,
+                TreeOp::Move { id, .. } => *id,
+            };
+            lists.insert(id);
+            let Some(expected) = snapshot.get(id) else { continue };
+            match self.objects.get(&id) {
+                None => problems.push(format!("#{} was never created", name(id))),
                 Some(applied) => {
                     let stale = stale_fields(applied, expected);
                     if !stale.is_empty() {
-                        problems.push(format!("#{} is stale in {stale:?}", name(expected.id)));
+                        problems.push(format!("#{} is stale in {stale:?}", name(id)));
                     }
                 }
             }
-            let applied = self.children.get(&Some(expected.id)).map_or(&[][..], Vec::as_slice);
-            let wanted: Vec<NodeId> = snapshot.children_of(expected.id).map(|c| c.id).collect();
-            if applied != wanted.as_slice() {
-                problems.push(format!("#{} has its children out of order", name(expected.id)));
-            }
         }
-        for id in self.objects.keys().filter(|id| !snapshot.contains(**id)) {
-            problems.push(format!("#{} was never destroyed", name(*id)));
+        for id in lists.into_iter().filter(|id| snapshot.contains(*id)) {
+            let applied = self.children.get(&Some(id)).map_or(&[][..], Vec::as_slice);
+            let wanted: Vec<NodeId> = snapshot.children_of(id).map(|c| c.id).collect();
+            if applied != wanted.as_slice() {
+                problems.push(format!("#{} has its children out of order", name(id)));
+            }
         }
         assert!(
             problems.is_empty(),

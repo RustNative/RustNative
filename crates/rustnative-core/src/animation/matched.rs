@@ -71,6 +71,79 @@ pub fn matched_geometry<S: std::hash::BuildHasher>(
     matched
 }
 
+/// [`matched_geometry`] from the operations that brought `next` to its
+/// state, for a backend that updates its snapshot in place and so has no
+/// previous one to compare (L3-F30): only the nodes the diff inserted and
+/// removed are looked at. The result is the same; a shared identity is
+/// unique in either tree by the counts `next` keeps and what the diff
+/// changed.
+#[must_use]
+pub fn matched_geometry_of<S: std::hash::BuildHasher>(
+    diff: &crate::reconcile::TreeDiff,
+    previous_rects: &HashMap<NodeId, Rect, S>,
+    next: &TreeSnapshot,
+) -> Vec<MatchedGeometry> {
+    use crate::reconcile::TreeOp;
+
+    let mut leaving: HashMap<NodeId, Option<NodeId>> = HashMap::new();
+    let mut arriving: HashMap<NodeId, Option<NodeId>> = HashMap::new();
+    // How many more nodes carried each shared identity before than now.
+    let mut gone: HashMap<NodeId, isize> = HashMap::new();
+    let unique = |map: &mut HashMap<NodeId, Option<NodeId>>, shared: NodeId, id: NodeId| {
+        map.entry(shared).and_modify(|owner| *owner = None).or_insert(Some(id));
+    };
+    for operation in diff.operations() {
+        match operation {
+            TreeOp::Remove(node) => {
+                if let Some(shared) = node.shared_id {
+                    unique(&mut leaving, shared, node.id);
+                    *gone.entry(shared).or_default() += 1;
+                }
+            }
+            TreeOp::Insert(node) => {
+                if let Some(shared) = node.shared_id {
+                    unique(&mut arriving, shared, node.id);
+                    *gone.entry(shared).or_default() -= 1;
+                }
+            }
+            TreeOp::Update(node) => {
+                let old = diff.previous(node.id).and_then(|old| old.shared_id);
+                if old != node.shared_id {
+                    if let Some(shared) = old {
+                        *gone.entry(shared).or_default() += 1;
+                    }
+                    if let Some(shared) = node.shared_id {
+                        *gone.entry(shared).or_default() -= 1;
+                    }
+                }
+            }
+            TreeOp::Move { .. } => {}
+        }
+    }
+    let mut matched = arriving
+        .into_iter()
+        .filter_map(|(shared, owner)| {
+            let arriving = owner?;
+            let left = (*leaving.get(&shared)?)?;
+            let now = next.shared_count(shared);
+            let before = now.checked_add_signed(gone.get(&shared).copied().unwrap_or(0))?;
+            if now != 1 || before != 1 || left == arriving || next.contains(left) {
+                return None;
+            }
+            let from = *previous_rects.get(&left)?;
+            let transition = next
+                .get(arriving)?
+                .transitions
+                .iter()
+                .find(|declared| declared.property == AnimatedProperty::Position)
+                .map_or(Transition::new(DEFAULT_MOTION), |declared| declared.transition);
+            Some(MatchedGeometry { node: arriving, from, transition })
+        })
+        .collect::<Vec<_>>();
+    matched.sort_by_key(|entry| entry.node);
+    matched
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,5 +163,33 @@ mod tests {
 
         let same = matched_geometry(&previous, &rects, &previous);
         assert!(same.is_empty(), "a node that stays is laid out, not matched");
+    }
+
+    #[test]
+    fn matching_from_a_diff_agrees_with_matching_two_snapshots() {
+        let root = |children: Vec<Node>| Node::column("root", children);
+        let thumb = |key: &str| Node::label(key, "7").with_shared_id("photo");
+        let rects = HashMap::from([
+            (NodeId::from_key("thumb"), Rect::new(10, 20, 30, 40)),
+            (NodeId::from_key("other"), Rect::new(1, 2, 3, 4)),
+        ]);
+        let cases = [
+            (vec![thumb("thumb")], vec![thumb("hero")]),
+            // Still on another node: not unique before, so no match.
+            (vec![thumb("thumb"), thumb("other")], vec![thumb("hero"), thumb("other")]),
+            // Two arrive: not unique after.
+            (vec![thumb("thumb")], vec![thumb("hero"), thumb("hero-2")]),
+            (vec![thumb("thumb")], vec![Node::label("hero", "7")]),
+        ];
+        for (before, after) in cases {
+            let previous = TreeSnapshot::from_node(&root(before)).unwrap();
+            let next = TreeSnapshot::from_node(&root(after.clone())).unwrap();
+            let mut updated = previous.clone();
+            let diff = updated.update(&root(after), None).unwrap();
+            assert_eq!(
+                matched_geometry_of(&diff, &rects, &updated),
+                matched_geometry(&previous, &rects, &next)
+            );
+        }
     }
 }

@@ -21,10 +21,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::diff::{Change, TreeDiff, TreeOp, classify, longest_in_order, tally};
-use super::snapshot::{TreeNode, TreeSnapshot, place_in_list};
+use super::snapshot::{TreeNode, TreeSnapshot, map_node, next_generation, place_in_list};
+
+/// A length mapping: its key, then how horizontal and vertical lengths map.
+type Mapping<'a> = (u64, &'a dyn Fn(i32) -> i32, &'a dyn Fn(i32) -> i32);
 use crate::identity::NodeId;
 use crate::node::{Node, TreeError};
 use crate::style::Theme;
+
+/// A container whose list an update looked at: its list (`None` for one
+/// that is no longer a container) and its children now.
+type Relisted = (NodeId, Option<Arc<Vec<Node>>>, Vec<NodeId>);
 
 /// What one visited node contributes to an update.
 struct Visit<'a> {
@@ -67,12 +74,52 @@ impl TreeSnapshot {
     /// The errors of [`TreeSnapshot::from_node`]: a duplicate node id or a
     /// tree deeper than [`Node::MAX_DEPTH`].
     pub fn update(&mut self, root: &Node, theme: Option<&Theme>) -> Result<TreeDiff, TreeError> {
+        self.update_with(root, theme, None)
+    }
+
+    /// [`Self::update`] for a host whose lengths are mapped at its
+    /// boundary (a terminal's whole cells, see [`Self::map_lengths`]):
+    /// each node visited is mapped by `horizontal` and `vertical`, as
+    /// `map_lengths` would map it. `key` names the mapping — when it
+    /// differs from the last update's, every node is mapped anew.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::update`].
+    pub fn update_mapped(
+        &mut self,
+        root: &Node,
+        theme: Option<&Theme>,
+        key: u64,
+        horizontal: &dyn Fn(i32) -> i32,
+        vertical: &dyn Fn(i32) -> i32,
+    ) -> Result<TreeDiff, TreeError> {
+        self.update_with(root, theme, Some((key, horizontal, vertical)))
+    }
+
+    fn update_with(
+        &mut self,
+        root: &Node,
+        theme: Option<&Theme>,
+        mapping: Option<Mapping<'_>>,
+    ) -> Result<TreeDiff, TreeError> {
         let old_root = self.children.get(&None).and_then(|roots| roots.first()).copied();
-        if self.mapped || self.theme.as_ref() != theme || old_root != Some(root.id()) {
-            let next = match theme {
+        let key = mapping.map(|(key, _, _)| key);
+        if self.mapped
+            || self.mapping != key
+            || self.theme.as_ref() != theme
+            || old_root != Some(root.id())
+        {
+            let mut next = match theme {
                 Some(theme) => Self::from_node_with_theme(root, theme)?,
                 None => Self::from_node(root)?,
             };
+            if let Some((_, horizontal, vertical)) = mapping {
+                for node in next.nodes.values_mut() {
+                    map_node(node, horizontal, vertical);
+                }
+            }
+            next.mapping = key;
             let diff = TreeDiff::between(self, &next);
             *self = next;
             return Ok(diff);
@@ -82,8 +129,11 @@ impl TreeSnapshot {
         // leaves the snapshot as it was.
         let mut fresh: Vec<(TreeNode, usize)> = Vec::new();
         let mut visited: HashSet<NodeId> = HashSet::new();
-        let mut lists: Vec<(NodeId, Arc<Vec<Node>>, Vec<NodeId>)> = Vec::new();
+        // Each container whose list was looked at: its list (None for one
+        // that is no longer a container) and its children now.
+        let mut lists: Vec<Relisted> = Vec::new();
         let mut updates = Vec::new();
+        let mut replaced = HashMap::new();
         let mut geometry = false;
         let mut pending =
             vec![Visit { node: root, parent: None, index: 0, depth: 0, list_count: None }];
@@ -103,6 +153,9 @@ impl TreeSnapshot {
             if let Some(count) = list_count {
                 place_in_list(&mut next, count);
             }
+            if let Some((_, horizontal, vertical)) = mapping {
+                map_node(&mut next, horizontal, vertical);
+            }
             let old = self.nodes.get(&id);
             let mut descend = true;
             if let Some(old) = old {
@@ -111,6 +164,7 @@ impl TreeSnapshot {
                     change => {
                         geometry |= change == Change::Geometry;
                         updates.push(next.clone());
+                        replaced.insert(id, old.clone());
                     }
                 }
                 // Same list, same place in the tree, and the same item
@@ -126,9 +180,14 @@ impl TreeSnapshot {
                         != next.virtualization.map(|style| style.item_count);
             }
             if descend {
+                // A container that became a leaf under the same id has no
+                // children now: its old ones are swept like any dropped.
+                if node.child_list().is_none() && self.sources.contains_key(&id) {
+                    lists.push((id, None, Vec::new()));
+                }
                 if let Some(list) = node.child_list() {
                     let count = next.virtualization.map(|style| style.item_count);
-                    lists.push((id, Arc::clone(list), list.iter().map(Node::id).collect()));
+                    lists.push((id, Some(Arc::clone(list)), list.iter().map(Node::id).collect()));
                     for (index, child) in list.iter().enumerate().rev() {
                         pending.push(Visit {
                             node: child,
@@ -184,6 +243,9 @@ impl TreeSnapshot {
             .iter()
             .filter_map(|id| self.nodes.remove(id).map(|node| (node, self.depths.remove(id))))
             .collect::<Vec<_>>();
+        for (node, _) in &removals {
+            self.count_shared(node.shared_id, -1);
+        }
         for id in &removed {
             self.sources.remove(id);
             self.children.remove(&Some(*id));
@@ -214,13 +276,24 @@ impl TreeSnapshot {
                 Some(_) => {}
             }
         }
+        // What a moved node was, for a backend that needs where it came from.
+        for id in &moves {
+            if let Some(old) = self.nodes.get(id) {
+                replaced.entry(*id).or_insert_with(|| old.clone());
+            }
+        }
         let depth_of: HashMap<NodeId, usize> =
             fresh.iter().map(|(node, depth)| (node.id, *depth)).collect();
         inserts.sort_by_key(|node| depth_of.get(&node.id).copied().unwrap_or(0));
 
         for (id, list, children) in lists {
-            self.sources.insert(id, list);
-            self.children.insert(Some(id), children);
+            if let Some(list) = list {
+                self.sources.insert(id, list);
+                self.children.insert(Some(id), children);
+            } else {
+                self.sources.remove(&id);
+                self.children.remove(&Some(id));
+            }
         }
         // A moved node's old list was looked at again (checked above), so
         // the lists just written no longer name it there.
@@ -228,7 +301,10 @@ impl TreeSnapshot {
         for (node, depth) in fresh {
             self.depths.insert(node.id, depth);
             placed.insert(node.id, (node.parent, node.index));
-            self.nodes.insert(node.id, node);
+            self.count_shared(node.shared_id, 1);
+            if let Some(old) = self.nodes.insert(node.id, node) {
+                self.count_shared(old.shared_id, -1);
+            }
         }
 
         let layout_dirty =
@@ -241,7 +317,9 @@ impl TreeSnapshot {
             let (parent, index) = placed.get(&id)?;
             Some(TreeOp::Move { id, parent: *parent, index: *index })
         }));
-        Ok(TreeDiff::new(operations, layout_dirty))
+        let from = self.generation;
+        self.generation = next_generation();
+        Ok(TreeDiff::new(operations, layout_dirty, (from, self.generation), replaced))
     }
 }
 
@@ -307,7 +385,10 @@ mod tests {
         work
     }
 
-    /// L3.0.4 (L3-F30): one changed leaf among about 10^4 nodes costs at
+    /// L3-F30, the core pipeline's share of L3.0.4 (the end-to-end budget,
+    /// through the component runtime and a backend, is `rustnative-headless`'s
+    /// `one_click_costs_the_same_in_a_window_ten_times_larger`): one changed
+    /// leaf among about 10^4 nodes costs at
     /// most the budgeted ratio more snapshot, diff, and layout work than among about
     /// 10^3 — the cost follows the change, not the tree. Counted in steps
     /// of work, not time.
@@ -325,6 +406,33 @@ mod tests {
         #[allow(clippy::cast_precision_loss, reason = "step counts far below 2^52")]
         let ratio = large as f64 / small as f64;
         assert!(ratio <= max, "10^3: {small} steps, 10^4: {large} steps (budget x{max})");
+    }
+
+    #[test]
+    fn a_mapped_update_equals_a_fresh_snapshot_mapped_whole() {
+        use crate::layout::{LayoutStyle, SizeMode};
+        let cells = |x: i32| (x + 4) / 8 * 8;
+        let rows = |y: i32| (y + 8) / 16 * 16;
+        let view = |width: i32| {
+            Node::column(
+                "root",
+                [
+                    Node::label_with_layout(
+                        "a",
+                        "a",
+                        LayoutStyle::new().width(SizeMode::Fixed(width)),
+                    ),
+                    Node::label("b", "b"),
+                ],
+            )
+        };
+        let mut snapshot = TreeSnapshot::from_node(&view(13)).unwrap();
+        snapshot.update_mapped(&view(13), None, 1, &cells, &rows).unwrap();
+        let diff = snapshot.update_mapped(&view(29), None, 1, &cells, &rows).unwrap();
+        let mut full = TreeSnapshot::from_node(&view(29)).unwrap();
+        full.map_lengths(cells, rows);
+        assert_eq!(snapshot, full);
+        assert!(diff.operations().iter().all(|op| matches!(op, TreeOp::Update(_))));
     }
 
     #[test]

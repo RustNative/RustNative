@@ -48,7 +48,7 @@ mod matched;
 mod overrides;
 mod timeline;
 
-pub use matched::{MatchedGeometry, matched_geometry};
+pub use matched::{MatchedGeometry, matched_geometry, matched_geometry_of};
 pub use overrides::{AnimatedOverrides, NodeOverrides};
 
 pub use easing::Easing;

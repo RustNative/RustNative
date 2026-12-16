@@ -55,6 +55,11 @@ impl HeadlessMeasurer {
 }
 
 impl IntrinsicMeasurer for HeadlessMeasurer {
+    /// The text scale is all that changes what this measurer answers.
+    fn revision(&self) -> u64 {
+        u64::from(self.text_scale.to_bits())
+    }
+
     fn measure(&self, kind: NodeKind, text: Option<&str>, max_width: Option<i32>) -> Size {
         #[allow(
             clippy::cast_possible_truncation,

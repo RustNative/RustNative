@@ -5,7 +5,7 @@
 //! A terminal has no host objects, so a node's host object is its entry
 //! here — keyed by its [`NodeId`], updated in place while its identity
 //! survives a render and destroyed when it does not, exactly as a native
-//! backend applies a [`TreeDiff`]. Each entry carries what a native control
+//! backend applies a [`TreeDiff`](rustnative_core::TreeDiff). Each entry carries what a native control
 //! would keep for itself: the text a person typed (until a render supplies
 //! a different value), the caret and selection, a list's cursor, whether a
 //! select is open, and a container's scroll position.
@@ -14,8 +14,8 @@ use std::collections::HashMap;
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityTree, Control, DrawList, EdgeInsets, ExtentCache,
-    InputInterest, LayoutDirection, LayoutEngine, Node, NodeId, NodeKind, Overflow, Point, Rect,
-    Size, StyleOverride, Tabs, Theme, TreeDiff, TreeOp, TreeSnapshot, VirtualListStyle,
+    InputInterest, LayoutCache, LayoutDirection, LayoutEngine, Node, NodeId, NodeKind, Overflow,
+    Point, Rect, Size, StyleOverride, Tabs, Theme, TreeOp, TreeSnapshot, VirtualListStyle,
 };
 use rustnative_drawlist::{FocusModel, GridMapping, GridRect};
 
@@ -148,6 +148,8 @@ pub struct TuiModel {
     nodes: HashMap<NodeId, RealizedNode>,
     order: Vec<NodeId>,
     snapshot: TreeSnapshot,
+    /// What layout keeps between passes (L3-F30).
+    layout_cache: LayoutCache,
     accessibility: AccessibilityTree,
     size: Size,
     stats: RealizationStats,
@@ -212,12 +214,22 @@ impl TuiModel {
         direction: LayoutDirection,
         safe_area: EdgeInsets,
     ) -> bool {
-        let Ok(mut snapshot) = TreeSnapshot::from_node_with_theme(view, theme) else {
+        // Lengths become whole cells at the boundary (`PLAN.md` 2.11), as
+        // the snapshot is brought up to date in place, visiting only what
+        // changed (L3-F30).
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            mapping.hash(&mut hasher);
+            hasher.finish()
+        };
+        let (horizontal, vertical) = (|x| mapping.snap_width(x), |y| mapping.snap_height(y));
+        let Ok(diff) = self.snapshot.update_mapped(view, Some(theme), key, &horizontal, &vertical)
+        else {
             return false;
         };
-        // Lengths become whole cells at the boundary (`PLAN.md` 2.11).
-        mapping.quantize(&mut snapshot);
-        let diff = TreeDiff::between(&self.snapshot, &snapshot);
+        self.layout_cache.absorb(&self.snapshot, &diff);
+        let snapshot = std::mem::take(&mut self.snapshot);
         let mut changed = self.size != size || self.direction != direction;
         for op in diff.operations() {
             match op {
@@ -266,8 +278,9 @@ impl TuiModel {
             size.width.saturating_sub(u32::try_from(safe_area.horizontal().max(0)).unwrap_or(0)),
             size.height.saturating_sub(u32::try_from(safe_area.vertical().max(0)).unwrap_or(0)),
         );
-        let mut layout =
-            LayoutEngine::new().layout_result_with(&snapshot, inner, measurer, &extents);
+        let mut layout = LayoutEngine::new()
+            .relayout(&mut self.layout_cache, &snapshot, inner, measurer, &extents, None)
+            .clone();
         if let Some(root) = snapshot.ordered_nodes().first().map(|node| node.id) {
             if let Some(rect) = layout.rects.get_mut(&root) {
                 rect.x += safe_area.left(direction);
@@ -621,23 +634,11 @@ impl TuiModel {
             let level =
                 node.parent.and_then(|parent| depth.get(&parent)).map_or(0, |level| level + 1);
             depth.insert(node.id, level);
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "formatting into a `String` cannot fail"
-            )]
             let _ = write!(out, "{:indent$}{:?}", "", node.kind, indent = level * 2);
             if let Some(key) = &node.key {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "formatting into a `String` cannot fail"
-                )]
                 let _ = write!(out, " #{key}");
             }
             let cells = node.cells;
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "formatting into a `String` cannot fail"
-            )]
             let _ = write!(out, " cells[{},{} {}x{}]", cells.x, cells.y, cells.width, cells.height);
             if self.focused == Some(node.id) {
                 out.push_str(" focused");

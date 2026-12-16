@@ -35,11 +35,15 @@ struct MeasureKey {
 #[derive(Debug, Default)]
 pub(crate) struct Measurements {
     measured: RefCell<HashMap<MeasureKey, Size>>,
+    /// Advanced whenever what was measured stops holding, so a layout
+    /// cache measured before lays out anew (`IntrinsicMeasurer::revision`).
+    revision: std::cell::Cell<u64>,
 }
 
 impl Measurements {
     pub(crate) fn forget(&self) {
         self.measured.borrow_mut().clear();
+        self.revision.set(self.revision.get() + 1);
         crate::jni_host::best_effort(Class::Measure, "forget", "()V", &[]);
     }
 }
@@ -116,6 +120,12 @@ impl AndroidMeasurer<'_> {
 }
 
 impl IntrinsicMeasurer for AndroidMeasurer<'_> {
+    /// The cache is forgotten exactly when the theme, density, or font scale
+    /// change, and those are what change these answers.
+    fn revision(&self) -> u64 {
+        self.cache.revision.get()
+    }
+
     fn measure(&self, kind: NodeKind, text: Option<&str>, max_width: Option<i32>) -> Size {
         self.measure_styled(kind, text, max_width, None)
     }

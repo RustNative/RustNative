@@ -1,0 +1,293 @@
+//! L3.0.4 end to end (L3-F30): one event that changes one leaf costs the
+//! same in a window ten times larger — through the component runtime, the
+//! snapshot and diff, layout, and the headless backend's realization.
+//!
+//! Work is counted in heap allocations (a counting allocator), which is
+//! deterministic for a build, so the bound holds on any machine; the time
+//! is printed beside it. A change that resizes its node reflows whatever
+//! shares its space, which is more work and is budgeted separately.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed expectation in an integration test is the test failing"
+)]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use rustnative_core::{Component, ComponentContext, Event, Node, NodeId, Size, Window};
+use rustnative_headless::HeadlessApp;
+
+static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+
+struct Counting;
+
+// SAFETY: every call is passed straight to `System`, which upholds the
+// `GlobalAlloc` contract; the counter is a relaxed atomic increment.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: the caller's contract, passed through.
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: the caller's contract, passed through.
+        unsafe { System.dealloc(pointer, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// How deep the tree is and how a click changes a cell.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Shape {
+    depth: u32,
+    resize: bool,
+}
+
+/// A container of ten child blocks, or a cell at the bottom.
+struct Block {
+    props: BlockProps,
+}
+
+#[derive(Clone, PartialEq, Default)]
+struct BlockProps {
+    path: String,
+    levels: u32,
+    shape: Shape,
+}
+
+impl Component for Block {
+    type Props = BlockProps;
+    type Message = ();
+    fn new(props: BlockProps) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &BlockProps {
+        &self.props
+    }
+    fn set_props(&mut self, props: BlockProps) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let BlockProps { path, levels, shape } = &self.props;
+        let children = (0..10)
+            .map(|index| {
+                let path = format!("{path}.{index}");
+                if *levels == 1 {
+                    context.child_with_props::<Cell, _>(
+                        format!("c{index}"),
+                        CellProps { path, resize: shape.resize },
+                        Cell::new,
+                    )
+                } else {
+                    let props = BlockProps { path, levels: levels - 1, shape: *shape };
+                    context.child_with_props::<Self, _>(format!("b{index}"), props, Self::new)
+                }
+            })
+            .collect::<Vec<_>>();
+        if levels % 2 == 0 {
+            Node::row(path.as_str(), children)
+        } else {
+            Node::column(path.as_str(), children)
+        }
+    }
+}
+
+/// A button that counts its clicks.
+struct Cell {
+    props: CellProps,
+    clicks: u32,
+}
+
+#[derive(Clone, PartialEq, Default)]
+struct CellProps {
+    path: String,
+    resize: bool,
+}
+
+impl Component for Cell {
+    type Props = CellProps;
+    type Message = ();
+    fn new(props: CellProps) -> Self {
+        Self { props, clicks: 0 }
+    }
+    fn props(&self) -> &CellProps {
+        &self.props
+    }
+    fn set_props(&mut self, props: CellProps) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        // The same length whatever the count — a counter ticking — or, to
+        // resize, one more character per click.
+        let text = if self.props.resize {
+            format!("{}{}", self.props.path, "!".repeat(self.clicks as usize))
+        } else {
+            format!("{}#{}", self.props.path, self.clicks % 10)
+        };
+        Node::button("cell", text)
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.clicks += 1;
+        }
+    }
+}
+
+/// The root: one block `depth` levels deep.
+struct Root {
+    shape: Shape,
+}
+
+impl Component for Root {
+    type Props = Shape;
+    type Message = ();
+    fn new(shape: Shape) -> Self {
+        Self { shape }
+    }
+    fn props(&self) -> &Shape {
+        &self.shape
+    }
+    fn set_props(&mut self, shape: Shape) {
+        self.shape = shape;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let props =
+            BlockProps { path: "n".to_owned(), levels: self.shape.depth, shape: self.shape };
+        Node::column("root", [context.child_with_props::<Block, _>("top", props, Block::new)])
+    }
+}
+
+/// The allocation counter is process-wide, so the cases run one at a time.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// What one click on one cell cost.
+struct Cost {
+    /// Allocations of the most allocating of ten clicks.
+    allocations: usize,
+    /// Time of the slowest.
+    time: Duration,
+    /// Nodes in the window.
+    nodes: usize,
+    /// Allocations of the last click, per node whose window rectangle it
+    /// moved (at least one).
+    per_moved: f64,
+    /// How many nodes the last click moved.
+    moved: usize,
+}
+
+fn one_click(depth: u32, resize: bool) -> Cost {
+    let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let shape = Shape { depth, resize };
+    let mut app =
+        HeadlessApp::launch(Window::new("budget", Size::new(4000, 3000)), move || Root::new(shape));
+    let nodes = app.realized().nodes().count();
+    // A cell deep down the third branch at every level.
+    let target: NodeId = app
+        .realized()
+        .nodes()
+        .find(|node| {
+            node.text
+                .as_deref()
+                .is_some_and(|text| text.starts_with(&format!("n{}", ".3".repeat(depth as usize))))
+        })
+        .expect("the target cell")
+        .id;
+    let (mut allocations, mut time, mut last) = (0, Duration::ZERO, 0);
+    let rects = |app: &HeadlessApp| {
+        app.realized().nodes().map(|node| (node.id, node.window_rect)).collect::<Vec<_>>()
+    };
+    let mut before_last = Vec::new();
+    for click in 0..10 {
+        if click == 9 {
+            before_last = rects(&app);
+        }
+        let before = ALLOCATIONS.load(Ordering::Relaxed);
+        let started = Instant::now();
+        app.dispatch(Event::Click { target });
+        time = time.max(started.elapsed());
+        last = ALLOCATIONS.load(Ordering::Relaxed) - before;
+        allocations = allocations.max(last);
+    }
+    let after: std::collections::HashMap<NodeId, rustnative_core::Rect> =
+        rects(&app).into_iter().collect();
+    let moved = before_last.iter().filter(|(id, rect)| after.get(id) != Some(rect)).count();
+    let text = app.realized().get(target).and_then(|node| node.text.clone()).unwrap_or_default();
+    assert!(text.contains('#') || text.ends_with('!'), "the click rendered: {text}");
+    #[allow(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+    let per_moved = last as f64 / moved.max(1) as f64;
+    Cost { allocations, time, nodes, per_moved, moved }
+}
+
+fn ratio(small: usize, large: usize) -> f64 {
+    #[allow(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+    let ratio = large as f64 / small.max(1) as f64;
+    ratio
+}
+
+/// L3.0.4: a click that changes one cell's text without changing its size
+/// costs at most 1.5 times as much among about 10^4 nodes as among about
+/// 10^3 (`budgets/core.toml` `update_ratio_1e4_1e3`), end to end.
+#[test]
+fn one_click_costs_the_same_in_a_window_ten_times_larger() {
+    let (small, large) = (one_click(3, false), one_click(4, false));
+    println!(
+        "same size: {} nodes {} allocations {:?}; {} nodes {} allocations {:?}",
+        small.nodes, small.allocations, small.time, large.nodes, large.allocations, large.time
+    );
+    assert!(large.nodes > 9 * small.nodes);
+    assert!(
+        ratio(small.allocations, large.allocations) <= 1.5,
+        "{} allocations at {} nodes, {} at {}",
+        small.allocations,
+        small.nodes,
+        large.allocations,
+        large.nodes
+    );
+}
+
+/// A click that makes its cell wider changes how its row shares space, so
+/// every sibling in that row moves and is laid out and placed again, with
+/// everything inside it; that row's own width changes in turn, and so on up
+/// while rows share space. How much moves depends on the screen — here the
+/// top row's ten children, a tenth of the window each, all move — so the
+/// budget is per node moved: a click costs what it moved, at most twice as
+/// much per moved node in the larger window (`update_ratio_1e4_1e3` is for
+/// a change that moves nothing).
+#[test]
+fn a_click_that_resizes_its_cell_costs_what_it_moves() {
+    let (small, large) = (one_click(3, true), one_click(4, true));
+    println!(
+        "resize: {} nodes {} moved {:.1} allocations per moved node {:?}; \
+         {} nodes {} moved {:.1} allocations per moved node {:?}",
+        small.nodes,
+        small.moved,
+        small.per_moved,
+        small.time,
+        large.nodes,
+        large.moved,
+        large.per_moved,
+        large.time
+    );
+    assert!(small.moved > 0 && large.moved > 0, "a wider cell moves its row");
+    assert!(
+        large.per_moved <= 2.0 * small.per_moved,
+        "{:.1} allocations per moved node at {} nodes, {:.1} at {}",
+        small.per_moved,
+        small.nodes,
+        large.per_moved,
+        large.nodes
+    );
+}

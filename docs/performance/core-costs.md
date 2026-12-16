@@ -17,6 +17,12 @@ A flat tree of 10,000 labels, and its snapshot:
 | Snapshot, per node | 2367 B |
 | Allocations, per node | 5.0 |
 
+A snapshot also keeps each container's child list alive, so the tree it was
+built from stays in memory while the snapshot does (it is what lets an update
+skip an unchanged subtree); a runtime that renders through a snapshot keeps
+that tree anyway, but a host that built a tree only to snapshot it no longer
+frees it. The snapshot row does not count it.
+
 ## Stack
 
 The smallest thread stack, to 4 KiB, on which a snapshot, a diff, a layout, and
@@ -37,14 +43,21 @@ leaves most of the default 1 MiB main-thread stack on Windows for those, and
 `tests/depth.rs` runs every core pass at the limit on a 1 MiB thread in a debug
 build. A real screen is tens of levels deep.
 
-Both release figures are the floor of the measurement (about the smallest
-thread stack), now that walking, copying, and dropping a tree do not recurse:
-they no longer show a per-level cost. What sets the limit is a debug build,
+Walking, copying, and dropping a tree do not recurse, so what remains per level
+is the passes that do: at 100 levels that stays under the measurement's floor
+(about the smallest thread stack), and at 128 the layout pass, whose frame
+grew with the incremental cache's bookkeeping, shows above it — still an
+eighth of the default 1 MiB main-thread stack. What sets the limit is a debug build,
 measured by bisection at 256 levels: a render needed 1,039 KiB and a layout
 655 KiB, so at 128 levels a render takes about half of 1 MiB and a layout about
 a third.
 
 ## Worst-case time
+
+Measured while other builds loaded the machine, so these times are upper
+bounds: load accounts for most of the 1.6 times the earlier quiet figures that
+the diff and layout rows show, and the full layout pass also gained per-node
+bookkeeping for the incremental cache. A quiet re-measure is owed (`OWED.md`).
 
 | Path | 1,000 nodes | 10,000 nodes |
 |---|---|---|

@@ -42,6 +42,9 @@ pub(crate) struct Prototypes {
     entry: gtk::Entry,
     tabs: gtk::Label,
     measured: RefCell<HashMap<MeasureKey, Size>>,
+    /// Advanced whenever what was measured stops holding, so a layout
+    /// cache measured before lays out anew (`IntrinsicMeasurer::revision`).
+    revision: std::cell::Cell<u64>,
 }
 
 /// What a measurement depends on: what is measured, its text or control,
@@ -63,6 +66,7 @@ impl Prototypes {
     /// Forgets every measurement: the fonts, theme, or text scale changed.
     pub(crate) fn forget(&self) {
         self.measured.borrow_mut().clear();
+        self.revision.set(self.revision.get() + 1);
     }
 
     fn remembered(&self, key: MeasureKey, measure: impl FnOnce() -> Size) -> Size {
@@ -92,6 +96,7 @@ impl Default for Prototypes {
             entry: gtk::Entry::new(),
             tabs,
             measured: RefCell::default(),
+            revision: std::cell::Cell::new(0),
         }
     }
 }
@@ -141,6 +146,12 @@ impl GtkMeasurer<'_> {
 }
 
 impl IntrinsicMeasurer for GtkMeasurer<'_> {
+    /// What the prototypes measured is forgotten exactly when fonts or the
+    /// theme change: that is when these answers change.
+    fn revision(&self) -> u64 {
+        self.prototypes.revision.get()
+    }
+
     fn measure(&self, kind: NodeKind, text: Option<&str>, max_width: Option<i32>) -> Size {
         self.measure_styled(kind, text, max_width, None)
     }

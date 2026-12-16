@@ -75,6 +75,12 @@ fn measuring_font(typography: &Typography, scale: f32) -> HGDIOBJ {
 }
 
 impl IntrinsicMeasurer for WindowsIntrinsicMeasurer {
+    /// Text is measured at the text scale and the DPI; nothing else changes
+    /// what this measurer answers for the same node.
+    fn revision(&self) -> u64 {
+        (u64::from(self.dpi) << 32) | u64::from(self.text_scale.to_bits())
+    }
+
     fn measure_foreign(&self, kind: &str) -> Size {
         super::foreign::preferred_size(kind).unwrap_or(Size::new(0, 0))
     }
@@ -226,10 +232,7 @@ impl WindowsIntrinsicMeasurer {
         // `cast_sign_loss` can't see that guarantee through `.max`, so it
         // is named explicitly here rather than left for a reader to
         // re-derive.
-        #[expect(
-            clippy::cast_sign_loss,
-            reason = "both dimensions are clamped to be non-negative above"
-        )]
+        #[allow(clippy::cast_sign_loss)]
         Size::new(width as u32, height as u32)
     }
 }

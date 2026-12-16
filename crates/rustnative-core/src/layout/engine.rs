@@ -117,6 +117,41 @@ impl LayoutResult {
         directions
     }
 
+    /// [`Self::physical_rects`] for one node, without visiting the rest of
+    /// the tree: its parent's direction is found by walking up from the
+    /// parent (L3-F30).
+    #[must_use]
+    pub fn physical_rect(
+        &self,
+        snapshot: &TreeSnapshot,
+        base: super::LayoutDirection,
+        id: NodeId,
+    ) -> Option<Rect> {
+        let mut rect = *self.rects.get(&id)?;
+        let Some(parent) = snapshot.get(id).and_then(|node| node.parent) else {
+            return Some(rect);
+        };
+        let mut direction = None;
+        let mut current = Some(parent);
+        while let Some(node) = current.and_then(|at| snapshot.get(at)) {
+            if let Some(own) = node.layout.direction {
+                direction = Some(own);
+                break;
+            }
+            current = node.parent;
+        }
+        if direction.unwrap_or(base).is_rtl() {
+            if let Some(parent_rect) = self.rects.get(&parent) {
+                let content_width =
+                    self.content_sizes.get(&parent).map_or(parent_rect.width, |size| {
+                        i32::try_from(size.width).unwrap_or(i32::MAX).max(parent_rect.width)
+                    });
+                rect.x = content_width.saturating_sub(rect.x).saturating_sub(rect.width);
+            }
+        }
+        Some(rect)
+    }
+
     /// The rectangles as a host *without* its own mirroring must place
     /// them: every child of a right-to-left container reflected about the
     /// middle of that container, so start is on the right.
@@ -365,15 +400,22 @@ impl LayoutEngine {
         extents: &HashMap<NodeId, ExtentCache>,
         diff: Option<&TreeDiff>,
     ) -> &'c LayoutResult {
-        let incremental = cache.laid_out && diff.is_some();
+        // The cache answers only for the snapshot it knows and the measurer
+        // it measured with: a diff must lead from that snapshot to this one
+        // (no diff: the tree did not change since, or every diff was
+        // absorbed), or everything is laid out again.
+        if let Some(diff) = diff {
+            cache.absorb(snapshot, diff);
+        }
+        let revision = measurer.revision();
+        let follows = cache.generation == Some(snapshot.generation());
+        let incremental = cache.laid_out && follows && cache.measured_with == Some(revision);
         if !incremental {
             cache.clear();
         }
         cache.result.measured_items.clear();
-        let mut path = HashSet::new();
-        if let Some(diff) = diff.filter(|_| incremental) {
-            cache.forget(snapshot, diff, &mut path);
-        }
+        cache.visited = std::mem::take(&mut cache.removed);
+        let path = std::mem::take(&mut cache.pending);
         // A virtual list and everything above it is always visited (its
         // items may have measured differently since the last pass).
         let mut keep = HashSet::new();
@@ -387,6 +429,8 @@ impl LayoutEngine {
             }
         }
         cache.laid_out = true;
+        cache.generation = Some(snapshot.generation());
+        cache.measured_with = Some(revision);
         let Some(root) = snapshot.root() else {
             return &cache.result;
         };
@@ -406,6 +450,7 @@ impl LayoutEngine {
             heights: RefCell::new(std::mem::take(&mut cache.heights)),
             parents: RefCell::new(std::mem::take(&mut cache.parents)),
             lists: RefCell::new(std::mem::take(&mut cache.lists)),
+            visited: RefCell::new(std::mem::take(&mut cache.visited)),
             everything: !incremental,
             path,
             keep,
@@ -415,12 +460,16 @@ impl LayoutEngine {
         cache.heights = pass.heights.into_inner();
         cache.parents = pass.parents.into_inner();
         cache.lists = pass.lists.into_inner();
+        cache.visited = pass.visited.into_inner();
         &cache.result
     }
 }
 
-/// Each node's natural box heights, by the box width asked about.
-type Heights = HashMap<NodeId, Vec<(Option<i32>, i32)>>;
+/// Each node's natural box heights at the last few box widths asked about
+/// (newest first): a pass asks a node at one or two widths, so a few
+/// slots answer a pass, and a cache kept across a window resized through
+/// hundreds of widths stays bounded.
+type Heights = HashMap<NodeId, [Option<(Option<i32>, i32)>; 3]>;
 
 /// What a layout keeps between passes so the next one redoes only what
 /// changed (see [`LayoutEngine::relayout`]).
@@ -437,6 +486,17 @@ pub struct LayoutCache {
     /// The virtual lists in the tree.
     lists: HashSet<NodeId>,
     laid_out: bool,
+    /// The generation of the snapshot last laid out.
+    generation: Option<u64>,
+    /// The revision of the measurer last measured with.
+    measured_with: Option<u64>,
+    /// The nodes the last pass laid out, or that went: everything whose
+    /// geometry may differ from the pass before.
+    visited: HashSet<NodeId>,
+    /// What absorbed diffs changed and the next pass must lay out: the
+    /// touched nodes and their ancestors, and the nodes removed.
+    pending: HashSet<NodeId>,
+    removed: HashSet<NodeId>,
 }
 
 impl LayoutCache {
@@ -444,6 +504,44 @@ impl LayoutCache {
     #[must_use]
     pub fn result(&self) -> &LayoutResult {
         &self.result
+    }
+
+    /// The nodes whose geometry the last pass may have changed: each one it
+    /// laid out (rather than kept), and each one an operation removed. A
+    /// backend applies these and leaves every other native object where it
+    /// is; after a full pass it is every node.
+    #[must_use]
+    pub fn changed(&self) -> &HashSet<NodeId> {
+        &self.visited
+    }
+
+    /// Takes in what `diff` — the operations that just brought `snapshot`
+    /// to its state, from the snapshot this cache last knew — can have
+    /// moved, for the next [`LayoutEngine::relayout`] to lay out. A host
+    /// absorbs every diff as it applies it, whether or not it lays out
+    /// then, and passes no diff to `relayout`.
+    ///
+    /// A diff that does not lead from the snapshot this cache knows is a
+    /// caller's mistake: loud in a debug build, and otherwise the cache
+    /// starts over, so the next pass lays everything out.
+    pub fn absorb(&mut self, snapshot: &TreeSnapshot, diff: &TreeDiff) {
+        if !self.laid_out {
+            return;
+        }
+        let (from, to) = diff.generations();
+        let follows = self.generation == Some(from) && to == snapshot.generation();
+        debug_assert!(
+            follows,
+            "a diff that does not lead from the snapshot this layout cache knows"
+        );
+        if !follows {
+            self.clear();
+            return;
+        }
+        let mut path = std::mem::take(&mut self.pending);
+        self.forget(snapshot, diff, &mut path);
+        self.pending = path;
+        self.generation = Some(to);
     }
 
     /// Forgets everything, so the next pass lays out from scratch.
@@ -485,6 +583,8 @@ impl LayoutCache {
                     self.result.clips.remove(&node.id);
                     self.result.content_sizes.remove(&node.id);
                     self.result.scroll_ranges.remove(&node.id);
+                    self.removed.insert(node.id);
+                    self.pending.remove(&node.id);
                 }
             }
         }
@@ -535,6 +635,8 @@ struct Pass<'a, M> {
     parents: RefCell<HashMap<NodeId, Option<NodeId>>>,
     /// The virtual lists met.
     lists: RefCell<HashSet<NodeId>>,
+    /// The nodes laid out (not kept) this pass.
+    visited: RefCell<HashSet<NodeId>>,
     /// Whether every node is laid out (a first or full pass), rather than
     /// only what `path` and `keep` name and what moved.
     everything: bool,
@@ -562,12 +664,15 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         }
         tally(1);
         self.parents.borrow_mut().insert(node.id, node.parent);
+        self.visited.borrow_mut().insert(node.id);
         if node.virtualization.is_some() {
             self.lists.borrow_mut().insert(node.id);
         }
-        result.clips.remove(&node.id);
-        result.content_sizes.remove(&node.id);
-        result.scroll_ranges.remove(&node.id);
+        if !self.everything {
+            result.clips.remove(&node.id);
+            result.content_sizes.remove(&node.id);
+            result.scroll_ranges.remove(&node.id);
+        }
         // Rectangles are always expressed in the coordinate space of the
         // node's native parent. Descendants therefore start from (0, 0)
         // inside their own native container instead of inheriting the
@@ -1114,7 +1219,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
     /// its content measures, within its constraints.
     fn natural_height(&self, node: &TreeNode, width: Option<i32>) -> i32 {
         let known = self.heights.borrow().get(&node.id).and_then(|known| {
-            known.iter().find(|(asked, _)| *asked == width).map(|(_, height)| *height)
+            known.iter().flatten().find(|(asked, _)| *asked == width).map(|(_, height)| *height)
         });
         if let Some(height) = known {
             return height;
@@ -1125,7 +1230,9 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             SizeMode::Auto | SizeMode::Fill => self.content_height(node, width),
         };
         let height = node.layout.constraints.clamp_height(height);
-        self.heights.borrow_mut().entry(node.id).or_default().push((width, height));
+        let mut heights = self.heights.borrow_mut();
+        let slots = heights.entry(node.id).or_default();
+        *slots = [Some((width, height)), slots[0], slots[1]];
         height
     }
 

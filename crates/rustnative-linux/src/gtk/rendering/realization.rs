@@ -25,8 +25,8 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
-    AnimatedOverrides, LayoutDirection, LayoutEngine, LayoutResult, NodeId, NodeKind, Point, Rect,
-    Size, Theme, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
+    AnimatedOverrides, LayoutCache, LayoutDirection, LayoutEngine, LayoutResult, NodeId, NodeKind,
+    Point, Rect, Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
 };
 
 use super::controls;
@@ -72,6 +72,8 @@ pub(crate) struct Renderer {
     /// The last layout's content sizes (for the inspector and scrolling).
     content_sizes: HashMap<NodeId, Size>,
     engine: LayoutEngine,
+    /// What layout keeps between passes (L3-F30).
+    layout_cache: LayoutCache,
     prototypes: Prototypes,
     pub(super) styles: Rc<RefCell<StyleSheet>>,
     pub(super) theme: Theme,
@@ -114,6 +116,7 @@ impl Renderer {
             placed: HashMap::new(),
             content_sizes: HashMap::new(),
             engine: LayoutEngine,
+            layout_cache: LayoutCache::default(),
             prototypes: Prototypes::default(),
             styles,
             theme: Theme::default(),
@@ -168,28 +171,31 @@ impl Renderer {
         window_root: &RnLayout,
         size: Size,
     ) -> Result<bool, Error> {
-        let next =
-            TreeSnapshot::from_node_with_theme(root, theme).map_err(|error| match error {
-                rustnative_core::TreeError::DuplicateNodeId(id) => {
-                    Error::DuplicateNodeId { node: id }
-                }
-                rustnative_core::TreeError::TooDeep { limit } => Error::TreeTooDeep { limit },
-            })?;
-        let diff = TreeDiff::between(&self.snapshot, &next);
         // Which item each list is scrolled to, captured against the tree
-        // still on screen: the operations below may remove the items that
-        // answer it.
-        if diff.invalidates_layout() && !self.virtual_lists.is_empty() {
+        // still on screen, before the snapshot moves on: the operations
+        // below may remove the items that answer it.
+        if !self.virtual_lists.is_empty() {
             let Self { virtual_lists, snapshot, registry, .. } = self;
             virtual_lists.capture_anchors(
                 |id| scroll_offset(registry, id),
                 |list, index| item_at(snapshot, list, index),
             );
         }
+        // The snapshot is brought up to date in place, visiting only what
+        // changed (L3-F30); on an error it stays as it was.
+        let diff = self.snapshot.update(root, Some(theme)).map_err(|error| match error {
+            rustnative_core::TreeError::DuplicateNodeId(id) => Error::DuplicateNodeId { node: id },
+            rustnative_core::TreeError::TooDeep { limit } => Error::TreeTooDeep { limit },
+        })?;
+        self.layout_cache.absorb(&self.snapshot, &diff);
+        if !diff.invalidates_layout() {
+            // Nothing moved, so no list needs putting back.
+            self.virtual_lists.forget_anchors();
+        }
         // Before the operations: they apply the new tree, and a transition
         // must start from what is on screen.
-        self.matched = rustnative_core::matched_geometry(&self.snapshot, &self.placed, &next);
-        self.collect_appearance_transitions(&next);
+        self.matched = rustnative_core::matched_geometry_of(&diff, &self.placed, &self.snapshot);
+        self.collect_appearance_transitions(&diff);
         let theme_changed = &self.theme != theme;
         self.theme = theme.clone();
         let direction_changed = std::mem::replace(&mut self.direction, direction) != direction;
@@ -201,9 +207,8 @@ impl Renderer {
 
         let mut touched_parents: HashSet<Option<NodeId>> = HashSet::new();
         let mut replaced = false;
-        // The new snapshot answers "what are this node's children" while
-        // operations run; the old one answers "what was it".
-        let previous = std::mem::replace(&mut self.snapshot, next);
+        // The snapshot answers "what are this node's children" while
+        // operations run; the diff answers "what was it".
         for operation in diff.operations() {
             match operation {
                 TreeOp::Insert(node) => {
@@ -231,12 +236,12 @@ impl Renderer {
                 }
                 TreeOp::Move { id, parent, .. } => {
                     touched_parents.insert(*parent);
-                    touched_parents.insert(previous.get(*id).and_then(|node| node.parent));
+                    touched_parents.insert(diff.previous(*id).and_then(|node| node.parent));
                     self.reparent(*id, *parent, window_root);
                 }
                 TreeOp::Remove(node) => {
                     touched_parents.insert(node.parent);
-                    if is_virtual_item(&previous, node) {
+                    if is_virtual_item(&self.snapshot, node) {
                         self.park(node, window_root);
                     } else {
                         self.remove(node.id);
@@ -249,7 +254,7 @@ impl Renderer {
             unparent(&object.widget);
             self.registry.destroyed += 1;
         }
-        self.virtual_lists.sync(&self.snapshot);
+        self.virtual_lists.sync_changes(&diff);
         if restyle_all {
             for node in self.snapshot.nodes().cloned().collect::<Vec<_>>() {
                 self.apply_appearance(&node);
@@ -527,21 +532,19 @@ impl Renderer {
     /// depend on where the item was placed).
     fn lay_out(&mut self, size: Size) -> LayoutResult {
         let measurer = GtkMeasurer::new(&self.prototypes, &self.styles);
-        let output = self.engine.layout_result_with(
-            &self.snapshot,
-            size,
-            &measurer,
-            self.virtual_lists.extents(),
-        );
-        if !self.virtual_lists.record(&output.measured_items) {
-            return output;
+        let Self { engine, layout_cache, snapshot, virtual_lists, .. } = self;
+        // Every diff was absorbed as it was applied, so no diff here: the
+        // cache lays out only what those diffs can have moved (L3-F30).
+        engine.relayout(layout_cache, snapshot, size, &measurer, virtual_lists.extents(), None);
+        let items = layout_cache.result().measured_items.clone();
+        if virtual_lists.record(&items) {
+            let extents = virtual_lists.extents();
+            engine.relayout(layout_cache, snapshot, size, &measurer, extents, None);
         }
-        self.engine.layout_result_with(
-            &self.snapshot,
-            size,
-            &measurer,
-            self.virtual_lists.extents(),
-        )
+        // ponytail: the caller places every widget from a whole result, so
+        // this copies it; placing only `layout_cache.changed()` (as Windows
+        // does) when a profile asks for it.
+        layout_cache.result().clone()
     }
 
     /// Scrolls each virtual list back to its anchored item, now that the
@@ -601,6 +604,7 @@ impl Renderer {
             self.remove(id);
         }
         self.snapshot = TreeSnapshot::default();
+        self.layout_cache.clear();
     }
 
     /// Whether `kind` is a container (its focusability is the framework's).

@@ -245,6 +245,22 @@ pub struct TreeSnapshot {
     /// Whether a host mapped this snapshot's lengths (see
     /// [`Self::map_lengths`]); an update of a mapped snapshot starts over.
     pub(super) mapped: bool,
+    /// The key of the length mapping `Self::update_mapped` applied, if it
+    /// mapped this snapshot; an update under another key starts over.
+    pub(super) mapping: Option<u64>,
+    /// Which state of which snapshot this is: new on every build, update,
+    /// and mapping, so a diff can say which two states it leads between
+    /// and a layout cache can refuse a diff that does not follow it.
+    pub(super) generation: u64,
+    /// How many nodes carry each shared identity, so matched geometry can
+    /// tell a unique one without visiting the tree.
+    pub(super) shared: HashMap<NodeId, usize>,
+}
+
+/// A fresh snapshot generation.
+pub(super) fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Two snapshots are equal when they hold the same resolved nodes in the
@@ -278,6 +294,7 @@ impl TreeSnapshot {
         let mut children: HashMap<Option<NodeId>, Vec<NodeId>> = HashMap::new();
         let mut depths = HashMap::new();
         let mut sources = HashMap::new();
+        let mut shared: HashMap<NodeId, usize> = HashMap::new();
         root.visit(&mut |node, parent, index| {
             let id = node.id();
             let depth = parent
@@ -286,6 +303,9 @@ impl TreeSnapshot {
             nodes.insert(id, TreeNode::from_node(node, parent, index));
             children.entry(parent).or_default().push(id);
             depths.insert(id, depth);
+            if let Some(identity) = node.shared_id() {
+                *shared.entry(identity).or_default() += 1;
+            }
             if let Some(list) = node.child_list() {
                 sources.insert(id, Arc::clone(list));
                 // A container without children still has a (empty) list.
@@ -308,7 +328,17 @@ impl TreeSnapshot {
             }
         }
 
-        Ok(Self { nodes, children, depths, sources, theme: None, mapped: false })
+        Ok(Self {
+            nodes,
+            children,
+            depths,
+            sources,
+            theme: None,
+            mapped: false,
+            mapping: None,
+            generation: next_generation(),
+            shared,
+        })
     }
 
     /// Builds a snapshot whose `visual_style` on every node is fully resolved
@@ -362,65 +392,16 @@ impl TreeSnapshot {
     /// assert_eq!(root.column_style.unwrap().padding, EdgeInsets { top: 32, end: 24, bottom: 32, start: 24 });
     /// ```
     pub fn map_lengths(&mut self, horizontal: impl Fn(i32) -> i32, vertical: impl Fn(i32) -> i32) {
-        use crate::layout::{Constraints, EdgeInsets, SizeMode, Track};
-        let insets = |insets: EdgeInsets| EdgeInsets {
-            top: vertical(insets.top),
-            end: horizontal(insets.end),
-            bottom: vertical(insets.bottom),
-            start: horizontal(insets.start),
-        };
-        let size = |mode: SizeMode, axis: &dyn Fn(i32) -> i32| match mode {
-            SizeMode::Fixed(value) => SizeMode::Fixed(axis(value)),
-            other => other,
-        };
-        // Lengths a host mapped are not what the next tree states, so an
-        // update of this snapshot starts over (see `Self::update`).
+        // Lengths a host mapped are not what the next tree states, so a
+        // plain update of this snapshot starts over (see `Self::update`;
+        // `Self::update_mapped` maps as it goes instead).
         self.mapped = true;
+        self.mapping = None;
+        self.generation = next_generation();
         for node in self.nodes.values_mut() {
-            let layout = &mut node.layout;
-            layout.width = size(layout.width, &horizontal);
-            layout.height = size(layout.height, &vertical);
-            layout.margin = insets(layout.margin);
-            let old = layout.constraints;
-            let mut constraints = Constraints::new()
-                .with_min_width(horizontal(old.min_width()))
-                .with_min_height(vertical(old.min_height()));
-            if let Some(max) = old.max_width() {
-                constraints = constraints.with_max_width(horizontal(max));
-            }
-            if let Some(max) = old.max_height() {
-                constraints = constraints.with_max_height(vertical(max));
-            }
-            layout.constraints = constraints;
-            if let Some(style) = &mut node.column_style {
-                style.padding = insets(style.padding);
-                style.gap = vertical(style.gap);
-            }
-            if let Some(style) = &mut node.row_style {
-                style.padding = insets(style.padding);
-                style.gap = horizontal(style.gap);
-            }
-            if let Some(grid) = &mut node.grid {
-                grid.padding = insets(grid.padding);
-                grid.gap = vertical(grid.gap);
-                for track in &mut grid.columns {
-                    if let Track::Fixed(value) = track {
-                        *value = horizontal(*value);
-                    }
-                }
-                for track in &mut grid.rows {
-                    if let Track::Fixed(value) = track {
-                        *value = vertical(*value);
-                    }
-                }
-            }
-            if let Some(padding) = node.visual_style.properties().padding_override() {
-                let style = node.visual_style.properties().clone().padding(insets(padding));
-                node.visual_style = ResolvedStyle::new(style, node.visual_style.state());
-            }
+            map_node(node, &horizontal, &vertical);
         }
     }
-
     /// Returns node `id`'s resolved data, if it exists in this snapshot.
     #[must_use]
     pub fn get(&self, id: NodeId) -> Option<&TreeNode> {
@@ -440,10 +421,42 @@ impl TreeSnapshot {
         false
     }
 
+    /// How many nodes carry the shared identity `identity`.
+    pub(crate) fn shared_count(&self, identity: NodeId) -> usize {
+        self.shared.get(&identity).copied().unwrap_or(0)
+    }
+
+    /// Adds `change` to the count of `identity`, if there is one.
+    pub(super) fn count_shared(&mut self, identity: Option<NodeId>, change: isize) {
+        let Some(identity) = identity else { return };
+        let count = self.shared.entry(identity).or_default();
+        *count = count.saturating_add_signed(change);
+        if *count == 0 {
+            self.shared.remove(&identity);
+        }
+    }
+
+    /// This snapshot's state (see the field).
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// The root node, if the snapshot has one.
     #[must_use]
     pub fn root(&self) -> Option<&TreeNode> {
         self.children.get(&None).and_then(|roots| roots.first()).and_then(|id| self.nodes.get(id))
+    }
+
+    /// How many nodes this snapshot holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Whether this snapshot holds no node.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
     }
 
     /// Returns whether `id` names a node in this snapshot.
@@ -482,6 +495,65 @@ impl TreeSnapshot {
     }
 }
 
+/// [`TreeSnapshot::map_lengths`] for one node.
+pub(super) fn map_node(
+    node: &mut TreeNode,
+    horizontal: &dyn Fn(i32) -> i32,
+    vertical: &dyn Fn(i32) -> i32,
+) {
+    use crate::layout::{Constraints, EdgeInsets, SizeMode, Track};
+    let insets = |insets: EdgeInsets| EdgeInsets {
+        top: vertical(insets.top),
+        end: horizontal(insets.end),
+        bottom: vertical(insets.bottom),
+        start: horizontal(insets.start),
+    };
+    let size = |mode: SizeMode, axis: &dyn Fn(i32) -> i32| match mode {
+        SizeMode::Fixed(value) => SizeMode::Fixed(axis(value)),
+        other => other,
+    };
+    let layout = &mut node.layout;
+    layout.width = size(layout.width, horizontal);
+    layout.height = size(layout.height, vertical);
+    layout.margin = insets(layout.margin);
+    let old = layout.constraints;
+    let mut constraints = Constraints::new()
+        .with_min_width(horizontal(old.min_width()))
+        .with_min_height(vertical(old.min_height()));
+    if let Some(max) = old.max_width() {
+        constraints = constraints.with_max_width(horizontal(max));
+    }
+    if let Some(max) = old.max_height() {
+        constraints = constraints.with_max_height(vertical(max));
+    }
+    layout.constraints = constraints;
+    if let Some(style) = &mut node.column_style {
+        style.padding = insets(style.padding);
+        style.gap = vertical(style.gap);
+    }
+    if let Some(style) = &mut node.row_style {
+        style.padding = insets(style.padding);
+        style.gap = horizontal(style.gap);
+    }
+    if let Some(grid) = &mut node.grid {
+        grid.padding = insets(grid.padding);
+        grid.gap = vertical(grid.gap);
+        for track in &mut grid.columns {
+            if let Track::Fixed(value) = track {
+                *value = horizontal(*value);
+            }
+        }
+        for track in &mut grid.rows {
+            if let Track::Fixed(value) = track {
+                *value = vertical(*value);
+            }
+        }
+    }
+    if let Some(padding) = node.visual_style.properties().padding_override() {
+        let style = node.visual_style.properties().clone().padding(insets(padding));
+        node.visual_style = ResolvedStyle::new(style, node.visual_style.state());
+    }
+}
 fn collect_ordered_nodes<'a>(
     snapshot: &'a TreeSnapshot,
     id: NodeId,

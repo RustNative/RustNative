@@ -54,11 +54,17 @@ pub(crate) fn resolve_tree(
     reads
 }
 
-/// Whether `node` or anything under it has declarations to resolve.
-fn declares(node: &Node) -> bool {
-    let mut any = false;
-    node.visit(&mut |node, _, _| any |= !node.declarations().is_empty());
-    any
+/// Whether `node` or anything under it has declarations to resolve,
+/// stopping at the first one found.
+pub(crate) fn declares(node: &Node) -> bool {
+    let mut pending = vec![node];
+    while let Some(node) = pending.pop() {
+        if !node.declarations().is_empty() {
+            return true;
+        }
+        pending.extend(node.child_nodes());
+    }
+    false
 }
 
 const fn control_state(state: State) -> ControlState {

@@ -145,6 +145,22 @@ pub struct ComponentTree {
     node_owners: HashMap<NodeId, (ComponentId, NodeId)>,
     /// Each local key's owners, with the global id each gave it.
     local_node_owners: HashMap<NodeId, Vec<(ComponentId, NodeId)>>,
+    /// The node ids each component has registered in `node_owners`, and
+    /// the components whose registration is out of date: the owner maps
+    /// are brought up to date for those alone after a render (L3-F30).
+    owned: HashMap<ComponentId, Vec<(NodeId, NodeId)>>,
+    owners_changed: HashSet<ComponentId>,
+    /// The components whose output (with their children's) carries style
+    /// declarations; while none does, styles need no resolving pass.
+    declaring: HashSet<ComponentId>,
+    /// Where each component's output sits: whether a node above its root
+    /// hides it, whether one makes it inert (hidden or disabled), and
+    /// whether its parent's placement hides its root.
+    above: HashMap<ComponentId, (bool, bool, bool)>,
+    /// Where each component's output root sits in its parent's output, as
+    /// child indices: found once by search, then checked and reused, so
+    /// splicing a re-rendered child costs its path, not its parent's tree.
+    placements: HashMap<ComponentId, Vec<usize>>,
     generation: u64,
     next_component_id: u64,
     root_view: Option<Node>,
@@ -288,6 +304,11 @@ impl ComponentTree {
             pending_children: HashMap::new(),
             node_owners: HashMap::new(),
             local_node_owners: HashMap::new(),
+            owned: HashMap::new(),
+            owners_changed: HashSet::new(),
+            declaring: HashSet::new(),
+            above: HashMap::new(),
+            placements: HashMap::new(),
             generation: 0,
             next_component_id: 1,
             root_view: None,
@@ -428,13 +449,19 @@ impl ComponentTree {
             self.on_path.clear();
             self.dirty.clear();
             let mut root = root;
+            // Only a disabled command changes anything, and most windows
+            // declare none: then the tree is not walked at all.
             let commands = &self.commands;
-            root.apply_command_states(&|id| {
-                commands.state(id, &[]).is_none_or(crate::command::Command::is_enabled)
-            });
+            if commands.commands().any(|command| !command.is_enabled()) {
+                root.apply_command_states(&|id| {
+                    commands.state(id, &[]).is_none_or(crate::command::Command::is_enabled)
+                });
+            }
             self.root_view = Some(root);
             self.rebuild_node_owners();
-            self.update_visibility();
+            let rendered =
+                self.render_log.iter().map(|record| record.component).collect::<Vec<_>>();
+            self.update_visibility_of(&rendered);
             self.resolve_styles();
             self.commit_effects();
             force = false;
@@ -531,6 +558,7 @@ impl ComponentTree {
                     entry.children.values().copied().collect::<Vec<_>>(),
                 )
             };
+            let mut deepest = 0;
             for child in children {
                 if self.dirty.contains_key(&child) || self.on_path.contains(&child) {
                     // The child's own previous output: what it set on its
@@ -541,15 +569,25 @@ impl ComponentTree {
                         .and_then(|entry| entry.view.as_ref())
                         .map(|own| (own.id(), own.is_hidden(), own.item_index()));
                     let fresh = self.render_or_reuse(child, generation);
+                    let fresh_depth = fresh.depth();
                     if let Some((previous_root, hidden, index)) = previous_root {
-                        replace_subtree(&mut view, previous_root, fresh, (hidden, index));
+                        let known = self.placements.get(&child).cloned();
+                        if let Some(path) =
+                            replace_subtree(&mut view, previous_root, fresh, (hidden, index), known)
+                        {
+                            deepest = deepest.max(path.len() + fresh_depth);
+                            self.placements.insert(child, path);
+                        }
                     }
                 } else {
                     self.mark_used(child, generation);
                 }
             }
-            // A deeper child spliced into a parent that fit can exceed it.
-            self.cut_too_deep(id, &mut view);
+            // A deeper child spliced into a parent that fit can exceed it;
+            // measured where it was spliced, not over the whole output.
+            if deepest > Node::MAX_DEPTH {
+                self.cut_too_deep(id, &mut view);
+            }
             if let Some(entry) = self.components.get_mut(&id) {
                 entry.view = Some(view.clone());
             }
@@ -568,16 +606,12 @@ impl ComponentTree {
         }
     }
 
+    /// Marks `id` used in this pass. Only a rendered parent prunes, and
+    /// only its own children, so a reused component's descendants need no
+    /// mark: marking them all cost every pass the whole tree (L3-F30).
     fn mark_used(&mut self, id: ComponentId, generation: u64) {
-        let children = match self.components.get_mut(&id) {
-            Some(entry) => {
-                entry.used_generation = generation;
-                entry.children.values().copied().collect::<Vec<_>>()
-            }
-            None => return,
-        };
-        for child in children {
-            self.mark_used(child, generation);
+        if let Some(entry) = self.components.get_mut(&id) {
+            entry.used_generation = generation;
         }
     }
 
@@ -604,8 +638,9 @@ impl ComponentTree {
     /// environment — the environment of the component that rendered it.
     fn resolve_styles(&mut self) {
         let Some(mut root) = self.root_view.take() else { return };
-        let mut any = false;
-        root.visit(&mut |node, _, _| any |= !node.declarations().is_empty());
+        // Known per component as each renders, so a window styled without
+        // declarations is not walked to find that out (L3-F30).
+        let any = !self.declaring.is_empty();
         if !any {
             self.unresolved_root = None;
             self.root_view = Some(root);
@@ -1007,14 +1042,19 @@ impl ComponentTree {
         }
         // A node bound to a command invokes it when activated.
         if let Event::Click { target } = &event {
-            let bound = self.root_view.as_ref().and_then(|root| {
-                let mut found = None;
-                root.visit(&mut |node, _, _| {
-                    if node.id() == *target {
-                        found = node.command();
-                    }
-                });
-                found
+            // Looked up in the owning component's output, not the tree.
+            let view = self
+                .node_owners
+                .get(target)
+                .and_then(|(owner, _)| self.components.get(owner)?.view.as_ref())
+                .or(self.root_view.as_ref());
+            let bound = view.and_then(|view| {
+                let path = path_to(view, *target)?;
+                let mut node = view;
+                for index in path {
+                    node = &node.child_nodes()[index];
+                }
+                node.command()
             });
             if let Some(command) = bound {
                 return self.invoke_command(command, Some(*target));
@@ -1066,8 +1106,13 @@ impl ComponentTree {
     /// through a container, or is not in the rendered view at all (refused
     /// too: input for a node a person cannot see is never theirs).
     fn is_inert(&self, global: NodeId) -> bool {
-        fn inert(node: &Node, target: NodeId, above: bool) -> Option<bool> {
-            let here = above || node.is_disabled() || node.is_hidden();
+        fn inert(
+            node: &Node,
+            target: NodeId,
+            above: bool,
+            disabled_command: &dyn Fn(&Node) -> bool,
+        ) -> Option<bool> {
+            let here = above || node.is_disabled() || node.is_hidden() || disabled_command(node);
             if node.id() == target {
                 return Some(here);
             }
@@ -1084,9 +1129,31 @@ impl ComponentTree {
                 | Node::TabBar(_)
                 | Node::Control(_) => return None,
             };
-            children.iter().find_map(|child| inert(child, target, here))
+            children.iter().find_map(|child| inert(child, target, here, disabled_command))
         }
-        self.root_view.as_ref().and_then(|root| inert(root, global, false)).unwrap_or(true)
+        // Searched in the owning component's own output, from what sits
+        // above it, rather than from the root: an event costs its target's
+        // component, not the tree (L3-F30). A command's disabled state is
+        // folded in here as the render folds it into the assembled view.
+        let commands = &self.commands;
+        let disabled_command = |node: &Node| {
+            node.command().is_some_and(|id| {
+                commands.state(id, &[]).is_some_and(|command| !command.is_enabled())
+            })
+        };
+        let start = self.node_owners.get(&global).and_then(|(owner, _)| {
+            let view = self.components.get(owner)?.view.as_ref()?;
+            let above = self.above.get(owner).is_some_and(|(_, inert, imposed)| *inert || *imposed);
+            Some((view, above))
+        });
+        let (view, above) = match start {
+            Some(found) => found,
+            None => match &self.root_view {
+                Some(root) => (root, false),
+                None => return true,
+            },
+        };
+        inert(view, global, above, &disabled_command).unwrap_or(true)
     }
 
     /// Delivers every completed background-task result to its owning
@@ -1569,6 +1636,12 @@ impl ComponentTree {
             &mut node_ids,
             &mut self.pending_render_errors,
         );
+        self.owners_changed.insert(id);
+        if crate::style::declares(&node) {
+            self.declaring.insert(id);
+        } else {
+            self.declaring.remove(&id);
+        }
         entry.view = Some(node.clone());
         entry.node_ids = node_ids;
         entry.children = self.pending_children.remove(&id).unwrap_or_default();
@@ -1693,12 +1766,28 @@ impl ComponentTree {
         entry.effects.clear();
     }
 
+    /// Brings the node-owner maps up to date for the components whose node
+    /// ids changed since the last time (rendered or removed), and for no
+    /// other: a render costs its own output here, not the tree (L3-F30).
     fn rebuild_node_owners(&mut self) {
-        self.node_owners.clear();
-        self.local_node_owners.clear();
-        for (component, entry) in &self.components {
-            for (global, local) in &entry.node_ids {
-                let previous = self.node_owners.insert(*global, (*component, *local));
+        let changed = std::mem::take(&mut self.owners_changed);
+        for component in changed {
+            for (global, local) in self.owned.remove(&component).unwrap_or_default() {
+                if self.node_owners.get(&global).is_some_and(|(owner, _)| *owner == component) {
+                    self.node_owners.remove(&global);
+                }
+                if let Some(owners) = self.local_node_owners.get_mut(&local) {
+                    owners.retain(|(owner, _)| *owner != component);
+                    if owners.is_empty() {
+                        self.local_node_owners.remove(&local);
+                    }
+                }
+            }
+            let Some(entry) = self.components.get(&component) else { continue };
+            let pairs: Vec<(NodeId, NodeId)> =
+                entry.node_ids.iter().map(|(global, local)| (*global, *local)).collect();
+            for (global, local) in &pairs {
+                let previous = self.node_owners.insert(*global, (component, *local));
                 // Not a `RenderError`: given the collision-free identity
                 // model in `crate::identity` and the duplicate-key check
                 // already performed per-component in
@@ -1708,14 +1797,14 @@ impl ComponentTree {
                 // user-triggerable composition mistake — see
                 // `RenderError`'s docs for that distinction.
                 debug_assert!(
-                    previous.is_none(),
+                    previous.is_none_or(|(owner, _)| owner == component),
                     "duplicate node identity after component composition: {global:?}"
                 );
-                self.local_node_owners.entry(*local).or_default().push((*component, *global));
+                self.local_node_owners.entry(*local).or_default().push((component, *global));
             }
+            self.owned.insert(component, pairs);
         }
     }
-
     fn prune_unused_children(&mut self, parent: ComponentId, generation: u64) {
         let stale = self
             .components
@@ -1782,6 +1871,11 @@ impl ComponentTree {
     /// Drops the invalidation and environment bookkeeping of a removed
     /// component.
     fn forget(&mut self, id: ComponentId) {
+        self.owners_changed.insert(id);
+        self.declaring.remove(&id);
+        self.above.remove(&id);
+        self.hidden.remove(&id);
+        self.placements.remove(&id);
         self.parents.remove(&id);
         self.dirty.remove(&id);
         self.provided.remove(&id);
@@ -1967,26 +2061,64 @@ fn keep_placement(previous: &Node, fresh: Node, own: (bool, Option<usize>)) -> N
 }
 
 /// Replaces the subtree rooted at `target` inside `root` with `fresh`,
-/// returning whether it was found. How a reused component's output takes a
+/// returning the child indices leading to it (`None`: not found), looked
+/// at first where known says it was. How a
+/// reused component's output takes a
 /// re-rendered child's new output without the parent rendering again.
 fn replace_subtree(
     root: &mut Node,
     target: NodeId,
     fresh: Node,
     own: (bool, Option<usize>),
-) -> bool {
+    known: Option<Vec<usize>>,
+) -> Option<Vec<usize>> {
     if root.id() == target {
         *root = keep_placement(root, fresh, own);
-        return true;
+        return Some(Vec::new());
     }
-    // Searched without changing anything, then entered on the one path
-    // to the target, so only the containers on that path stop sharing
-    // their children with the cached outputs they came from (L3-F30).
-    if !root.child_nodes().iter().any(|child| child.contains_id(target)) {
-        return false;
+    // Found in one search that stops at the target, then entered on that
+    // one path, so only the containers on it stop sharing their children
+    // with the cached outputs they came from (L3-F30).
+    // Where it was last time, if it is still there; else searched for.
+    let path = known
+        .filter(|path| node_at(root, path).is_some_and(|node| node.id() == target))
+        .or_else(|| path_to(root, target))?;
+    let mut at = root;
+    for index in &path {
+        at = &mut at.child_nodes_mut()[*index];
     }
-    root.child_nodes_mut()
-        .iter_mut()
-        .find(|child| child.contains_id(target))
-        .is_some_and(|child| replace_subtree(child, target, fresh, own))
+    *at = keep_placement(at, fresh, own);
+    Some(path)
+}
+
+/// The node at `path` (child indices) below `root`, if there is one.
+fn node_at<'a>(root: &'a Node, path: &[usize]) -> Option<&'a Node> {
+    path.iter().try_fold(root, |node, index| node.child_nodes().get(*index))
+}
+
+/// The child indices leading from `root` to the node `target`, found
+/// depth-first without recursion, stopping at the first match.
+fn path_to(root: &Node, target: NodeId) -> Option<Vec<usize>> {
+    let mut path: Vec<usize> = Vec::new();
+    let mut nodes: Vec<&Node> = vec![root];
+    let mut next_child: Vec<usize> = vec![0];
+    while let Some(node) = nodes.last() {
+        if node.id() == target {
+            return Some(path);
+        }
+        let index = *next_child.last().unwrap_or(&0);
+        if let Some(child) = node.child_nodes().get(index) {
+            if let Some(last) = next_child.last_mut() {
+                *last += 1;
+            }
+            path.push(index);
+            nodes.push(child);
+            next_child.push(0);
+        } else {
+            nodes.pop();
+            next_child.pop();
+            path.pop();
+        }
+    }
+    None
 }

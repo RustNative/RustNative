@@ -135,6 +135,136 @@ impl AccessibilityTree {
         tree
     }
 
+    /// Brings this projection up to date with `snapshot`, which `diff`
+    /// just brought to its current state (L3-F30): every node an operation
+    /// touched is projected again with its subtree, and the element list of
+    /// its nearest exposed ancestor is rebuilt; nothing else is visited.
+    /// The result equals [`Self::from_snapshot`] of `snapshot`.
+    pub fn update(&mut self, snapshot: &TreeSnapshot, diff: &crate::reconcile::TreeDiff) {
+        use crate::reconcile::TreeOp;
+
+        let mut touched = Vec::new();
+        for operation in diff.operations() {
+            match operation {
+                TreeOp::Remove(node) => self.forget(node.id),
+                TreeOp::Insert(node) | TreeOp::Update(node) => touched.push(node.id),
+                TreeOp::Move { id, .. } => touched.push(*id),
+            }
+        }
+        let mut lists = Vec::new();
+        for id in touched {
+            if !snapshot.contains(id) {
+                continue;
+            }
+            // Out with whatever this subtree projected before.
+            let mut pending = vec![id];
+            while let Some(at) = pending.pop() {
+                self.forget(at);
+                pending.extend(snapshot.children_of(at).map(|child| child.id));
+            }
+            // Its place: hidden with an ancestor, or under the nearest
+            // exposed one.
+            let mut hidden = false;
+            let mut exposed = None;
+            let mut current = snapshot.get(id).and_then(|node| node.parent);
+            while let Some(at) = current.and_then(|at| snapshot.get(at)) {
+                hidden |= at.hidden;
+                if exposed.is_none() && at.accessibility.role() != AccessibilityRole::None {
+                    exposed = Some(at.id);
+                }
+                current = at.parent;
+            }
+            if !hidden {
+                self.project(snapshot, id, exposed);
+            }
+            lists.push(exposed);
+        }
+        for parent in lists {
+            self.relist(snapshot, parent);
+        }
+    }
+
+    /// Removes `id`'s element, from its parent's list too.
+    fn forget(&mut self, id: NodeId) {
+        if let Some(node) = self.nodes.remove(&id) {
+            if let Some(siblings) = self.children.get_mut(&node.parent) {
+                siblings.retain(|sibling| *sibling != id);
+                if siblings.is_empty() {
+                    self.children.remove(&node.parent);
+                }
+            }
+        }
+        self.children.remove(&Some(id));
+    }
+
+    /// Projects `root`'s subtree, whose nearest exposed ancestor is
+    /// `exposed`; the lists of exposed nodes inside it are filled here, and
+    /// `exposed`'s own list is left to [`Self::relist`].
+    fn project(&mut self, snapshot: &TreeSnapshot, root: NodeId, exposed: Option<NodeId>) {
+        let mut pending = vec![(root, exposed)];
+        let mut lists = Vec::new();
+        while let Some((id, inherited)) = pending.pop() {
+            let Some(node) = snapshot.get(id) else { continue };
+            if node.hidden {
+                continue;
+            }
+            let is_exposed = node.accessibility.role() != AccessibilityRole::None;
+            if is_exposed {
+                self.nodes.insert(
+                    id,
+                    AccessibleNode {
+                        id,
+                        info: node.accessibility.clone(),
+                        parent: inherited,
+                        text: node.text.clone(),
+                        disabled: node.disabled,
+                    },
+                );
+            }
+            let below = if is_exposed { Some(id) } else { inherited };
+            let children = snapshot.children_of(id).map(|child| child.id).collect::<Vec<_>>();
+            for child in children.into_iter().rev() {
+                pending.push((child, below));
+            }
+            if is_exposed {
+                lists.push(id);
+            }
+        }
+        for id in lists {
+            self.relist(snapshot, Some(id));
+        }
+    }
+
+    /// Rebuilds `parent`'s element list: its exposed descendants reached
+    /// through structure alone, in declarative order.
+    fn relist(&mut self, snapshot: &TreeSnapshot, parent: Option<NodeId>) {
+        let mut list = Vec::new();
+        let mut pending: Vec<NodeId> = match parent {
+            Some(id) => snapshot.children_of(id).map(|child| child.id).collect(),
+            None => snapshot.root().map(|root| root.id).into_iter().collect(),
+        };
+        pending.reverse();
+        while let Some(id) = pending.pop() {
+            let Some(node) = snapshot.get(id) else { continue };
+            if node.hidden {
+                continue;
+            }
+            if node.accessibility.role() == AccessibilityRole::None {
+                let mut children =
+                    snapshot.children_of(id).map(|child| child.id).collect::<Vec<_>>();
+                children.reverse();
+                pending.extend(children);
+            } else if self.nodes.contains_key(&id) {
+                list.push(id);
+            }
+        }
+        if list.is_empty() {
+            self.children.remove(&parent);
+        } else {
+            self.children.insert(parent, list);
+        }
+    }
+
     /// The element for `id`, if it is exposed.
     #[must_use]
     pub fn node(&self, id: NodeId) -> Option<&AccessibleNode> {

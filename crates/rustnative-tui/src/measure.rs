@@ -60,6 +60,14 @@ impl TuiMeasurer {
 }
 
 impl IntrinsicMeasurer for TuiMeasurer {
+    /// The cell size and the width rules are all that decide these answers.
+    fn revision(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        format!("{self:?}").hash(&mut hasher);
+        hasher.finish()
+    }
+
     fn measure(&self, kind: NodeKind, text: Option<&str>, max_width: Option<i32>) -> Size {
         let text = text.unwrap_or("");
         let available = self.available(max_width);

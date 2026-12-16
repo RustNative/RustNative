@@ -76,6 +76,14 @@ pub trait IntrinsicMeasurer {
         }
     }
 
+    /// A number that changes whenever this measurer's answers may change —
+    /// a text scale, a DPI, a font set. A layout cache measured with one
+    /// revision lays out from scratch under another (see
+    /// [`crate::LayoutEngine::relayout`]), so a host never has to remember
+    /// to clear it. Measurers whose answers never change keep the default.
+    fn revision(&self) -> u64 {
+        0
+    }
     /// The natural size of a foreign object of the given factory `kind`
     /// ([`crate::Node::foreign`]): what the backend's factory reports, or
     /// nothing (the layout must size it) when this measurer knows none.

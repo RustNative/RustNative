@@ -55,18 +55,42 @@ pub enum TreeOp {
 pub struct TreeDiff {
     operations: Vec<TreeOp>,
     layout_dirty: bool,
+    /// The generations of the snapshots this diff leads from and to.
+    generations: (u64, u64),
+    /// What each updated node was before, for a backend that animates from
+    /// the old value without keeping the old snapshot.
+    previous: std::collections::HashMap<NodeId, TreeNode>,
 }
 
 impl TreeDiff {
     /// A diff of `operations`, whose geometry effect is `layout_dirty`.
-    pub(super) fn new(operations: Vec<TreeOp>, layout_dirty: bool) -> Self {
-        Self { operations, layout_dirty }
+    pub(super) fn new(
+        operations: Vec<TreeOp>,
+        layout_dirty: bool,
+        generations: (u64, u64),
+        previous: std::collections::HashMap<NodeId, TreeNode>,
+    ) -> Self {
+        Self { operations, layout_dirty, generations, previous }
+    }
+
+    /// What node `id` was before this diff, if an [`TreeOp::Update`] or a
+    /// [`TreeOp::Move`] here changed it (a move: where it came from): what a backend animates from, now that the snapshot it
+    /// came from is updated in place (L3-F30).
+    #[must_use]
+    pub fn previous(&self, id: NodeId) -> Option<&TreeNode> {
+        self.previous.get(&id)
+    }
+
+    /// The generations of the snapshots this diff leads from and to.
+    pub(crate) fn generations(&self) -> (u64, u64) {
+        self.generations
     }
 
     /// Computes the operations needed to turn `previous` into `next`.
     pub fn between(previous: &TreeSnapshot, next: &TreeSnapshot) -> Self {
         let mut operations = Vec::new();
         let mut layout_dirty = false;
+        let mut replaced = std::collections::HashMap::new();
 
         // Remove deepest descendants first so platform backends can safely
         // dispose child objects before their logical parents.
@@ -97,15 +121,28 @@ impl TreeDiff {
                 change => {
                     layout_dirty |= change == Change::Geometry;
                     operations.push(TreeOp::Update(node.clone()));
+                    replaced.insert(node.id, previous_node.clone());
                 }
             }
         }
 
         let moves = moves(previous, next);
+        for op in &moves {
+            if let TreeOp::Move { id, .. } = op {
+                if let Some(old) = previous.get(*id) {
+                    replaced.entry(*id).or_insert_with(|| old.clone());
+                }
+            }
+        }
         layout_dirty |= !moves.is_empty();
         operations.extend(moves);
 
-        Self { operations, layout_dirty }
+        Self {
+            operations,
+            layout_dirty,
+            generations: (previous.generation(), next.generation()),
+            previous: replaced,
+        }
     }
 
     /// The operations a backend must apply, in dependency-safe order
