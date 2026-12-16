@@ -94,17 +94,40 @@ pub fn find_browser() -> Option<PathBuf> {
 
 /// Where Node.js is, if it is installed: the generated-JavaScript unit
 /// tests run their programs in it.
+///
+/// # Panics
+///
+/// `RUSTNATIVE_NODE_REQUIRED` is set (CI sets it where Node is installed)
+/// and no Node is found: a required instrument that is missing fails the
+/// test instead of skipping it.
 #[must_use]
 pub fn find_node() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("RUSTNATIVE_NODE") {
+    node_in(
+        std::env::var_os("RUSTNATIVE_NODE"),
+        std::env::var_os("PATH"),
+        std::env::var_os("RUSTNATIVE_NODE_REQUIRED").is_some(),
+    )
+}
+
+fn node_in(
+    explicit: Option<std::ffi::OsString>,
+    search: Option<std::ffi::OsString>,
+    required: bool,
+) -> Option<PathBuf> {
+    if let Some(path) = explicit {
         return Some(PathBuf::from(path));
     }
     let name = if cfg!(windows) { "node.exe" } else { "node" };
-    std::env::var_os("PATH")
+    let found = search
         .into_iter()
         .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
         .map(|directory| directory.join(name))
-        .find(|path| path.is_file())
+        .find(|path| path.is_file());
+    assert!(
+        found.is_some() || !required,
+        "Node.js is required (RUSTNATIVE_NODE_REQUIRED) but none is on PATH (set RUSTNATIVE_NODE)"
+    );
+    found
 }
 
 struct Connection {
@@ -1042,5 +1065,25 @@ pub fn browser_or_skip(test: &str) -> Option<Browser> {
             None
         }
         Err(error) => panic!("{test}: the browser did not start: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::node_in;
+
+    // L11-F2: CI sets `RUSTNATIVE_NODE_REQUIRED` so a runner image without
+    // Node fails the translator's differential tests instead of skipping them.
+    #[test]
+    #[should_panic(expected = "Node.js is required")]
+    fn a_required_node_that_is_missing_fails_instead_of_skipping() {
+        let _ = node_in(None, Some(std::ffi::OsString::new()), true);
+    }
+
+    #[test]
+    fn a_missing_node_skips_when_not_required() {
+        assert_eq!(node_in(None, Some(std::ffi::OsString::new()), false), None);
+        let explicit = Some(std::ffi::OsString::from("node-here"));
+        assert_eq!(node_in(explicit, None, true), Some("node-here".into()));
     }
 }

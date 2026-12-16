@@ -21,10 +21,17 @@ if [[ "$server" != "wayland" && "$server" != "x11" && "$server" != "xvfb" ]] || 
     exit 2
 fi
 
+# Everything this run starts or creates is undone by the one EXIT trap
+# (L4-F22: a second `trap … EXIT` replaced this one, and the display
+# server outlived the run). Add to these lists; never set another trap.
 cleanup_pids=()
+cleanup_dirs=()
 cleanup() {
     for pid in "${cleanup_pids[@]:-}"; do
         [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
+    done
+    for dir in "${cleanup_dirs[@]:-}"; do
+        [[ -n "$dir" ]] && rm -rf "$dir"
     done
 }
 trap cleanup EXIT
@@ -110,7 +117,7 @@ export NO_AT_BRIDGE=0
 # from one distribution to the next — taking names the tests' fakes must own
 # and routing dialogs to a portal instead of GTK's in-process chooser.
 bus_dir="$(mktemp -d)"
-trap 'rm -rf "$bus_dir"' EXIT
+cleanup_dirs+=("$bus_dir")
 mkdir -p "$bus_dir/services"
 for dir in /usr/share/dbus-1/services /usr/local/share/dbus-1/services; do
     [[ -f "$dir/org.a11y.Bus.service" ]] && ln -sf "$dir/org.a11y.Bus.service" "$bus_dir/services/"
