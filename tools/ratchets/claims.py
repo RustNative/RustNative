@@ -14,19 +14,24 @@ Usage: python3 -I tools/ratchets/claims.py [--self-test]
      holds a `/`.
    A reference is read as:
    - `<file>.rs::[<module>::]<name>`: a file whose path ends with `<file>.rs`
-     exists and defines the test `<name>`;
-   - `[<crate>::][<module>::…]<name>`, lower case: `<name>` is a test or a
-     module in the file of `<module>` (one ending `<module>.rs` or
-     `<module>/mod.rs`; the segments after the longest prefix that is a file
-     are inline modules), or anywhere when no module is given (in a table, a
+     exists, holds the inline modules named, and defines `<name>`;
+   - `[<crate>::][<module>::…]<name>`, lower case: either the whole path is
+     a module (`<path>.rs`, `<path>/mod.rs`, or an inline `mod` in the file
+     of the path before it), or `<module>::…` is a module (the longest
+     prefix that is a file, then inline modules in it) whose file defines
+     `<name>`; with no module, `<name>` is defined anywhere (in a table, a
      single word with no `_` is not read as a reference);
    - a path with a `/`: a file or directory whose path ends with it exists;
    anything else (types, constants, JavaScript, prose, URLs, addresses that
-   start with `/`, patterns with `<`, `{` or `*`) is not checked. A test is
-   a `fn` at the start of a line (so not one in a comment) under an
-   attribute naming `test` (`#[test]`, `#[tokio::test]`, …), inside a
-   `proptest!` block, or a non-private `fn` (a shared suite, a device test
-   a harness registers, the API a row cites); a private helper is not one.
+   start with `/`, patterns with `<`, `{` or `*`) is not checked.
+   "Defines" means a test in a table's test column, and any `fn` in prose
+   or after the word `API` in a table (API `native_handle`: an item a row
+   relies on). A test is a `fn` at the start of a line (so not one in a
+   comment) under an attribute naming `test` (`#[test]`, `#[tokio::test]`,
+   …), inside a `proptest!` block, registered with a harness
+   (`("module::name", module::name)`, the Android device tests' table), or
+   a shared suite (a `fn` taking a `ConformanceHost`, which every backend's
+   tests run); a `pub fn` is not one.
    In a column that is a backend's (its `name` in `docs/status.toml`), a
    reference resolves only in that backend's `crates` and the shared ones
    (`SHARED`: the core and the conformance suites every backend runs),
@@ -69,10 +74,19 @@ STATES = ("complete", "built", "planned")
 WORKING = re.compile(r"The working backends? (?:are|is)\s(.*?)\.(?:\s|$)", re.S)
 
 
+class Defined:
+    """What a Rust file defines: its tests, every `fn` (test or not), and
+    its inline modules."""
+
+    def __init__(self, tests, items, modules):
+        self.tests, self.items, self.modules = tests, items, modules
+
+
 def tests_in(text):
-    """The names of the tests (as defined above) and the inline modules a
-    Rust file defines."""
-    names = set()
+    """What a Rust file defines (see `Defined`). A test is a `fn` at the
+    start of a line under an attribute naming `test`, or inside a
+    `proptest!` block."""
+    tests, items, modules = set(), set(), set()
     lines = text.splitlines()
     depth, proptest_depth = 0, None
     for i, line in enumerate(lines):
@@ -80,9 +94,10 @@ def tests_in(text):
             proptest_depth = depth
         module = MOD.match(line)
         if module:
-            names.add(module.group(1))
+            modules.add(module.group(1))
         match = FN.match(line)
         if match:
+            items.add(match.group(1))
             # The attributes and comments above it, which may span lines.
             j, attributed = i - 1, False
             while j >= 0:
@@ -91,25 +106,41 @@ def tests_in(text):
                     break
                 attributed |= bool(TEST_ATTRIBUTE.search(above))
                 j -= 1
-            public = line.lstrip().startswith("pub")
-            if attributed or public or proptest_depth is not None:
-                names.add(match.group(1))
+            # A shared suite: run against every backend's host by a test.
+            suite = "ConformanceHost" in " ".join(lines[i : i + 3])
+            if attributed or suite or proptest_depth is not None:
+                tests.add(match.group(1))
         depth += line.count("{") - line.count("}")
         if proptest_depth is not None and depth <= proptest_depth:
             proptest_depth = None
-    return names
+    return Defined(tests, items, modules)
+
+
+# A test harness's registry entry: `("module::name", module::name)`, the
+# Android device tests' table (`device_tests/mod.rs`).
+REGISTERED = re.compile(r'"((?:\w+::)+)(\w+)",\s*\1\2\s*[,)]')
 
 
 def index(root):
-    """Every `.rs` file under `crates/` and `examples/` → the tests it defines."""
-    files = {}
+    """Every `.rs` file under `crates/` and `examples/` → what it defines
+    (`Defined`), with the tests a harness registers marked in the file that
+    defines them."""
+    files, texts = {}, {}
     for top in ("crates", "examples"):
         for path in (root / top).rglob("*.rs"):
-            if "target" in path.relative_to(root).parts:
+            rel = path.relative_to(root)
+            if "target" in rel.parts:
                 continue
-            files[path.relative_to(root).as_posix()] = tests_in(
-                path.read_text(encoding="utf-8", errors="replace")
-            )
+            texts[rel.as_posix()] = path.read_text(encoding="utf-8", errors="replace")
+            files[rel.as_posix()] = tests_in(texts[rel.as_posix()])
+    for rel, text in texts.items():
+        here = pathlib.PurePosixPath(rel)
+        module_dir = here.parent if here.name in ("mod.rs", "lib.rs", "main.rs") else here.with_suffix("")
+        for modules, name in REGISTERED.findall(text):
+            target = module_dir.joinpath(*modules.strip(":").split("::"))
+            for candidate in (f"{target}.rs", f"{target}/mod.rs"):
+                if candidate in files:
+                    files[candidate].tests.add(name)
     return files
 
 
@@ -155,26 +186,38 @@ class Resolver:
     def where(scope):
         return f" in {', '.join(scope)}" if scope else " under crates/ or examples/"
 
-    def module_files(self, modules, scope):
-        """The files that hold `modules`' code: the longest prefix of them
-        that is a file (what follows it is inline)."""
+    def files_of(self, modules, scope):
+        """The files whose whole path is `modules` (`a/b.rs` or `a/b/mod.rs`)."""
+        rel = "/".join(modules)
+        ends = (f"/{rel}.rs", f"/{rel}/mod.rs")
+        return [p for p in self.files if self.in_scope(p, scope) and p.endswith(ends)]
+
+    def holders(self, modules, scope):
+        """The files that hold the code of module path `modules`: the files
+        of its longest prefix that is a file, provided each segment after it
+        is an inline module there. Empty when no prefix is a file or a
+        segment after it is not an inline module."""
         for k in range(len(modules), 0, -1):
-            rel = "/".join(modules[:k])
-            ends = (f"/{rel}.rs", f"/{rel}/mod.rs")
-            found = [p for p in self.files if self.in_scope(p, scope) and p.endswith(ends)]
+            found = self.files_of(modules[:k], scope)
             if found:
-                return found
+                inline = modules[k:]
+                return [p for p in found if all(m in self.files[p].modules for m in inline)]
         return []
 
-    def check(self, span, scope, test_column):
+    def check(self, span, scope, test_column, api=False):
         """Why `span` names nothing, or None. `scope` is the crates a backend
-        column resolves in (None: anywhere)."""
+        column resolves in (None: anywhere). In a test column the name must
+        be a test; in prose any `fn` will do."""
+        if api:
+            test_column = False
+        defines = (lambda d, n: n in d.tests) if test_column else (lambda d, n: n in d.items)
+        kind = "test" if test_column else "test or fn"
         if any(mark in span for mark in "*<{ ") or "://" in span:
             return None
         if ".rs::" in span:
             file, rest = span.split(".rs::", 1)
             file += ".rs"
-            name = rest.split("::")[-1]
+            *inline, name = rest.split("::")
             if re.match(r"(crates/)?rustnative[-\w]*/", file):
                 scope = None
             candidates = [
@@ -184,8 +227,11 @@ class Resolver:
             ]
             if not candidates:
                 return f"names no file ending in {file}" + self.where(scope)
-            if not any(name in self.files[p] for p in candidates):
-                return f"names no test `{name}` in {file}"
+            candidates = [p for p in candidates if all(m in self.files[p].modules for m in inline)]
+            if not candidates:
+                return f"names no module {'::'.join(inline)} in {file}"
+            if not any(defines(self.files[p], name) for p in candidates):
+                return f"names no {kind} `{name}` in {file}"
             return None
         if span.startswith("/"):
             return None  # an address the application serves, not a file
@@ -203,18 +249,23 @@ class Resolver:
         if test_column:
             if "_" not in name and not modules:
                 return None
-        elif not TEST_NAME.match(name):
+        elif not api and not TEST_NAME.match(name):
             return None
-        if self.module_files(segments, scope):
-            return None  # the reference is a module, and its file exists
+        # A module: its whole path is a file, or an inline module there.
+        if self.files_of(segments, scope):
+            return None
         if modules:
-            candidates = self.module_files(modules, scope)
+            candidates = self.holders(modules, scope)
             if not candidates:
                 return f"names no module {'::'.join(modules)}" + self.where(scope)
+            if any(name in self.files[p].modules for p in candidates):
+                return None
         else:
             candidates = [p for p in self.files if self.in_scope(p, scope)]
-        if not any(name in self.files[p] for p in candidates):
-            return f"names no test or module `{name}`" + self.where(scope)
+            if any(name in self.files[p].modules for p in candidates):
+                return None
+        if not any(defines(self.files[p], name) for p in candidates):
+            return f"names no {kind} or module `{name}`" + self.where(scope)
         return None
 
 
@@ -226,8 +277,11 @@ def table_failures(text, skip, resolver):
             continue
         for column, cell in list(zip(header, cells))[skip:]:
             scope = resolver.scope_of(column)
-            for span in SPAN.findall(cell):
-                problem = resolver.check(span.strip(), scope, True)
+            for found in SPAN.finditer(cell):
+                span = found.group(1)
+                # `API `name`` cites an item, not a test: any `fn` will do.
+                api = cell[: found.start()].endswith("API ")
+                problem = resolver.check(span.strip(), scope, True, api)
                 if problem:
                     bad.append(f"line {number}: `{span}` {problem}")
     return bad
@@ -332,7 +386,13 @@ def self_test():
         "docs/formats.md line 5: `fixture_v9_that_was_never_frozen`",
         "docs/vendored-data.md line 5: `vendor/no-such-table.css`",
         "backends.alpha: complete, but checklist rows [2]",
-        "backends.beta: checklist_percent is 100, the checklist says 66",
+        "backends.beta: checklist_percent is 100, the checklist says 75",
+        # A missing name under a module that exists (U26 re-review 1, item 1).
+        "`platform::tests::a_test_nobody_ever_wrote` names no test",
+        "README.md line 9: `platform::nothing_here_at_all`",
+        "README.md line 10: `services::totally_made_up_test_name`",
+        # A `pub fn` is not a test, unless cited as API `name`.
+        "line 8: `native_window_handle` names no test",
         "backends.beta: README's working backends do not name Beta",
         "backends.gamma: planned, but README calls Gamma a working backend",
     ]

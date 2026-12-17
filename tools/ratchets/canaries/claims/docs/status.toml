@@ -5,7 +5,7 @@
 [backends.alpha]
 name = "Alpha"
 state = "complete"
-checklist_percent = 66
+checklist_percent = 75
 crates = ["rustnative-windows"]
 
 [backends.beta]
