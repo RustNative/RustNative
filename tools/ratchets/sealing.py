@@ -42,8 +42,9 @@ RESULT = re.compile(r"\bResult<")
 
 def string_errors(text):
     """How many `Result<T, E>` in `text` have `alloc::string::String` as E:
-    the last argument at the Result's own depth, so a String nested in T
-    (`Result<HashMap<K, String>, E>`) is not one."""
+    the second of exactly two arguments at the Result's own depth, so a
+    String nested in T (`Result<HashMap<K, String>, E>`) or the T of a
+    one-argument alias (`io::Result<String>`) is not one."""
     count = 0
     for found in RESULT.finditer(text):
         depth, start, arguments = 1, found.end(), []
@@ -59,7 +60,9 @@ def string_errors(text):
             elif char == "," and depth == 1:
                 arguments.append(text[start:at])
                 start = at + 1
-        count += bool(arguments) and arguments[-1].strip() == "alloc::string::String"
+        # A one-argument alias (`std::io::Result<String>`) fixes its own
+        # error type: its argument is the value, not the error.
+        count += len(arguments) == 2 and arguments[1].strip() == "alloc::string::String"
     return count
 ROW = re.compile(r"^\| `(?P<item>[^`]+)` \| (?P<kind>enum|trait) \| (?P<decision>[a-z]+) \| (?P<why>.*) \|$")
 DECISIONS = ("pending", "exhaustive", "open")
