@@ -37,7 +37,30 @@ SNAPSHOTS = "docs/api/crates"
 AUDIT = "docs/api/sealing-audit.md"
 LIMITS = "tools/ratchets/public-api.toml"
 ITEM = re.compile(r"^(?P<attrs>(?:#\[[^\]]*\]\s*)*)pub (?P<kind>enum|trait) (?P<path>[A-Za-z0-9_:]+)(?P<rest>.*)$")
-STRING_ERROR = re.compile(r"Result<.*, alloc::string::String>")
+RESULT = re.compile(r"\bResult<")
+
+
+def string_errors(text):
+    """How many `Result<T, E>` in `text` have `alloc::string::String` as E:
+    the last argument at the Result's own depth, so a String nested in T
+    (`Result<HashMap<K, String>, E>`) is not one."""
+    count = 0
+    for found in RESULT.finditer(text):
+        depth, start, arguments = 1, found.end(), []
+        for at in range(found.end(), len(text)):
+            char = text[at]
+            if char in "<([":
+                depth += 1
+            elif char in ">)]" and text[at - 1] != "-":  # not the `->` of a fn type
+                depth -= 1
+                if depth == 0:
+                    arguments.append(text[start:at])
+                    break
+            elif char == "," and depth == 1:
+                arguments.append(text[start:at])
+                start = at + 1
+        count += bool(arguments) and arguments[-1].strip() == "alloc::string::String"
+    return count
 ROW = re.compile(r"^\| `(?P<item>[^`]+)` \| (?P<kind>enum|trait) \| (?P<decision>[a-z]+) \| (?P<why>.*) \|$")
 DECISIONS = ("pending", "exhaustive", "open")
 AUDIT_HEADER = """\
@@ -125,7 +148,7 @@ def check(root, update=False):
     limits_path = root / LIMITS
     limits = tomllib.loads(limits_path.read_text(encoding="utf-8")) if limits_path.exists() else {}
     caps = limits.get("string_errors", {})
-    counts = {name: len(STRING_ERROR.findall(text)) for name, text in crates.items()}
+    counts = {name: string_errors(text) for name, text in crates.items()}
     for name, count in counts.items():
         cap = caps.get(name)
         if cap is None and not update:

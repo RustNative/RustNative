@@ -11,7 +11,9 @@ cd "$(dirname "$0")/../.."
 mkdir -p docs/api/crates
 for manifest in crates/*/Cargo.toml; do
     crate="$(basename "$(dirname "$manifest")")"
+    # Not published, or no library (the `rustnative` command): no API.
     if grep -q '^publish = false' "$manifest"; then continue; fi
+    if [ ! -f "$(dirname "$manifest")/src/lib.rs" ] && ! grep -q '^\[lib\]' "$manifest"; then continue; fi
     case "$crate" in
         rustnative-windows) target=(--target x86_64-pc-windows-msvc) ;;
         rustnative-android) target=(--target aarch64-linux-android) ;;

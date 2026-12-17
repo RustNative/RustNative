@@ -10,4 +10,5 @@ pub trait canary::NewHook
 pub fn canary::parse(text: &str) -> core::result::Result<canary::Decided, alloc::string::String>
 pub fn canary::load(text: &str) -> core::result::Result<(), alloc::string::String>
 pub fn canary::typed(text: &str) -> core::result::Result<(), canary::Error>
+pub fn canary::table(text: &str) -> core::result::Result<std::collections::hash::map::HashMap<u32, alloc::string::String>, canary::Error>
 impl core::clone::Clone for canary::Decided
