@@ -176,7 +176,55 @@ fn stmt_attrs(stmt: &syn::Stmt) -> &[Attribute] {
         syn::Stmt::Local(local) => &local.attrs,
         syn::Stmt::Item(item) => item_attrs(item),
         syn::Stmt::Macro(mac) => &mac.attrs,
-        syn::Stmt::Expr(..) => &[],
+        syn::Stmt::Expr(expr, _) => expr_attrs(expr),
+    }
+}
+
+/// An expression's attributes (`#[cfg(test)] crate::x::y();` as a
+/// statement; U26 re-review 1, item 3).
+fn expr_attrs(expr: &syn::Expr) -> &[Attribute] {
+    use syn::Expr as E;
+    match expr {
+        E::Array(e) => &e.attrs,
+        E::Assign(e) => &e.attrs,
+        E::Async(e) => &e.attrs,
+        E::Await(e) => &e.attrs,
+        E::Binary(e) => &e.attrs,
+        E::Block(e) => &e.attrs,
+        E::Break(e) => &e.attrs,
+        E::Call(e) => &e.attrs,
+        E::Cast(e) => &e.attrs,
+        E::Closure(e) => &e.attrs,
+        E::Const(e) => &e.attrs,
+        E::Continue(e) => &e.attrs,
+        E::Field(e) => &e.attrs,
+        E::ForLoop(e) => &e.attrs,
+        E::Group(e) => &e.attrs,
+        E::If(e) => &e.attrs,
+        E::Index(e) => &e.attrs,
+        E::Infer(e) => &e.attrs,
+        E::Let(e) => &e.attrs,
+        E::Lit(e) => &e.attrs,
+        E::Loop(e) => &e.attrs,
+        E::Macro(e) => &e.attrs,
+        E::Match(e) => &e.attrs,
+        E::MethodCall(e) => &e.attrs,
+        E::Paren(e) => &e.attrs,
+        E::Path(e) => &e.attrs,
+        E::Range(e) => &e.attrs,
+        E::RawAddr(e) => &e.attrs,
+        E::Reference(e) => &e.attrs,
+        E::Repeat(e) => &e.attrs,
+        E::Return(e) => &e.attrs,
+        E::Struct(e) => &e.attrs,
+        E::Try(e) => &e.attrs,
+        E::TryBlock(e) => &e.attrs,
+        E::Tuple(e) => &e.attrs,
+        E::Unary(e) => &e.attrs,
+        E::Unsafe(e) => &e.attrs,
+        E::While(e) => &e.attrs,
+        E::Yield(e) => &e.attrs,
+        _ => &[],
     }
 }
 
@@ -582,14 +630,45 @@ fn root_exports(lib: &str, modules: &[String]) -> HashMap<String, String> {
 }
 
 /// Each `crate::<name>` in `stream` — one name, or each item of a
-/// `crate::{…}` group — with the line of the name.
-fn crate_references(stream: &TokenStream) -> Vec<(usize, String)> {
+/// `crate::{…}` group, or the same through `super::` chains that reach the
+/// crate root from a file at `depth` — with the line of the name.
+fn crate_references(stream: &TokenStream, depth: usize) -> Vec<(usize, String)> {
     let mut found = Vec::new();
-    each_token(stream.clone(), &mut |tokens, at| {
-        if !ident_is(tokens.get(at), "crate") || !path_follows(tokens, at) {
-            return;
+    references_at(stream.clone(), depth, &mut found);
+    found
+}
+
+/// The crate-root names `stream` refers to: `crate::x`, `crate::{x, y}`,
+/// and a `super::` chain as long as `depth`, the module depth of the code
+/// (1 in a top-level module's file, one more in each inline or nested
+/// module), which reaches the crate root too (U26 re-review 1, item 4).
+fn references_at(stream: TokenStream, depth: usize, found: &mut Vec<(usize, String)>) {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    for at in 0..tokens.len() {
+        if let TokenTree::Group(group) = &tokens[at] {
+            let inline_module = at >= 2
+                && ident_is(tokens.get(at - 2), "mod")
+                && group.delimiter() == Delimiter::Brace;
+            references_at(group.stream(), depth + usize::from(inline_module), found);
+            continue;
         }
-        match tokens.get(at + 3) {
+        if !begins_path(&tokens, at) {
+            continue;
+        }
+        let mut next = at;
+        if ident_is(tokens.get(at), "crate") && path_follows(&tokens, at) {
+            next = at + 3;
+        } else {
+            let mut supers = 0;
+            while ident_is(tokens.get(next), "super") && path_follows(&tokens, next) {
+                supers += 1;
+                next += 3;
+            }
+            if supers == 0 || supers != depth {
+                continue;
+            }
+        }
+        match tokens.get(next) {
             Some(TokenTree::Ident(name)) => {
                 found.push((name.span().start().line, name.to_string()));
             }
@@ -603,8 +682,7 @@ fn crate_references(stream: &TokenStream) -> Vec<(usize, String)> {
             }
             _ => {}
         }
-    });
-    found
+    }
 }
 
 /// Each reference from a module to one below it in the module map, and
@@ -627,7 +705,11 @@ fn layering_violations(root: &Path) -> Vec<String> {
     for source in sources(&src) {
         let module = top_module(&src, &source.path);
         let Some(own) = rank(&module) else { continue };
-        for (line, name) in crate_references(&source.tokens) {
+        // `src/x.rs` and `src/x/mod.rs` are at depth 1, `src/x/y.rs` at 2.
+        let relative = source.path.strip_prefix(&src).unwrap();
+        let depth = relative.components().count()
+            - usize::from(relative.file_name().is_some_and(|name| name == "mod.rs"));
+        for (line, name) in crate_references(&source.tokens, depth) {
             let target = if modules.contains(&name) { Some(&name) } else { exports.get(&name) };
             let Some(target) = target else { continue };
             if rank(target).is_some_and(|other| other > own) {
@@ -686,6 +768,37 @@ fn layering_ratchet(root: &Path) -> Vec<String> {
 fn the_core_modules_refer_only_up_the_module_map() {
     let bad = layering_ratchet(&repository());
     assert!(bad.is_empty(), "{} layering failures:\n{}", bad.len(), bad.join("\n"));
+}
+
+// ---- Script modes ------------------------------------------------------------
+
+/// Every shell script, and every script a workflow runs directly, is
+/// executable in the index (`tools/ratchets/modes.py`; U26 re-review 1,
+/// item 2): here too, not only in `gate.sh lint`, because a gate script
+/// without its bit cannot run the gate that would report it. Needs the
+/// repository's `.git` and a Python 3.11 or later.
+#[test]
+fn every_script_keeps_its_executable_bit() {
+    let root = repository();
+    if !root.join(".git").exists() {
+        println!("skipped: not a git checkout");
+        return;
+    }
+    let script = root.join("tools/ratchets/modes.py");
+    // Windows' `python3` can be a store stub that only prints a hint.
+    let python = ["python3", "python"]
+        .into_iter()
+        .find(|python| {
+            Command::new(python).arg("--version").output().is_ok_and(|out| out.status.success())
+        })
+        .expect("a Python 3 interpreter, as `python3` or `python`");
+    let output = Command::new(python).arg("-I").arg(&script).current_dir(&root).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 // ---- Backend ownership modules --------------------------------------------
@@ -850,6 +963,9 @@ fn every_check_rejects_the_canary() {
         below(21, "high"),
         below(34, "high"),
         below(36, "high"),
+        below(44, "high"),
+        below(48, "high"),
+        below(50, "fs"),
     ];
     expect(
         "the module map",
@@ -861,7 +977,9 @@ fn every_check_rejects_the_canary() {
         &layering_ratchet(&root),
         &[
             "the module map does not list `unlisted`",
-            "new reference down the module map: low -> fs (at crates/rustnative-core/src/low.rs:8)",
+            // The places sort as strings.
+            "new reference down the module map: low -> fs (at crates/rustnative-core/src/low.rs:50, \
+             crates/rustnative-core/src/low.rs:8)",
             "low -> gone no longer occurs",
         ],
     );

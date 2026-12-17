@@ -37,3 +37,16 @@ use crate::{
 };
 #[cfg(test)]
 mod probe;
+// A test-only statement is skipped, and the one after it is not.
+pub fn statements() {
+    #[cfg(test)]
+    crate::fs::only_in_tests();
+    crate::high::kept();
+}
+// `super::` from a top-level file is `crate::`; from a module inside it,
+// `super::super::` is, and `super::` is this file.
+pub fn via_super() -> super::high::Other { todo!() }
+pub mod inner {
+    pub fn deep() -> super::super::fs::File { todo!() }
+    pub fn shallow() -> super::high::Other { todo!() }
+}
