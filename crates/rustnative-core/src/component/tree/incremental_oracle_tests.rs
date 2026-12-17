@@ -1,0 +1,400 @@
+//! The runtime's incremental walks against a full recomputation (L3-F30):
+//! after every render, the owners, visibility, placements, and inertness
+//! a tree brought up to date for what rendered must equal what a fresh
+//! tree, rendering the same model whole, computes.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use proptest::prelude::*;
+
+use super::*;
+use crate::command::{Command, CommandId};
+use crate::component::ComponentContext;
+use crate::event::Event;
+use crate::node::Node;
+
+const COMMANDS: [CommandId; 3] =
+    [CommandId::new("oracle.a"), CommandId::new("oracle.b"), CommandId::new("oracle.c")];
+
+/// Where a child sits in its parent's output: wrapped in a column that can
+/// hide it, disable it, or bind it to a command.
+#[derive(Clone, Debug, Default)]
+struct Slot {
+    key: String,
+    hidden: bool,
+    disabled: bool,
+    command: Option<usize>,
+}
+
+/// What one component renders.
+#[derive(Clone, Debug, Default)]
+struct Spec {
+    hidden: bool,
+    disabled: bool,
+    command: Option<usize>,
+    /// A command this component declares, and whether it is enabled.
+    declares: Option<(usize, bool)>,
+    buttons: usize,
+    children: Vec<Slot>,
+}
+
+thread_local! {
+    /// Every component's spec, by its path (`r`, `r/k1`, …).
+    static SPECS: RefCell<HashMap<String, Spec>> = RefCell::new(HashMap::new());
+}
+
+struct Part {
+    path: String,
+}
+
+impl Component for Part {
+    type Props = String;
+    type Message = ();
+    fn new(path: String) -> Self {
+        Self { path }
+    }
+    fn props(&self) -> &String {
+        &self.path
+    }
+    fn set_props(&mut self, path: String) {
+        self.path = path;
+    }
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let spec = SPECS.with(|specs| specs.borrow().get(&self.path).cloned()).unwrap_or_default();
+        if let Some((command, enabled)) = spec.declares {
+            context.command(Command::new(COMMANDS[command], "command").enabled(enabled));
+        }
+        let mut children = (0..spec.buttons)
+            .map(|index| Node::button(format!("b{index}"), "button"))
+            .collect::<Vec<_>>();
+        for slot in &spec.children {
+            let path = format!("{}/{}", self.path, slot.key);
+            let child = context.child_with_props(slot.key.clone(), path, Part::new);
+            let mut wrap = Node::column(format!("w{}", slot.key), [child])
+                .hidden(slot.hidden)
+                .disabled(slot.disabled);
+            if let Some(command) = slot.command {
+                wrap = wrap.with_command(COMMANDS[command]);
+            }
+            children.push(wrap);
+        }
+        let mut root = Node::column("c", children).hidden(spec.hidden).disabled(spec.disabled);
+        if let Some(command) = spec.command {
+            root = root.with_command(COMMANDS[command]);
+        }
+        root
+    }
+}
+
+fn component_of(tree: &ComponentTree, path: &str) -> Option<ComponentId> {
+    let root = tree.paths.get(&ComponentId::ROOT)?;
+    let wanted = format!("{root}{}", path.get(1..).unwrap_or_default());
+    tree.paths.iter().find(|(_, found)| **found == wanted).map(|(id, _)| *id)
+}
+
+/// The inertness `edffc62^` decided: from the root of the assembled view,
+/// where command states are folded in.
+fn inert_from_the_root(tree: &ComponentTree, target: NodeId) -> bool {
+    fn inert(
+        node: &Node,
+        target: NodeId,
+        above: bool,
+        disabled: &dyn Fn(&Node) -> bool,
+    ) -> Option<bool> {
+        let here = above || node.is_disabled() || node.is_hidden() || disabled(node);
+        if node.id() == target {
+            return Some(here);
+        }
+        node.child_nodes().iter().find_map(|child| inert(child, target, here, disabled))
+    }
+    let commands = &tree.commands;
+    let disabled = |node: &Node| {
+        node.command()
+            .is_some_and(|id| commands.state(id, &[]).is_some_and(|command| !command.is_enabled()))
+    };
+    tree.root_view.as_ref().and_then(|root| inert(root, target, false, &disabled)).unwrap_or(true)
+}
+
+/// Everything the incremental walks keep, keyed by component path so two
+/// trees can be compared: a node's global id embeds its owner's
+/// `ComponentId`, which two trees allocate differently, so every node id
+/// is written as its owner's path and its local key.
+#[derive(Debug, PartialEq)]
+struct Kept {
+    view: Option<String>,
+    owners: BTreeMap<String, NodeId>,
+    hidden: BTreeSet<String>,
+    inert: BTreeMap<String, bool>,
+}
+
+fn kept(tree: &ComponentTree) -> Kept {
+    let path = |id: &ComponentId| tree.paths.get(id).cloned().unwrap_or_default();
+    let mut ids = Vec::new();
+    if let Some(root) = &tree.root_view {
+        root.visit(&mut |node, _, _| ids.push(node.id()));
+    }
+    let name = |id: NodeId| {
+        tree.node_owners.get(&id).map_or_else(
+            || format!("{id:?}"),
+            |(owner, local)| format!("{}:{local:?}", path(owner)),
+        )
+    };
+    // Each id in the printed view, in one pass, so a name never matches.
+    let by_text: HashMap<String, String> =
+        tree.node_owners.keys().map(|global| (format!("{global:?}"), name(*global))).collect();
+    let view = tree.root_view.as_ref().map(|root| {
+        let text = format!("{root:?}");
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some((before, after)) = rest.split_once("NodeId(") {
+            out.push_str(before);
+            let (inside, tail) = after.split_once(')').unwrap_or((after, ""));
+            let id = format!("NodeId({inside})");
+            out.push_str(by_text.get(&id).map_or(&id, |name| name));
+            rest = tail;
+        }
+        out.push_str(rest);
+        out
+    });
+    Kept {
+        view,
+        owners: tree
+            .node_owners
+            .iter()
+            .map(|(global, (_, local))| (name(*global), *local))
+            .collect(),
+        hidden: tree.hidden.iter().map(path).collect(),
+        inert: ids.into_iter().map(|id| (name(id), tree.is_inert(id))).collect(),
+    }
+}
+
+fn install(specs: HashMap<String, Spec>) {
+    SPECS.with(|cell| *cell.borrow_mut() = specs);
+}
+
+/// Checks `tree` against a fresh tree of the same model, and its
+/// inertness against the root-view walk.
+fn check(tree: &ComponentTree) -> Result<(), TestCaseError> {
+    let incremental = kept(tree);
+    let fresh = ComponentTree::new(Part::new("r".to_owned()));
+    prop_assert!(fresh.last_render_error().is_none());
+    let full = kept(&fresh);
+    if let Some(root) = &tree.root_view {
+        let mut ids = Vec::new();
+        root.visit(&mut |node, _, _| ids.push(node.id()));
+        for id in ids {
+            prop_assert_eq!(
+                tree.is_inert(id),
+                inert_from_the_root(tree, id),
+                "inertness of {:?}",
+                id
+            );
+        }
+    }
+    prop_assert_eq!(incremental, full);
+    Ok(())
+}
+
+/// A component tree of at most `depth` levels, with paths from `path`.
+fn specs(path: String, depth: u32) -> BoxedStrategy<Vec<(String, Spec)>> {
+    let leaf = (any::<bool>(), any::<bool>(), proptest::option::of(0..3usize), 0..3usize);
+    let children = if depth == 0 { 0..1usize } else { 0..3usize };
+    (
+        leaf,
+        proptest::collection::vec(
+            (any::<bool>(), any::<bool>(), proptest::option::of(0..3usize)),
+            children,
+        ),
+    )
+        .prop_flat_map(move |((hidden, disabled, command, buttons), slots)| {
+            let path = path.clone();
+            let below = slots
+                .iter()
+                .enumerate()
+                .map(|(index, _)| specs(format!("{path}/k{index}"), depth.saturating_sub(1)))
+                .collect::<Vec<_>>();
+            let spec = Spec {
+                hidden,
+                disabled,
+                command,
+                declares: None,
+                buttons,
+                children: slots
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (hidden, disabled, command))| Slot {
+                        key: format!("k{index}"),
+                        hidden: *hidden,
+                        disabled: *disabled,
+                        command: *command,
+                    })
+                    .collect(),
+            };
+            (Just((path, spec)), below).prop_map(|(own, below)| {
+                let mut all = vec![own];
+                all.extend(below.into_iter().flatten());
+                all
+            })
+        })
+        .boxed()
+}
+
+/// One edit: which kind, which component, and a value.
+type Edit = (u8, usize, usize, bool);
+
+/// Applies `edit` to `specs` and returns the paths of the components it
+/// makes render (the one whose spec changed).
+fn apply(
+    specs: &mut HashMap<String, Spec>,
+    paths: &[String],
+    edit: Edit,
+    next: &mut usize,
+) -> Vec<String> {
+    let (kind, at, value, flag) = edit;
+    let path = paths[at % paths.len()].clone();
+    // A command's enabled state, toggled by the component declaring it
+    // (or declared here, when nothing declares it yet).
+    if kind % 8 == 3 {
+        let command = value % 3;
+        let declarer = specs
+            .iter()
+            .find(|(_, spec)| spec.declares.is_some_and(|(id, _)| id == command))
+            .map(|(path, _)| path.clone());
+        if let Some(declarer) = declarer {
+            if let Some(spec) = specs.get_mut(&declarer) {
+                spec.declares = spec.declares.map(|(id, enabled)| (id, !enabled));
+            }
+            return vec![declarer];
+        }
+        if let Some(spec) = specs.get_mut(&path) {
+            if spec.declares.is_none() {
+                spec.declares = Some((command, flag));
+            }
+        }
+        return vec![path];
+    }
+    let Some(spec) = specs.get_mut(&path) else { return Vec::new() };
+    match kind % 8 {
+        0 => spec.hidden = !spec.hidden,
+        1 => spec.disabled = !spec.disabled,
+        2 => spec.command = if flag { Some(value % 3) } else { None },
+        4 => {
+            if let Some(slot) = {
+                let count = spec.children.len().max(1);
+                spec.children.get_mut(value % count)
+            } {
+                slot.hidden = !slot.hidden;
+            }
+        }
+        5 => {
+            if let Some(slot) = {
+                let count = spec.children.len().max(1);
+                spec.children.get_mut(value % count)
+            } {
+                slot.command = if flag { Some(value % 3) } else { None };
+            }
+        }
+        6 => {
+            *next += 1;
+            spec.children.push(Slot { key: format!("n{next}"), ..Slot::default() });
+        }
+        _ => {
+            if !spec.children.is_empty() {
+                let index = value % spec.children.len();
+                spec.children.remove(index);
+            }
+        }
+    }
+    vec![path]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+
+    #[test]
+    fn incremental_runtime_walks_equal_a_full_render(
+        tree in specs("r".to_owned(), 3),
+        declarers in proptest::collection::vec((any::<usize>(), any::<bool>()), 3),
+        edits in proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), any::<bool>()), 1..12),
+    ) {
+        let mut specs: HashMap<String, Spec> = tree.into_iter().collect();
+        let mut paths = specs.keys().cloned().collect::<Vec<_>>();
+        paths.sort();
+        for (command, (at, enabled)) in declarers.into_iter().enumerate() {
+            let path = &paths[at % paths.len()];
+            if let Some(spec) = specs.get_mut(path) {
+                if spec.declares.is_none() {
+                    spec.declares = Some((command, enabled));
+                }
+            }
+        }
+        install(specs.clone());
+        let mut live = ComponentTree::new(Part::new("r".to_owned()));
+        prop_assert!(live.last_render_error().is_none());
+        check(&live)?;
+        let mut next = 0;
+        for edit in edits {
+            let mut paths = specs.keys().cloned().collect::<Vec<_>>();
+            paths.sort();
+            let changed = apply(&mut specs, &paths, edit, &mut next);
+            // A removed child's spec stays, harmlessly: nothing renders it.
+            install(specs.clone());
+            for path in changed {
+                if let Some(id) = component_of(&live, &path) {
+                    live.mark_dirty(id, RenderCause::Event);
+                }
+            }
+            prop_assert!(live.render_pass(false).is_ok());
+            check(&live)?;
+        }
+    }
+}
+
+/// The re-review's case: a sibling disables the command a parent's column
+/// is bound to, and only the sibling renders.
+#[test]
+fn a_click_under_a_container_whose_command_a_sibling_disabled_is_refused() {
+    let mut specs = HashMap::new();
+    specs.insert(
+        "r".to_owned(),
+        Spec {
+            children: vec![
+                Slot { key: "a".to_owned(), ..Slot::default() },
+                Slot { key: "b".to_owned(), command: Some(0), ..Slot::default() },
+            ],
+            ..Spec::default()
+        },
+    );
+    specs.insert("r/a".to_owned(), Spec { declares: Some((0, true)), ..Spec::default() });
+    specs.insert("r/b".to_owned(), Spec { buttons: 1, ..Spec::default() });
+    install(specs.clone());
+    let mut tree = ComponentTree::new(Part::new("r".to_owned()));
+    let b = component_of(&tree, "r/b").expect("b is mounted");
+    let button = tree
+        .node_owners
+        .iter()
+        .find(|(_, (owner, local))| *owner == b && *local == NodeId::from_key("b0"))
+        .map(|(global, _)| *global)
+        .expect("b's button is owned by b");
+    let a = component_of(&tree, "r/a").expect("a is mounted");
+    assert!(!tree.is_inert(button), "enabled: the button takes clicks");
+
+    for enabled in [false, true, false] {
+        specs.insert("r/a".to_owned(), Spec { declares: Some((0, enabled)), ..Spec::default() });
+        install(specs.clone());
+        tree.mark_dirty(a, RenderCause::Event);
+        tree.render_pass(false).expect("renders");
+        assert_eq!(
+            tree.render_log.iter().map(|record| record.component).collect::<Vec<_>>(),
+            vec![a],
+            "only the sibling renders"
+        );
+        assert_eq!(tree.is_inert(button), !enabled, "command enabled: {enabled}");
+        assert_eq!(tree.dispatch(Event::Click { target: button }), enabled);
+    }
+}

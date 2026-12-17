@@ -165,9 +165,14 @@ pub(crate) fn poll(runtime: &Runtime) -> bool {
 /// application's overlay mode.
 pub(crate) fn sync_overlay(runtime: &Runtime) {
     let backend = WindowsInspect { window: runtime.window_id, renderer: &runtime.renderer };
-    let rects = backend.window_rects();
-    let list = runtime
-        .with_application(|application| application.overlay_draw_list(runtime.window_id, &rects));
+    let draw = |rects: &HashMap<NodeId, Rect>| {
+        runtime
+            .with_application(|application| application.overlay_draw_list(runtime.window_id, rects))
+    };
+    // Every node's window rectangle is a walk of the whole tree, so it is
+    // taken only while an overlay is shown (L3-F30): with none, an empty
+    // map answers whether one is.
+    let list = draw(&HashMap::new()).and_then(|_| draw(&backend.window_rects()));
     let root = runtime.window;
     let existing = OVERLAYS.with(|overlays| overlays.borrow().get(&(root as isize)).copied());
     // SAFETY: `IsWindow` accepts any value, stale or not.

@@ -25,8 +25,8 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
-    AnimatedOverrides, LayoutCache, LayoutDirection, LayoutEngine, LayoutResult, NodeId, NodeKind,
-    Point, Rect, Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
+    AnimatedOverrides, LayoutCache, LayoutDirection, LayoutEngine, NodeId, NodeKind, Point, Rect,
+    Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
 };
 
 use super::controls;
@@ -78,6 +78,9 @@ pub(crate) struct Renderer {
     pub(super) styles: Rc<RefCell<StyleSheet>>,
     pub(super) theme: Theme,
     direction: LayoutDirection,
+    /// Set when every widget must be placed again though no geometry
+    /// changed: the direction flipped.
+    place_all: bool,
     /// Set when every node must be restyled (a text-scale change).
     restyle_all: bool,
     /// The portable accessibility model, applied to the widgets.
@@ -121,6 +124,7 @@ impl Renderer {
             styles,
             theme: Theme::default(),
             direction: LayoutDirection::Ltr,
+            place_all: false,
             restyle_all: false,
             accessibility: crate::gtk::accessibility::AccessibilityBridge::default(),
             animated: AnimatedOverrides::default(),
@@ -154,6 +158,13 @@ impl Renderer {
     #[cfg(test)]
     pub(crate) const fn placed_rects(&self) -> &HashMap<NodeId, Rect> {
         &self.placed
+    }
+
+    /// The measurer's revision: advanced whenever what was measured stops
+    /// holding, which the layout cache sees too.
+    #[cfg(test)]
+    pub(crate) fn measurer_revision(&self) -> u64 {
+        self.prototypes.revision()
     }
 
     /// Asks for every node to be restyled on the next render.
@@ -199,6 +210,7 @@ impl Renderer {
         let theme_changed = &self.theme != theme;
         self.theme = theme.clone();
         let direction_changed = std::mem::replace(&mut self.direction, direction) != direction;
+        self.place_all |= direction_changed;
         let restyle_all = std::mem::take(&mut self.restyle_all) || theme_changed;
         if restyle_all {
             // Fonts or the theme changed: what was measured no longer holds.
@@ -263,8 +275,8 @@ impl Renderer {
         for parent in touched_parents {
             self.reorder(parent, window_root);
         }
-        self.group_radios();
-        self.accessibility.commit(&self.snapshot, &self.registry, self.window);
+        self.group_radios(&diff);
+        self.accessibility.commit(&self.snapshot, &diff, &self.registry, self.window);
         self.styles.borrow_mut().flush();
         let relayout = diff.invalidates_layout() || replaced || direction_changed || restyle_all;
         if relayout {
@@ -391,7 +403,8 @@ impl Renderer {
         let content = self.content_of(parent, window_root);
         let mut children: Vec<&TreeNode> = match parent {
             Some(parent) => self.snapshot.children_of(parent).collect(),
-            None => self.snapshot.nodes().filter(|node| node.parent.is_none()).collect(),
+            // A snapshot has one parentless node, its root.
+            None => self.snapshot.root().into_iter().collect(),
         };
         children.sort_by_key(|node| node.index);
         let mut previous: Option<gtk::Widget> = None;
@@ -412,33 +425,49 @@ impl Renderer {
     }
 
     /// Joins the radio buttons of each container into one GTK group, so
-    /// they draw as radios and AT-SPI reads them as one set.
-    fn group_radios(&self) {
-        let mut groups: HashMap<Option<NodeId>, Vec<gtk::CheckButton>> = HashMap::new();
-        let mut radios: Vec<&TreeNode> = self
-            .snapshot
-            .nodes()
-            .filter(|node| matches!(node.control, Some(rustnative_core::Control::Radio { .. })))
-            .collect();
-        radios.sort_by_key(|node| node.index);
-        for node in radios {
-            if let Some(check) = self
-                .registry
-                .get(node.id)
-                .and_then(|object| object.widget.downcast_ref::<gtk::CheckButton>())
-            {
-                groups.entry(node.parent).or_default().push(check.clone());
+    /// they draw as radios and AT-SPI reads them as one set: the
+    /// containers where `diff` inserted, changed, moved or removed a radio
+    /// (L3-F30).
+    fn group_radios(&self, diff: &rustnative_core::TreeDiff) {
+        let is_radio =
+            |node: &TreeNode| matches!(node.control, Some(rustnative_core::Control::Radio { .. }));
+        let mut parents: Vec<Option<NodeId>> = Vec::new();
+        for operation in diff.operations() {
+            match operation {
+                TreeOp::Insert(node) | TreeOp::Update(node) | TreeOp::Remove(node) => {
+                    if is_radio(node) || diff.previous(node.id).is_some_and(is_radio) {
+                        parents.push(node.parent);
+                    }
+                }
+                TreeOp::Move { id, parent, .. } => {
+                    if self.snapshot.get(*id).is_some_and(is_radio) {
+                        parents.push(*parent);
+                        parents.push(diff.previous(*id).and_then(|old| old.parent));
+                    }
+                }
             }
         }
-        for members in groups.values() {
-            let Some((first, rest)) = members.split_first() else { continue };
-            for member in rest {
-                let widget = member.upcast_ref::<gtk::Widget>();
-                if let Some((_, object)) =
-                    self.registry.iter().find(|(_, object)| object.widget == *widget)
-                {
-                    object.quietly(|| member.set_group(Some(first)));
+        parents.sort_unstable();
+        parents.dedup();
+        for parent in parents {
+            let mut radios: Vec<&TreeNode> = match parent {
+                Some(parent) => {
+                    self.snapshot.children_of(parent).filter(|node| is_radio(node)).collect()
                 }
+                None => self.snapshot.root().filter(|node| is_radio(node)).into_iter().collect(),
+            };
+            radios.sort_by_key(|node| node.index);
+            let members = radios
+                .into_iter()
+                .filter_map(|node| {
+                    let object = self.registry.get(node.id)?;
+                    let check = object.widget.downcast_ref::<gtk::CheckButton>()?.clone();
+                    Some((object, check))
+                })
+                .collect::<Vec<_>>();
+            let Some(((_, first), rest)) = members.split_first() else { continue };
+            for (object, member) in rest {
+                object.quietly(|| member.set_group(Some(first)));
             }
         }
     }
@@ -486,24 +515,62 @@ impl Renderer {
         }
     }
 
-    /// Lays the whole window out at `size` and places every widget.
+    /// Lays the window out at `size` and places the widgets whose geometry
+    /// the pass may have changed (every widget after a full pass or a
+    /// direction change), L3-F30.
     pub(crate) fn relayout(&mut self, window_root: &RnLayout, size: Size) {
-        let output = self.lay_out(size);
+        let changed = self.lay_out(size);
         let lists = !self.virtual_lists.is_empty();
-        let physical = output.physical_rects(&self.snapshot, self.direction);
-        let directions = LayoutResult::directions(&self.snapshot, self.direction);
+        let everything = std::mem::take(&mut self.place_all)
+            || self.placed.is_empty()
+            || changed.len() >= self.snapshot.len();
+        let mut ids: Vec<NodeId> = if everything {
+            self.snapshot.nodes().map(|node| node.id).collect()
+        } else {
+            changed.iter().copied().collect()
+        };
+        if !everything && self.direction.is_rtl() {
+            // Mirrored, a child's place depends on its parent's width, so
+            // the children of a node laid out again are placed again too.
+            let children = changed
+                .iter()
+                .flat_map(|id| self.snapshot.children_of(*id).map(|child| child.id))
+                .collect::<Vec<_>>();
+            ids.extend(children);
+            ids.sort_unstable();
+            ids.dedup();
+        }
+        let output = self.layout_cache.result();
+        for id in &changed {
+            match output.rects.get(id) {
+                Some(rect) => self.layout.insert(*id, *rect),
+                None => self.layout.remove(id),
+            };
+            match output.content_sizes.get(id) {
+                Some(size) => self.content_sizes.insert(*id, *size),
+                None => self.content_sizes.remove(id),
+            };
+            if !self.snapshot.contains(*id) {
+                self.placed.remove(id);
+            }
+        }
+        let physical: HashMap<NodeId, Rect> = ids
+            .iter()
+            .filter_map(|id| {
+                output.physical_rect(&self.snapshot, self.direction, *id).map(|rect| (*id, rect))
+            })
+            .collect();
         // Layout is where a node's position and size change, so it is where
         // their transitions begin.
         self.collect_geometry_transitions(&physical);
-        self.layout = output.rects;
-        self.content_sizes = output.content_sizes;
-        for node in self.snapshot.nodes() {
+        for node in ids.iter().filter_map(|id| self.snapshot.get(*id)) {
             let Some(object) = self.registry.get(node.id) else { continue };
             // The layout engine mirrors where widgets go; GTK mirrors what
             // is drawn inside each one (text alignment, a check box's side).
-            let direction = match directions.get(&node.id) {
-                Some(direction) if direction.is_rtl() => gtk::TextDirection::Rtl,
-                _ => gtk::TextDirection::Ltr,
+            let direction = if direction_of(&self.snapshot, node.id, self.direction).is_rtl() {
+                gtk::TextDirection::Rtl
+            } else {
+                gtk::TextDirection::Ltr
             };
             if object.widget.direction() != direction {
                 object.widget.set_direction(direction);
@@ -530,21 +597,21 @@ impl Renderer {
     /// Runs layout, and once more if measuring a virtual list's realized
     /// items moved any of its offsets (bounded: a measurement does not
     /// depend on where the item was placed).
-    fn lay_out(&mut self, size: Size) -> LayoutResult {
+    /// Returns the nodes the passes laid out or removed.
+    fn lay_out(&mut self, size: Size) -> HashSet<NodeId> {
         let measurer = GtkMeasurer::new(&self.prototypes, &self.styles);
         let Self { engine, layout_cache, snapshot, virtual_lists, .. } = self;
         // Every diff was absorbed as it was applied, so no diff here: the
         // cache lays out only what those diffs can have moved (L3-F30).
         engine.relayout(layout_cache, snapshot, size, &measurer, virtual_lists.extents(), None);
+        let mut changed = layout_cache.changed().clone();
         let items = layout_cache.result().measured_items.clone();
         if virtual_lists.record(&items) {
             let extents = virtual_lists.extents();
             engine.relayout(layout_cache, snapshot, size, &measurer, extents, None);
+            changed.extend(layout_cache.changed().iter().copied());
         }
-        // ponytail: the caller places every widget from a whole result, so
-        // this copies it; placing only `layout_cache.changed()` (as Windows
-        // does) when a profile asks for it.
-        layout_cache.result().clone()
+        changed
     }
 
     /// Scrolls each virtual list back to its anchored item, now that the
@@ -647,4 +714,17 @@ fn scroll_offset(registry: &super::NativeRegistry, id: NodeId) -> Point {
     #[allow(clippy::cast_possible_truncation, reason = "a scroll offset in pixels, rounded")]
     let pixels = |value: f64| value.round().clamp(0.0, f64::from(i32::MAX)) as i32;
     Point::new(pixels(scrolled.hadjustment().value()), pixels(scrolled.vadjustment().value()))
+}
+
+/// The direction `id` lays out in: its own, else its nearest ancestor's,
+/// else `base` — found by walking up, not by projecting the whole tree.
+fn direction_of(snapshot: &TreeSnapshot, id: NodeId, base: LayoutDirection) -> LayoutDirection {
+    let mut current = snapshot.get(id);
+    while let Some(node) = current {
+        if let Some(own) = node.layout.direction {
+            return own;
+        }
+        current = node.parent.and_then(|parent| snapshot.get(parent));
+    }
+    base
 }

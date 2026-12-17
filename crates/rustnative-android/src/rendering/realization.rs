@@ -24,8 +24,8 @@ use std::collections::{HashMap, HashSet};
 
 use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
-    AnimatedOverrides, LayoutCache, LayoutDirection, LayoutEngine, LayoutResult, NodeId, NodeKind,
-    Point, Rect, Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
+    AnimatedOverrides, LayoutCache, LayoutDirection, LayoutEngine, NodeId, NodeKind, Point, Rect,
+    Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
 };
 
 use super::{HostObject, NativeRegistry, controls, detach};
@@ -59,6 +59,9 @@ pub(crate) struct Renderer {
     pub(crate) styles: StyleSheet,
     pub(crate) theme: Theme,
     direction: LayoutDirection,
+    /// What the views were last placed for: the direction and the safe
+    /// area; a change places every view again (L3-F30).
+    placed_for: Option<(LayoutDirection, rustnative_core::EdgeInsets)>,
     /// Set when every node must be restyled (a text-scale or density change).
     restyle_all: bool,
     /// What content stays clear of (`keys::SAFE_AREA`, dp): the system
@@ -105,6 +108,7 @@ impl Renderer {
             styles: StyleSheet::default(),
             theme: Theme::default(),
             direction: LayoutDirection::Ltr,
+            placed_for: None,
             restyle_all: false,
             safe_area: rustnative_core::EdgeInsets::default(),
             density,
@@ -246,7 +250,7 @@ impl Renderer {
         for parent in touched_parents {
             self.reorder(parent, window_root)?;
         }
-        self.accessibility.commit(&self.snapshot, &self.registry, self.window, self.density);
+        self.accessibility.commit(&self.snapshot, &diff, &self.registry, self.window, self.density);
         let relayout = diff.invalidates_layout() || replaced || direction_changed || restyle_all;
         if relayout {
             self.relayout(window_root, size)?;
@@ -365,7 +369,8 @@ impl Renderer {
         let content = self.content_of(parent, window_root);
         let mut children: Vec<&TreeNode> = match parent {
             Some(parent) => self.snapshot.children_of(parent).collect(),
-            None => self.snapshot.nodes().filter(|node| node.parent.is_none()).collect(),
+            // A snapshot has one parentless node, its root.
+            None => self.snapshot.root().into_iter().collect(),
         };
         children.sort_by_key(|node| node.index);
         let mut position = 0;
@@ -432,22 +437,72 @@ impl Renderer {
         Ok(())
     }
 
-    /// Lays the whole window out at `size` (dp) and places every view.
+    /// Lays the window out at `size` (dp) and places the views whose
+    /// geometry the pass may have changed: every view after a full pass, or
+    /// when the direction or the safe area changed (L3-F30).
     pub(crate) fn relayout(&mut self, _window_root: &JavaRef, size: Size) -> Result<(), Error> {
         let _muted = Muted::new();
-        let output = self.lay_out(size);
+        let changed = self.lay_out(size);
         let lists = !self.virtual_lists.is_empty();
-        let physical = output.physical_rects(&self.snapshot, self.direction);
-        let directions = LayoutResult::directions(&self.snapshot, self.direction);
+        let placed_for = Some((self.direction, self.safe_area));
+        let everything = std::mem::replace(&mut self.placed_for, placed_for) != placed_for
+            || self.placed.is_empty()
+            || changed.len() >= self.snapshot.len();
+        let mut ids: Vec<NodeId> = if everything {
+            self.snapshot.nodes().map(|node| node.id).collect()
+        } else {
+            changed.iter().copied().collect()
+        };
+        if !everything && self.direction.is_rtl() {
+            // Mirrored, a child's place depends on its parent's width, so
+            // the children of a node laid out again are placed again too.
+            let children = changed
+                .iter()
+                .flat_map(|id| self.snapshot.children_of(*id).map(|child| child.id))
+                .collect::<Vec<_>>();
+            ids.extend(children);
+            ids.sort_unstable();
+            ids.dedup();
+        }
+        // Content stays clear of the safe area: the root is placed inside
+        // the insets (as the headless reference backend does).
+        let root = self.snapshot.root().map(|node| node.id);
+        let area = self.safe_area;
+        let shift = |id: NodeId, mut rect: Rect| {
+            if Some(id) == root {
+                rect.x += area.left(self.direction);
+                rect.y += area.top;
+            }
+            rect
+        };
+        let output = self.layout_cache.result();
+        for id in &changed {
+            match output.rects.get(id) {
+                Some(rect) => self.layout.insert(*id, shift(*id, *rect)),
+                None => self.layout.remove(id),
+            };
+            match output.content_sizes.get(id) {
+                Some(size) => self.content_sizes.insert(*id, *size),
+                None => self.content_sizes.remove(id),
+            };
+            if !self.snapshot.contains(*id) {
+                self.placed.remove(id);
+            }
+        }
+        let physical: HashMap<NodeId, Rect> = ids
+            .iter()
+            .filter_map(|id| {
+                let rect = output.physical_rect(&self.snapshot, self.direction, *id)?;
+                Some((*id, shift(*id, rect)))
+            })
+            .collect();
         // Layout is where a node's position and size change, so it is where
         // their transitions begin.
         self.collect_geometry_transitions(&physical);
-        self.layout = output.rects;
-        self.content_sizes = output.content_sizes;
         let density = self.density;
-        for node in self.snapshot.nodes() {
+        for node in ids.iter().filter_map(|id| self.snapshot.get(*id)) {
             let Some(object) = self.registry.get(node.id) else { continue };
-            let rtl = directions.get(&node.id).is_some_and(|direction| direction.is_rtl());
+            let rtl = direction_of(&self.snapshot, node.id, self.direction).is_rtl();
             controls::set_direction(&object.view, rtl)?;
             let Some(rect) = physical.get(&node.id).copied() else { continue };
             let shown = self.animated.rect_for(node.id, rect);
@@ -475,28 +530,15 @@ impl Renderer {
         Ok(())
     }
 
-    /// Runs layout, and once more if measuring a virtual list's realized
-    /// items moved any of its offsets.
-    fn lay_out(&mut self, size: Size) -> LayoutResult {
-        // Content stays clear of the safe area: the root is laid out in what
-        // remains, and placed inside the insets (as the headless reference
-        // backend does).
+    /// Runs layout in what the safe area leaves of `size`, and once more if
+    /// measuring a virtual list's realized items moved any of its offsets.
+    /// Returns the nodes the passes laid out or removed.
+    fn lay_out(&mut self, size: Size) -> HashSet<NodeId> {
         let area = self.safe_area;
         let inner = Size::new(
             size.width.saturating_sub(u32::try_from(area.horizontal().max(0)).unwrap_or(0)),
             size.height.saturating_sub(u32::try_from(area.vertical().max(0)).unwrap_or(0)),
         );
-        let mut output = self.lay_out_in(inner);
-        if let Some(root) = self.snapshot.root().map(|node| node.id) {
-            if let Some(rect) = output.rects.get_mut(&root) {
-                rect.x += area.left(self.direction);
-                rect.y += area.top;
-            }
-        }
-        output
-    }
-
-    fn lay_out_in(&mut self, size: Size) -> LayoutResult {
         let measurer = AndroidMeasurer {
             activity: &self.activity,
             density: self.density,
@@ -506,16 +548,15 @@ impl Renderer {
         let Self { engine, layout_cache, snapshot, virtual_lists, .. } = self;
         // Every diff was absorbed as it was applied, so no diff here: the
         // cache lays out only what those diffs can have moved (L3-F30).
-        engine.relayout(layout_cache, snapshot, size, &measurer, virtual_lists.extents(), None);
+        engine.relayout(layout_cache, snapshot, inner, &measurer, virtual_lists.extents(), None);
+        let mut changed = layout_cache.changed().clone();
         let items = layout_cache.result().measured_items.clone();
         if virtual_lists.record(&items) {
             let extents = virtual_lists.extents();
-            engine.relayout(layout_cache, snapshot, size, &measurer, extents, None);
+            engine.relayout(layout_cache, snapshot, inner, &measurer, extents, None);
+            changed.extend(layout_cache.changed().iter().copied());
         }
-        // ponytail: the caller places every view from a whole result, so
-        // this copies it; placing only `layout_cache.changed()` (as Windows
-        // does) when a profile asks for it.
-        layout_cache.result().clone()
+        changed
     }
 
     /// Scrolls each virtual list back to its anchored item.
@@ -648,4 +689,17 @@ fn scroll_offset(registry: &NativeRegistry, id: NodeId, density: f32) -> Point {
     )]
     let dp = |pixels: i32| (pixels as f32 / density.max(0.1)).round() as i32;
     Point::new(dp(x), dp(y))
+}
+
+/// The direction `id` lays out in: its own, else its nearest ancestor's,
+/// else `base` — found by walking up, not by projecting the whole tree.
+fn direction_of(snapshot: &TreeSnapshot, id: NodeId, base: LayoutDirection) -> LayoutDirection {
+    let mut current = snapshot.get(id);
+    while let Some(node) = current {
+        if let Some(own) = node.layout.direction {
+            return own;
+        }
+        current = node.parent.and_then(|parent| snapshot.get(parent));
+    }
+    base
 }

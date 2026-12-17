@@ -52,7 +52,7 @@ use std::collections::{HashMap, HashSet};
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityTree, AccessibleValue, LiveRegion, NodeId, NodeKind, Point,
-    TreeSnapshot, VirtualElement,
+    TreeDiff, TreeSnapshot, VirtualElement,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
@@ -111,6 +111,8 @@ pub(crate) struct UiaState {
     tree: AccessibilityTree,
     nodes: HashMap<NodeId, NodeEntry>,
     elements: HashMap<(NodeId, NodeId), IRawElementProviderSimple>,
+    /// The nodes re-read every commit (see `AccessibilityTree::touched`).
+    watched: HashSet<NodeId>,
     /// Windows that answered `WM_GETOBJECT` with a provider and so must be
     /// told UI Automation is done with them when they are destroyed.
     returned: HashSet<usize>,
@@ -133,58 +135,74 @@ impl UiaState {
         &self.tree
     }
 
-    /// Adopts a freshly rendered tree: queues the notifications that turn
-    /// the previous accessible state into the new one, and schedules
-    /// disconnection of providers for nodes and elements that are gone.
-    /// Returns whether anything was queued (and so needs posting).
+    /// Adopts a freshly rendered tree, which `diff` just brought to its
+    /// current state: queues the notifications that turn the previous
+    /// accessible state into the new one, and schedules disconnection of
+    /// providers for nodes and elements that are gone. Returns whether
+    /// anything was queued (and so needs posting).
+    ///
+    /// Visits only the nodes `AccessibilityTree::touched` names: what
+    /// `diff` touched, and the nodes whose state can follow another
+    /// node's (L3-F30).
     pub(crate) fn commit(
         &mut self,
         window: usize,
         snapshot: &TreeSnapshot,
+        diff: &TreeDiff,
         registry: &super::registry::NativeObjectRegistry,
     ) -> bool {
-        let next = AccessibilityTree::from_snapshot(snapshot);
+        let mut removed: Vec<NodeId> = Vec::new();
+        let candidates =
+            AccessibilityTree::touched(snapshot, diff, &mut self.watched, |id| removed.push(id));
+        let before = candidates
+            .iter()
+            .filter_map(|id| {
+                let node = self.tree.node(*id)?;
+                Some((*id, node.info.clone(), self.tree.name_of(*id)))
+            })
+            .collect::<Vec<_>>();
+        self.tree.update(snapshot, diff);
         let hwnd_of = |id: NodeId| registry.get(id).map_or(0, |object| object.hwnd() as usize);
-        for node in snapshot.nodes() {
-            let Some(before) = self.tree.node(node.id) else {
-                continue;
-            };
-            let target = Target { window, hwnd: hwnd_of(node.id), node: node.id, element: None };
+        for (id, info, old_name) in before {
+            let Some(node) = snapshot.get(id) else { continue };
+            let target = Target { window, hwnd: hwnd_of(id), node: id, element: None };
             let native_text =
                 matches!(node.kind, NodeKind::Label | NodeKind::Button | NodeKind::TextInput);
-            let old_name = self.tree.name_of(node.id);
-            let new_name = next.name_of(node.id);
+            let new_name = self.tree.name_of(id);
             queue_info_changes(
                 &mut self.pending,
                 target,
-                (&before.info, old_name.as_deref()),
+                (&info, old_name.as_deref()),
                 (&node.accessibility, new_name.as_deref()),
                 // A system control announces its own caption changes.
                 !native_text,
             );
-            if before.info.elements() != node.accessibility.elements() {
+            if info.elements() != node.accessibility.elements() {
                 diff_elements(
                     &mut self.pending,
                     target,
-                    before.info.elements(),
+                    info.elements(),
                     node.accessibility.elements(),
                 );
             }
         }
 
-        let present: HashSet<NodeId> = snapshot.nodes().map(|node| node.id).collect();
-        let gone: Vec<NodeId> =
-            self.nodes.keys().filter(|id| !present.contains(id)).copied().collect();
-        for id in gone {
-            if let Some(entry) = self.nodes.remove(&id) {
+        for id in &removed {
+            if let Some(entry) = self.nodes.remove(id) {
                 self.pending.push(Pending::Disconnect(entry.provider));
             }
         }
+        // Only a removed or changed node can have lost an element.
+        let touched: HashSet<NodeId> = removed.into_iter().chain(candidates).collect();
         let stale: Vec<(NodeId, NodeId)> = self
             .elements
             .keys()
             .filter(|(node, element)| {
-                snapshot.get(*node).and_then(|n| n.accessibility.find_element(*element)).is_none()
+                touched.contains(node)
+                    && snapshot
+                        .get(*node)
+                        .and_then(|n| n.accessibility.find_element(*element))
+                        .is_none()
             })
             .copied()
             .collect();
@@ -193,7 +211,6 @@ impl UiaState {
                 self.pending.push(Pending::Disconnect(provider));
             }
         }
-        self.tree = next;
         !self.pending.is_empty()
     }
 

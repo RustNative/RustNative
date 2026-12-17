@@ -185,9 +185,10 @@ impl AccessibilityBridge {
         &mut self,
         window: HWND,
         snapshot: &TreeSnapshot,
+        diff: &rustnative_core::TreeDiff,
         registry: &crate::native::registry::NativeObjectRegistry,
     ) -> bool {
-        self.uia.commit(window as usize, snapshot, registry)
+        self.uia.commit(window as usize, snapshot, diff, registry)
     }
 
     /// The accessible projection of the most recent render.

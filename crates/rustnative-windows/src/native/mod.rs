@@ -7,6 +7,9 @@ mod animation;
 #[cfg(test)]
 mod animation_integration;
 mod app;
+// Node visits are counted in debug builds only.
+#[cfg(all(test, debug_assertions))]
+mod budget_integration;
 #[cfg(test)]
 mod callback_integration;
 #[cfg(test)]

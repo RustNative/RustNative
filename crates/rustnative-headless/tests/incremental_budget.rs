@@ -2,10 +2,14 @@
 //! same in a window ten times larger — through the component runtime, the
 //! snapshot and diff, layout, and the headless backend's realization.
 //!
-//! Work is counted in heap allocations (a counting allocator), which is
-//! deterministic for a build, so the bound holds on any machine; the time
-//! is printed beside it. A change that resizes its node reflows whatever
-//! shares its space, which is more work and is budgeted separately.
+//! Work is counted two ways, both deterministic for a build, so the bounds
+//! hold on any machine: in heap allocations (a counting allocator), and in
+//! node visits (`rustnative_core::perf::visit`: each node a pass reads from
+//! the snapshot, and each node the runtime's walks enter), where a
+//! whole-tree pass anywhere shows as visits growing with the window. The
+//! time is printed beside them. A change that resizes its node reflows
+//! whatever shares its space, which is more work and is budgeted
+//! separately.
 
 #![allow(
     clippy::unwrap_used,
@@ -17,7 +21,9 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use rustnative_core::{Component, ComponentContext, Event, Node, NodeId, Size, Window};
+use rustnative_core::{
+    Component, ComponentContext, Event, LayoutStyle, Node, NodeId, Size, SizeMode, Window, perf,
+};
 use rustnative_headless::HeadlessApp;
 
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
@@ -46,6 +52,9 @@ static ALLOCATOR: Counting = Counting;
 struct Shape {
     depth: u32,
     resize: bool,
+    /// The block sits at a fixed width beside a row of three cells, and the
+    /// first of those is clicked: what it moves is its row, not the block.
+    split: bool,
 }
 
 /// A container of ten child blocks, or a cell at the bottom.
@@ -166,7 +175,26 @@ impl Component for Root {
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let props =
             BlockProps { path: "n".to_owned(), levels: self.shape.depth, shape: self.shape };
-        Node::column("root", [context.child_with_props::<Block, _>("top", props, Block::new)])
+        let block = context.child_with_props::<Block, _>("top", props, Block::new);
+        if !self.shape.split {
+            return Node::column("root", [block]);
+        }
+        let cells = ["g", "h", "i"].map(|path| {
+            let props = CellProps { path: path.to_owned(), resize: true };
+            context.child_with_props::<Cell, _>(path, props, Cell::new)
+        });
+        Node::row(
+            "root",
+            [
+                Node::column_with_layout(
+                    "fixed",
+                    [block],
+                    LayoutStyle::new().width(SizeMode::Fixed(3000)),
+                    rustnative_core::ColumnStyle::default(),
+                ),
+                Node::row("flexible", cells),
+            ],
+        )
     }
 }
 
@@ -186,26 +214,31 @@ struct Cost {
     per_moved: f64,
     /// How many nodes the last click moved.
     moved: usize,
+    /// Node visits of the most visiting of ten clicks.
+    visits: usize,
 }
 
 fn one_click(depth: u32, resize: bool) -> Cost {
+    click_in(Shape { depth, resize, split: false })
+}
+
+fn click_in(shape: Shape) -> Cost {
     let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let shape = Shape { depth, resize };
+    let depth = shape.depth;
     let mut app =
         HeadlessApp::launch(Window::new("budget", Size::new(4000, 3000)), move || Root::new(shape));
     let nodes = app.realized().nodes().count();
-    // A cell deep down the third branch at every level.
+    // A cell deep down the third branch at every level, or the first of
+    // the row beside the block.
+    let prefix =
+        if shape.split { "g".to_owned() } else { format!("n{}", ".3".repeat(depth as usize)) };
     let target: NodeId = app
         .realized()
         .nodes()
-        .find(|node| {
-            node.text
-                .as_deref()
-                .is_some_and(|text| text.starts_with(&format!("n{}", ".3".repeat(depth as usize))))
-        })
+        .find(|node| node.text.as_deref().is_some_and(|text| text.starts_with(&prefix)))
         .expect("the target cell")
         .id;
-    let (mut allocations, mut time, mut last) = (0, Duration::ZERO, 0);
+    let (mut allocations, mut time, mut last, mut visits) = (0, Duration::ZERO, 0, 0);
     let rects = |app: &HeadlessApp| {
         app.realized().nodes().map(|node| (node.id, node.window_rect)).collect::<Vec<_>>()
     };
@@ -215,9 +248,11 @@ fn one_click(depth: u32, resize: bool) -> Cost {
             before_last = rects(&app);
         }
         let before = ALLOCATIONS.load(Ordering::Relaxed);
+        let _before_this_click = perf::take_visits();
         let started = Instant::now();
         app.dispatch(Event::Click { target });
         time = time.max(started.elapsed());
+        visits = visits.max(perf::take_visits());
         last = ALLOCATIONS.load(Ordering::Relaxed) - before;
         allocations = allocations.max(last);
     }
@@ -228,7 +263,7 @@ fn one_click(depth: u32, resize: bool) -> Cost {
     assert!(text.contains('#') || text.ends_with('!'), "the click rendered: {text}");
     #[allow(clippy::cast_precision_loss, reason = "counts far below 2^52")]
     let per_moved = last as f64 / moved.max(1) as f64;
-    Cost { allocations, time, nodes, per_moved, moved }
+    Cost { allocations, time, nodes, per_moved, moved, visits }
 }
 
 fn ratio(small: usize, large: usize) -> f64 {
@@ -244,10 +279,26 @@ fn ratio(small: usize, large: usize) -> f64 {
 fn one_click_costs_the_same_in_a_window_ten_times_larger() {
     let (small, large) = (one_click(3, false), one_click(4, false));
     println!(
-        "same size: {} nodes {} allocations {:?}; {} nodes {} allocations {:?}",
-        small.nodes, small.allocations, small.time, large.nodes, large.allocations, large.time
+        "same size: {} nodes {} allocations {} visits {:?}; {} nodes {} allocations {} visits {:?}",
+        small.nodes,
+        small.allocations,
+        small.visits,
+        small.time,
+        large.nodes,
+        large.allocations,
+        large.visits,
+        large.time
     );
     assert!(large.nodes > 9 * small.nodes);
+    // Visits are counted in debug builds only.
+    assert!(
+        !cfg!(debug_assertions) || small.visits > 0 && ratio(small.visits, large.visits) <= 1.5,
+        "{} node visits at {} nodes, {} at {}",
+        small.visits,
+        small.nodes,
+        large.visits,
+        large.nodes
+    );
     assert!(
         ratio(small.allocations, large.allocations) <= 1.5,
         "{} allocations at {} nodes, {} at {}",
@@ -290,4 +341,29 @@ fn a_click_that_resizes_its_cell_costs_what_it_moves() {
         large.per_moved,
         large.nodes
     );
+}
+
+/// A click that widens a cell in a row beside a fixed-width block moves
+/// that row's few cells and nothing in the block, so a window ten times
+/// larger moves as few and visits about as many nodes. A full relayout
+/// would visit every node of the block.
+#[test]
+fn a_resize_that_moves_few_nodes_costs_those_few() {
+    let small = click_in(Shape { depth: 3, resize: true, split: true });
+    let large = click_in(Shape { depth: 4, resize: true, split: true });
+    println!(
+        "few moved: {} nodes {} moved {} visits; {} nodes {} moved {} visits",
+        small.nodes, small.moved, small.visits, large.nodes, large.moved, large.visits
+    );
+    assert!(large.nodes > 9 * small.nodes);
+    for cost in [&small, &large] {
+        assert!(cost.moved > 0 && cost.moved < 10, "only the row moved: {}", cost.moved);
+    }
+    assert!(
+        !cfg!(debug_assertions) || small.visits > 0 && ratio(small.visits, large.visits) <= 1.5,
+        "{} vs {} node visits",
+        small.visits,
+        large.visits
+    );
+    assert!(ratio(small.allocations, large.allocations) <= 1.5);
 }

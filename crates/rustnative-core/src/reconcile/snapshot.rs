@@ -405,6 +405,7 @@ impl TreeSnapshot {
     /// Returns node `id`'s resolved data, if it exists in this snapshot.
     #[must_use]
     pub fn get(&self, id: NodeId) -> Option<&TreeNode> {
+        crate::perf::visit(1);
         self.nodes.get(&id)
     }
 
@@ -468,14 +469,19 @@ impl TreeSnapshot {
     /// Iterates every node in this snapshot, in unspecified order (see
     /// [`Self::ordered_nodes`] for declarative preorder).
     pub fn nodes(&self) -> impl Iterator<Item = &TreeNode> {
-        self.nodes.values()
+        self.nodes.values().inspect(|_| crate::perf::visit(1))
     }
 
     /// Returns a node's children in declarative sibling order without
     /// rescanning the complete snapshot (backed by the children index built
     /// in [`Self::from_node`]).
     pub fn children_of(&self, parent: NodeId) -> impl Iterator<Item = &TreeNode> {
-        self.children.get(&Some(parent)).into_iter().flatten().filter_map(|id| self.nodes.get(id))
+        self.children
+            .get(&Some(parent))
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.nodes.get(id))
+            .inspect(|_| crate::perf::visit(1))
     }
 
     /// Returns nodes in declarative preorder, preserving sibling indices.
@@ -485,6 +491,7 @@ impl TreeSnapshot {
         if let Some(root) = self.children.get(&None).and_then(|roots| roots.first()).copied() {
             collect_ordered_nodes(self, root, &mut ordered);
         }
+        crate::perf::visit(ordered.len());
         ordered
     }
 

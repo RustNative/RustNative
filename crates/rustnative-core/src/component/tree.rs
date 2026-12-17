@@ -153,10 +153,11 @@ pub struct ComponentTree {
     /// The components whose output (with their children's) carries style
     /// declarations; while none does, styles need no resolving pass.
     declaring: HashSet<ComponentId>,
-    /// Where each component's output sits: whether a node above its root
-    /// hides it, whether one makes it inert (hidden or disabled), and
-    /// whether its parent's placement hides its root.
-    above: HashMap<ComponentId, (bool, bool, bool)>,
+    /// Where each component's output sits (see [`Above`]).
+    above: HashMap<ComponentId, Above>,
+    /// The commands each component's own nodes are bound to: where a
+    /// disabled command's state must be folded into the view.
+    binders: HashMap<ComponentId, Vec<crate::command::CommandId>>,
     /// Where each component's output root sits in its parent's output, as
     /// child indices: found once by search, then checked and reused, so
     /// splicing a re-rendered child costs its path, not its parent's tree.
@@ -308,6 +309,7 @@ impl ComponentTree {
             owners_changed: HashSet::new(),
             declaring: HashSet::new(),
             above: HashMap::new(),
+            binders: HashMap::new(),
             placements: HashMap::new(),
             generation: 0,
             next_component_id: 1,
@@ -448,20 +450,12 @@ impl ComponentTree {
             self.force_pass = false;
             self.on_path.clear();
             self.dirty.clear();
-            let mut root = root;
-            // Only a disabled command changes anything, and most windows
-            // declare none: then the tree is not walked at all.
-            let commands = &self.commands;
-            if commands.commands().any(|command| !command.is_enabled()) {
-                root.apply_command_states(&|id| {
-                    commands.state(id, &[]).is_none_or(crate::command::Command::is_enabled)
-                });
-            }
             self.root_view = Some(root);
             self.rebuild_node_owners();
             let rendered =
                 self.render_log.iter().map(|record| record.component).collect::<Vec<_>>();
             self.update_visibility_of(&rendered);
+            self.apply_command_states();
             self.resolve_styles();
             self.commit_effects();
             force = false;
@@ -1143,7 +1137,13 @@ impl ComponentTree {
         };
         let start = self.node_owners.get(&global).and_then(|(owner, _)| {
             let view = self.components.get(owner)?.view.as_ref()?;
-            let above = self.above.get(owner).is_some_and(|(_, inert, imposed)| *inert || *imposed);
+            let above = self.above.get(owner).is_some_and(|above| {
+                above.inert
+                    || above.imposed
+                    || above.commands.iter().any(|id| {
+                        commands.state(*id, &[]).is_some_and(|command| !command.is_enabled())
+                    })
+            });
             Some((view, above))
         });
         let (view, above) = match start {
@@ -1868,12 +1868,43 @@ impl ComponentTree {
         keep_first(failure, crate::panic::catch(contains, || entry.component.unmounted()));
     }
 
+    /// Folds each disabled command's state into the assembled view, in the
+    /// outputs of the components that bind one alone (most windows have
+    /// none, and then nothing is walked): the view is assembled from the
+    /// components' own outputs, which carry no command state (L3-F30).
+    fn apply_command_states(&mut self) {
+        let commands = &self.commands;
+        if !commands.commands().any(|command| !command.is_enabled()) {
+            return;
+        }
+        let disabled = |id: &crate::command::CommandId| {
+            commands.state(*id, &[]).is_some_and(|command| !command.is_enabled())
+        };
+        let mut paths = self
+            .binders
+            .iter()
+            .filter(|(_, bound)| bound.iter().any(disabled))
+            .filter_map(|(component, _)| self.above.get(component).map(|above| above.path.clone()))
+            .collect::<Vec<_>>();
+        // A component inside another's output is covered by the outer one.
+        paths.sort();
+        paths.dedup_by(|inner, outer| inner.starts_with(outer));
+        let Some(root) = self.root_view.as_mut() else { return };
+        let enabled = |id| commands.state(id, &[]).is_none_or(crate::command::Command::is_enabled);
+        for path in paths {
+            if let Some(at) = node_at_mut(root, &path) {
+                at.apply_command_states(&enabled);
+            }
+        }
+    }
+
     /// Drops the invalidation and environment bookkeeping of a removed
     /// component.
     fn forget(&mut self, id: ComponentId) {
         self.owners_changed.insert(id);
         self.declaring.remove(&id);
         self.above.remove(&id);
+        self.binders.remove(&id);
         self.hidden.remove(&id);
         self.placements.remove(&id);
         self.parents.remove(&id);
@@ -2026,6 +2057,24 @@ const fn acts_on_target(event: &Event) -> bool {
     )
 }
 
+/// Where a component's output sits in its ancestors' outputs: whether a
+/// node above its root hides it, whether one is hidden or disabled,
+/// whether its parent's placement hides its root, the commands the nodes
+/// above it are bound to, and where its root is in the window's view. A command's enabled state is not kept
+/// here: it is read when it is needed, so a command toggled by a
+/// component that is not an ancestor counts at once (U20b fix round 2).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Above {
+    pub(crate) hidden: bool,
+    pub(crate) inert: bool,
+    pub(crate) imposed: bool,
+    pub(crate) commands: Vec<crate::command::CommandId>,
+    /// The child indices from the window's root to this component's root.
+    pub(crate) path: Vec<usize>,
+}
+
+#[cfg(test)]
+mod incremental_oracle_tests;
 #[cfg(test)]
 mod tests;
 
@@ -2094,6 +2143,11 @@ fn replace_subtree(
 /// The node at `path` (child indices) below `root`, if there is one.
 fn node_at<'a>(root: &'a Node, path: &[usize]) -> Option<&'a Node> {
     path.iter().try_fold(root, |node, index| node.child_nodes().get(*index))
+}
+
+/// The node at `path` below `root`, if there is one.
+fn node_at_mut<'a>(root: &'a mut Node, path: &[usize]) -> Option<&'a mut Node> {
+    path.iter().try_fold(root, |node, index| node.child_nodes_mut().get_mut(*index))
 }
 
 /// The child indices leading from `root` to the node `target`, found

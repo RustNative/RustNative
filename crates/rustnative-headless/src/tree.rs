@@ -138,6 +138,8 @@ pub struct HeadlessTree {
     rendered_values: HashMap<NodeId, String>,
     scroll: HashMap<NodeId, Point>,
     focused: Option<NodeId>,
+    /// Where the debug shadow's next sample of a large tree starts.
+    shadow_sample: std::cell::Cell<usize>,
 }
 
 impl HeadlessTree {
@@ -493,9 +495,9 @@ impl HeadlessTree {
         let mut lists: HashSet<NodeId> = touched.iter().flatten().copied().collect();
         // A small tree — every test's — is checked whole, so a change no
         // operation reported is caught too; a large one, where that would
-        // cost the tree on every pass, is checked where operations landed.
-        // ponytail: the threshold keeps the budget tests honest; a sampled
-        // whole check if a large-tree test ever needs the full net.
+        // cost the tree on every pass, is checked where operations landed
+        // and a slice at a time below, so every object is checked within a
+        // few passes while a pass's work stays bounded.
         if self.objects.len() <= 1_000 {
             for expected in snapshot.nodes() {
                 match self.objects.get(&expected.id) {
@@ -511,6 +513,36 @@ impl HeadlessTree {
             }
             for id in self.objects.keys().filter(|id| !snapshot.contains(**id)) {
                 problems.push(format!("#{} was never destroyed", name(*id)));
+            }
+        } else {
+            const SAMPLE: usize = 256;
+            if self.objects.len() != snapshot.len() {
+                problems.push(format!(
+                    "{} objects realize {} nodes: one was never created or destroyed",
+                    self.objects.len(),
+                    snapshot.len()
+                ));
+            }
+            // From where the last sample stopped, back to the start after
+            // the end, so every object is reached within len / SAMPLE + 1
+            // passes.
+            let start = Some(self.shadow_sample.get()).filter(|at| *at < self.objects.len());
+            let start = start.unwrap_or(0);
+            let next = start + SAMPLE;
+            self.shadow_sample.set(if next < self.objects.len() { next } else { 0 });
+            // Skipping walks the map's own entries, not the tree's nodes,
+            // and only in a debug build.
+            for (id, applied) in self.objects.iter().skip(start).take(SAMPLE) {
+                match snapshot.get(*id) {
+                    None => problems.push(format!("#{} was never destroyed", name(*id))),
+                    Some(expected) => {
+                        let stale = stale_fields(applied, expected);
+                        if !stale.is_empty() {
+                            problems.push(format!("#{} is stale in {stale:?}", name(*id)));
+                        }
+                    }
+                }
+                lists.insert(*id);
             }
         }
         for op in diff.operations() {
@@ -833,4 +865,43 @@ fn stale_fields(applied: &TreeNode, expected: &TreeNode) -> Vec<&'static str> {
         foreign
     );
     stale
+}
+
+#[cfg(test)]
+#[cfg(debug_assertions)]
+mod shadow_tests {
+    use rustnative_core::{EdgeInsets, LayoutDirection, Node, Size, Theme};
+
+    use super::HeadlessTree;
+    use crate::measure::HeadlessMeasurer;
+
+    /// A large tree's shadow samples it a slice at a time: an object no
+    /// operation touched, gone stale, is still caught within a few passes.
+    #[test]
+    fn the_shadow_samples_a_large_tree_whole_within_a_few_passes() {
+        let view = Node::column(
+            "root",
+            (0..2_000).map(|index| Node::label(format!("l{index}"), format!("{index}"))),
+        );
+        let mut tree = HeadlessTree::default();
+        let realize = |tree: &mut HeadlessTree| {
+            tree.realize(
+                &view,
+                &Theme::default(),
+                Size::new(400, 300),
+                HeadlessMeasurer::new(),
+                LayoutDirection::Ltr,
+                EdgeInsets::default(),
+            );
+        };
+        realize(&mut tree);
+        let stale = *tree.objects.keys().next().expect("an object");
+        if let Some(object) = tree.objects.get_mut(&stale) {
+            object.text = Some("not what the snapshot says".to_owned());
+        }
+        let caught = (0..=2_001 / 256 + 1).any(|_| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| realize(&mut tree))).is_err()
+        });
+        assert!(caught, "a stale object no operation touched went unnoticed");
+    }
 }

@@ -108,7 +108,8 @@ impl Renderer {
     /// starts, including matched geometry, and pins each at its start.
     pub(crate) fn collect_geometry_transitions(&mut self, next: &HashMap<NodeId, Rect>) {
         let mut geometry = Vec::new();
-        for node in self.snapshot.nodes() {
+        // Only a node placed anew can start a geometry transition.
+        for node in next.keys().filter_map(|id| self.snapshot.get(*id)) {
             if node.transitions.is_empty() {
                 continue;
             }

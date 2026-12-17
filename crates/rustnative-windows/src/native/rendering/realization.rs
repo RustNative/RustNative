@@ -120,6 +120,8 @@ pub(crate) struct Renderer {
     /// Right-to-left, as applied to the native objects (see
     /// `rendering::direction`).
     pub(crate) direction: super::direction::DirectionState,
+    /// The nodes that take gamepad input (see `input::gamepad`).
+    pub(crate) gamepad_nodes: std::collections::HashSet<NodeId>,
 }
 
 impl Renderer {
@@ -164,6 +166,7 @@ impl Renderer {
             layout_engine: LayoutEngine,
             layout_cache: LayoutCache::default(),
             direction: super::direction::DirectionState::default(),
+            gamepad_nodes: std::collections::HashSet::new(),
         }
     }
 
@@ -219,7 +222,9 @@ impl Renderer {
             }
         }
         self.virtual_lists.sync_changes(&diff);
-        if self.accessibility.commit(window, &self.snapshot, &self.registry) {
+        self.direction.note(&diff);
+        crate::native::input::gamepad::note(&mut self.gamepad_nodes, &diff);
+        if self.accessibility.commit(window, &self.snapshot, &diff, &self.registry) {
             crate::native::uia::schedule(window);
         }
         // Interaction state (hover, press, focus) for nodes that no longer
@@ -306,13 +311,8 @@ impl Renderer {
             }
         }
         let snapshot = &self.snapshot;
-        // ponytail: hands the scroll state every container's range, a copy
-        // the size of the containers; a by-id update if it shows in a profile.
-        self.scroll.adopt_layout(
-            result.scroll_ranges.clone(),
-            result.content_sizes.clone(),
-            |id| snapshot.contains(id),
-        );
+        // Only a container this pass laid out can have a new range.
+        self.scroll.adopt_changes(result, &changed, |id| snapshot.contains(id));
         if !self.virtual_lists.is_empty() {
             self.resolve_anchors();
             self.update_visible_ranges();
@@ -330,22 +330,28 @@ impl Renderer {
         } else {
             changed.into_iter().collect()
         };
-        for id in ids {
-            self.position_node(id);
+        for id in &ids {
+            self.position_node(*id);
         }
-        self.collect_surface_changes();
+        // Only a node this pass laid out can be a surface whose size changed.
+        self.collect_surface_changes_of(ids);
     }
 
     /// Queues a `SurfaceResized` for every native surface whose laid-out
-    /// size differs from the one last reported — including a surface
-    /// reported for the first time.
+    /// size or DPI differs from the one last reported (after a DPI change:
+    /// every surface already reported).
     pub(crate) fn collect_surface_changes(&mut self) {
+        let surfaces = self.surface_sizes.keys().copied().collect::<Vec<_>>();
+        self.collect_surface_changes_of(surfaces);
+    }
+
+    /// [`Self::collect_surface_changes`] for the surfaces among `ids` —
+    /// including a surface reported for the first time.
+    fn collect_surface_changes_of(&mut self, ids: Vec<NodeId>) {
         let snapshot = &self.snapshot;
         self.surface_sizes.retain(|id, _| snapshot.contains(*id));
-        for (id, object) in self
-            .snapshot
-            .nodes()
-            .filter_map(|node| self.registry.get(node.id).map(|object| (node.id, object)))
+        for (id, object) in
+            ids.into_iter().filter_map(|id| self.registry.get(id).map(|object| (id, object)))
         {
             let NativeObject::Surface { hwnd, id: surface } = object else {
                 continue;

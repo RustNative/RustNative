@@ -69,6 +69,12 @@ impl Prototypes {
         self.revision.set(self.revision.get() + 1);
     }
 
+    /// How many times what was measured stopped holding.
+    #[cfg(test)]
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.get()
+    }
+
     fn remembered(&self, key: MeasureKey, measure: impl FnOnce() -> Size) -> Size {
         if let Some(size) = self.measured.borrow().get(&key) {
             return *size;

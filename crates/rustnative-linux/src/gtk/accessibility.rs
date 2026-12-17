@@ -17,14 +17,14 @@
 //! Driven by the portable `AccessibilityTree` after every render, and only
 //! for what changed since the last one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gtk::AccessibleRole as Gtk;
 use gtk::prelude::*;
 use gtk::{accessible, glib};
 use rustnative_core::{
     AccessibilityRole, AccessibilityTree, AccessibleAction, AccessibleValue, CheckedState, Event,
-    LiveRegion, NodeId, NodeKind, Relation, Scalar, TreeNode, TreeSnapshot, WindowId,
+    LiveRegion, NodeId, NodeKind, Relation, Scalar, TreeDiff, TreeNode, TreeSnapshot, WindowId,
 };
 
 use super::backend::{Work, post};
@@ -139,21 +139,34 @@ pub(crate) struct AccessibilityBridge {
     /// The widget each node's properties were applied to: a replaced widget
     /// starts from nothing.
     widgets: HashMap<NodeId, gtk::Widget>,
+    /// The accessible projection of the realized tree, kept up to date
+    /// from each diff (L3-F30).
+    tree: AccessibilityTree,
+    /// The nodes re-read every commit (see `AccessibilityTree::touched`).
+    watched: HashSet<NodeId>,
 }
 
 impl AccessibilityBridge {
-    /// Projects `snapshot` onto the realized widgets.
+    /// Projects `snapshot`, which `diff` just brought to its current
+    /// state, onto the realized widgets: the nodes `diff` touched (with
+    /// the subtrees of updated and moved ones, whose exposure can follow
+    /// theirs) and the nodes related to another, whose name can follow
+    /// that node's (L3-F30).
     pub(crate) fn commit(
         &mut self,
         snapshot: &TreeSnapshot,
+        diff: &TreeDiff,
         registry: &NativeRegistry,
         window: WindowId,
     ) {
-        let tree = AccessibilityTree::from_snapshot(snapshot);
-        self.applied.retain(|id, _| snapshot.contains(*id));
-        self.widgets.retain(|id, _| snapshot.contains(*id));
-        self.elements.retain(|id, _| snapshot.contains(*id));
-        for node in snapshot.nodes() {
+        let candidates = AccessibilityTree::touched(snapshot, diff, &mut self.watched, |id| {
+            self.applied.remove(&id);
+            self.widgets.remove(&id);
+            self.elements.remove(&id);
+        });
+        self.tree.update(snapshot, diff);
+        let tree = std::mem::take(&mut self.tree);
+        for node in candidates.iter().filter_map(|id| snapshot.get(*id)) {
             let Some(object) = registry.get(node.id) else { continue };
             if node.foreign.is_some() {
                 // A foreign widget's accessibility is its own.
@@ -205,7 +218,8 @@ impl AccessibilityBridge {
             self.widgets.insert(node.id, target);
             self.applied.insert(node.id, next);
         }
-        for node in snapshot.nodes() {
+        self.tree = tree;
+        for node in candidates.iter().filter_map(|id| snapshot.get(*id)) {
             if let Some(object) = registry.get(node.id) {
                 self.sync_elements(node, object, registry, window);
             }

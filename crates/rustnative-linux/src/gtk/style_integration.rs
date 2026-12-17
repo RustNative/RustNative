@@ -523,3 +523,54 @@ fn a_labels_padding_insets_its_text_and_widens_it() {
         assert_eq!(padding("padded"), (4, 12), "right to left, the start is the right");
     });
 }
+
+/// One label, for measuring in the desktop's font.
+struct Caption;
+
+impl Component for Caption {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("root", [Node::label("caption", "Measured in the desktop font")])
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+/// A new desktop font changes every measurement, so both caches start
+/// over: the measurer's revision advances (which the layout cache sees, so
+/// the window is laid out again), and the window is rendered again.
+#[test]
+fn a_font_change_measures_and_lays_the_window_out_again() {
+    on_gtk(|| {
+        let mut application =
+            Application::new(Caption::new(()), Window::new("Caption", Size::new(320, 240)));
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let revision = || {
+            harness.with_registry(|registry| {
+                registry.windows[&WindowId::PRIMARY].renderer.measurer_revision()
+            })
+        };
+        let settings = gtk::Settings::default().expect("a display");
+        let previous = settings.gtk_font_name();
+        let before = revision();
+        settings.set_gtk_font_name(Some("Serif 40"));
+        super::testing::pump_until(
+            "the measurements made in the old font forgotten",
+            std::time::Duration::from_secs(5),
+            || {
+                harness.pump();
+                revision() > before
+            },
+        );
+        settings.set_gtk_font_name(previous.as_deref());
+        harness.settle();
+    });
+}

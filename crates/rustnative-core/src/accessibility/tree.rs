@@ -184,6 +184,63 @@ impl AccessibilityTree {
         }
     }
 
+    /// The nodes a backend re-reads after `diff` brought `snapshot` to its
+    /// current state, rather than every node (L3-F30): those it inserted,
+    /// updated or moved, the subtrees of updated and moved ones (whose
+    /// exposure can follow theirs), and every node in `watched`. `watched`
+    /// is kept up to date here: the nodes related to another node (whose
+    /// name or relations can change when only that node does) or with
+    /// virtual elements (whose bounds can change with layout alone). Each
+    /// removed node is passed to `forget`.
+    pub fn touched(
+        snapshot: &TreeSnapshot,
+        diff: &crate::reconcile::TreeDiff,
+        watched: &mut std::collections::HashSet<NodeId>,
+        mut forget: impl FnMut(NodeId),
+    ) -> Vec<NodeId> {
+        use crate::reconcile::TreeOp;
+
+        let mut candidates = Vec::new();
+        let mut subtrees = Vec::new();
+        for operation in diff.operations() {
+            match operation {
+                TreeOp::Remove(node) => {
+                    watched.remove(&node.id);
+                    forget(node.id);
+                }
+                TreeOp::Insert(node) | TreeOp::Update(node) => {
+                    let info = &node.accessibility;
+                    if info.labelled_by_node().is_some()
+                        || !info.described_by_nodes().is_empty()
+                        || !info.controls_nodes().is_empty()
+                        || !info.elements().is_empty()
+                    {
+                        watched.insert(node.id);
+                    } else {
+                        watched.remove(&node.id);
+                    }
+                    if matches!(operation, TreeOp::Update(_)) {
+                        subtrees.push(node.id);
+                    } else {
+                        candidates.push(node.id);
+                    }
+                }
+                TreeOp::Move { id, .. } => subtrees.push(*id),
+            }
+        }
+        while let Some(id) = subtrees.pop() {
+            candidates.push(id);
+            subtrees.extend(snapshot.children_of(id).map(|child| child.id));
+        }
+        // ponytail: every watched node is re-read each render, a cost of
+        // the related nodes, not the tree; a reverse index if a form with
+        // thousands of labelled fields shows in a profile.
+        candidates.extend(watched.iter().copied());
+        let mut seen = std::collections::HashSet::new();
+        candidates.retain(|id| seen.insert(*id));
+        candidates
+    }
+
     /// Removes `id`'s element, from its parent's list too.
     fn forget(&mut self, id: NodeId) {
         if let Some(node) = self.nodes.remove(&id) {
@@ -430,5 +487,73 @@ mod tests {
         assert!(accessible.node(NodeId::from_key("shown")).is_some());
         assert!(accessible.node(NodeId::from_key("screen")).is_none());
         assert!(accessible.node(NodeId::from_key("inside")).is_none(), "nor anything inside it");
+    }
+
+    /// What a backend's commit re-reads: the nodes the diff touched, the
+    /// subtree of an updated one, and every node labelled by another —
+    /// not the rest of the tree.
+    #[test]
+    fn a_commit_re_reads_what_the_diff_touched_and_the_labelled_nodes() {
+        let view = |caption: &str, title: &str| {
+            Node::column(
+                "root",
+                [
+                    Node::label("caption", caption),
+                    Node::text_input("field", "").with_accessibility(
+                        AccessibilityInfo::new(AccessibilityRole::TextInput).labelled_by("caption"),
+                    ),
+                    Node::column("panel", [Node::label("title", title), Node::button("ok", "OK")]),
+                    Node::column(
+                        "rest",
+                        (0..50).map(|index| Node::label(format!("l{index}"), "x")),
+                    ),
+                ],
+            )
+        };
+        let mut snapshot = TreeSnapshot::default();
+        let mut watched = std::collections::HashSet::new();
+        let first = snapshot.update(&view("Name", "Title"), None).unwrap();
+        let all = AccessibilityTree::touched(&snapshot, &first, &mut watched, |_| {});
+        assert_eq!(all.len(), snapshot.len(), "the first diff inserts everything");
+        assert_eq!(watched, [NodeId::from_key("field")].into());
+
+        // The caption changes: the field it names is re-read with it.
+        let diff = snapshot.update(&view("Full name", "Title"), None).unwrap();
+        let mut forgotten = Vec::new();
+        let touched =
+            AccessibilityTree::touched(&snapshot, &diff, &mut watched, |id| forgotten.push(id));
+        let touched: std::collections::HashSet<NodeId> = touched.into_iter().collect();
+        assert_eq!(touched, [NodeId::from_key("caption"), NodeId::from_key("field")].into());
+        assert_eq!(forgotten, []);
+
+        // An update re-reads its subtree; a removal is forgotten.
+        let diff = snapshot
+            .update(
+                &Node::column(
+                    "root",
+                    [
+                        Node::label("caption", "Full name"),
+                        Node::column("panel", [Node::label("title", "Title")]).hidden(true),
+                        Node::column(
+                            "rest",
+                            (0..50).map(|index| Node::label(format!("l{index}"), "x")),
+                        ),
+                    ],
+                ),
+                None,
+            )
+            .unwrap();
+        let mut forgotten = Vec::new();
+        let touched =
+            AccessibilityTree::touched(&snapshot, &diff, &mut watched, |id| forgotten.push(id));
+        let touched: std::collections::HashSet<NodeId> = touched.into_iter().collect();
+        assert!(touched.contains(&NodeId::from_key("panel")));
+        assert!(touched.contains(&NodeId::from_key("title")), "inside the updated panel");
+        assert!(!touched.contains(&NodeId::from_key("l7")), "nothing touched the rest");
+        forgotten.sort();
+        let mut expected = vec![NodeId::from_key("field"), NodeId::from_key("ok")];
+        expected.sort();
+        assert_eq!(forgotten, expected);
+        assert!(watched.is_empty(), "the labelled field is gone");
     }
 }

@@ -81,10 +81,13 @@ impl WindowRuntime {
         let snapshot = &self.renderer.snapshot;
         self.watched_lists.retain(|id| snapshot.contains(*id));
         let window = self.id;
-        let lists: Vec<rustnative_core::NodeId> = snapshot
-            .nodes()
-            .filter(|node| node.virtualization.is_some())
-            .map(|node| node.id)
+        // The lists themselves, not the tree: the renderer tracks each one.
+        let lists: Vec<rustnative_core::NodeId> = self
+            .renderer
+            .virtual_lists
+            .extents()
+            .keys()
+            .copied()
             .filter(|id| !self.watched_lists.contains(id))
             .collect();
         for id in lists {
@@ -157,6 +160,8 @@ impl WindowRegistry {
                 "gtk-application-prefer-dark-theme",
                 "gtk-theme-name",
                 "gtk-xft-dpi",
+                // A new font changes every measurement: both caches start over.
+                "gtk-font-name",
                 "gtk-enable-animations",
             ] {
                 settings_handlers.push(settings.connect_notify_local(

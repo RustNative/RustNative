@@ -237,6 +237,11 @@ pub(crate) struct AccessibilityBridge {
     /// Each node's virtual elements, in the order their indices report.
     pub(crate) elements: HashMap<NodeId, Vec<NodeId>>,
     elements_applied: HashMap<NodeId, Vec<Applied>>,
+    /// The accessible projection of the realized tree, kept up to date
+    /// from each diff (L3-F30).
+    tree: rustnative_core::AccessibilityTree,
+    /// The nodes re-read every commit (see `AccessibilityTree::touched`).
+    watched: std::collections::HashSet<NodeId>,
 }
 
 #[cfg(target_os = "android")]
@@ -244,7 +249,9 @@ pub(crate) use platform::after_render;
 
 #[cfg(target_os = "android")]
 mod platform {
-    use rustnative_core::{AccessibilityTree, LiveRegion, NodeId, TreeSnapshot, WindowId};
+    use rustnative_core::{
+        AccessibilityTree, LiveRegion, NodeId, TreeDiff, TreeSnapshot, WindowId,
+    };
 
     use super::{AccessibilityBridge, Applied, applied};
     use crate::Error;
@@ -254,21 +261,27 @@ mod platform {
     use crate::units::to_px;
 
     impl AccessibilityBridge {
-        /// Projects `snapshot` onto the realized views.
+        /// Projects `snapshot`, which `diff` just brought to its current
+        /// state, onto the realized views: only the nodes
+        /// `AccessibilityTree::touched` names (L3-F30).
         pub(crate) fn commit(
             &mut self,
             snapshot: &TreeSnapshot,
+            diff: &TreeDiff,
             registry: &NativeRegistry,
             window: u64,
             density: f32,
         ) {
-            let tree = AccessibilityTree::from_snapshot(snapshot);
-            self.applied.retain(|id, _| snapshot.contains(*id));
-            self.tags.retain(|id, _| snapshot.contains(*id));
-            self.elements.retain(|id, _| snapshot.contains(*id));
-            self.elements_applied.retain(|id, _| snapshot.contains(*id));
+            let candidates = AccessibilityTree::touched(snapshot, diff, &mut self.watched, |id| {
+                self.applied.remove(&id);
+                self.tags.remove(&id);
+                self.elements.remove(&id);
+                self.elements_applied.remove(&id);
+            });
+            self.tree.update(snapshot, diff);
+            let tree = std::mem::take(&mut self.tree);
             let window_arg = i64::try_from(window).unwrap_or(0);
-            for node in snapshot.nodes() {
+            for node in candidates.iter().filter_map(|id| snapshot.get(*id)) {
                 let Some(object) = registry.get(node.id) else { continue };
                 if node.foreign.is_some() {
                     // A foreign view's accessibility is its own.
@@ -345,6 +358,7 @@ mod platform {
                 }
                 self.sync_elements(node, object, window_arg, density, fresh);
             }
+            self.tree = tree;
         }
 
         fn sync_elements(

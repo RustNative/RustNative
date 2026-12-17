@@ -150,8 +150,14 @@ pub(crate) fn sync_overlay(
     runtime: &mut WindowRuntime,
     application: &mut rustnative_core::Application,
 ) {
-    let rects = GtkInspect { runtime }.window_rects();
-    let list = application.overlay_draw_list(runtime.id, &rects);
+    // Every node's window rectangle is a walk of the whole tree, so it is
+    // taken only while an overlay is shown (L3-F30): with none, an empty
+    // map answers whether one is.
+    let list = application.overlay_draw_list(runtime.id, &std::collections::HashMap::new());
+    let list = list.and_then(|_| {
+        let rects = GtkInspect { runtime }.window_rects();
+        application.overlay_draw_list(runtime.id, &rects)
+    });
     match (list, &runtime.overlay) {
         (None, None) => {}
         (None, Some(overlay)) => {

@@ -163,9 +163,16 @@ pub(crate) fn poll(registry: &mut WindowRegistry, window: WindowId) -> bool {
         let answered = application.poll_inspection(&inspect);
         (answered, application.take_quit_request())
     });
-    let rects = inspect.window_rects(window);
-    let list =
-        registry.with_application(|application| application.overlay_draw_list(window, &rects));
+    // Every node's window rectangle is a walk of the whole tree, so it is
+    // taken only while an overlay is shown (L3-F30): with none, an empty
+    // map answers whether one is.
+    let list = registry.with_application(|application| {
+        application.overlay_draw_list(window, &std::collections::HashMap::new())
+    });
+    let list = list.and_then(|_| {
+        let rects = inspect.window_rects(window);
+        registry.with_application(|application| application.overlay_draw_list(window, &rects))
+    });
     if let Some(runtime) = registry.windows.get_mut(&window) {
         if let Err(error) = sync_overlay(runtime, list.as_ref()) {
             crate::log::warn(&format!("the inspection overlay: {error}"));

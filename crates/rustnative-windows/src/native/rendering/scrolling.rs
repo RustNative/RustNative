@@ -67,6 +67,10 @@ impl ScrollState {
     /// (say) a text change must not jump a scrolled container back to the
     /// top. They are clamped to the new ranges instead, and dropped
     /// entirely for containers that are gone or no longer scrollable.
+    ///
+    /// A render adopts only what layout changed (`adopt_changes`); the
+    /// whole replacement is the reference its tests read.
+    #[cfg(test)]
     pub(crate) fn adopt_layout(
         &mut self,
         ranges: HashMap<NodeId, Size>,
@@ -83,6 +87,42 @@ impl ScrollState {
             } else {
                 offset.x = 0;
                 offset.y = 0;
+            }
+        }
+    }
+
+    /// Adopts a layout pass's ranges and content sizes, as `adopt_layout`
+    /// does, for the containers `ids` names alone — those a
+    /// layout pass laid out or removed — taking their ranges and content
+    /// sizes from `result` (L3-F30).
+    pub(crate) fn adopt_changes<'a>(
+        &mut self,
+        result: &rustnative_core::LayoutResult,
+        ids: impl IntoIterator<Item = &'a NodeId>,
+        still_present: impl Fn(NodeId) -> bool,
+    ) {
+        for id in ids {
+            match result.scroll_ranges.get(id) {
+                Some(range) => self.ranges.insert(*id, *range),
+                None => self.ranges.remove(id),
+            };
+            match result.content_sizes.get(id) {
+                Some(size) => self.content_sizes.insert(*id, *size),
+                None => self.content_sizes.remove(id),
+            };
+            if !still_present(*id) {
+                self.offsets.remove(id);
+                continue;
+            }
+            let range = self.ranges.get(id).copied();
+            if let Some(offset) = self.offsets.get_mut(id) {
+                match range {
+                    Some(range) => {
+                        offset.x = offset.x.clamp(0, dimension_to_i32(range.width));
+                        offset.y = offset.y.clamp(0, dimension_to_i32(range.height));
+                    }
+                    None => *offset = Point::default(),
+                }
             }
         }
     }

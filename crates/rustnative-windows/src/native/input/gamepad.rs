@@ -179,10 +179,34 @@ fn first_interested(runtime: &Runtime) -> Option<rustnative_core::NodeId> {
         .map(|node| node.id)
 }
 
+/// Keeps `nodes`, the nodes that take gamepad input, up to date with
+/// `diff`, so a render asks whether any does without reading the tree
+/// (L3-F30).
+pub(crate) fn note(
+    nodes: &mut std::collections::HashSet<rustnative_core::NodeId>,
+    diff: &rustnative_core::TreeDiff,
+) {
+    for operation in diff.operations() {
+        match operation {
+            rustnative_core::TreeOp::Insert(node) | rustnative_core::TreeOp::Update(node) => {
+                if node.input.wants_gamepad() {
+                    nodes.insert(node.id);
+                } else {
+                    nodes.remove(&node.id);
+                }
+            }
+            rustnative_core::TreeOp::Remove(node) => {
+                nodes.remove(&node.id);
+            }
+            rustnative_core::TreeOp::Move { .. } => {}
+        }
+    }
+}
+
 /// Starts or stops polling to match whether this window currently has a
 /// gamepad-interested node. Called after every render.
 pub(crate) fn sync_timer(runtime: &mut Runtime) {
-    let wanted = first_interested(runtime).is_some();
+    let wanted = !runtime.renderer.gamepad_nodes.is_empty();
     let next = match (wanted, runtime.input.gamepad.interval) {
         (false, _) => None,
         (true, Some(current)) => Some(current),

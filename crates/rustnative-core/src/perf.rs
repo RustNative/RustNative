@@ -164,6 +164,28 @@ pub fn startup_trace() -> StartupTrace {
     })
 }
 
+thread_local! {
+    static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `nodes` node visits on this thread: each node a pass reads from
+/// a [`crate::TreeSnapshot`], and each node the runtime's walks enter. A
+/// witness of how much of the tree a render touches (L3-F30); counted in
+/// debug builds only, so a release build pays nothing.
+#[inline]
+pub fn visit(nodes: usize) {
+    if cfg!(debug_assertions) {
+        VISITS.with(|visits| visits.set(visits.get().saturating_add(nodes)));
+    }
+}
+
+/// The node visits counted on this thread since the last call (always 0
+/// in a release build), and resets the count.
+#[must_use]
+pub fn take_visits() -> usize {
+    VISITS.with(|visits| visits.replace(0))
+}
+
 /// Starts recording frame times (discarding any recorded).
 pub fn record_frames() {
     with(|state| state.frames = Some(Vec::new()));

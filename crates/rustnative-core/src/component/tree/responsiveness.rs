@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::{Called, ComponentTree, RenderCause};
+use super::{Above, Called, ComponentTree, RenderCause};
 use crate::identity::ComponentId;
 use crate::node::Node;
 use crate::scheduler::TaskHandle;
@@ -96,7 +96,7 @@ impl ComponentTree {
     pub(super) fn update_visibility(&mut self) {
         let all = self.components.keys().copied().collect::<Vec<_>>();
         if let Some(root) = self.root_view.clone() {
-            self.walk_visibility(&root, (false, false, false), &all);
+            self.walk_visibility(&root, &Above::default(), &all);
         }
     }
 
@@ -129,7 +129,7 @@ impl ComponentTree {
             let Some(view) = self.components.get(&id).and_then(|entry| entry.view.clone()) else {
                 continue;
             };
-            let above = self.above.get(&id).copied().unwrap_or((false, false, false));
+            let above = self.above.get(&id).cloned().unwrap_or_default();
             let mut scope = vec![id];
             let mut index = 0;
             while let Some(component) = scope.get(index).copied() {
@@ -138,7 +138,7 @@ impl ComponentTree {
                     scope.extend(entry.children.values().copied());
                 }
             }
-            self.walk_visibility(&view, above, &scope);
+            self.walk_visibility(&view, &above, &scope);
         }
     }
 
@@ -146,23 +146,33 @@ impl ComponentTree {
     /// as `above` says (with whether its root is hidden by its parent's
     /// placement), recording where each component found in it sits, and
     /// suspends or resumes the components of `scope` by what it finds.
-    fn walk_visibility(&mut self, view: &Node, above: (bool, bool, bool), scope: &[ComponentId]) {
-        let commands = &self.commands;
-        let disabled_command = |node: &Node| {
-            node.command().is_some_and(|id| {
-                commands.state(id, &[]).is_some_and(|command| !command.is_enabled())
-            })
-        };
+    fn walk_visibility(&mut self, view: &Node, above: &Above, scope: &[ComponentId]) {
         let mut shown: HashSet<ComponentId> = HashSet::new();
         let mut authored: HashSet<ComponentId> = HashSet::new();
-        let mut placed: Vec<(ComponentId, (bool, bool, bool))> = Vec::new();
-        let (hidden_above, inert_above, imposed) = above;
-        let mut pending = vec![(view, hidden_above, inert_above, imposed)];
-        while let Some((node, parent_hidden, parent_inert, imposed)) = pending.pop() {
+        let mut placed: Vec<(ComponentId, Above)> = Vec::new();
+        // The commands bound above each node, as a chain of links: a node
+        // with a command adds one, every other shares its parent's.
+        let mut links: Vec<(Option<usize>, crate::command::CommandId)> = Vec::new();
+        let mut top = None;
+        for id in &above.commands {
+            links.push((top, *id));
+            top = Some(links.len() - 1);
+        }
+        // Each node's child-index path below `view`, as links likewise.
+        let mut steps: Vec<(Option<usize>, usize)> = Vec::new();
+        for id in scope {
+            self.binders.remove(id);
+        }
+        let mut pending = vec![(view, above.hidden, above.inert, above.imposed, top, None)];
+        while let Some((node, parent_hidden, parent_inert, imposed, chain, step)) = pending.pop() {
+            crate::perf::visit(1);
             let hidden = parent_hidden || imposed || node.is_hidden();
-            let inert = parent_inert || hidden || node.is_disabled() || disabled_command(node);
+            let inert = parent_inert || hidden || node.is_disabled();
             if let Some((owner, _)) = self.node_owners.get(&node.id()) {
                 authored.insert(*owner);
+                if let Some(command) = node.command() {
+                    self.binders.entry(*owner).or_default().push(command);
+                }
                 if !hidden {
                     shown.insert(*owner);
                 }
@@ -172,11 +182,45 @@ impl ComponentTree {
                 if own_root.is_some_and(|root| root.id() == node.id()) {
                     let own_hidden = own_root.is_some_and(Node::is_hidden);
                     let imposed_here = imposed || (node.is_hidden() && !own_hidden);
-                    placed.push((*owner, (parent_hidden, parent_inert, imposed_here)));
+                    let mut commands = Vec::new();
+                    let mut link = chain;
+                    while let Some(index) = link {
+                        let (parent, id) = links[index];
+                        commands.push(id);
+                        link = parent;
+                    }
+                    commands.reverse();
+                    let mut path = Vec::new();
+                    let mut link = step;
+                    while let Some(index) = link {
+                        let (parent, child) = steps[index];
+                        path.push(child);
+                        link = parent;
+                    }
+                    path.reverse();
+                    path.splice(0..0, above.path.iter().copied());
+                    placed.push((
+                        *owner,
+                        Above {
+                            hidden: parent_hidden,
+                            inert: parent_inert,
+                            imposed: imposed_here,
+                            commands,
+                            path,
+                        },
+                    ));
                 }
             }
-            for child in node.child_nodes().iter().rev() {
-                pending.push((child, hidden, inert, false));
+            let chain = match node.command() {
+                Some(id) => {
+                    links.push((chain, id));
+                    Some(links.len() - 1)
+                }
+                None => chain,
+            };
+            for (index, child) in node.child_nodes().iter().enumerate().rev() {
+                steps.push((step, index));
+                pending.push((child, hidden, inert, false, chain, Some(steps.len() - 1)));
             }
         }
         for (owner, place) in placed {
