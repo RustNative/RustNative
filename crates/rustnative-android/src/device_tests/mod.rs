@@ -13,6 +13,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, reason = "tests assert by panicking")]
 
 mod accessibility;
+mod budget;
 mod conformance;
 mod graphics;
 pub(crate) mod harness;
@@ -60,6 +61,10 @@ const TESTS: &[(&str, Test)] = &[
     (
         "realization::the_shared_guarantee_suites_hold_on_android",
         realization::the_shared_guarantee_suites_hold_on_android,
+    ),
+    (
+        "budget::one_tap_visits_about_as_many_nodes_in_a_window_ten_times_larger",
+        budget::one_tap_visits_about_as_many_nodes_in_a_window_ten_times_larger,
     ),
     (
         "styling::the_android_table_is_what_the_backend_applies",

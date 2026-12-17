@@ -96,7 +96,7 @@ impl ComponentTree {
     pub(super) fn update_visibility(&mut self) {
         let all = self.components.keys().copied().collect::<Vec<_>>();
         if let Some(root) = self.root_view.clone() {
-            self.walk_visibility(&root, &Above::default(), &all);
+            self.walk_visibility(Some(&root), &Above::default(), &all);
         }
     }
 
@@ -129,7 +129,11 @@ impl ComponentTree {
             let Some(view) = self.components.get(&id).and_then(|entry| entry.view.clone()) else {
                 continue;
             };
-            let above = self.above.get(&id).cloned().unwrap_or_default();
+            // A component its parent leaves out of the assembled view (a
+            // parent rendering another child's output as its own) is placed
+            // nowhere: nothing of it is walked, and it shares the visibility
+            // of its nearest placed ancestor.
+            let above = self.above.get(&id).cloned();
             let mut scope = vec![id];
             let mut index = 0;
             while let Some(component) = scope.get(index).copied() {
@@ -138,7 +142,10 @@ impl ComponentTree {
                     scope.extend(entry.children.values().copied());
                 }
             }
-            self.walk_visibility(&view, &above, &scope);
+            match above {
+                Some(above) => self.walk_visibility(Some(&view), &above, &scope),
+                None => self.walk_visibility(None, &Above::default(), &scope),
+            }
         }
     }
 
@@ -146,7 +153,7 @@ impl ComponentTree {
     /// as `above` says (with whether its root is hidden by its parent's
     /// placement), recording where each component found in it sits, and
     /// suspends or resumes the components of `scope` by what it finds.
-    fn walk_visibility(&mut self, view: &Node, above: &Above, scope: &[ComponentId]) {
+    fn walk_visibility(&mut self, view: Option<&Node>, above: &Above, scope: &[ComponentId]) {
         let mut shown: HashSet<ComponentId> = HashSet::new();
         let mut authored: HashSet<ComponentId> = HashSet::new();
         let mut placed: Vec<(ComponentId, Above)> = Vec::new();
@@ -163,7 +170,10 @@ impl ComponentTree {
         for id in scope {
             self.binders.remove(id);
         }
-        let mut pending = vec![(view, above.hidden, above.inert, above.imposed, top, None)];
+        let mut pending = view
+            .map(|view| (view, above.hidden, above.inert, above.imposed, top, None))
+            .into_iter()
+            .collect::<Vec<_>>();
         while let Some((node, parent_hidden, parent_inert, imposed, chain, step)) = pending.pop() {
             crate::perf::visit(1);
             let hidden = parent_hidden || imposed || node.is_hidden();
@@ -171,7 +181,8 @@ impl ComponentTree {
             if let Some((owner, _)) = self.node_owners.get(&node.id()) {
                 authored.insert(*owner);
                 if let Some(command) = node.command() {
-                    self.binders.entry(*owner).or_default().push(command);
+                    let path = path_of(step, &steps, &above.path);
+                    self.binders.entry(*owner).or_default().push((command, path));
                 }
                 if !hidden {
                     shown.insert(*owner);
@@ -190,25 +201,28 @@ impl ComponentTree {
                         link = parent;
                     }
                     commands.reverse();
-                    let mut path = Vec::new();
-                    let mut link = step;
-                    while let Some(index) = link {
-                        let (parent, child) = steps[index];
-                        path.push(child);
-                        link = parent;
+                    let path = path_of(step, &steps, &above.path);
+                    let place = Above {
+                        hidden: parent_hidden,
+                        inert: parent_inert,
+                        imposed: imposed_here,
+                        commands,
+                        path,
+                    };
+                    // A parent that renders this component's output as its
+                    // own, authoring no node, sits where it does: its next
+                    // render is walked from here.
+                    let mut current = *owner;
+                    while let Some(parent) = self.parents.get(&current).copied().filter(|parent| {
+                        self.components
+                            .get(parent)
+                            .and_then(|entry| entry.view.as_ref())
+                            .is_some_and(|root| root.id() == node.id())
+                    }) {
+                        placed.push((parent, place.clone()));
+                        current = parent;
                     }
-                    path.reverse();
-                    path.splice(0..0, above.path.iter().copied());
-                    placed.push((
-                        *owner,
-                        Above {
-                            hidden: parent_hidden,
-                            inert: parent_inert,
-                            imposed: imposed_here,
-                            commands,
-                            path,
-                        },
-                    ));
+                    placed.push((*owner, place));
                 }
             }
             let chain = match node.command() {
@@ -221,6 +235,13 @@ impl ComponentTree {
             for (index, child) in node.child_nodes().iter().enumerate().rev() {
                 steps.push((step, index));
                 pending.push((child, hidden, inert, false, chain, Some(steps.len() - 1)));
+            }
+        }
+        // What the walk did not place is placed nowhere now.
+        let placed_now: HashSet<ComponentId> = placed.iter().map(|(owner, _)| *owner).collect();
+        for id in scope {
+            if !placed_now.contains(id) {
+                self.above.remove(id);
             }
         }
         for (owner, place) in placed {
@@ -379,4 +400,19 @@ impl<M: Send + 'static> crate::ComponentContext<'_, M> {
             self.select(&slot.result, |(output, generation)| (output.clone(), *generation));
         Deferred { current, pending: done != requested }
     }
+}
+
+/// A node's child-index path from the root: `prefix`, the path of the walk's
+/// start, then the steps linked from `step`.
+fn path_of(step: Option<usize>, steps: &[(Option<usize>, usize)], prefix: &[usize]) -> Vec<usize> {
+    let mut path = Vec::new();
+    let mut link = step;
+    while let Some(index) = link {
+        let (parent, child) = steps[index];
+        path.push(child);
+        link = parent;
+    }
+    path.extend(prefix.iter().rev());
+    path.reverse();
+    path
 }

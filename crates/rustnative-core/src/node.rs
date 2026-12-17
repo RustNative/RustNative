@@ -1250,33 +1250,11 @@ impl Node {
         }
     }
 
-    /// Disables every node bound to a command the registry reports
-    /// disabled — the pass that makes "disabled everywhere at once" true.
-    ///
-    /// Only the nodes it changes, and the containers above them, are
-    /// copied: every other subtree stays shared with the tree it came from,
-    /// which is what lets a snapshot skip it (see
-    /// [`crate::TreeSnapshot::update`]).
-    pub(crate) fn apply_command_states(&mut self, enabled: &dyn Fn(CommandId) -> bool) {
-        if let Some(id) = self.command() {
-            if !enabled(id) && !self.is_disabled() {
-                *self = std::mem::replace(self, Self::label("", "")).disabled(true);
-            }
-        }
-        let needs = |node: &Node| {
-            let mut needed = false;
-            node.visit(&mut |node, _, _| {
-                needed |= node.command().is_some_and(|id| !enabled(id)) && !node.is_disabled();
-            });
-            needed
-        };
-        if !self.child_nodes().iter().any(needs) {
-            return;
-        }
-        for child in self.child_nodes_mut() {
-            if needs(child) {
-                child.apply_command_states(enabled);
-            }
+    /// Disables this node because the command it is bound to is disabled,
+    /// as an explicit `.disabled(true)` would.
+    pub(crate) fn disable_for_command(&mut self) {
+        if !self.is_disabled() {
+            *self = std::mem::replace(self, Self::label("", "")).disabled(true);
         }
     }
 

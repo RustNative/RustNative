@@ -157,7 +157,7 @@ pub struct ComponentTree {
     above: HashMap<ComponentId, Above>,
     /// The commands each component's own nodes are bound to: where a
     /// disabled command's state must be folded into the view.
-    binders: HashMap<ComponentId, Vec<crate::command::CommandId>>,
+    binders: HashMap<ComponentId, Vec<(crate::command::CommandId, Vec<usize>)>>,
     /// Where each component's output root sits in its parent's output, as
     /// child indices: found once by search, then checked and reused, so
     /// splicing a re-rendered child costs its path, not its parent's tree.
@@ -565,7 +565,15 @@ impl ComponentTree {
                     let fresh = self.render_or_reuse(child, generation);
                     let fresh_depth = fresh.depth();
                     if let Some((previous_root, hidden, index)) = previous_root {
-                        let known = self.placements.get(&child).cloned();
+                        // Where it was spliced last time, or else where
+                        // the visibility walk last found it below this
+                        // parent's root: a first splice need not search
+                        // the parent's whole output (L3-F30).
+                        let known = self.placements.get(&child).cloned().or_else(|| {
+                            let below = &self.above.get(&child)?.path;
+                            let parent = &self.above.get(&id)?.path;
+                            below.strip_prefix(parent.as_slice()).map(<[usize]>::to_vec)
+                        });
                         if let Some(path) =
                             replace_subtree(&mut view, previous_root, fresh, (hidden, index), known)
                         {
@@ -604,6 +612,7 @@ impl ComponentTree {
     /// only its own children, so a reused component's descendants need no
     /// mark: marking them all cost every pass the whole tree (L3-F30).
     fn mark_used(&mut self, id: ComponentId, generation: u64) {
+        crate::perf::visit(1);
         if let Some(entry) = self.components.get_mut(&id) {
             entry.used_generation = generation;
         }
@@ -785,7 +794,8 @@ impl ComponentTree {
     }
 
     pub(crate) fn declare_command(&mut self, owner: ComponentId, command: crate::command::Command) {
-        self.commands.declare(owner, command);
+        let place = self.paths.get(&owner).map_or("", String::as_str);
+        self.commands.declare(owner, place, command);
     }
 
     /// The focus chain for `focused`: the component owning that node, then
@@ -1106,6 +1116,7 @@ impl ComponentTree {
             above: bool,
             disabled_command: &dyn Fn(&Node) -> bool,
         ) -> Option<bool> {
+            crate::perf::visit(1);
             let here = above || node.is_disabled() || node.is_hidden() || disabled_command(node);
             if node.id() == target {
                 return Some(here);
@@ -1773,6 +1784,7 @@ impl ComponentTree {
         let changed = std::mem::take(&mut self.owners_changed);
         for component in changed {
             for (global, local) in self.owned.remove(&component).unwrap_or_default() {
+                crate::perf::visit(1);
                 if self.node_owners.get(&global).is_some_and(|(owner, _)| *owner == component) {
                     self.node_owners.remove(&global);
                 }
@@ -1786,6 +1798,7 @@ impl ComponentTree {
             let Some(entry) = self.components.get(&component) else { continue };
             let pairs: Vec<(NodeId, NodeId)> =
                 entry.node_ids.iter().map(|(global, local)| (*global, *local)).collect();
+            crate::perf::visit(pairs.len());
             for (global, local) in &pairs {
                 let previous = self.node_owners.insert(*global, (component, *local));
                 // Not a `RenderError`: given the collision-free identity
@@ -1868,32 +1881,23 @@ impl ComponentTree {
         keep_first(failure, crate::panic::catch(contains, || entry.component.unmounted()));
     }
 
-    /// Folds each disabled command's state into the assembled view, in the
-    /// outputs of the components that bind one alone (most windows have
-    /// none, and then nothing is walked): the view is assembled from the
-    /// components' own outputs, which carry no command state (L3-F30).
+    /// Folds each disabled command's state into the assembled view, at the
+    /// nodes bound to one alone, found by the paths the visibility walk
+    /// recorded (most windows bind none, and then nothing is walked): the
+    /// view is assembled from the components' own outputs, which carry no
+    /// command state (L3-F30).
     fn apply_command_states(&mut self) {
         let commands = &self.commands;
         if !commands.commands().any(|command| !command.is_enabled()) {
             return;
         }
-        let disabled = |id: &crate::command::CommandId| {
-            commands.state(*id, &[]).is_some_and(|command| !command.is_enabled())
-        };
-        let mut paths = self
-            .binders
-            .iter()
-            .filter(|(_, bound)| bound.iter().any(disabled))
-            .filter_map(|(component, _)| self.above.get(component).map(|above| above.path.clone()))
-            .collect::<Vec<_>>();
-        // A component inside another's output is covered by the outer one.
-        paths.sort();
-        paths.dedup_by(|inner, outer| inner.starts_with(outer));
         let Some(root) = self.root_view.as_mut() else { return };
-        let enabled = |id| commands.state(id, &[]).is_none_or(crate::command::Command::is_enabled);
-        for path in paths {
-            if let Some(at) = node_at_mut(root, &path) {
-                at.apply_command_states(&enabled);
+        for (command, path) in self.binders.values().flatten() {
+            crate::perf::visit(1);
+            if commands.state(*command, &[]).is_some_and(|state| !state.is_enabled()) {
+                if let Some(at) = node_at_mut(root, path) {
+                    at.disable_for_command();
+                }
             }
         }
     }
@@ -2132,6 +2136,7 @@ fn replace_subtree(
     let path = known
         .filter(|path| node_at(root, path).is_some_and(|node| node.id() == target))
         .or_else(|| path_to(root, target))?;
+    crate::perf::visit(path.len());
     let mut at = root;
     for index in &path {
         at = &mut at.child_nodes_mut()[*index];
@@ -2142,11 +2147,13 @@ fn replace_subtree(
 
 /// The node at `path` (child indices) below `root`, if there is one.
 fn node_at<'a>(root: &'a Node, path: &[usize]) -> Option<&'a Node> {
+    crate::perf::visit(path.len());
     path.iter().try_fold(root, |node, index| node.child_nodes().get(*index))
 }
 
 /// The node at `path` below `root`, if there is one.
 fn node_at_mut<'a>(root: &'a mut Node, path: &[usize]) -> Option<&'a mut Node> {
+    crate::perf::visit(path.len());
     path.iter().try_fold(root, |node, index| node.child_nodes_mut().get_mut(*index))
 }
 
@@ -2157,6 +2164,7 @@ fn path_to(root: &Node, target: NodeId) -> Option<Vec<usize>> {
     let mut nodes: Vec<&Node> = vec![root];
     let mut next_child: Vec<usize> = vec![0];
     while let Some(node) = nodes.last() {
+        crate::perf::visit(1);
         if node.id() == target {
             return Some(path);
         }

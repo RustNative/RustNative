@@ -169,14 +169,22 @@ fn set_interval(runtime: &mut Runtime, next: Option<u32>) {
     }
 }
 
+/// The first node in tree order that takes gamepad input, chosen among
+/// the nodes that do (`gamepad_nodes`) by their paths from the root: a
+/// read of their ancestors, not of the tree (L3-F30).
 fn first_interested(runtime: &Runtime) -> Option<rustnative_core::NodeId> {
-    runtime
-        .renderer
-        .snapshot
-        .ordered_nodes()
-        .into_iter()
-        .find(|node| node.input.wants_gamepad())
-        .map(|node| node.id)
+    let snapshot = &runtime.renderer.snapshot;
+    let path = |id: rustnative_core::NodeId| {
+        let mut path = Vec::new();
+        let mut at = snapshot.get(id);
+        while let Some(node) = at {
+            path.push(node.index);
+            at = node.parent.and_then(|parent| snapshot.get(parent));
+        }
+        path.reverse();
+        path
+    };
+    runtime.renderer.gamepad_nodes.iter().map(|id| (path(*id), *id)).min().map(|(_, id)| id)
 }
 
 /// Keeps `nodes`, the nodes that take gamepad input, up to date with
@@ -225,7 +233,7 @@ pub(crate) fn poll(runtime: &mut Runtime) {
     };
     set_interval(runtime, Some(interval));
     // SAFETY: `GetActiveWindow` takes no arguments.
-    if unsafe { GetActiveWindow() } != runtime.window {
+    if changes.is_empty() || unsafe { GetActiveWindow() } != runtime.window {
         return;
     }
     let Some(target) = first_interested(runtime) else {

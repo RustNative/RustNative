@@ -10,7 +10,7 @@
 //! a different value), the caret and selection, a list's cursor, whether a
 //! select is open, and a container's scroll position.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityTree, Control, DrawList, EdgeInsets, ExtentCache,
@@ -165,6 +165,29 @@ pub struct TuiModel {
     hovered: Option<NodeId>,
     pressed: Option<NodeId>,
     direction: LayoutDirection,
+    /// What the last realization placed the whole window for: a change
+    /// realizes every node again.
+    placement: Option<(Size, LayoutDirection, EdgeInsets, GridMapping)>,
+    /// Each virtual list's extents, kept from the diff.
+    extents: HashMap<NodeId, ExtentCache>,
+    /// The nodes whose accessible state can follow another node's (see
+    /// `AccessibilityTree::touched`).
+    watched: HashSet<NodeId>,
+    /// Containers scrolled since the last realization: their content is
+    /// placed again.
+    scrolled: HashSet<NodeId>,
+    /// Where each node stands in `order`, for painting in tree order.
+    position: HashMap<NodeId, usize>,
+    /// The nodes drawn on the window: shown, with a cell inside it.
+    on_screen: HashSet<NodeId>,
+    /// The virtual lists and indeterminate progress indicators, so a
+    /// render asks about them without reading the rest.
+    virtual_lists: HashSet<NodeId>,
+    indeterminate: HashSet<NodeId>,
+    /// What the last realization replaced (the previous versions of the
+    /// transitioned nodes it realized again) and removed.
+    replaced: Vec<RealizedNode>,
+    removed: HashSet<NodeId>,
 }
 
 fn intersect(a: Rect, b: Rect) -> Rect {
@@ -200,6 +223,12 @@ fn rendered_value(
 
 impl TuiModel {
     /// Realizes `view` in a window of `size` logical pixels.
+    ///
+    /// Each pass costs what changed (L3-F30): the snapshot is updated in
+    /// place, layout redoes only what the operations can have moved, and
+    /// only the nodes an operation touched, layout moved, a scroll moved,
+    /// or whose accessible state follows one, are realized again — with
+    /// their descendants only where something they inherit changed.
     #[allow(
         clippy::too_many_arguments,
         reason = "the realization inputs, each from a different source"
@@ -229,191 +258,335 @@ impl TuiModel {
             return false;
         };
         self.layout_cache.absorb(&self.snapshot, &diff);
-        let snapshot = std::mem::take(&mut self.snapshot);
-        let mut changed = self.size != size || self.direction != direction;
+        let snapshot = &self.snapshot;
+        if let Some(lost) =
+            self.focused.filter(|id| !snapshot.contains(*id) || snapshot.is_effectively_hidden(*id))
+        {
+            // The realized nodes and their order still describe the old
+            // tree here.
+            self.lost_focus = Some((self.focus_model(), lost));
+            self.focused = None;
+        }
+        self.replaced.clear();
+        self.removed.clear();
+        let everything = self.placement != Some((size, direction, safe_area, mapping));
+        self.placement = Some((size, direction, safe_area, mapping));
+        let mut changed = everything;
+        let mut structure = everything;
+        let mut again: HashSet<NodeId> = HashSet::new();
         for op in diff.operations() {
             match op {
-                TreeOp::Insert(_) => self.stats.created += 1,
+                TreeOp::Insert(node) | TreeOp::Update(node) => {
+                    if matches!(op, TreeOp::Insert(_)) {
+                        self.stats.created += 1;
+                        structure = true;
+                        // Its parent lists one more child.
+                        again.extend(node.parent);
+                    }
+                    again.insert(node.id);
+                    // The controlled-input contract: what the person typed
+                    // stays until a render supplies a different value.
+                    if let Some(rendered) =
+                        rendered_value(node.kind, node.text.as_ref(), node.control.as_ref())
+                    {
+                        if self.rendered_values.get(&node.id) != Some(&rendered) {
+                            let widget = self.widgets.entry(node.id).or_default();
+                            if self.rendered_values.contains_key(&node.id) {
+                                widget.edit.clamp(&rendered);
+                            } else {
+                                widget.edit = Edit::at_end(&rendered);
+                            }
+                            self.native_values.insert(node.id, rendered.clone());
+                            self.rendered_values.insert(node.id, rendered);
+                        }
+                    }
+                    match node.virtualization {
+                        Some(style) => {
+                            self.extents
+                                .insert(node.id, ExtentCache::new(style.item_count, style.extent));
+                        }
+                        None => {
+                            self.extents.remove(&node.id);
+                        }
+                    }
+                }
+                TreeOp::Move { id, parent, .. } => {
+                    structure = true;
+                    again.insert(*id);
+                    // Its new parent lists its children in a new order, and
+                    // its old one lost it.
+                    again.extend(*parent);
+                    again.extend(self.nodes.get(id).and_then(|node| node.parent));
+                }
                 TreeOp::Remove(node) => {
                     self.stats.destroyed += 1;
+                    structure = true;
                     self.native_values.remove(&node.id);
                     self.rendered_values.remove(&node.id);
                     self.widgets.remove(&node.id);
                     self.rendered_selections.remove(&node.id);
                     self.scroll.remove(&node.id);
+                    self.extents.remove(&node.id);
+                    self.forget(node.id);
+                    again.extend(node.parent);
                 }
-                _ => {}
             }
             changed = true;
         }
         if changed {
             self.stats.updates += 1;
         }
-        // The controlled-input contract: what the person typed stays until
-        // a render supplies a different value.
-        for node in snapshot.nodes() {
-            if let Some(rendered) =
-                rendered_value(node.kind, node.text.as_ref(), node.control.as_ref())
-            {
-                if self.rendered_values.get(&node.id) != Some(&rendered) {
-                    let widget = self.widgets.entry(node.id).or_default();
-                    if self.rendered_values.contains_key(&node.id) {
-                        widget.edit.clamp(&rendered);
-                    } else {
-                        widget.edit = Edit::at_end(&rendered);
-                    }
-                    self.native_values.insert(node.id, rendered.clone());
-                    self.rendered_values.insert(node.id, rendered);
-                }
-            }
-        }
-        let extents: HashMap<NodeId, ExtentCache> = snapshot
-            .nodes()
-            .filter_map(|node| {
-                node.virtualization
-                    .map(|style| (node.id, ExtentCache::new(style.item_count, style.extent)))
-            })
-            .collect();
         let inner = Size::new(
             size.width.saturating_sub(u32::try_from(safe_area.horizontal().max(0)).unwrap_or(0)),
             size.height.saturating_sub(u32::try_from(safe_area.vertical().max(0)).unwrap_or(0)),
         );
-        let mut layout = LayoutEngine::new()
-            .relayout(&mut self.layout_cache, &snapshot, inner, measurer, &extents, None)
-            .clone();
-        if let Some(root) = snapshot.ordered_nodes().first().map(|node| node.id) {
-            if let Some(rect) = layout.rects.get_mut(&root) {
-                rect.x += safe_area.left(direction);
-                rect.y += safe_area.top;
-            }
-        }
-        let accessibility = AccessibilityTree::from_snapshot(&snapshot);
-        // The terminal does not mirror; this backend places the mirrored
-        // rectangles itself.
-        let physical = layout.physical_rects(&snapshot, direction);
-        if let Some(lost) =
-            self.focused.filter(|id| !snapshot.contains(*id) || snapshot.is_effectively_hidden(*id))
-        {
-            // The order still describes the old tree here.
-            self.lost_focus = Some((self.focus_model(), lost));
-            self.focused = None;
-        }
+        LayoutEngine::new().relayout(
+            &mut self.layout_cache,
+            &self.snapshot,
+            inner,
+            measurer,
+            &self.extents,
+            None,
+        );
+        again.extend(self.layout_cache.changed().iter().copied());
+        // A scrolled container's content moves though nothing it inherits
+        // from its own parent did.
+        let scrolled = std::mem::take(&mut self.scrolled);
+        again.extend(scrolled.iter().copied());
+        let named = AccessibilityTree::touched(&self.snapshot, &diff, &mut self.watched, |_| {});
+        again.extend(named);
+        self.accessibility.update(&self.snapshot, &diff);
+
         for slot in [&mut self.hovered, &mut self.pressed] {
-            if slot.is_some_and(|id| !snapshot.contains(id)) {
+            if slot.is_some_and(|id| !self.snapshot.contains(id)) {
                 *slot = None;
             }
         }
-        let mut nodes: HashMap<NodeId, RealizedNode> = HashMap::new();
-        let mut order = Vec::new();
-        for node in snapshot.ordered_nodes() {
-            let rect = physical.get(&node.id).copied().unwrap_or_default();
-            let (origin, parent_visible) = node
-                .parent
-                .and_then(|parent| nodes.get(&parent))
-                .map_or((Point::new(0, 0), Rect::new(0, 0, i32::MAX, i32::MAX)), |parent| {
-                    (
-                        Point::new(
-                            parent.window_rect.x - parent.scroll.x,
-                            parent.window_rect.y - parent.scroll.y,
-                        ),
-                        if parent.overflow == Some(Overflow::Visible) {
-                            Rect::new(i32::MIN / 2, i32::MIN / 2, i32::MAX, i32::MAX)
-                        } else {
-                            parent.visible_rect
-                        },
-                    )
-                });
-            let window_rect =
-                Rect::new(origin.x + rect.x, origin.y + rect.y, rect.width, rect.height);
-            let visible_rect = intersect(window_rect, parent_visible);
-            let overflow = node
-                .column_style
-                .map(|style| style.overflow)
-                .or(node.row_style.map(|style| style.overflow));
-            let padding = node
-                .column_style
-                .map(|style| style.padding)
-                .or(node.row_style.map(|style| style.padding));
-            let scroll_range =
-                layout.scroll_ranges.get(&node.id).copied().unwrap_or(Size::new(0, 0));
-            let scroll = self
-                .scroll
-                .get(&node.id)
-                .copied()
-                .map_or(Point::new(0, 0), |offset| clamp_scroll(offset, scroll_range));
-            let text =
-                if rendered_value(node.kind, node.text.as_ref(), node.control.as_ref()).is_some() {
-                    self.native_values.get(&node.id).cloned()
-                } else {
-                    node.text.clone()
-                };
-            let cells = mapping.rect(window_rect);
-            let node_direction = node.layout.direction.unwrap_or_else(|| {
-                node.parent
-                    .and_then(|parent| nodes.get(&parent))
-                    .map_or(direction, |parent| parent.direction)
-            });
-            let visible_cells = if visible_rect.width > 0 && visible_rect.height > 0 {
-                mapping.rect(visible_rect).intersect(&cells)
-            } else {
-                GridRect::default()
-            };
-            order.push(node.id);
-            nodes.insert(
-                node.id,
-                RealizedNode {
-                    id: node.id,
-                    key: node.id.local_key(),
-                    kind: node.kind,
-                    parent: node.parent,
-                    children: snapshot.children_of(node.id).map(|child| child.id).collect(),
-                    text,
-                    rect,
-                    window_rect,
-                    visible_rect,
-                    cells,
-                    visible_cells,
-                    accessibility: node.accessibility.clone(),
-                    name: accessibility.name_of(node.id),
-                    disabled: node.disabled,
-                    hidden: snapshot.is_effectively_hidden(node.id),
-                    style_override: node.style_override.clone(),
-                    opacity: node.opacity.get(),
-                    tabs: node.tabs.clone(),
-                    control: node.control.clone(),
-                    draw_list: node.draw_list.clone(),
-                    input: node.input,
-                    overflow,
-                    padding,
-                    scroll,
-                    scroll_range,
-                    virtualization: node.virtualization,
-                    item_index: node.item_index,
-                    transitions: node.transitions.clone(),
-                    direction: node_direction,
-                },
-            );
+        if structure {
+            self.order = self.snapshot.ordered_nodes().iter().map(|node| node.id).collect();
+            self.position = self.order.iter().enumerate().map(|(at, id)| (*id, at)).collect();
         }
-        // A list box's cursor follows its selection whenever a render changes
-        // the selection (the application chose an item), and where it has
-        // none or points past the items.
-        for node in nodes.values() {
-            if let Some(Control::ListBox { selected, items }) = &node.control {
-                let changed =
-                    self.rendered_selections.insert(node.id, *selected) != Some(*selected);
-                let widget = self.widgets.entry(node.id).or_default();
-                if changed || widget.cursor.is_none_or(|cursor| cursor >= items.len()) {
-                    widget.cursor = selected.filter(|index| *index < items.len());
+        if everything {
+            again.extend(self.order.iter().copied());
+        }
+        // Parents first, so each child is placed inside its parent's new
+        // rectangle; a child is realized again only when something it
+        // inherits changed.
+        let mut queue: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+        for id in again {
+            if let Some(at) = self.position.get(&id) {
+                queue.entry(*at).or_default().push(id);
+            }
+        }
+        let window = mapping.rect(Rect::new(
+            0,
+            0,
+            i32::try_from(size.width).unwrap_or(i32::MAX),
+            i32::try_from(size.height).unwrap_or(i32::MAX),
+        ));
+        let mut done = HashSet::new();
+        while let Some((_, ids)) = queue.pop_first() {
+            for id in ids {
+                if !done.insert(id) {
+                    continue;
+                }
+                if self.realize_node(id, mapping, direction, safe_area, window)
+                    || scrolled.contains(&id)
+                {
+                    for child in self.snapshot.children_of(id) {
+                        if let Some(at) = self.position.get(&child.id) {
+                            queue.entry(*at).or_default().push(child.id);
+                        }
+                    }
                 }
             }
         }
-        self.nodes = nodes;
-        self.order = order;
-        self.snapshot = snapshot;
-        self.accessibility = accessibility;
         self.size = size;
         self.direction = direction;
         changed
+    }
+
+    /// Drops what the model keeps for node `id`, gone.
+    fn forget(&mut self, id: NodeId) {
+        self.nodes.remove(&id);
+        self.on_screen.remove(&id);
+        self.virtual_lists.remove(&id);
+        self.indeterminate.remove(&id);
+        self.scrolled.remove(&id);
+        self.removed.insert(id);
+    }
+
+    /// Realizes node `id` again from the snapshot, its layout, and its
+    /// parent's realized node; returns whether anything its children
+    /// inherit (position, clip, scroll, visibility, direction) changed.
+    fn realize_node(
+        &mut self,
+        id: NodeId,
+        mapping: GridMapping,
+        direction: LayoutDirection,
+        safe_area: EdgeInsets,
+        window: GridRect,
+    ) -> bool {
+        let snapshot = &self.snapshot;
+        let Some(node) = snapshot.get(id) else { return false };
+        let layout = self.layout_cache.result();
+        // The terminal does not mirror; this backend places the mirrored
+        // rectangles itself.
+        let mut rect = layout.physical_rect(snapshot, direction, id).unwrap_or_default();
+        if node.parent.is_none() {
+            rect.x += safe_area.left(direction);
+            rect.y += safe_area.top;
+        }
+        let parent = node.parent.and_then(|parent| self.nodes.get(&parent));
+        let (origin, parent_visible) =
+            parent.map_or((Point::new(0, 0), Rect::new(0, 0, i32::MAX, i32::MAX)), |parent| {
+                (
+                    Point::new(
+                        parent.window_rect.x - parent.scroll.x,
+                        parent.window_rect.y - parent.scroll.y,
+                    ),
+                    if parent.overflow == Some(Overflow::Visible) {
+                        Rect::new(i32::MIN / 2, i32::MIN / 2, i32::MAX, i32::MAX)
+                    } else {
+                        parent.visible_rect
+                    },
+                )
+            });
+        let window_rect = Rect::new(origin.x + rect.x, origin.y + rect.y, rect.width, rect.height);
+        let visible_rect = intersect(window_rect, parent_visible);
+        let overflow = node
+            .column_style
+            .map(|style| style.overflow)
+            .or(node.row_style.map(|style| style.overflow));
+        let padding = node
+            .column_style
+            .map(|style| style.padding)
+            .or(node.row_style.map(|style| style.padding));
+        let scroll_range = layout.scroll_ranges.get(&id).copied().unwrap_or(Size::new(0, 0));
+        let scroll = self
+            .scroll
+            .get(&id)
+            .copied()
+            .map_or(Point::new(0, 0), |offset| clamp_scroll(offset, scroll_range));
+        let text = if rendered_value(node.kind, node.text.as_ref(), node.control.as_ref()).is_some()
+        {
+            self.native_values.get(&id).cloned()
+        } else {
+            node.text.clone()
+        };
+        let cells = mapping.rect(window_rect);
+        let node_direction = node
+            .layout
+            .direction
+            .unwrap_or_else(|| parent.map_or(direction, |parent| parent.direction));
+        let visible_cells = if visible_rect.width > 0 && visible_rect.height > 0 {
+            mapping.rect(visible_rect).intersect(&cells)
+        } else {
+            GridRect::default()
+        };
+        let hidden = node.hidden || parent.is_some_and(|parent| parent.hidden);
+        let realized = RealizedNode {
+            id,
+            key: id.local_key(),
+            kind: node.kind,
+            parent: node.parent,
+            children: snapshot.children_of(id).map(|child| child.id).collect(),
+            text,
+            rect,
+            window_rect,
+            visible_rect,
+            cells,
+            visible_cells,
+            accessibility: node.accessibility.clone(),
+            name: self.accessibility.name_of(id),
+            disabled: node.disabled,
+            hidden,
+            style_override: node.style_override.clone(),
+            opacity: node.opacity.get(),
+            tabs: node.tabs.clone(),
+            control: node.control.clone(),
+            draw_list: node.draw_list.clone(),
+            input: node.input,
+            overflow,
+            padding,
+            scroll,
+            scroll_range,
+            virtualization: node.virtualization,
+            item_index: node.item_index,
+            transitions: node.transitions.clone(),
+            direction: node_direction,
+        };
+        // A list box's cursor follows its selection whenever a render
+        // changes the selection (the application chose an item), and where
+        // it has none or points past the items.
+        if let Some(Control::ListBox { selected, items }) = &realized.control {
+            let moved = self.rendered_selections.insert(id, *selected) != Some(*selected);
+            let widget = self.widgets.entry(id).or_default();
+            if moved || widget.cursor.is_none_or(|cursor| cursor >= items.len()) {
+                widget.cursor = selected.filter(|index| *index < items.len());
+            }
+        }
+        let mark = |set: &mut HashSet<NodeId>, member: bool| {
+            if member {
+                set.insert(id);
+            } else {
+                set.remove(&id);
+            }
+        };
+        mark(&mut self.on_screen, !hidden && !visible_cells.intersect(&window).is_empty());
+        mark(&mut self.virtual_lists, realized.virtualization.is_some());
+        mark(
+            &mut self.indeterminate,
+            matches!(realized.control, Some(Control::Progress { percent: None })),
+        );
+        let inherited = |node: &RealizedNode| {
+            (
+                node.window_rect,
+                node.visible_rect,
+                node.scroll,
+                node.overflow,
+                node.hidden,
+                node.direction,
+            )
+        };
+        let old = self.nodes.insert(id, realized);
+        let inherits = old.as_ref().is_none_or(|old| {
+            let new = &self.nodes[&id];
+            inherited(old) != inherited(new)
+        });
+        if let Some(old) = old.filter(|old| !old.transitions.is_empty()) {
+            self.replaced.push(old);
+        }
+        inherits
+    }
+
+    /// The previous versions of the transitioned nodes the last
+    /// realization realized again: what their transitions start from.
+    pub(crate) fn replaced(&self) -> &[RealizedNode] {
+        &self.replaced
+    }
+
+    /// The nodes the last realization removed.
+    pub(crate) fn removed(&self) -> &HashSet<NodeId> {
+        &self.removed
+    }
+
+    /// The virtual lists.
+    pub(crate) fn virtual_lists(&self) -> impl Iterator<Item = &RealizedNode> {
+        self.virtual_lists.iter().filter_map(|id| self.nodes.get(id))
+    }
+
+    /// Whether an indeterminate progress indicator is drawn.
+    pub(crate) fn indeterminate_shown(&self) -> bool {
+        self.indeterminate.iter().any(|id| self.on_screen.contains(id))
+    }
+
+    /// The nodes drawn on the window, in tree (painting) order: the
+    /// window's cells bound how many there are, not the tree.
+    pub(crate) fn on_screen(&self) -> Vec<NodeId> {
+        let mut ids: Vec<NodeId> = self.on_screen.iter().copied().collect();
+        ids.sort_by_key(|id| self.position.get(id).copied());
+        ids
     }
 
     /// The node `id`.
@@ -424,7 +597,10 @@ impl TuiModel {
 
     /// Every node, in tree (painting) order.
     pub fn nodes(&self) -> impl Iterator<Item = &RealizedNode> {
-        self.order.iter().filter_map(|id| self.nodes.get(id))
+        self.order
+            .iter()
+            .filter_map(|id| self.nodes.get(id))
+            .inspect(|_| rustnative_core::perf::visit(1))
     }
 
     /// The snapshot last realized.
@@ -551,9 +727,14 @@ impl TuiModel {
     /// The deepest shown node whose visible cells contain (`x`, `y`).
     #[must_use]
     pub fn hit_test(&self, x: i32, y: i32) -> Option<NodeId> {
-        self.nodes()
-            .filter(|node| !node.hidden && node.opacity > 0.0 && node.visible_cells.contains(x, y))
-            .last()
+        // A cell a person can point at is on the window, so only the nodes
+        // drawn there are asked, not the tree (L3-F30).
+        self.on_screen()
+            .into_iter()
+            .rev()
+            .filter_map(|id| self.nodes.get(&id))
+            .inspect(|_| rustnative_core::perf::visit(1))
+            .find(|node| !node.hidden && node.opacity > 0.0 && node.visible_cells.contains(x, y))
             .map(|node| node.id)
     }
 
@@ -593,6 +774,9 @@ impl TuiModel {
         let previous = self.scroll.insert(id, clamped).unwrap_or(Point::new(0, 0));
         if let Some(node) = self.nodes.get_mut(&id) {
             node.scroll = clamped;
+        }
+        if previous != clamped {
+            self.scrolled.insert(id);
         }
         previous != clamped
     }

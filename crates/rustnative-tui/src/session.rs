@@ -42,7 +42,7 @@ use crate::edit;
 use crate::encode::{Encoder, seq, write_diff, write_full};
 use crate::grid::Grid;
 use crate::measure::TuiMeasurer;
-use crate::model::TuiModel;
+use crate::model::{RealizedNode, TuiModel};
 use crate::paint::{self, CursorSpot, PaintContext};
 use crate::probe::{self, ClipboardSupport, TerminalProfile};
 use crate::services::Channel;
@@ -579,13 +579,10 @@ impl<T: Terminal> Session<T> {
 
     fn indeterminate_progress_shown(&self) -> bool {
         self.motion == MotionPreference::Full
-            && self.shown_window().and_then(|id| self.models.get(&id)).is_some_and(|model| {
-                model.nodes().any(|node| {
-                    matches!(node.control, Some(Control::Progress { percent: None }))
-                        && !node.hidden
-                        && !node.visible_cells.is_empty()
-                })
-            })
+            && self
+                .shown_window()
+                .and_then(|id| self.models.get(&id))
+                .is_some_and(TuiModel::indeterminate_shown)
     }
 
     /// One turn of the loop: wait (at most `limit`), handle what happened,
@@ -869,9 +866,14 @@ impl<T: Terminal> Session<T> {
             let direction = self.app.layout_direction(id);
             let safe = self.app.environment_for(id, &rustnative_core::keys::SAFE_AREA);
             let model = self.models.entry(id).or_default();
-            let before = transitioned_values(model, &theme);
             model.realize(&view, &theme, size, &measurer, self.config.mapping, direction, safe);
-            let after = transitioned_values(model, &theme);
+            // What the realization replaced, against what replaced it: the
+            // nodes realized again, not the tree (L3-F30).
+            let before = transitioned_values(model.replaced().iter(), &theme);
+            let after = transitioned_values(
+                model.replaced().iter().filter_map(|old| model.get(old.id)),
+                &theme,
+            );
             let timeline = self.timelines.entry(id).or_default();
             for ((node, property), (to, transition)) in &after {
                 if let Some((from, _)) = before.get(&(*node, *property)) {
@@ -892,9 +894,11 @@ impl<T: Terminal> Session<T> {
                     }
                 }
             }
-            let live: Vec<NodeId> = model.nodes().map(|node| node.id).collect();
+            let removed = model.removed();
             if let Some(values) = self.animated.get_mut(&id) {
-                values.retain(|(node, _), _| live.contains(node));
+                if !removed.is_empty() {
+                    values.retain(|(node, _), _| !removed.contains(node));
+                }
             }
         }
         self.report_ranges_and_sizes();
@@ -905,7 +909,7 @@ impl<T: Terminal> Session<T> {
         for _ in 0..4 {
             let mut changes = Vec::new();
             for (window, model) in &self.models {
-                for node in model.nodes() {
+                for node in model.virtual_lists() {
                     let Some(style) = node.virtualization else { continue };
                     let extents = rustnative_core::ExtentCache::new(style.item_count, style.extent);
                     let (offset, viewport) = match style.axis {
@@ -1026,13 +1030,19 @@ impl<T: Terminal> Session<T> {
             }
             // The inspector's overlay, when one turned it on, over the
             // application (`PLAN.md` Milestone 44).
-            let rects = crate::inspect::TuiInspect::new(
-                &self.models,
-                &self.capabilities,
-                self.config.mapping,
-            )
-            .window_rects(id);
-            if let Some(overlay) = self.app.overlay_draw_list(id, &rects) {
+            // Every node's window rectangle is a walk of the whole tree, so
+            // it is taken only while an overlay is shown (L3-F30): with
+            // none, an empty map answers whether one is.
+            let overlay = self.app.overlay_draw_list(id, &HashMap::new()).and_then(|_| {
+                let rects = crate::inspect::TuiInspect::new(
+                    &self.models,
+                    &self.capabilities,
+                    self.config.mapping,
+                )
+                .window_rects(id);
+                self.app.overlay_draw_list(id, &rects)
+            });
+            if let Some(overlay) = overlay {
                 paint::paint_overlay(&mut next, &overlay, &context);
             }
         }
@@ -2023,12 +2033,12 @@ fn current_value(
 
 /// Each transitioned property a cell can show (opacity and colours), with
 /// its rendered value and transition.
-fn transitioned_values(
-    model: &TuiModel,
+fn transitioned_values<'a>(
+    nodes: impl Iterator<Item = &'a RealizedNode>,
     theme: &Theme,
 ) -> HashMap<(NodeId, AnimatedProperty), (AnimatedValue, rustnative_core::Transition)> {
     let mut out = HashMap::new();
-    for node in model.nodes() {
+    for node in nodes {
         for transition in &node.transitions {
             let resolved = theme.resolve(
                 node.kind,

@@ -138,9 +138,10 @@ pub struct HeadlessTree {
     rendered_values: HashMap<NodeId, String>,
     scroll: HashMap<NodeId, Point>,
     focused: Option<NodeId>,
-    /// Where the debug shadow's next sample of a large tree starts.
+    /// The objects the debug shadow has yet to sample in this cycle over a
+    /// large tree.
     #[cfg(debug_assertions)]
-    shadow_sample: std::cell::Cell<usize>,
+    shadow_sample: std::cell::RefCell<Vec<NodeId>>,
 }
 
 impl HeadlessTree {
@@ -524,26 +525,31 @@ impl HeadlessTree {
                     snapshot.len()
                 ));
             }
-            // From where the last sample stopped, back to the start after
-            // the end, so every object is reached within len / SAMPLE + 1
-            // passes.
-            let start = Some(self.shadow_sample.get()).filter(|at| *at < self.objects.len());
-            let start = start.unwrap_or(0);
-            let next = start + SAMPLE;
-            self.shadow_sample.set(if next < self.objects.len() { next } else { 0 });
-            // Skipping walks the map's own entries, not the tree's nodes,
-            // and only in a debug build.
-            for (id, applied) in self.objects.iter().skip(start).take(SAMPLE) {
-                match snapshot.get(*id) {
-                    None => problems.push(format!("#{} was never destroyed", name(*id))),
+            // A cycle samples the objects there were when it began, SAMPLE
+            // a pass, so each one still there is checked within
+            // len / SAMPLE + 1 passes however the tree churns meanwhile
+            // (what a cycle meets inserted, the operations check; what it
+            // meets removed, it skips). Taking the list is the cycle's one
+            // pass over the map, in a debug build only.
+            let mut cycle = self.shadow_sample.borrow_mut();
+            if cycle.is_empty() {
+                cycle.extend(self.objects.keys().copied());
+            }
+            let at = cycle.len().saturating_sub(SAMPLE);
+            let sample: Vec<NodeId> = cycle.drain(at..).collect();
+            drop(cycle);
+            for id in sample {
+                let Some(applied) = self.objects.get(&id) else { continue };
+                match snapshot.get(id) {
+                    None => problems.push(format!("#{} was never destroyed", name(id))),
                     Some(expected) => {
                         let stale = stale_fields(applied, expected);
                         if !stale.is_empty() {
-                            problems.push(format!("#{} is stale in {stale:?}", name(*id)));
+                            problems.push(format!("#{} is stale in {stale:?}", name(id)));
                         }
                     }
                 }
-                lists.insert(*id);
+                lists.insert(id);
             }
         }
         for op in diff.operations() {
@@ -900,9 +906,52 @@ mod shadow_tests {
         if let Some(object) = tree.objects.get_mut(&stale) {
             object.text = Some("not what the snapshot says".to_owned());
         }
-        let caught = (0..=2_001 / 256 + 1).any(|_| {
+        // The cycle running when it went stale, then a whole one.
+        let caught = (0..2 * (2_001 / 256 + 1)).any(|_| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| realize(&mut tree))).is_err()
         });
         assert!(caught, "a stale object no operation touched went unnoticed");
+    }
+
+    /// The same under churn: each pass inserts and removes labels, which
+    /// can reorder the map, and the stale object is still reached within a
+    /// cycle of the objects there were when it began.
+    #[test]
+    fn the_shadow_samples_a_churning_tree_whole_within_a_few_passes() {
+        let view = |pass: usize| {
+            Node::column(
+                "root",
+                (0..2_000)
+                    .map(|index| format!("l{index}"))
+                    .chain((0..64).map(|index| format!("churn{pass}-{index}")))
+                    .map(|key| Node::label(key.clone(), key)),
+            )
+        };
+        let mut tree = HeadlessTree::default();
+        let realize = |tree: &mut HeadlessTree, pass: usize| {
+            tree.realize(
+                &view(pass),
+                &Theme::default(),
+                Size::new(400, 300),
+                HeadlessMeasurer::new(),
+                LayoutDirection::Ltr,
+                EdgeInsets::default(),
+            );
+        };
+        realize(&mut tree, 0);
+        let stale = *tree
+            .objects
+            .keys()
+            .find(|id| id.local_key().as_deref() == Some("l1999"))
+            .expect("l1999");
+        if let Some(object) = tree.objects.get_mut(&stale) {
+            object.text = Some("not what the snapshot says".to_owned());
+        }
+        // The cycle running when it went stale, then a whole one.
+        let caught = (1..=2 * (2_064 / 256 + 1)).any(|pass| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| realize(&mut tree, pass)))
+                .is_err()
+        });
+        assert!(caught, "a stale object no operation touched went unnoticed under churn");
     }
 }

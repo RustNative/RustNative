@@ -29,6 +29,10 @@ struct Slot {
 
 /// What one component renders.
 #[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent thing a generated component may do"
+)]
 struct Spec {
     hidden: bool,
     disabled: bool,
@@ -37,7 +41,22 @@ struct Spec {
     declares: Option<(usize, bool)>,
     buttons: usize,
     children: Vec<Slot>,
+    /// Whether its root declares a style.
+    styled: bool,
+    /// Whether it authors no node of its own: it renders its first child
+    /// component's output as its own.
+    bare: bool,
 }
+
+/// A style its root declares when `styled`.
+static STYLE: [rustnative_style::ConditionalDeclaration; 1] =
+    [rustnative_style::ConditionalDeclaration {
+        condition: rustnative_style::Condition::ALWAYS,
+        declaration: rustnative_style::Declaration {
+            property: rustnative_style::StyleProperty::Opacity,
+            value: rustnative_style::StyleValue::Number(rustnative_style::Fixed::from_milli(500)),
+        },
+    }];
 
 thread_local! {
     /// Every component's spec, by its path (`r`, `r/k1`, …).
@@ -69,12 +88,17 @@ impl Component for Part {
         if let Some((command, enabled)) = spec.declares {
             context.command(Command::new(COMMANDS[command], "command").enabled(enabled));
         }
+        let mut bare = None;
         let mut children = (0..spec.buttons)
             .map(|index| Node::button(format!("b{index}"), "button"))
             .collect::<Vec<_>>();
         for slot in &spec.children {
             let path = format!("{}/{}", self.path, slot.key);
             let child = context.child_with_props(slot.key.clone(), path, Part::new);
+            if spec.bare && bare.is_none() {
+                bare = Some(child);
+                continue;
+            }
             let mut wrap = Node::column(format!("w{}", slot.key), [child])
                 .hidden(slot.hidden)
                 .disabled(slot.disabled);
@@ -83,9 +107,15 @@ impl Component for Part {
             }
             children.push(wrap);
         }
+        if let Some(child) = bare {
+            return child;
+        }
         let mut root = Node::column("c", children).hidden(spec.hidden).disabled(spec.disabled);
         if let Some(command) = spec.command {
             root = root.with_command(COMMANDS[command]);
+        }
+        if spec.styled {
+            root = root.with_class(rustnative_style::DeclarationSet::from_static(&STYLE));
         }
         root
     }
@@ -129,6 +159,7 @@ struct Kept {
     view: Option<String>,
     owners: BTreeMap<String, NodeId>,
     hidden: BTreeSet<String>,
+    suspended: BTreeSet<String>,
     inert: BTreeMap<String, bool>,
 }
 
@@ -169,6 +200,12 @@ fn kept(tree: &ComponentTree) -> Kept {
             .map(|(global, (_, local))| (name(*global), *local))
             .collect(),
         hidden: tree.hidden.iter().map(path).collect(),
+        suspended: tree
+            .components
+            .iter()
+            .filter(|(_, entry)| entry.task_scope.is_suspended())
+            .map(|(id, _)| path(id))
+            .collect(),
         inert: ids.into_iter().map(|id| (name(id), tree.is_inert(id))).collect(),
     }
 }
@@ -179,9 +216,10 @@ fn install(specs: HashMap<String, Spec>) {
 
 /// Checks `tree` against a fresh tree of the same model, and its
 /// inertness against the root-view walk.
-fn check(tree: &ComponentTree) -> Result<(), TestCaseError> {
+fn check(tree: &ComponentTree, backgrounded: bool) -> Result<(), TestCaseError> {
     let incremental = kept(tree);
-    let fresh = ComponentTree::new(Part::new("r".to_owned()));
+    let mut fresh = ComponentTree::new(Part::new("r".to_owned()));
+    fresh.set_backgrounded(backgrounded);
     prop_assert!(fresh.last_render_error().is_none());
     let full = kept(&fresh);
     if let Some(root) = &tree.root_view {
@@ -223,6 +261,8 @@ fn specs(path: String, depth: u32) -> BoxedStrategy<Vec<(String, Spec)>> {
                 disabled,
                 command,
                 declares: None,
+                styled: hidden && buttons == 0,
+                bare: disabled && buttons == 2,
                 buttons,
                 children: slots
                     .iter()
@@ -259,13 +299,18 @@ fn apply(
     let path = paths[at % paths.len()].clone();
     // A command's enabled state, toggled by the component declaring it
     // (or declared here, when nothing declares it yet).
-    if kind % 8 == 3 {
+    if kind % 11 == 3 {
         let command = value % 3;
-        let declarer = specs
+        let mut declarers = specs
             .iter()
-            .find(|(_, spec)| spec.declares.is_some_and(|(id, _)| id == command))
-            .map(|(path, _)| path.clone());
-        if let Some(declarer) = declarer {
+            .filter(|(_, spec)| spec.declares.is_some_and(|(id, _)| id == command))
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>();
+        declarers.sort();
+        // Sometimes a second component declares the same command.
+        let second = flag && !declarers.contains(&path);
+        if let Some(declarer) = declarers.get(at % declarers.len().max(1)).filter(|_| !second) {
+            let declarer = declarer.clone();
             if let Some(spec) = specs.get_mut(&declarer) {
                 spec.declares = spec.declares.map(|(id, enabled)| (id, !enabled));
             }
@@ -273,13 +318,13 @@ fn apply(
         }
         if let Some(spec) = specs.get_mut(&path) {
             if spec.declares.is_none() {
-                spec.declares = Some((command, flag));
+                spec.declares = Some((command, value % 2 == 0));
             }
         }
         return vec![path];
     }
     let Some(spec) = specs.get_mut(&path) else { return Vec::new() };
-    match kind % 8 {
+    match kind % 11 {
         0 => spec.hidden = !spec.hidden,
         1 => spec.disabled = !spec.disabled,
         2 => spec.command = if flag { Some(value % 3) } else { None },
@@ -303,12 +348,21 @@ fn apply(
             *next += 1;
             spec.children.push(Slot { key: format!("n{next}"), ..Slot::default() });
         }
-        _ => {
+        7 => {
             if !spec.children.is_empty() {
                 let index = value % spec.children.len();
                 spec.children.remove(index);
             }
         }
+        8 => {
+            // Two slots trade places, keys and all.
+            let count = spec.children.len();
+            if count > 1 {
+                spec.children.swap(value % count, (value / count + 1) % count);
+            }
+        }
+        9 => spec.styled = !spec.styled,
+        _ => spec.bare = !spec.bare,
     }
     vec![path]
 }
@@ -336,9 +390,17 @@ proptest! {
         install(specs.clone());
         let mut live = ComponentTree::new(Part::new("r".to_owned()));
         prop_assert!(live.last_render_error().is_none());
-        check(&live)?;
+        check(&live, false)?;
         let mut next = 0;
+        let mut backgrounded = false;
         for edit in edits {
+            // The window goes to the background or comes back.
+            if edit.0 % 12 == 11 {
+                backgrounded = edit.3;
+                live.set_backgrounded(backgrounded);
+                check(&live, backgrounded)?;
+                continue;
+            }
             let mut paths = specs.keys().cloned().collect::<Vec<_>>();
             paths.sort();
             let changed = apply(&mut specs, &paths, edit, &mut next);
@@ -350,7 +412,7 @@ proptest! {
                 }
             }
             prop_assert!(live.render_pass(false).is_ok());
-            check(&live)?;
+            check(&live, backgrounded)?;
         }
     }
 }

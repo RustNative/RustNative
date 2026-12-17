@@ -217,6 +217,7 @@ impl Renderer {
         // The snapshot answers "what are this node's children" while
         // operations run; the diff answers "what was it".
         for operation in diff.operations() {
+            rustnative_core::perf::visit(1);
             match operation {
                 TreeOp::Insert(node) => {
                     touched_parents.insert(node.parent);
@@ -366,7 +367,7 @@ impl Renderer {
                 content.append(&object.widget);
             }
         }
-        self.placed.retain(|id, _| *id != node.id);
+        self.placed.remove(&node.id);
         Ok(())
     }
 
@@ -428,6 +429,7 @@ impl Renderer {
             |node: &TreeNode| matches!(node.control, Some(rustnative_core::Control::Radio { .. }));
         let mut parents: Vec<Option<NodeId>> = Vec::new();
         for operation in diff.operations() {
+            rustnative_core::perf::visit(1);
             match operation {
                 TreeOp::Insert(node) | TreeOp::Update(node) | TreeOp::Remove(node) => {
                     if is_radio(node) || diff.previous(node.id).is_some_and(is_radio) {
@@ -537,6 +539,7 @@ impl Renderer {
         }
         let output = self.layout_cache.result();
         for id in &changed {
+            rustnative_core::perf::visit(1);
             match output.rects.get(id) {
                 Some(rect) => self.layout.insert(*id, *rect),
                 None => self.layout.remove(id),
@@ -559,6 +562,7 @@ impl Renderer {
         // their transitions begin.
         self.collect_geometry_transitions(&physical);
         for node in ids.iter().filter_map(|id| self.snapshot.get(*id)) {
+            rustnative_core::perf::visit(1);
             let Some(object) = self.registry.get(node.id) else { continue };
             // The layout engine mirrors where widgets go; GTK mirrors what
             // is drawn inside each one (text alignment, a check box's side).

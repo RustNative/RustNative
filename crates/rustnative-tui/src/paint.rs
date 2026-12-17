@@ -29,6 +29,7 @@
 //! resolution (the default theme is "the terminal's own look"; see
 //! `docs/tui.md`), with the interaction state the node is in.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use rustnative_core::{
@@ -151,6 +152,27 @@ fn opacity_of(node: &RealizedNode, context: &PaintContext<'_>) -> f32 {
     }
 }
 
+/// Whether node `id` draws nothing now: it or an ancestor is hidden, has no
+/// visible cell, or is transparent. Ancestors are asked once per paint.
+fn invisible_now(
+    model: &TuiModel,
+    id: NodeId,
+    context: &PaintContext<'_>,
+    known: &mut HashMap<NodeId, bool>,
+) -> bool {
+    if let Some(answer) = known.get(&id) {
+        return *answer;
+    }
+    let Some(node) = model.get(id) else { return true };
+    rustnative_core::perf::visit(1);
+    let answer = node.hidden
+        || node.visible_cells.is_empty()
+        || opacity_of(node, context) <= 0.0
+        || node.parent.is_some_and(|parent| invisible_now(model, parent, context, known));
+    known.insert(id, answer);
+    answer
+}
+
 /// Paints the realized window into `grid` (cleared first) and returns where
 /// the cursor goes.
 pub fn paint_window(
@@ -160,17 +182,20 @@ pub fn paint_window(
 ) -> Option<CursorSpot> {
     grid.clear(CellStyle::DEFAULT);
     let mut cursor = None;
-    let ids: Vec<NodeId> = model.nodes().map(|node| node.id).collect();
-    let mut invisible: Vec<NodeId> = Vec::new();
+    // Only the nodes drawn on the window, which its cells bound, are
+    // visited — not the tree (L3-F30); the terminal diff then writes only
+    // the cells that changed. A node is invisible when it or an ancestor
+    // is hidden or transparent now (an animation can take it there).
+    let ids = model.on_screen();
+    let mut invisible: HashMap<NodeId, bool> = HashMap::new();
+    let mut scrollers = Vec::new();
     for id in ids {
-        let Some(node) = model.get(id).cloned() else { continue };
-        if node.hidden
-            || node.visible_cells.is_empty()
-            || opacity_of(&node, context) <= 0.0
-            || node.parent.is_some_and(|parent| invisible.contains(&parent))
-        {
-            invisible.push(id);
+        if invisible_now(model, id, context, &mut invisible) {
             continue;
+        }
+        let Some(node) = model.get(id).cloned() else { continue };
+        if node.overflow == Some(Overflow::Scroll) && node.scroll_range.height > 0 {
+            scrollers.push(node.clone());
         }
         let spot = paint_node(model, grid, &node, context);
         if model.focused() == Some(id) {
@@ -182,15 +207,6 @@ pub fn paint_window(
         }
     }
     // Scroll bars go over the content they scroll, drawn after it.
-    let scrollers: Vec<_> = model
-        .nodes()
-        .filter(|node| {
-            !invisible.contains(&node.id)
-                && node.overflow == Some(Overflow::Scroll)
-                && node.scroll_range.height > 0
-        })
-        .cloned()
-        .collect();
     for node in &scrollers {
         draw_scrollbar(grid, node, context, context.mapping);
     }

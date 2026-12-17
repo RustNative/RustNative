@@ -35,6 +35,7 @@ pub(crate) fn resolve_tree(
     theme: &Theme,
     env_for: &mut dyn FnMut(NodeId) -> ResolveEnv,
 ) -> bool {
+    crate::perf::visit(1);
     let mut reads = false;
     if !node.declarations().is_empty() {
         let env = env_for(node.id());
@@ -59,6 +60,7 @@ pub(crate) fn resolve_tree(
 pub(crate) fn declares(node: &Node) -> bool {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
+        crate::perf::visit(1);
         if !node.declarations().is_empty() {
             return true;
         }

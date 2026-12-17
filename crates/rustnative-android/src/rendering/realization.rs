@@ -188,6 +188,7 @@ impl Renderer {
         let mut touched_parents: HashSet<Option<NodeId>> = HashSet::new();
         let mut replaced = false;
         for operation in diff.operations() {
+            rustnative_core::perf::visit(1);
             match operation {
                 TreeOp::Insert(node) => {
                     touched_parents.insert(node.parent);
@@ -330,7 +331,7 @@ impl Renderer {
                 controls::insert(&content, &object.view, -1)?;
             }
         }
-        self.placed.retain(|id, _| *id != node.id);
+        self.placed.remove(&node.id);
         Ok(())
     }
 
@@ -472,6 +473,7 @@ impl Renderer {
         };
         let output = self.layout_cache.result();
         for id in &changed {
+            rustnative_core::perf::visit(1);
             match output.rects.get(id) {
                 Some(rect) => self.layout.insert(*id, shift(*id, *rect)),
                 None => self.layout.remove(id),
@@ -496,6 +498,7 @@ impl Renderer {
         self.collect_geometry_transitions(&physical);
         let density = self.density;
         for node in ids.iter().filter_map(|id| self.snapshot.get(*id)) {
+            rustnative_core::perf::visit(1);
             let Some(object) = self.registry.get(node.id) else { continue };
             let rtl = direction_of(&self.snapshot, node.id, self.direction).is_rtl();
             controls::set_direction(&object.view, rtl)?;

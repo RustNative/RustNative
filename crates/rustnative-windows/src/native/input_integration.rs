@@ -720,6 +720,18 @@ fn native_gamepad_polling_is_opt_in_and_active_window_only() {
         vec!["gamepad:pad:0:Connected", "gamepad:pad:0:Button { button: South, pressed: true }",]
     );
 
+    // An idle tick (the pad unchanged) reads no node of the tree (L3-F30).
+    let _before_the_tick = rustnative_core::perf::take_visits();
+    harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
+    assert!(fixture.take().is_empty(), "nothing changed");
+    assert_eq!(rustnative_core::perf::take_visits(), 0, "an idle tick walks no tree");
+    *state.borrow_mut() = Some(GamepadState::new());
+    harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
+    assert_eq!(fixture.take(), vec!["gamepad:pad:0:Button { button: South, pressed: false }"]);
+    *state.borrow_mut() = Some(GamepadState::new().with_button(GamepadButton::South));
+    harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
+    fixture.take();
+
     *state.borrow_mut() = None;
     harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
     assert_eq!(fixture.take(), vec!["gamepad:pad:0:Disconnected"]);

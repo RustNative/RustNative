@@ -11,6 +11,9 @@ mod app;
 #[cfg(test)]
 mod atspi_reader;
 pub(crate) mod backend;
+// Node visits are counted in debug builds only.
+#[cfg(all(test, debug_assertions))]
+mod budget_integration;
 pub(crate) mod callbacks;
 pub(crate) mod canvas;
 mod context;
