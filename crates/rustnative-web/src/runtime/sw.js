@@ -200,6 +200,21 @@ async function keep(copy, response) {
 
 let replaying = null;
 
+/// Tells every open page about each call made for an earlier build
+/// (`rn:stale-calls`, its address and body), then removes it. With no page
+/// open the calls wait, marked stale, for the next page: a page asks when
+/// it starts (`rn:replay`). A stale call is never dropped untold, even
+/// past its expiry.
+async function tellStale() {
+  const pages = await self.clients.matchAll({ type: "window" });
+  if (pages.length === 0) return;
+  const calls = await store("calls", "readonly", (all) => all.getAll());
+  for (const saved of calls.filter((call) => call.stale)) {
+    for (const page of pages) page.postMessage({ type: "rn:stale-calls", url: saved.url, body: saved.body });
+    await store("calls", "readwrite", (all) => all.delete(saved.id));
+  }
+}
+
 /// Whether `response` says the call has not run yet and may later: the
 /// server is busy or failing (`429`, `5xx`; a `5xx` releases the call's
 /// key), or an earlier attempt of it is still running (`409` with
@@ -226,9 +241,9 @@ function later(delay) {
 /// once the server has given it a definite answer: it ran (or had run: a
 /// repeat is answered from the server's record), or it was refused —
 /// queued under another owner, or another `4xx`. A call made for an
-/// earlier build (`stale`) is removed too, and each page is told once
-/// (`rn:stale-calls`, with the call's address and body): it never runs,
-/// and the calls after it go on. A call is kept, and tried again after a
+/// earlier build (`stale`) never runs: it is marked stale and the calls
+/// after it go on; it is removed once the pages have been told
+/// (`tellStale`). A call is kept, and tried again after a
 /// growing delay, when the network is not there or the server answers
 /// "not yet" (`notYet`); while it waits, the calls after it wait too, so
 /// they keep their order. A call is dropped unsent once it has expired.
@@ -238,6 +253,7 @@ function replay() {
     try {
       const calls = await store("calls", "readonly", (all) => all.getAll());
       for (const saved of calls) {
+        if (saved.stale) continue;
         const now = Date.now();
         if (!(saved.expires > now)) {
           await store("calls", "readwrite", (all) => all.delete(saved.id));
@@ -260,13 +276,13 @@ function replay() {
           }
           break;
         }
-        await store("calls", "readwrite", (all) => all.delete(saved.id));
         if (await stale(response)) {
-          for (const client of await self.clients.matchAll()) {
-            client.postMessage({ type: "rn:stale-calls", url: saved.url, body: saved.body });
-          }
+          await store("calls", "readwrite", (all) => all.put({ ...saved, stale: true }));
+        } else {
+          await store("calls", "readwrite", (all) => all.delete(saved.id));
         }
       }
+      await tellStale();
     } finally {
       replaying = null;
     }

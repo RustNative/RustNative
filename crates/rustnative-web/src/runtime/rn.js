@@ -3175,9 +3175,10 @@ function serviceWorker() {
     });
   }, (error) => console.error("rn: the service worker did not register", error));
   navigator.serviceWorker.addEventListener("controllerchange", () => { if (updating) location.reload(); });
-  // A call queued for an earlier build never runs: the worker drops it and
-  // tells the page once (`rn:stale-calls`, its address and body in
-  // `detail`), so the page may tell the person.
+  // A call queued for an earlier build never runs: the worker tells the
+  // open pages once (`rn:stale-calls`, its address and body in `detail`),
+  // or, with none open, this page when it starts and asks for the queue
+  // (below), so the page may tell the person.
   navigator.serviceWorker.addEventListener("message", (event) => {
     if (event.data && event.data.type === "rn:stale-calls") {
       document.dispatchEvent(new CustomEvent("rn:stale-calls", { detail: { url: event.data.url, body: event.data.body } }));

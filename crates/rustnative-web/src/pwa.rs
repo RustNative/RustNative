@@ -23,11 +23,19 @@
 //!   `5xx`, and a `409` saying an earlier attempt still runs (it may yet
 //!   fail), and the calls after it wait, to keep their order (a live call
 //!   answered "still running" is queued the same way). A call made
-//!   for an earlier build (a version `409`) never runs: it is removed, the
-//!   calls after it go on, and the pages hear `rn:stale-calls` once for it
-//!   (its address and body in the event's `detail`). When the owner
+//!   for an earlier build (a version `409`) never runs: the calls after it
+//!   go on, and it is kept, marked stale, until a page has been told (see
+//!   `rn:stale-calls` below), then removed. When the owner
 //!   the server names changes (signing in or out), the worker drops the
 //!   kept pages and the previous owner's calls;
+//! - **`rn:stale-calls`** is a `CustomEvent` dispatched on `document`, once
+//!   for each queued call that a new build refused, with
+//!   `detail: { url, body }` — the call's address and its JSON body, as it
+//!   was sent. It reaches every page open when the call is refused, or,
+//!   with none open, the next page that starts. It is the only signal that
+//!   such a call will never run: an application that queues calls offline
+//!   should listen for it (`document.addEventListener("rn:stale-calls",
+//!   …)`) and tell the person, or make the call again;
 //! - the worker's scope is the application's own addresses (its prefix,
 //!   when it is mounted below one);
 //! - persistent islands keep their state per owner, and the state of other

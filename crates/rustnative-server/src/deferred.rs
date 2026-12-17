@@ -26,14 +26,23 @@
 //!   - A write is never refused for want of room: a live call always
 //!     runs. A key is kept for [`WINDOW`] — the clients' lifetime of a
 //!     queued write plus a margin, after which no conforming client sends
-//!     it — and is forgotten after it, oldest first. A store that is full
-//!     inside the window forgets the oldest key of the bucket holding the
-//!     most (a signed-in person, or one client address of those not signed
-//!     in), so a client that floods the store forgets its own keys first.
-//!     The tradeoff: a key forgotten early is a write that would run again
-//!     if it were replayed. It is counted ([`Stats::forgotten`]), logged,
-//!     and the answer whose write made room carries [`FORGOT`]; size
-//!     [`Limits::keys`] so that it does not happen.
+//!     it — and is forgotten after it, oldest first. Keys count against a
+//!     bucket: a signed-in person, or one client address of those not
+//!     signed in. A store full inside the window forgets a settled key
+//!     (one whose write has finished), never a running one while a settled
+//!     one is left: the oldest of a bucket holding more than its fair share
+//!     ([`Limits::keys`] over the buckets holding keys, at least
+//!     [`FAIR_SHARE_FLOOR`]), else the oldest of all. So a client flooding
+//!     from one address or account forgets its own keys first; **a flood
+//!     from many addresses or accounts, larger than the store, shortens
+//!     the window for everyone**, oldest keys first. The tradeoff: a key
+//!     forgotten early is a write that would run again if it were
+//!     replayed. Each is counted ([`Stats::forgotten`]), logged, and the
+//!     answer whose write made room carries [`FORGOT`]. The defence is a
+//!     store sized to the traffic ([`Limits::keys`]) and the rate limiter.
+//!     When only running keys are left, the store holds one more rather
+//!     than refuse a live call or forget a running key: running keys are
+//!     bounded by the requests in flight (`Security`'s connection cap).
 //! - **An owner.** Every response that is not shared-cacheable (a write's
 //!   answer, a `no-store` or `private` page) names its owner in [`OWNER`],
 //!   and a queued write carries the owner it was queued under. The server
@@ -56,8 +65,8 @@
 //!     share. With a per-process random key each instance names another
 //!     owner for the same person: the worker drops its queue whenever an
 //!     answer comes from another instance, and a replay reaching another
-//!     instance is refused. The service logs a warning at start when it
-//!     serves server functions or a PWA without a configured key.
+//!     instance is refused. The service logs a warning at its first
+//!     deferred write keyed by its own random key.
 //!   - The cookie digest changes whenever any cookie does (an analytics or
 //!     load-balancer cookie included), which also refuses the writes queued
 //!     before; an application without sessions should keep its cookies
@@ -74,6 +83,7 @@
 //! otherwise a write replayed to another instance, or after a restart, runs
 //! again.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::sync::{Mutex, PoisonError};
@@ -173,9 +183,10 @@ pub trait DeferredStore: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Keys held at once. Keys older than [`WINDOW`] are forgotten first;
-    /// past this many inside it, the oldest key of the bucket holding the
-    /// most is forgotten (counted in [`Stats::forgotten`]), so one client
-    /// flooding the store forgets its own keys, not another's.
+    /// past this many inside it a settled key is forgotten early (counted
+    /// in [`Stats::forgotten`]): the oldest of a bucket over its fair share,
+    /// else the oldest of all (see the [module documentation](self)). Only
+    /// running keys may take the store past it, one per write in flight.
     pub keys: usize,
     /// Bytes of kept answers, all together; past that the oldest kept
     /// answers are dropped (their keys stay).
@@ -205,6 +216,10 @@ pub struct Stats {
     pub forgotten: u64,
 }
 
+/// The fewest keys a bucket's fair share is ([`Limits::keys`]): a bucket
+/// holding no more is never singled out, whatever the number of buckets.
+pub const FAIR_SHARE_FLOOR: usize = 16;
+
 enum Slot {
     Running,
     Released,
@@ -219,15 +234,30 @@ struct Entry {
 
 type Id = (String, String);
 
+/// One bucket's keys, oldest first: all of them, and the settled ones.
+#[derive(Default)]
+struct Held {
+    all: BTreeSet<u64>,
+    settled: BTreeSet<u64>,
+}
+
+/// A bucket's place in the order of weight: its key count, then the age of
+/// its oldest key (an older bucket is heavier at equal count), then its
+/// name.
+type Weight = (usize, Reverse<u64>, String);
+
 #[derive(Default)]
 struct Record {
     entries: HashMap<Id, Entry>,
     /// Keys in the order they were claimed: when, whose, and the bucket.
     order: BTreeMap<u64, (Instant, Id, String)>,
-    /// Each bucket's keys, oldest first.
-    buckets: HashMap<String, BTreeSet<u64>>,
-    /// Buckets by how many keys they hold, to find the heaviest.
-    weights: BTreeSet<(usize, String)>,
+    /// Settled keys (their write finished, or failed and was released),
+    /// oldest first: those the store may forget early.
+    settled: BTreeSet<u64>,
+    /// Each bucket's keys.
+    buckets: HashMap<String, Held>,
+    /// The buckets by weight, to find the heaviest.
+    weights: BTreeSet<Weight>,
     /// Keys with a kept answer, oldest first, to drop for the budget.
     answers: BTreeSet<u64>,
     answer_bytes: usize,
@@ -273,22 +303,23 @@ impl MemoryStore {
         let mut record = self.record.lock().unwrap_or_else(PoisonError::into_inner);
         record.expire(now);
         let id = (owner.to_owned(), key.to_owned());
-        if let Some(entry) = record.entries.get_mut(&id) {
+        if let Some(entry) = record.entries.get(&id) {
             if entry.fingerprint != fingerprint {
                 return Claim::Mismatch;
             }
+            let seq = entry.seq;
             return match &entry.slot {
                 Slot::Running => Claim::Running,
                 Slot::Done(answer) => Claim::Answered(answer.clone()),
                 Slot::Released => {
-                    entry.slot = Slot::Running;
+                    record.set_running(seq);
                     Claim::Run { forgot: false }
                 }
             };
         }
         let mut forgot = false;
         while record.entries.len() >= self.limits.keys.max(1) {
-            if !record.forget_heaviest() {
+            if !record.forget_one(self.limits.keys) {
                 break;
             }
             forgot = true;
@@ -297,11 +328,9 @@ impl MemoryStore {
         record.next += 1;
         record.entries.insert(id.clone(), Entry { seq, fingerprint, slot: Slot::Running });
         record.order.insert(seq, (now, id, bucket.to_owned()));
-        let held = record.buckets.entry(bucket.to_owned()).or_default();
-        held.insert(seq);
-        let weight = held.len();
-        record.weights.remove(&(weight - 1, bucket.to_owned()));
-        record.weights.insert((weight, bucket.to_owned()));
+        record.change(bucket, |held| {
+            held.all.insert(seq);
+        });
         Claim::Run { forgot }
     }
 }
@@ -311,6 +340,58 @@ fn body_len(answer: &Answer) -> usize {
 }
 
 impl Record {
+    fn weight(name: &str, held: &Held) -> Option<Weight> {
+        let oldest = *held.all.first()?;
+        Some((held.all.len(), Reverse(oldest), name.to_owned()))
+    }
+
+    /// Changes `bucket`'s keys with `change`, keeping its weight current.
+    fn change(&mut self, bucket: &str, change: impl FnOnce(&mut Held)) {
+        let held = self.buckets.entry(bucket.to_owned()).or_default();
+        if let Some(weight) = Self::weight(bucket, held) {
+            self.weights.remove(&weight);
+        }
+        change(held);
+        match Self::weight(bucket, held) {
+            Some(weight) => {
+                self.weights.insert(weight);
+            }
+            None => {
+                self.buckets.remove(bucket);
+            }
+        }
+    }
+
+    fn bucket_of(&self, seq: u64) -> Option<String> {
+        self.order.get(&seq).map(|(_, _, bucket)| bucket.clone())
+    }
+
+    /// The key claimed `seq`-th has finished (or been released): it may be
+    /// forgotten early.
+    fn set_settled(&mut self, seq: u64) {
+        self.settled.insert(seq);
+        if let Some(bucket) = self.bucket_of(seq) {
+            self.change(&bucket, |held| {
+                held.settled.insert(seq);
+            });
+        }
+    }
+
+    /// The key claimed `seq`-th runs again (it was released).
+    fn set_running(&mut self, seq: u64) {
+        if let Some(Entry { slot, .. }) =
+            self.order.get(&seq).and_then(|(_, id, _)| self.entries.get_mut(id))
+        {
+            *slot = Slot::Running;
+        }
+        self.settled.remove(&seq);
+        if let Some(bucket) = self.bucket_of(seq) {
+            self.change(&bucket, |held| {
+                held.settled.remove(&seq);
+            });
+        }
+    }
+
     /// Forgets the key claimed `seq`-th.
     fn forget(&mut self, seq: u64) {
         let Some((_, id, bucket)) = self.order.remove(&seq) else { return };
@@ -320,16 +401,11 @@ impl Record {
             }
         }
         self.answers.remove(&seq);
-        if let Some(held) = self.buckets.get_mut(&bucket) {
-            let weight = held.len();
-            held.remove(&seq);
-            self.weights.remove(&(weight, bucket.clone()));
-            if held.is_empty() {
-                self.buckets.remove(&bucket);
-            } else {
-                self.weights.insert((weight - 1, bucket));
-            }
-        }
+        self.settled.remove(&seq);
+        self.change(&bucket, |held| {
+            held.all.remove(&seq);
+            held.settled.remove(&seq);
+        });
     }
 
     /// Forgets every key older than [`WINDOW`]: no client sends it again.
@@ -342,12 +418,21 @@ impl Record {
         }
     }
 
-    /// Forgets the oldest key of the bucket holding the most, inside its
-    /// window: a write that would run again if replayed, so it is counted
-    /// and logged.
-    fn forget_heaviest(&mut self) -> bool {
-        let Some((_, bucket)) = self.weights.last() else { return false };
-        let Some(&seq) = self.buckets.get(bucket).and_then(BTreeSet::first) else { return false };
+    /// Forgets one settled key inside its window to make room in a store
+    /// of `capacity`: the oldest of the heaviest bucket while it holds more
+    /// than its fair share, else the oldest of all. `false`: only running
+    /// keys are left, and none is forgotten.
+    fn forget_one(&mut self, capacity: usize) -> bool {
+        let share = (capacity / self.buckets.len().max(1)).max(FAIR_SHARE_FLOOR);
+        let heaviest = self
+            .weights
+            .last()
+            .filter(|(count, _, _)| *count > share)
+            .and_then(|(_, _, name)| self.buckets.get(name))
+            .and_then(|held| held.settled.first().copied());
+        let Some(seq) = heaviest.or_else(|| self.settled.first().copied()) else {
+            return false;
+        };
         self.forget(seq);
         self.forgotten += 1;
         if self.forgotten.is_power_of_two() {
@@ -405,6 +490,7 @@ impl DeferredStore for MemoryStore {
         if let Some(entry) = record.entries.get_mut(&id) {
             entry.slot = slot;
         }
+        record.set_settled(seq);
     }
 }
 
@@ -463,7 +549,9 @@ pub(crate) fn owner(request: &RequestContext, fallback: &[u8; 32]) -> String {
 /// ([`DeferredStore::claim`]): the owner, for a signed-in person; for
 /// everyone not signed in — who share one owner, or mint one per request
 /// by changing a cookie — the client's address (an IPv6 one by its /64,
-/// as the rate limiter counts it).
+/// as the rate limiter counts it). Behind a proxy that is not loopback,
+/// the address is the proxy's unless it is in `Security::trusted_proxies`:
+/// then every client not signed in shares one bucket.
 pub(crate) fn bucket(request: &RequestContext, owner: &str) -> String {
     let signed_in = request.value::<TokenPrincipal>().is_some()
         || request.value::<crate::auth::session::Session>().is_some_and(|session| {
@@ -595,5 +683,77 @@ mod tests {
         assert_eq!(store.stats().keys, 1, "the old key was forgotten");
         assert_eq!(store.stats().forgotten, 0, "not counted as forgotten early");
         assert!(matches!(run(past, "old"), Claim::Run { .. }), "and runs as new");
+    }
+
+    fn small(keys: usize) -> MemoryStore {
+        MemoryStore::with_limits(Limits { keys, answer_bytes: 1 << 20, answer: 1024 })
+    }
+
+    /// Claims `key` in `bucket` (its own owner) and settles it.
+    fn write(store: &MemoryStore, bucket: &str, key: &str) {
+        let claim = store.claim(bucket, bucket, key, [0; 32]);
+        assert!(matches!(claim, Claim::Run { .. }), "a live write always runs");
+        store.settle(bucket, key, Outcome::Interrupted);
+    }
+
+    fn kept(store: &MemoryStore, bucket: &str, key: &str) -> bool {
+        matches!(store.claim(bucket, bucket, key, [0; 32]), Claim::Answered(_) | Claim::Running)
+    }
+
+    #[test]
+    fn a_flood_from_many_light_buckets_spares_a_real_persons_recent_keys() {
+        // Re-review 2, N1: hundreds of addresses each writing once fill the
+        // store; a person with more keys than any of them, but within the
+        // fair share, is not singled out: the oldest keys of all go, so
+        // their recent ones stay.
+        let store = small(100);
+        for n in 0..10 {
+            write(&store, "owner:ada", &format!("early-{n}"));
+        }
+        for n in 0..300 {
+            write(&store, &format!("address:10.0.{}.{}", n / 256, n % 256), "flood");
+        }
+        for n in 0..5 {
+            write(&store, "owner:ada", &format!("recent-{n}"));
+        }
+        for n in 300..350 {
+            write(&store, &format!("address:10.0.{}.{}", n / 256, n % 256), "flood");
+        }
+        for n in 0..5 {
+            assert!(kept(&store, "owner:ada", &format!("recent-{n}")), "recent-{n} was kept");
+        }
+        assert!(store.stats().forgotten > 0);
+        assert_eq!(store.stats().keys, 100);
+    }
+
+    #[test]
+    fn a_flood_from_one_bucket_forgets_its_own_keys_first() {
+        let store = small(50);
+        write(&store, "address:10.0.0.2", "mine");
+        for n in 0..500 {
+            write(&store, "address:10.0.0.1", &format!("flood-{n}"));
+        }
+        assert!(kept(&store, "address:10.0.0.2", "mine"));
+        assert_eq!(store.stats().forgotten, 451);
+    }
+
+    #[test]
+    fn running_keys_outlive_settled_ones_and_never_refuse_a_write() {
+        let store = small(3);
+        let started = store.claim("a", "a", "running", [0; 32]);
+        assert!(matches!(started, Claim::Run { .. }));
+        write(&store, "b", "settled-1");
+        write(&store, "b", "settled-2");
+        write(&store, "c", "new");
+        assert!(matches!(store.claim("a", "a", "running", [0; 32]), Claim::Running));
+        assert!(!kept(&store, "b", "settled-1"), "the oldest settled key went");
+        // Only running keys left: the store holds one more, forgets none.
+        let full = small(2);
+        for key in ["x", "y", "z"] {
+            let claim = full.claim("a", "a", key, [0; 32]);
+            assert!(matches!(claim, Claim::Run { forgot: false }), "{key} runs");
+        }
+        assert_eq!(full.stats().keys, 3);
+        assert_eq!(full.stats().forgotten, 0);
     }
 }

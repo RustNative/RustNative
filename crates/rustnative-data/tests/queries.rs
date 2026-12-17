@@ -448,30 +448,27 @@ fn a_mutation_still_running_when_sent_again_runs_once_its_first_run_fails() {
     // the first run then fails (`503`, the key is released), and the retry
     // after the delay runs the write.
     use rustnative_server::{ServerApp, post};
-    use std::sync::atomic::AtomicBool;
     let mut app = Harness::new(&["a"], &["milk"]);
     let client = client();
     client.set_owner(Owner::SignedOut);
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap(),
     );
-    let (effects, started, gate) = (
-        Arc::new(AtomicU32::new(0)),
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-    );
-    let (applied, began, open) = (Arc::clone(&effects), Arc::clone(&started), Arc::clone(&gate));
+    // The first run says it began (`started`), then waits for `gate`.
+    let (began, started) = std::sync::mpsc::channel::<()>();
+    let began = Arc::new(parking_lot::Mutex::new(Some(began)));
+    let (effects, gate) = (Arc::new(AtomicU32::new(0)), Arc::new(tokio::sync::Notify::new()));
+    let (applied, open) = (Arc::clone(&effects), Arc::clone(&gate));
     let service = ServerApp::new()
         .route(
             "/add",
             post(move || {
                 let (applied, began, open) =
-                    (Arc::clone(&applied), Arc::clone(&began), Arc::clone(&open));
+                    (Arc::clone(&applied), began.lock().take(), Arc::clone(&open));
                 async move {
-                    if !began.swap(true, Ordering::SeqCst) {
-                        while !open.load(Ordering::SeqCst) {
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                        }
+                    if let Some(began) = began {
+                        began.send(()).unwrap();
+                        open.notified().await;
                         return (http::StatusCode::SERVICE_UNAVAILABLE, "down");
                     }
                     applied.fetch_add(1, Ordering::SeqCst);
@@ -517,15 +514,13 @@ fn a_mutation_still_running_when_sent_again_runs_once_its_first_run_fails() {
     });
     client.mutate(Mutation::new("add", "eggs"));
     app.settle();
-    while !started.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    started.recv().unwrap();
     client.set_online(true);
     app.settle();
     assert_eq!(*attempts.lock(), [0, 409], "the replay found the first run going");
     assert_eq!(client.queued_mutations().len(), 1, "kept, not dropped");
 
-    gate.store(true, Ordering::SeqCst);
+    gate.notify_one();
     let handle = first.lock().take().unwrap();
     let failed = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(handle);
     assert_eq!(failed.unwrap().status(), http::StatusCode::SERVICE_UNAVAILABLE);

@@ -7,7 +7,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -337,14 +337,8 @@ impl ServerApp {
             Arc::new(crate::deferred::MemoryStore::default())
                 as Arc<dyn crate::deferred::DeferredStore>
         });
+        let owner_key_configured = self.owner_key.is_some();
         let owner_key = self.owner_key.unwrap_or_else(|| {
-            let deferred_writes = self.web.pwa.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
-                || self.routes.iter().any(|(_, path, _)| path.starts_with("/_fn/"));
-            if deferred_writes {
-                eprintln!(
-                    "rustnative-server: deferred writes: no ServerApp::owner_key is configured, so                      owners are keyed by a random key made for this process unless sessions or                      bearer tokens give one; a service run as several instances must configure                      the same owner_key on each (rustnative_server::deferred)"
-                );
-            }
             let mut key = [0; 32];
             if getrandom::getrandom(&mut key).is_err() {
                 // No randomness: every owner digest still differs by who is
@@ -358,6 +352,7 @@ impl ServerApp {
             limiter: RateLimiter::default(),
             deferred,
             owner_key,
+            owner_key_warned: AtomicBool::new(owner_key_configured),
             requests: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             micros: AtomicU64::new(0),
@@ -370,6 +365,9 @@ pub(crate) struct Inner {
     limiter: RateLimiter,
     deferred: Arc<dyn crate::deferred::DeferredStore>,
     owner_key: [u8; 32],
+    /// Whether the warning that owners fall back to this process's random
+    /// key has been given (or is not needed: a key was configured).
+    owner_key_warned: AtomicBool,
     requests: AtomicU64,
     errors: AtomicU64,
     micros: AtomicU64,
@@ -639,6 +637,20 @@ impl AppService {
                     &context.query,
                     &context.body,
                 );
+                // A deferred write whose owner neither sessions, bearer
+                // tokens, nor `owner_key` keyed: the per-process key, which
+                // several instances do not share (`crate::deferred`).
+                if context.value::<crate::deferred::OwnerKey>().is_none()
+                    && !self.0.owner_key_warned.swap(true, Ordering::Relaxed)
+                {
+                    eprintln!(
+                        "rustnative-server: deferred writes: no ServerApp::owner_key is configured, \
+                         and neither sessions nor bearer tokens key this write's owner, so owners \
+                         are keyed by a random key made for this process; a service run as \
+                         several instances must configure the same owner_key on each \
+                         (rustnative_server::deferred)"
+                    );
+                }
                 let bucket = crate::deferred::bucket(&context, &owner);
                 let claim = self.0.deferred.claim(&owner, &bucket, key, fingerprint);
                 forgot = matches!(claim, crate::deferred::Claim::Run { forgot: true });

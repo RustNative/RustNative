@@ -105,13 +105,20 @@ rustnative deploy export systemd      # the system read-only to the service, its
   bearer tokens: without one each instance keys owners with its own random
   key, so behind a load balancer the service worker sees the owner change
   on almost every answer and drops its queued writes, and a replay reaching
-  another instance is refused. The service logs a warning at start when it
-  serves server functions or a PWA with no `owner_key`. A single instance
-  without a stable key refuses the writes queued before each restart. The
-  store keeps a key for a day plus a margin (`deferred::WINDOW`) and never
-  refuses a write for want of room; size `deferred::Limits::keys` above
-  your writes per window, and watch `MemoryStore::stats().forgotten` (keys
-  forgotten early, each a write that would run again if replayed).
+  another instance is refused. The service logs a warning at its first
+  deferred write keyed by its own random key. A single instance without a
+  stable key refuses the writes queued before each restart. The store
+  keeps a key for a day plus a margin (`deferred::WINDOW`) and never
+  refuses a write for want of room: full, it forgets settled keys early —
+  first those of a client holding more than its fair share, else the
+  oldest of all, so a flood from many addresses shortens everyone's
+  window. Size `deferred::Limits::keys` above your writes per window, keep
+  the rate limit on, and watch `MemoryStore::stats().forgotten` (keys
+  forgotten early, each a write that would run again if replayed). Keys of
+  writes from people not signed in count per client address: **behind a
+  proxy or load balancer that is not on loopback, set
+  `Security::trusted_proxies`**, or every such client is the proxy's
+  address and they all share one bucket (as they share one rate limit).
 - **Pinned images.** Images are tagged with `rustnative.toml`'s version,
   never `latest`, so a revision is what its name says.
 - **Building the image.** This needs Docker. `rustnative deploy export

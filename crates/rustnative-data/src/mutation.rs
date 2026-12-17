@@ -505,7 +505,8 @@ impl QueryClient {
             let mut mutations = self.inner.mutations.borrow_mut();
             if !std::mem::replace(&mut mutations.told_held, true) {
                 eprintln!(
-                    "rustnative-data: mutations are held, not sent, until the application names                      who is signed in (QueryClient::set_owner); held ones expire after a day"
+                    "rustnative-data: mutations are held, not sent, until the application names \
+                     who is signed in (QueryClient::set_owner); held ones expire after a day"
                 );
             }
             mutations.unowned.insert(queued.key.clone());

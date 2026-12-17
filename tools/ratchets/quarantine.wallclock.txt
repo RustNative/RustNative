@@ -4,6 +4,9 @@
 # when a file goes above its count, or a file not listed reads the clock at
 # all; move a test to an injected clock (`ManualClock`, tokio's paused time)
 # and lower the count with `--wallclock --update`. Format: `<count> <path>`.
+# offline_browser.rs (U16): its one read is `pause`, through which every wait
+# goes: Edge and its service worker run on the wall clock, which a test can
+# only wait on, not advance.
 2 crates/rustnative-core/tests/component_lifecycle.rs
 2 crates/rustnative-core/tests/core_costs.rs
 8 crates/rustnative-core/tests/inspection.rs
@@ -17,7 +20,7 @@
 8 crates/rustnative-server/tests/jobs.rs
 13 crates/rustnative-server/tests/listener.rs
 1 crates/rustnative-server/tests/loading_browser.rs
-12 crates/rustnative-server/tests/offline_browser.rs
+1 crates/rustnative-server/tests/offline_browser.rs
 1 crates/rustnative-server/tests/pages.rs
 2 crates/rustnative-server/tests/serverless.rs
 1 crates/rustnative-sync/tests/crdt.rs

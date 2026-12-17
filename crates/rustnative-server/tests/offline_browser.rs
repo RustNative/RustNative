@@ -19,7 +19,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rustnative_core::{Component, ComponentContext, Event, Node, classes};
 use rustnative_server::auth::PRINCIPAL_KEY;
@@ -222,12 +222,27 @@ fn rt() -> String {
     format!("import('{}')", rustnative_web::runtime::runtime_url("/_rn/"))
 }
 
+/// Lets real time pass: the browser and its service worker run on the
+/// wall clock, and a test can only wait for them, never advance them. The
+/// one place this file reads the clock (`tools/ratchets`).
+fn pause(time: Duration) {
+    std::thread::sleep(time);
+}
+
 fn wait_for(what: &str, condition: impl Fn() -> bool) {
-    let deadline = Instant::now() + WAIT;
-    while !condition() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
+    wait_within(what, WAIT, condition);
+}
+
+/// Waits until `condition` holds, polling every 50 ms, for about `within`.
+fn wait_within(what: &str, within: Duration, condition: impl Fn() -> bool) {
+    const POLL: Duration = Duration::from_millis(50);
+    for _ in 0..within.as_millis() / POLL.as_millis() {
+        if condition() {
+            return;
+        }
+        pause(POLL);
     }
+    assert!(condition(), "timed out waiting for {what}");
 }
 
 #[test]
@@ -262,7 +277,7 @@ fn an_offline_application_in_a_browser() {
     // Online again: delivered, once.
     page.set_offline_everywhere(false).unwrap();
     wait_for("the queued call", || delivered.load(Ordering::SeqCst) == 1);
-    std::thread::sleep(Duration::from_millis(1500));
+    pause(Duration::from_millis(1500));
     assert_eq!(delivered.load(Ordering::SeqCst), 1, "delivered once");
 
     // A new build: announced, and applied with the island's state kept.
@@ -479,12 +494,8 @@ fn a_call_queued_by_one_person_never_runs_for_the_next() {
 
     // The network comes back: the call is refused unrun, and dropped.
     page.set_offline_everywhere(false).unwrap();
-    let deadline = Instant::now() + WAIT;
-    while queued(&page) > 0 {
-        assert!(Instant::now() < deadline, "the queue was never settled");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    std::thread::sleep(Duration::from_millis(1000));
+    wait_for("the queue to settle", || queued(&page) == 0);
+    pause(Duration::from_millis(1000));
     assert_eq!(*seen.ran.lock().unwrap(), Vec::<String>::new(), "nothing ran for Bob");
     // It reached the server once, and the server refused it (`403`): the
     // refusal is the server's, not only the worker's.
@@ -515,12 +526,8 @@ fn a_call_whose_answer_was_lost_runs_once() {
     // The page asks the worker to deliver what waits when it loads.
     page.goto(&format!("{origin}/")).unwrap();
     wait_for("the second attempt", || seen.attempts.load(Ordering::SeqCst) == 2);
-    let deadline = Instant::now() + WAIT;
-    while queued(&page) > 0 {
-        assert!(Instant::now() < deadline, "the queue was never settled");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    std::thread::sleep(Duration::from_millis(1000));
+    wait_for("the queue to settle", || queued(&page) == 0);
+    pause(Duration::from_millis(1000));
     assert_eq!(*seen.ran.lock().unwrap(), ["alice"], "one effect");
 }
 
@@ -547,10 +554,7 @@ fn a_call_made_for_an_earlier_build_does_not_hold_up_the_calls_after_it() {
     page.click("#i0-send").unwrap();
     wait_for("two queued calls", || queued(&page) == 2);
     // The first was made by a page of an earlier build.
-    page.eval(
-        "new Promise((resolve) => { const open = indexedDB.open('rn-sw'); open.onsuccess = () => {            const db = open.result; const calls = db.transaction('calls', 'readwrite').objectStore('calls');            const all = calls.getAll(); all.onsuccess = () => { const first = all.result[0];              first.headers = first.headers.filter(([name]) => name !== 'x-rn-fn-version').concat([['x-rn-fn-version', 'an-earlier-build']]);              calls.put(first).onsuccess = () => { db.close(); resolve(true); }; }; }; })",
-    )
-    .unwrap();
+    from_an_earlier_build(&page, 0);
     page.eval(
         "window.staleCalls = [];          document.addEventListener('rn:stale-calls', (event) => window.staleCalls.push(event.detail.body)); true",
     )
@@ -558,15 +562,73 @@ fn a_call_made_for_an_earlier_build_does_not_hold_up_the_calls_after_it() {
 
     page.set_offline_everywhere(false).unwrap();
     page.eval("navigator.serviceWorker.controller.postMessage('rn:replay'); true").unwrap();
-    let deadline = Instant::now() + WAIT;
-    while queued(&page) > 0 {
-        assert!(Instant::now() < deadline, "the queue was held up by the earlier build's call");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_for("the queue, past the earlier build's call", || queued(&page) == 0);
     page.wait_until("window.staleCalls.length > 0", WAIT).unwrap();
-    std::thread::sleep(Duration::from_millis(1000));
+    pause(Duration::from_millis(1000));
     assert_eq!(*seen.ran.lock().unwrap(), ["alice"], "the later call ran, the stale one did not");
     assert_eq!(page.eval("JSON.stringify(window.staleCalls)").unwrap(), "[\"0\"]", "told once");
+}
+
+/// Marks the queued call at `index` as made by a page of an earlier build.
+fn from_an_earlier_build(page: &rustnative_web_testing::Page, index: usize) {
+    page.eval(&format!(
+        "new Promise((resolve) => {{ const open = indexedDB.open('rn-sw'); open.onsuccess = () => {{ \
+           const db = open.result; const calls = db.transaction('calls', 'readwrite').objectStore('calls'); \
+           const all = calls.getAll(); all.onsuccess = () => {{ const call = all.result[{index}]; \
+             call.headers = call.headers.filter(([name]) => name !== 'x-rn-fn-version').concat([['x-rn-fn-version', 'an-earlier-build']]); \
+             calls.put(call).onsuccess = () => {{ db.close(); resolve(true); }}; }}; }}; }})"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn a_call_refused_with_no_page_open_is_told_to_the_next_page() {
+    let _alone = one_at_a_time();
+    // Re-review 2, N2: the worker delivers the queue while no page is open;
+    // a call of an earlier build is refused then. It is kept, marked
+    // stale, until the next page starts and hears of it.
+    let Some(browser) =
+        browser_or_skip("a_call_refused_with_no_page_open_is_told_to_the_next_page")
+    else {
+        return;
+    };
+    let seen = Arc::new(Seen::default());
+    // The first call's run holds 3 s: the page leaves meanwhile.
+    let (origin, _service) = serve_signed(Arc::clone(&seen), Duration::from_secs(3));
+    let page = browser.page().unwrap();
+    // Every page this tab loads records what it hears, from its start.
+    page.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        serde_json::json!({ "source": "window.staleCalls = []; \
+            document.addEventListener('rn:stale-calls', (event) => window.staleCalls.push(event.detail.body));" }),
+    )
+    .unwrap();
+    controlled_as(&page, &origin, "alice");
+
+    page.set_offline_everywhere(true).unwrap();
+    page.click("#i0-send").unwrap();
+    page.wait_until("document.getElementById('i0-sent').textContent === 'failed'", WAIT).unwrap();
+    page.click("#i0-add").unwrap();
+    page.click("#i0-send").unwrap();
+    wait_for("two queued calls", || queued(&page) == 2);
+    from_an_earlier_build(&page, 1);
+
+    page.set_offline_everywhere(false).unwrap();
+    page.eval("navigator.serviceWorker.controller.postMessage('rn:replay'); true").unwrap();
+    wait_for("the first call to run", || seen.runs.load(Ordering::SeqCst) == 1);
+    // No page open while the worker reaches the earlier build's call.
+    page.goto("about:blank").unwrap();
+    // The first run's hold ends, then the earlier build's call is refused
+    // (before any middleware, so `attempts` does not see it).
+    pause(Duration::from_secs(6));
+
+    // The next page hears of it, once.
+    page.goto(&format!("{origin}/")).unwrap();
+    page.wait_until("window.staleCalls.length > 0", WAIT).unwrap();
+    wait_for("the stale call to be removed", || queued(&page) == 0);
+    pause(Duration::from_millis(500));
+    assert_eq!(page.eval("JSON.stringify(window.staleCalls)").unwrap(), "[\"1\"]", "told once");
+    assert_eq!(*seen.ran.lock().unwrap(), ["alice"], "only the current build's call ran");
 }
 
 #[test]
@@ -601,17 +663,11 @@ fn a_call_still_running_when_sent_again_runs_once_its_first_run_fails() {
     wait_for("the replay", || seen.attempts.load(Ordering::SeqCst) >= 2);
     assert_eq!(queued(&page), 1, "kept on the running 409");
 
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while seen.ran.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the call was never run");
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    let deadline = Instant::now() + WAIT;
-    while queued(&page) > 0 {
-        assert!(Instant::now() < deadline, "the queue was never settled");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    std::thread::sleep(Duration::from_millis(1000));
+    wait_within("the call to run", Duration::from_secs(40), || {
+        !seen.ran.lock().unwrap().is_empty()
+    });
+    wait_for("the queue to settle", || queued(&page) == 0);
+    pause(Duration::from_millis(1000));
     assert_eq!(*seen.ran.lock().unwrap(), ["alice"], "one effect");
 }
 
