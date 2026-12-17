@@ -191,6 +191,25 @@ enum Command {
         #[arg(long)]
         build_times: bool,
     },
+    /// Run one long-running scenario (`examples/soak-app`) for hours,
+    /// sampling its memory, live heap, handles, and threads into a CSV, and
+    /// fail when one grows faster than the limit (plan task 1.7). Run in the
+    /// framework's repository.
+    Soak {
+        /// The scenario.
+        #[arg(long, value_enum)]
+        scenario: crate::soak::Scenario,
+        /// How long to run, in hours.
+        #[arg(long, default_value_t = 1.0)]
+        hours: f64,
+        /// The steepest growth that passes: the least-squares slope over the
+        /// last 80 % of the samples, in percent of the mean per hour.
+        #[arg(long, default_value_t = 5.0)]
+        max_slope_pct_per_hour: f64,
+        /// Where to write the samples (default `target/soak-<scenario>.csv`).
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
     /// Inspect a running application: its tree, components and state,
     /// layout and style explanations, trace, tasks, capabilities; the
     /// overlay; recording (`PLAN.md` Milestone 44).
@@ -657,6 +676,10 @@ impl Cli {
                     crate::bench::Options { check, low_end, unpaced_display, build: build_times };
                 crate::bench::run(&here, target, options)
             }
+            Command::Soak { scenario, hours, max_slope_pct_per_hour, csv } => crate::soak::run(
+                &here,
+                &crate::soak::Options { scenario, hours, max_slope_pct_per_hour, csv },
+            ),
             Command::Expand { file, classes, styles } => {
                 let text = match (file, classes, styles) {
                     (Some(file), _, _) => crate::markup::expand_file(&file)?,

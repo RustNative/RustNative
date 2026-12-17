@@ -52,6 +52,7 @@ mod packages;
 mod pgo;
 mod platform;
 mod project;
+mod soak;
 mod tokens;
 mod toolchain;
 mod upgrade;

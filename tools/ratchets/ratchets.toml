@@ -545,6 +545,16 @@ expect = 0
 panic = 0
 let_ignore = 2
 
+[examples."soak-app"]
+unsafe = 7
+allow = 1
+allow_bare = 0
+expect_attr = 2
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 1
+
 [examples."span"]
 unsafe = 0
 allow = 0

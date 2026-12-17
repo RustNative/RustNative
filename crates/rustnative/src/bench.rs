@@ -209,7 +209,7 @@ pub fn judge(
 }
 
 /// The repository root: the nearest ancestor holding `budgets/`.
-fn root(here: &Path) -> Result<PathBuf> {
+pub(crate) fn root(here: &Path) -> Result<PathBuf> {
     here.ancestors().find(|dir| dir.join("budgets").is_dir()).map(Path::to_path_buf).ok_or_else(
         || {
             Error::Usage(format!(
@@ -221,16 +221,16 @@ fn root(here: &Path) -> Result<PathBuf> {
     )
 }
 
-fn io(what: impl Into<String>) -> impl FnOnce(std::io::Error) -> Error {
+pub(crate) fn io(what: impl Into<String>) -> impl FnOnce(std::io::Error) -> Error {
     let what = what.into();
     move |cause| Error::Io { what, cause }
 }
 
-fn cargo() -> Command {
+pub(crate) fn cargo() -> Command {
     Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
-fn checked(tool: &'static str, mut command: Command) -> Result<std::process::Output> {
+pub(crate) fn checked(tool: &'static str, mut command: Command) -> Result<std::process::Output> {
     let output = command.output().map_err(|cause| Error::ToolMissing {
         tool,
         hint: "install the Rust toolchain from https://rustup.rs".into(),
@@ -632,6 +632,101 @@ fn kilobytes(path: &Path) -> Result<f64> {
     Ok(size as f64 / 1024.0)
 }
 
+/// What a process holds at one moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Usage {
+    /// Its resident set (working set on Windows), in megabytes.
+    pub resident_mb: f64,
+    /// The largest its resident set has been, in megabytes.
+    pub peak_resident_mb: f64,
+    /// Its open handles (Windows) or file descriptors (Linux).
+    pub handles: f64,
+    /// Its threads.
+    pub threads: f64,
+}
+
+/// What process `pid` holds now: `/proc/<pid>` on Linux, `Get-Process` on
+/// Windows. `None` once it has exited, when it cannot be read, or
+/// elsewhere.
+pub(crate) fn usage(pid: u32) -> Option<Usage> {
+    if cfg!(target_os = "linux") {
+        return usage_linux(&Path::new("/proc").join(pid.to_string()));
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    // One line, always: a process that is gone answers `gone`, so the
+    // reader never waits for output that will not come.
+    let line = powershell_line(&format!(
+        "try {{ $p = Get-Process -Id {pid} -ErrorAction Stop; \
+         \"$($p.WorkingSet64) $($p.PeakWorkingSet64) $($p.HandleCount) $($p.Threads.Count)\" }} \
+         catch {{ 'gone' }}"
+    ))?;
+    let numbers: Vec<f64> =
+        line.split_whitespace().map(str::parse).collect::<std::result::Result<_, _>>().ok()?;
+    let [resident, peak, handles, threads] = numbers[..] else { return None };
+    let megabytes = 1024.0 * 1024.0;
+    Some(Usage {
+        resident_mb: resident / megabytes,
+        peak_resident_mb: peak / megabytes,
+        handles,
+        threads,
+    })
+}
+
+/// Runs one single-line PowerShell `command` that prints exactly one line,
+/// and returns that line. One PowerShell, reading commands from its
+/// standard input, serves every call: starting one per sample costs a
+/// second or more on a loaded machine. It exits with this process (its
+/// input closes).
+fn powershell_line(command: &str) -> Option<String> {
+    use std::io::{BufRead, Write};
+    type Shell = (std::process::ChildStdin, std::io::BufReader<std::process::ChildStdout>);
+    static SHELL: std::sync::Mutex<Option<Shell>> = std::sync::Mutex::new(None);
+    let mut shell = SHELL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if shell.is_none() {
+        let mut child = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        *shell = Some((child.stdin.take()?, std::io::BufReader::new(child.stdout.take()?)));
+    }
+    let (input, output) = shell.as_mut()?;
+    let mut line = String::new();
+    let answered = writeln!(input, "{command}").and_then(|()| input.flush()).is_ok()
+        && output.read_line(&mut line).is_ok_and(|read| read > 0);
+    if !answered {
+        // A shell that died is started again by the next call.
+        *shell = None;
+        return None;
+    }
+    Some(line)
+}
+
+/// A Linux process's usage from its `/proc` directory: `VmRSS`, `VmHWM`,
+/// and `Threads` from `status`, and the entries of `fd`.
+fn usage_linux(process: &Path) -> Option<Usage> {
+    let status = std::fs::read_to_string(process.join("status")).ok()?;
+    let descriptors = std::fs::read_dir(process.join("fd")).ok()?.count();
+    let handles = f64::from(u32::try_from(descriptors).unwrap_or(u32::MAX));
+    Some(Usage {
+        resident_mb: status_field(&status, "VmRSS:")? / 1024.0,
+        peak_resident_mb: status_field(&status, "VmHWM:")? / 1024.0,
+        handles,
+        threads: status_field(&status, "Threads:")?,
+    })
+}
+
+/// The number after `key` in a `/proc/<pid>/status` (kilobytes for the
+/// `Vm*` fields).
+fn status_field(status: &str, key: &str) -> Option<f64> {
+    let value = status.lines().find_map(|line| line.strip_prefix(key))?;
+    value.trim().trim_end_matches("kB").trim().parse().ok()
+}
+
 /// The largest the running process named `name` has been, in megabytes:
 /// its peak working set on Windows, its peak resident set (`VmHWM`) on
 /// Linux. `None` elsewhere, or when no such process is running.
@@ -666,9 +761,7 @@ fn peak_resident_linux(name: &str) -> Option<f64> {
         })
         .filter_map(|entry| {
             let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
-            let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:"))?;
-            let kilobytes: f64 = line.trim().trim_end_matches("kB").trim().parse().ok()?;
-            Some(kilobytes / 1024.0)
+            Some(status_field(&status, "VmHWM:")? / 1024.0)
         })
         .reduce(f64::max)
 }
@@ -800,6 +893,21 @@ mod tests {
         let peak = peak_resident_linux(name.trim_end()).unwrap();
         assert!(peak > 0.0, "this test process has a peak resident set: {peak}");
         assert_eq!(peak_resident_linux("no-such-process-anywhere"), None);
+    }
+
+    // Task 9.1 step 1, shared with the soak harness: this process's own
+    // resident set, peak, descriptors, and threads, read by pid.
+    #[test]
+    fn a_process_s_usage_is_read_by_its_id() {
+        if !cfg!(any(windows, target_os = "linux")) {
+            return;
+        }
+        let usage = usage(std::process::id()).unwrap();
+        assert!(usage.resident_mb > 0.0, "{usage:?}");
+        assert!(usage.peak_resident_mb >= usage.resident_mb, "{usage:?}");
+        assert!(usage.handles >= 3.0, "standard input, output, and error at least: {usage:?}");
+        assert!(usage.threads >= 1.0, "{usage:?}");
+        assert_eq!(super::usage(u32::MAX), None, "no such process");
     }
 
     #[test]

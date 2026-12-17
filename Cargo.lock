@@ -2984,6 +2984,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
+name = "soak-app"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "rustnative-conformance",
+ "rustnative-core",
+ "rustnative-durable",
+ "rustnative-headless",
+ "rustnative-server",
+ "rustnative-sync",
+ "rustnative-tui",
+ "serde",
+ "serde_json",
+ "server-demo",
+ "tokio",
+ "tokio-tungstenite",
+ "tui-demo",
+ "workflow-crash",
+]
+
+[[package]]
 name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,60 @@
+name: Soak
+
+# Plan task 1.7 step 5 (`soak-weekly`): every long-running scenario
+# (`rustnative soak`, `examples/soak-app`) runs for hours each Sunday and
+# fails when its resident memory, live heap, handles, or threads grow
+# faster than the limit — the least-squares slope over the last 80 % of
+# the samples, in percent of the mean per hour. The samples are kept as an
+# artifact. It blocks nothing but release tags: `release.yml` refuses to
+# publish unless this workflow's latest finished run on master passed.
+#
+# Linux runs 5.5 h, not the plan's 6 h: a hosted runner stops a job at 6 h,
+# and the build has to fit in that too.
+on:
+  schedule:
+    - cron: '0 1 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  soak-weekly:
+    name: soak ${{ matrix.scenario }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        # `headless-churn` and `tui-churn` are U32's variants: new node ids
+        # and colours every frame, so a data-keyed cache with no bound grows.
+        scenario: [server, live, sync, durable, tui, headless, headless-churn, tui-churn]
+        include:
+          - os: ubuntu-latest
+            hours: 5.5
+          - os: windows-latest
+            hours: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo build --release -p rustnative-cli
+        run: cargo build --release --locked -p rustnative-cli
+      - name: rustnative soak
+        shell: bash
+        run: >-
+          target/release/rustnative soak --scenario ${{ matrix.scenario }}
+          --hours ${{ matrix.hours }} --max-slope-pct-per-hour 5
+          --csv soak-${{ matrix.scenario }}.csv
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: soak-${{ matrix.scenario }}-${{ matrix.os }}
+          path: soak-${{ matrix.scenario }}.csv
+          if-no-files-found: ignore

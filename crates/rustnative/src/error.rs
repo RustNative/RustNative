@@ -49,6 +49,9 @@ pub enum Error {
     },
     /// The command cannot be used this way.
     Usage(String),
+    /// What the command measured or checked did not pass (`rustnative
+    /// soak`'s slope over its limit).
+    Failed(String),
 }
 
 impl Error {
@@ -63,7 +66,7 @@ impl Error {
             Self::NoBackend { .. } => 3,
             // A missing toolchain is the person's to install.
             Self::ToolMissing { .. } => 4,
-            Self::Config(_) | Self::Io { .. } | Self::ToolFailed { .. } => 1,
+            Self::Config(_) | Self::Io { .. } | Self::ToolFailed { .. } | Self::Failed(_) => 1,
         }
     }
 }
@@ -93,7 +96,7 @@ impl fmt::Display for Error {
                 Some(code) => write!(f, "{tool} failed with exit code {code}"),
                 None => write!(f, "{tool} was stopped by a signal"),
             },
-            Self::Usage(message) => f.write_str(message),
+            Self::Usage(message) | Self::Failed(message) => f.write_str(message),
         }
     }
 }
