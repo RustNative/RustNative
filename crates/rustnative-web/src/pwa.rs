@@ -20,8 +20,12 @@
 //!   wait; past that a call is answered `503` and not queued. A queued
 //!   call is removed once the server answers it definitely (it ran, or is
 //!   refused); it is kept and tried again, after a growing delay, on `429`,
-//!   `5xx`, and a version `409` (a new build: the pages hear
-//!   `rn:stale-calls`, and the call waits until it expires). When the owner
+//!   `5xx`, and a `409` saying an earlier attempt still runs (it may yet
+//!   fail), and the calls after it wait, to keep their order (a live call
+//!   answered "still running" is queued the same way). A call made
+//!   for an earlier build (a version `409`) never runs: it is removed, the
+//!   calls after it go on, and the pages hear `rn:stale-calls` once for it
+//!   (its address and body in the event's `detail`). When the owner
 //!   the server names changes (signing in or out), the worker drops the
 //!   kept pages and the previous owner's calls;
 //! - the worker's scope is the application's own addresses (its prefix,
@@ -215,6 +219,10 @@ impl Pwa {
             .replace("__RN_PRECACHE__", &list(&precache))
             .replace("__RN_KEEP__", &list(&pages))
             .replace("__RN_OFFLINE__", OFFLINE)
+            .replace(
+                "__RN_LIFETIME__",
+                &rustnative_core::server_fn::DEFERRED_LIFETIME.as_millis().to_string(),
+            )
     }
 
     /// The page shown for an address never visited, with no network.

@@ -99,9 +99,19 @@ rustnative deploy export systemd      # the system read-only to the service, its
   one that must deduplicate across restarts (a deploy is when clients come
   back and replay), needs a shared store given to
   `ServerApp::deferred_store`. Without one, a write replayed to another
-  instance, or after a restart, runs again. Give `ServerApp::owner_key` a
-  stable key too when the application has neither sessions nor bearer
-  tokens, or every restart refuses the writes queued before it.
+  instance, or after a restart, runs again. **Several instances also need
+  the same `ServerApp::owner_key` on each** (from a secret, like the
+  session key) unless every write comes with the framework's sessions or
+  bearer tokens: without one each instance keys owners with its own random
+  key, so behind a load balancer the service worker sees the owner change
+  on almost every answer and drops its queued writes, and a replay reaching
+  another instance is refused. The service logs a warning at start when it
+  serves server functions or a PWA with no `owner_key`. A single instance
+  without a stable key refuses the writes queued before each restart. The
+  store keeps a key for a day plus a margin (`deferred::WINDOW`) and never
+  refuses a write for want of room; size `deferred::Limits::keys` above
+  your writes per window, and watch `MemoryStore::stats().forgotten` (keys
+  forgotten early, each a write that would run again if replayed).
 - **Pinned images.** Images are tagged with `rustnative.toml`'s version,
   never `latest`, so a revision is what its name says.
 - **Building the image.** This needs Docker. `rustnative deploy export

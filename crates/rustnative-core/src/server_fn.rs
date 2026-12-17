@@ -40,6 +40,18 @@ use serde::de::DeserializeOwned;
 use crate::api_schema::ApiSchema;
 use crate::services::{HttpRequest, HttpService, Method};
 
+/// How long a client keeps a deferred write — a server call the service
+/// worker queued, or a native offline mutation — before dropping it
+/// unsent. One constant for every client and the server (whose
+/// `rustnative_server::deferred::WINDOW` is this plus [`DEFERRED_MARGIN`]),
+/// so a client never replays a write the server may have forgotten.
+pub const DEFERRED_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// How much longer than [`DEFERRED_LIFETIME`] the server keeps a write's
+/// key: room for a client clock that runs slow, and for a write sent just
+/// before it expires.
+pub const DEFERRED_MARGIN: std::time::Duration = std::time::Duration::from_secs(2 * 60 * 60);
+
 /// A server function's definition.
 pub trait ServerFn: 'static {
     /// Its path below `/_fn/`.

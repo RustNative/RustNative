@@ -338,6 +338,13 @@ impl ServerApp {
                 as Arc<dyn crate::deferred::DeferredStore>
         });
         let owner_key = self.owner_key.unwrap_or_else(|| {
+            let deferred_writes = self.web.pwa.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
+                || self.routes.iter().any(|(_, path, _)| path.starts_with("/_fn/"));
+            if deferred_writes {
+                eprintln!(
+                    "rustnative-server: deferred writes: no ServerApp::owner_key is configured, so                      owners are keyed by a random key made for this process unless sessions or                      bearer tokens give one; a service run as several instances must configure                      the same owner_key on each (rustnative_server::deferred)"
+                );
+            }
             let mut key = [0; 32];
             if getrandom::getrandom(&mut key).is_err() {
                 // No randomness: every owner digest still differs by who is
@@ -576,7 +583,13 @@ impl AppService {
                     .headers()
                     .get(header::CACHE_CONTROL)
                     .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| value.contains("no-store") || value.contains("private"));
+                    .is_some_and(|value| {
+                        value.split(',').any(|directive| {
+                            let name = directive.split('=').next().unwrap_or_default().trim();
+                            name.eq_ignore_ascii_case("no-store")
+                                || name.eq_ignore_ascii_case("private")
+                        })
+                    });
             if !shared {
                 if let Ok(value) = HeaderValue::from_str(owner) {
                     response.headers_mut().insert(crate::deferred::OWNER, value);
@@ -613,6 +626,7 @@ impl AppService {
             owner: owner.clone(),
             key: None,
         };
+        let mut forgot = false;
         if context.method != Method::GET && context.method != Method::HEAD {
             if let Some(key) = context.headers.get(crate::deferred::IDEMPOTENCY_KEY) {
                 let Some(key) = key.to_str().ok().filter(|key| !key.is_empty() && key.len() <= 128)
@@ -625,7 +639,9 @@ impl AppService {
                     &context.query,
                     &context.body,
                 );
-                let claim = self.0.deferred.claim(&owner, key, fingerprint);
+                let bucket = crate::deferred::bucket(&context, &owner);
+                let claim = self.0.deferred.claim(&owner, &bucket, key, fingerprint);
+                forgot = matches!(claim, crate::deferred::Claim::Run { forgot: true });
                 if let Some(mut response) = crate::deferred::answer(claim) {
                     secure_headers(response.headers_mut(), &app.security, "", false);
                     return with_owner(response, &owner);
@@ -704,6 +720,9 @@ impl AppService {
         }
         // The owner after the handler: signing in or out changes it.
         let mut response = with_owner(response, &crate::deferred::owner(&after_context, owner_key));
+        if forgot {
+            response.headers_mut().insert(crate::deferred::FORGOT, HeaderValue::from_static("1"));
+        }
         let wasm = response.extensions().get::<crate::security::WasmPage>().is_some();
         secure_headers(response.headers_mut(), &app.security, &nonce, wasm);
         if issued {

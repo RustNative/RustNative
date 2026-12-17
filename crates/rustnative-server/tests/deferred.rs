@@ -8,6 +8,7 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -151,6 +152,8 @@ async fn a_write_whose_client_left_is_not_run_again() {
     assert!(cut.await.is_err(), "the client left");
     let meanwhile = service.handle(slow(), None).await;
     assert_eq!(meanwhile.status(), StatusCode::CONFLICT);
+    // Not an answer: the client keeps the write and tries again.
+    assert!(meanwhile.headers().contains_key(header::RETRY_AFTER));
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let after = service.handle(slow(), None).await;
     assert_eq!(after.status(), StatusCode::OK);
@@ -159,41 +162,93 @@ async fn a_write_whose_client_left_is_not_run_again() {
     assert_eq!(counter.0.load(Ordering::SeqCst), 1, "one effect");
 }
 
+/// A service with no rate limit: these tests send thousands of writes
+/// from one test client.
+fn unlimited(counter: &Counter) -> ServerApp {
+    routes(counter).security(Security { rate_limit: None, ..Security::default() })
+}
+
+fn peer(address: [u8; 4]) -> SocketAddr {
+    SocketAddr::from((address, 4000))
+}
+
 #[tokio::test]
-async fn a_full_record_refuses_new_keys_and_never_forgets_one_inside_its_window() {
-    // Review finding 1: the record is bounded per owner, overall, and in
-    // bytes, and a full record refuses new writes rather than forgetting a
-    // key that may still be replayed.
+async fn a_signed_in_person_past_a_thousand_writes_still_has_each_run() {
+    // Re-review R1: a busy person (autosave, chat) makes more than a
+    // thousand writes inside the window; every live one runs, and the
+    // first can still be replayed.
+    let signer = TokenSigner::new(Secret::new([4; 32]));
+    let ada = signer.issue("\"ada\"", Duration::from_secs(600));
     let counter = Counter(Arc::default());
-    let limits = Limits { keys: 3, keys_per_owner: 2, answer_bytes: 16, answer: 1024 };
-    let service =
-        routes(&counter).deferred_store(Arc::new(MemoryStore::with_limits(limits))).into_service();
-    for key in ["k-1", "k-2"] {
-        let status = service.handle(write(key, "user=alice"), None).await.status();
-        assert_eq!(status, StatusCode::CREATED);
+    let service = unlimited(&counter)
+        .before(Authentication::<String>::sessions().tokens(signer).middleware())
+        .into_service();
+    let call = |key: &str| {
+        let mut request = write(key, "");
+        request.headers_mut().insert("authorization", format!("Bearer {ada}").parse().unwrap());
+        request
+    };
+    for n in 0..1_500 {
+        let answer = service.handle(call(&format!("k-{n}")), Some(peer([10, 0, 0, 1]))).await;
+        assert_eq!(answer.status(), StatusCode::CREATED, "write {n} ran");
     }
-    // Alice is at her quota: a new key is refused unrun, with a time to retry.
-    let full = service.handle(write("k-3", "user=alice"), None).await;
-    assert_eq!(full.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert!(full.headers().contains_key(header::RETRY_AFTER));
-    assert_eq!(counter.0.load(Ordering::SeqCst), 2);
-    // Bob is not crowded out by Alice, until the whole record is full.
-    let status = service.handle(write("k-1", "user=bob"), None).await.status();
-    assert_eq!(status, StatusCode::CREATED);
-    let full = service.handle(write("k-1", "user=carol"), None).await;
-    assert_eq!(full.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(counter.0.load(Ordering::SeqCst), 3);
-    // Every key is still known: replays do not run. The answer budget (16
-    // bytes, two "effect N" answers) dropped Alice's first answer: its
-    // replay is told the write ran, with no answer.
-    let first = service.handle(write("k-1", "user=alice"), None).await;
-    assert_eq!(first.status(), StatusCode::CONFLICT);
-    assert_eq!(first.headers()["x-rn-replayed"], "1");
-    let second = service.handle(write("k-2", "user=alice"), None).await;
-    assert_eq!(second.body(), "effect 2");
-    let bobs = service.handle(write("k-1", "user=bob"), None).await;
-    assert_eq!(bobs.body(), "effect 3");
-    assert_eq!(counter.0.load(Ordering::SeqCst), 3, "no replay ran");
+    let replay = service.handle(call("k-0"), Some(peer([10, 0, 0, 1]))).await;
+    assert_eq!(replay.headers()["x-rn-replayed"], "1");
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1_500);
+}
+
+#[tokio::test]
+async fn one_anonymous_client_cannot_stop_another_writing() {
+    // Re-review R1: everyone not signed in shares one owner; a client
+    // flooding it does not refuse another's writes.
+    let counter = Counter(Arc::default());
+    let service = unlimited(&counter).into_service();
+    for n in 0..1_200 {
+        service.handle(write(&format!("flood-{n}"), ""), Some(peer([10, 0, 0, 1]))).await;
+    }
+    let other = service.handle(write("mine", ""), Some(peer([10, 0, 0, 2]))).await;
+    assert_eq!(other.status(), StatusCode::CREATED, "the other client's write ran");
+    let replay = service.handle(write("mine", ""), Some(peer([10, 0, 0, 2]))).await;
+    assert_eq!(replay.headers()["x-rn-replayed"], "1");
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1_201);
+}
+
+#[tokio::test]
+async fn a_full_record_forgets_the_flooding_clients_keys_not_anothers() {
+    // Re-review R1: a client rotating a cookie (a new owner each request)
+    // fills a small record; the live write of another client still runs,
+    // its key is the one kept, and the flood's oldest keys are forgotten
+    // (counted, and named on the answers that made room).
+    let counter = Counter(Arc::default());
+    let store = Arc::new(MemoryStore::with_limits(Limits {
+        keys: 20,
+        answer_bytes: 1 << 20,
+        answer: 1024,
+    }));
+    let service = unlimited(&counter).deferred_store(Arc::clone(&store) as _).into_service();
+    for n in 0..10 {
+        service
+            .handle(write(&format!("f-{n}"), &format!("junk={n}")), Some(peer([10, 0, 0, 1])))
+            .await;
+    }
+    let mine = service.handle(write("mine", "user=bea"), Some(peer([10, 0, 0, 2]))).await;
+    assert_eq!(mine.status(), StatusCode::CREATED);
+    let mut forgot = 0;
+    for n in 10..200 {
+        let answer = service
+            .handle(write(&format!("f-{n}"), &format!("junk={n}")), Some(peer([10, 0, 0, 1])))
+            .await;
+        assert_eq!(answer.status(), StatusCode::CREATED, "the flood is not refused either");
+        forgot += usize::from(answer.headers().contains_key("x-rn-dedupe-forgot"));
+    }
+    let late = service.handle(write("late", "user=cy"), Some(peer([10, 0, 0, 3]))).await;
+    assert_eq!(late.status(), StatusCode::CREATED, "a live write runs on a full record");
+    let replay = service.handle(write("mine", "user=bea"), Some(peer([10, 0, 0, 2]))).await;
+    assert_eq!(replay.headers()["x-rn-replayed"], "1", "the other client's key was kept");
+    assert_eq!(store.stats().keys, 20);
+    assert_eq!(store.stats().forgotten, 182);
+    assert_eq!(forgot, 181, "the answers that made room say so");
+    assert_eq!(counter.0.load(Ordering::SeqCst), 202);
 }
 
 #[tokio::test]
@@ -290,4 +345,59 @@ async fn a_key_is_not_forgotten_when_many_writes_follow_it() {
     let replay = service.handle(write("alice-1", "user=alice"), None).await;
     assert_eq!(replay.headers()["x-rn-replayed"], "1");
     assert_eq!(counter.0.load(Ordering::SeqCst), before, "the replay did not run");
+}
+
+/// Holds its first run, then fails it (`503`); later runs apply.
+async fn held_then_failed(State(counter): State<Counter>) -> (StatusCode, &'static str) {
+    if counter.0.fetch_add(1, Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        (StatusCode::SERVICE_UNAVAILABLE, "down")
+    } else {
+        (StatusCode::OK, "applied")
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_still_running_when_replayed_runs_once_its_first_run_fails() {
+    // Re-review R3: the replay arrives while the first run goes on and is
+    // told "not yet" (`409`, `Retry-After`); the first run then fails, so
+    // the key is released, and the client's retry runs the write.
+    let counter = Counter(Arc::default());
+    let service = routes(&counter)
+        .route("/held", post(held_then_failed).csrf_exempt().public())
+        .into_service();
+    let held = || to("/held", "k-1", "", "");
+    let first = tokio::spawn({
+        let service = service.clone();
+        async move { service.handle(held(), None).await.status() }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let meanwhile = service.handle(held(), None).await;
+    assert_eq!(meanwhile.status(), StatusCode::CONFLICT);
+    assert!(meanwhile.headers().contains_key(header::RETRY_AFTER));
+    assert_eq!(first.await.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
+    let retry = service.handle(held(), None).await;
+    assert_eq!(retry.status(), StatusCode::OK);
+    assert_eq!(retry.body(), "applied");
+}
+
+#[tokio::test]
+async fn a_shared_answer_with_a_private_lookalike_names_no_owner() {
+    // Re-review R7: Cache-Control is read directive by directive.
+    let service = ServerApp::new()
+        .route(
+            "/lookalike",
+            get(|| async {
+                let mut response = Response::new(Bytes::from_static(b"public"));
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=60, x-not-private=1"),
+                );
+                response
+            })
+            .public(),
+        )
+        .into_service();
+    let answer = service.handle(Request::get("/lookalike").body(Bytes::new()).unwrap(), None).await;
+    assert!(answer.headers().get("x-rn-owner").is_none());
 }

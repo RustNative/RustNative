@@ -442,6 +442,102 @@ fn a_write_whose_answer_was_lost_has_one_effect_when_it_is_sent_again() {
 }
 
 #[test]
+fn a_mutation_still_running_when_sent_again_runs_once_its_first_run_fails() {
+    // Re-review R3: the first attempt's answer is lost while it still
+    // runs; the replay is told "not yet" (`409`, `Retry-After`) and kept;
+    // the first run then fails (`503`, the key is released), and the retry
+    // after the delay runs the write.
+    use rustnative_server::{ServerApp, post};
+    use std::sync::atomic::AtomicBool;
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap(),
+    );
+    let (effects, started, gate) = (
+        Arc::new(AtomicU32::new(0)),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (applied, began, open) = (Arc::clone(&effects), Arc::clone(&started), Arc::clone(&gate));
+    let service = ServerApp::new()
+        .route(
+            "/add",
+            post(move || {
+                let (applied, began, open) =
+                    (Arc::clone(&applied), Arc::clone(&began), Arc::clone(&open));
+                async move {
+                    if !began.swap(true, Ordering::SeqCst) {
+                        while !open.load(Ordering::SeqCst) {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        return (http::StatusCode::SERVICE_UNAVAILABLE, "down");
+                    }
+                    applied.fetch_add(1, Ordering::SeqCst);
+                    (http::StatusCode::OK, "added")
+                }
+            })
+            .csrf_exempt()
+            .public(),
+        )
+        .into_service();
+    let first = Arc::new(parking_lot::Mutex::new(None));
+    let attempts = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let (held, log) = (Arc::clone(&first), Arc::clone(&attempts));
+    client.register_mutation("add", move |request| {
+        let (service, runtime) = (service.clone(), Arc::clone(&runtime));
+        let (held, log) = (Arc::clone(&held), Arc::clone(&log));
+        async move {
+            let call = http::Request::post("/add")
+                .header("idempotency-key", &request.key)
+                .body(bytes::Bytes::from(request.payload.to_string()))
+                .unwrap();
+            if log.lock().is_empty() {
+                // The first attempt runs on; its answer never arrives.
+                log.lock().push(0);
+                *held.lock() = Some(runtime.spawn(async move { service.handle(call, None).await }));
+                return Err(MutationError::Unreachable("the answer was lost".into()));
+            }
+            let answer = runtime.block_on(service.handle(call, None));
+            let status = answer.status();
+            log.lock().push(status.as_u16());
+            if status.is_success() {
+                Ok(())
+            } else if status.as_u16() == 429
+                || status.is_server_error()
+                || (status == http::StatusCode::CONFLICT
+                    && answer.headers().contains_key(http::header::RETRY_AFTER))
+            {
+                Err(MutationError::NotYet(status.to_string()))
+            } else {
+                Err(MutationError::Rejected(status.to_string()))
+            }
+        }
+    });
+    client.mutate(Mutation::new("add", "eggs"));
+    app.settle();
+    while !started.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    client.set_online(true);
+    app.settle();
+    assert_eq!(*attempts.lock(), [0, 409], "the replay found the first run going");
+    assert_eq!(client.queued_mutations().len(), 1, "kept, not dropped");
+
+    gate.store(true, Ordering::SeqCst);
+    let handle = first.lock().take().unwrap();
+    let failed = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(handle);
+    assert_eq!(failed.unwrap().status(), http::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(effects.load(Ordering::SeqCst), 0, "the first run did not commit");
+
+    app.advance(Duration::from_secs(5));
+    assert_eq!(*attempts.lock(), [0, 409, 200], "sent again after the delay");
+    assert_eq!(effects.load(Ordering::SeqCst), 1, "the write ran once");
+    assert_eq!(client.queued_mutations(), []);
+}
+
+#[test]
 fn a_mutation_queued_by_one_person_is_never_sent_for_the_next() {
     // U33 / L8-F8: Alice queues a write offline; Bob signs in before the
     // network is back.

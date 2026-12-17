@@ -299,6 +299,10 @@ struct Seen {
     attempts: AtomicUsize,
     /// Calls the function ran, by who was signed in.
     ran: Mutex<Vec<String>>,
+    /// Runs begun, failed or not.
+    runs: AtomicUsize,
+    /// Whether the first run, after its hold, fails (`503`) without effect.
+    fail_first: std::sync::atomic::AtomicBool,
 }
 
 async fn sign_in(Path(name): Path<String>, session: Session) -> &'static str {
@@ -307,7 +311,8 @@ async fn sign_in(Path(name): Path<String>, session: Session) -> &'static str {
 }
 
 /// An application with sessions whose `record` function waits `hold` the
-/// first time it runs, after its effect, before answering.
+/// first time it runs, after its effect, before answering (or, with
+/// `Seen::fail_first`, fails after it without one).
 fn serve_signed(seen: Arc<Seen>, hold: Duration) -> (String, AppService) {
     let runtime =
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
@@ -332,11 +337,15 @@ fn serve_signed(seen: Arc<Seen>, hold: Duration) -> (String, AppService) {
                 let seen = Arc::clone(&seen);
                 async move {
                     let who = session.get::<String>(PRINCIPAL_KEY).unwrap_or_default();
-                    let first = {
-                        let mut ran = seen.ran.lock().unwrap();
-                        ran.push(who);
-                        ran.len() == 1
-                    };
+                    let first = seen.runs.fetch_add(1, Ordering::SeqCst) == 0;
+                    if first && seen.fail_first.load(Ordering::SeqCst) {
+                        tokio::time::sleep(hold).await;
+                        return Err(ServerError::new(
+                            http::StatusCode::SERVICE_UNAVAILABLE,
+                            "down",
+                        ));
+                    }
+                    seen.ran.lock().unwrap().push(who);
                     if first {
                         tokio::time::sleep(hold).await;
                     }
@@ -346,6 +355,8 @@ fn serve_signed(seen: Arc<Seen>, hold: Duration) -> (String, AppService) {
             .public(),
         )
         .pwa(Pwa::new("Offline test").short_name("Offline"))
+        // A build version, so a call of another build is refused (`409`).
+        .version("build-1")
         .into_service();
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -504,6 +515,97 @@ fn a_call_whose_answer_was_lost_runs_once() {
     // The page asks the worker to deliver what waits when it loads.
     page.goto(&format!("{origin}/")).unwrap();
     wait_for("the second attempt", || seen.attempts.load(Ordering::SeqCst) == 2);
+    let deadline = Instant::now() + WAIT;
+    while queued(&page) > 0 {
+        assert!(Instant::now() < deadline, "the queue was never settled");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(*seen.ran.lock().unwrap(), ["alice"], "one effect");
+}
+
+#[test]
+fn a_call_made_for_an_earlier_build_does_not_hold_up_the_calls_after_it() {
+    let _alone = one_at_a_time();
+    // Re-review R2: the first queued call carries an earlier build's
+    // version, which the server never runs; it is dropped and reported
+    // once, and the call queued after it is delivered.
+    let Some(browser) =
+        browser_or_skip("a_call_made_for_an_earlier_build_does_not_hold_up_the_calls_after_it")
+    else {
+        return;
+    };
+    let seen = Arc::new(Seen::default());
+    let (origin, _service) = serve_signed(Arc::clone(&seen), Duration::ZERO);
+    let page = browser.page().unwrap();
+    controlled_as(&page, &origin, "alice");
+
+    page.set_offline_everywhere(true).unwrap();
+    page.click("#i0-send").unwrap();
+    page.wait_until("document.getElementById('i0-sent').textContent === 'failed'", WAIT).unwrap();
+    page.click("#i0-add").unwrap();
+    page.click("#i0-send").unwrap();
+    wait_for("two queued calls", || queued(&page) == 2);
+    // The first was made by a page of an earlier build.
+    page.eval(
+        "new Promise((resolve) => { const open = indexedDB.open('rn-sw'); open.onsuccess = () => {            const db = open.result; const calls = db.transaction('calls', 'readwrite').objectStore('calls');            const all = calls.getAll(); all.onsuccess = () => { const first = all.result[0];              first.headers = first.headers.filter(([name]) => name !== 'x-rn-fn-version').concat([['x-rn-fn-version', 'an-earlier-build']]);              calls.put(first).onsuccess = () => { db.close(); resolve(true); }; }; }; })",
+    )
+    .unwrap();
+    page.eval(
+        "window.staleCalls = [];          document.addEventListener('rn:stale-calls', (event) => window.staleCalls.push(event.detail.body)); true",
+    )
+    .unwrap();
+
+    page.set_offline_everywhere(false).unwrap();
+    page.eval("navigator.serviceWorker.controller.postMessage('rn:replay'); true").unwrap();
+    let deadline = Instant::now() + WAIT;
+    while queued(&page) > 0 {
+        assert!(Instant::now() < deadline, "the queue was held up by the earlier build's call");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    page.wait_until("window.staleCalls.length > 0", WAIT).unwrap();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(*seen.ran.lock().unwrap(), ["alice"], "the later call ran, the stale one did not");
+    assert_eq!(page.eval("JSON.stringify(window.staleCalls)").unwrap(), "[\"0\"]", "told once");
+}
+
+#[test]
+fn a_call_still_running_when_sent_again_runs_once_its_first_run_fails() {
+    let _alone = one_at_a_time();
+    // Re-review R3: the answer of the first attempt is lost while it still
+    // runs; the replay is told "not yet" (`409`, `Retry-After`) and keeps
+    // the call; the first run then fails (`503`), releasing the key, and
+    // the worker's retry runs the call.
+    let Some(browser) =
+        browser_or_skip("a_call_still_running_when_sent_again_runs_once_its_first_run_fails")
+    else {
+        return;
+    };
+    let seen = Arc::new(Seen::default());
+    seen.fail_first.store(true, Ordering::SeqCst);
+    let (origin, _service) = serve_signed(Arc::clone(&seen), Duration::from_secs(6));
+    let port: u16 = origin.rsplit(':').next().unwrap().parse().unwrap();
+    let proxy = Proxy::start(port);
+    let origin = format!("http://localhost:{}", proxy.port);
+    let page = browser.page().unwrap();
+    controlled_as(&page, &origin, "alice");
+
+    page.click("#i0-send").unwrap();
+    wait_for("the first run to begin", || seen.runs.load(Ordering::SeqCst) == 1);
+    proxy.cut();
+    // The answer is lost; the browser may send the call again by itself,
+    // or the worker queues it and the page asks for it when it loads:
+    // either way an attempt finds the first run going.
+    page.wait_until("document.getElementById('i0-sent').textContent === 'failed'", WAIT).unwrap();
+    page.goto(&format!("{origin}/")).unwrap();
+    wait_for("the replay", || seen.attempts.load(Ordering::SeqCst) >= 2);
+    assert_eq!(queued(&page), 1, "kept on the running 409");
+
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while seen.ran.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the call was never run");
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let deadline = Instant::now() + WAIT;
     while queued(&page) > 0 {
         assert!(Instant::now() < deadline, "the queue was never settled");

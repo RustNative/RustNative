@@ -12,9 +12,10 @@ const OFFLINE = "__RN_OFFLINE__";
 const BASE = self.location.pathname.slice(0, -"/_rn/sw.js".length);
 const ASSETS = `rn-assets-${VERSION}`;
 const PAGES = `rn-pages-${VERSION}`;
-// A queued call is dropped unsent after a day: the server remembers its
-// idempotency key for two (`rustnative_server::deferred`).
-const LIFETIME = 24 * 60 * 60 * 1000;
+// A queued call is dropped unsent after this many milliseconds
+// (`rustnative_core::server_fn::DEFERRED_LIFETIME`); the server keeps its
+// idempotency key longer (`rustnative_server::deferred::WINDOW`).
+const LIFETIME = __RN_LIFETIME__;
 const LIMIT = 100;
 
 /// Whether a page may be kept for offline use: the server marks the pages
@@ -156,39 +157,61 @@ function answer(status, error, queued) {
 }
 
 /// A server call: through to the server, or, with no network, kept and
-/// answered `503` with a note that it will be delivered. A call is kept
-/// only with its idempotency key, under the owner known now, and while
-/// fewer than `LIMIT` wait; otherwise it is answered `503` unqueued.
+/// answered `503` with a note that it will be delivered. A call the server
+/// answers "still running" (`409` with `Retry-After`: an earlier attempt
+/// of it, whose answer was lost — the browser may send a call again by
+/// itself after a reset — runs now, and may yet fail) is kept the same
+/// way. A call is kept only with its idempotency key, under the owner
+/// known now, and while fewer than `LIMIT` wait; otherwise it is answered
+/// `503` unqueued.
 async function call(request) {
   const copy = request.clone();
   try {
     const response = await fetch(request);
     await owned(response);
-    return response;
+    if (!(response.status === 409 && response.headers.has("retry-after"))) return response;
+    return await keep(copy, response);
   } catch (_) {
-    const key = copy.headers.get("idempotency-key");
-    const owner = await store("meta", "readonly", (meta) => meta.get("owner"));
-    const waiting = await store("calls", "readonly", (calls) => calls.count());
-    if (key === null || owner === undefined || waiting >= LIMIT) {
-      return answer(503, "offline: the call was not sent", false);
-    }
-    const headers = [...copy.headers].filter(([name]) => name !== "x-rn-owner");
-    headers.push(["x-rn-owner", owner]);
-    const now = Date.now();
-    const saved = { url: copy.url, headers, body: await copy.text(), key, owner, at: now, expires: now + LIFETIME };
-    await store("calls", "readwrite", (calls) => calls.add(saved));
-    try { await self.registration.sync.register("rn-calls"); } catch (_) { /* no Background Sync: the page asks when it is online */ }
-    return answer(503, "offline: the call is queued and will be delivered when the network is back", true);
+    return keep(copy, null);
   }
+}
+
+/// Keeps `copy` to deliver later (`replay`); `response` is the server's
+/// "not yet", or `null` with no network.
+async function keep(copy, response) {
+  const key = copy.headers.get("idempotency-key");
+  const owner = await store("meta", "readonly", (meta) => meta.get("owner"));
+  const waiting = await store("calls", "readonly", (calls) => calls.count());
+  if (key === null || owner === undefined || waiting >= LIMIT) {
+    return response ?? answer(503, "offline: the call was not sent", false);
+  }
+  const headers = [...copy.headers].filter(([name]) => name !== "x-rn-owner");
+  headers.push(["x-rn-owner", owner]);
+  const now = Date.now();
+  const saved = { url: copy.url, headers, body: await copy.text(), key, owner, at: now, expires: now + LIFETIME };
+  // Not yet: the running attempt ends first.
+  if (response !== null) { saved.tries = 1; saved.next = now + 5000; later(5000); }
+  await store("calls", "readwrite", (calls) => calls.add(saved));
+  try { await self.registration.sync.register("rn-calls"); } catch (_) { /* no Background Sync: the page asks when it is online */ }
+  return response === null
+    ? answer(503, "offline: the call is queued and will be delivered when the network is back", true)
+    : answer(503, "the call is queued: an earlier attempt of it still runs", true);
 }
 
 let replaying = null;
 
-/// Whether `response` says the call has not run and may later: the server
-/// is busy or failing (`429`, `5xx`; a `5xx` releases the call's key), or
-/// it runs another build (`409` "version").
-async function notYet(response) {
-  if (response.status === 429 || response.status >= 500) return true;
+/// Whether `response` says the call has not run yet and may later: the
+/// server is busy or failing (`429`, `5xx`; a `5xx` releases the call's
+/// key), or an earlier attempt of it is still running (`409` with
+/// `Retry-After`: that run may yet fail and release the key).
+function notYet(response) {
+  return response.status === 429 || response.status >= 500
+    || (response.status === 409 && response.headers.has("retry-after"));
+}
+
+/// Whether `response` refuses the call as made for another build (`409`
+/// "version"): it never runs, however often it is sent.
+async function stale(response) {
   if (response.status !== 409) return false;
   try { return (await response.clone().json()).error === "version"; } catch (_) { return false; }
 }
@@ -202,12 +225,13 @@ function later(delay) {
 /// Delivers the queued calls, oldest first, in order. A call is removed
 /// once the server has given it a definite answer: it ran (or had run: a
 /// repeat is answered from the server's record), or it was refused —
-/// queued under another owner, or another `4xx`. It is kept, and tried
-/// again after a growing delay, when the network is not there or the
-/// server answers "not yet" (`notYet`); while it waits, the calls after it
-/// wait too. A version `409` also tells the pages (`rn:stale-calls`): the
-/// calls were made for an earlier build, and wait until they expire. A
-/// call is dropped unsent once it has expired.
+/// queued under another owner, or another `4xx`. A call made for an
+/// earlier build (`stale`) is removed too, and each page is told once
+/// (`rn:stale-calls`, with the call's address and body): it never runs,
+/// and the calls after it go on. A call is kept, and tried again after a
+/// growing delay, when the network is not there or the server answers
+/// "not yet" (`notYet`); while it waits, the calls after it wait too, so
+/// they keep their order. A call is dropped unsent once it has expired.
 function replay() {
   replaying ??= (async () => {
     let wait = 0;
@@ -227,19 +251,21 @@ function replay() {
           break;
         }
         await owned(response);
-        if (await notYet(response)) {
-          if (response.status === 409) {
-            for (const client of await self.clients.matchAll()) client.postMessage({ type: "rn:stale-calls" });
-          }
+        if (notYet(response)) {
           // Still queued (an owner change may have dropped it meanwhile)?
           if (await store("calls", "readonly", (all) => all.get(saved.id))) {
             const tries = (saved.tries || 0) + 1;
-            wait = Math.min(2 ** tries * 5000, 60 * 60 * 1000);
+            wait = Math.min(2 ** (tries - 1) * 5000, 60 * 60 * 1000);
             await store("calls", "readwrite", (all) => all.put({ ...saved, tries, next: Date.now() + wait }));
           }
           break;
         }
         await store("calls", "readwrite", (all) => all.delete(saved.id));
+        if (await stale(response)) {
+          for (const client of await self.clients.matchAll()) {
+            client.postMessage({ type: "rn:stale-calls", url: saved.url, body: saved.body });
+          }
+        }
       }
     } finally {
       replaying = null;

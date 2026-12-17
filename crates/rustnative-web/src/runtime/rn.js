@@ -3175,10 +3175,13 @@ function serviceWorker() {
     });
   }, (error) => console.error("rn: the service worker did not register", error));
   navigator.serviceWorker.addEventListener("controllerchange", () => { if (updating) location.reload(); });
-  // Calls queued for an earlier build wait until they expire: the page may
-  // tell the person (`rn:stale-calls`).
+  // A call queued for an earlier build never runs: the worker drops it and
+  // tells the page once (`rn:stale-calls`, its address and body in
+  // `detail`), so the page may tell the person.
   navigator.serviceWorker.addEventListener("message", (event) => {
-    if (event.data && event.data.type === "rn:stale-calls") document.dispatchEvent(new CustomEvent("rn:stale-calls"));
+    if (event.data && event.data.type === "rn:stale-calls") {
+      document.dispatchEvent(new CustomEvent("rn:stale-calls", { detail: { url: event.data.url, body: event.data.body } }));
+    }
   });
   const replay = () => { if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage("rn:replay"); };
   window.addEventListener("online", replay);

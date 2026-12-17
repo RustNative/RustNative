@@ -42,8 +42,9 @@
 //!   - Naming another owner after a known one — signing out, or in as
 //!     someone else — drops the previous owner's queued mutations unsent.
 //!     Naming one after [`Owner::Unknown`] (at startup) drops nothing.
-//! - **An expiry**: a mutation still queued a day after it was made is
-//!   dropped unsent (the server remembers a key for two).
+//! - **An expiry**: a mutation still queued [`QUEUE_LIFETIME`] (a day)
+//!   after it was made is dropped unsent; a `RustNative` server keeps a key
+//!   longer than that (`rustnative_core::server_fn::DEFERRED_MARGIN`).
 //!
 //! # Migration (2026-12)
 //!
@@ -80,7 +81,14 @@ use crate::query::{Erased, LocalFuture, QueryClient, QueryKey};
 pub const OFFLINE_QUEUE_KEY: &str = "rustnative.data.offline-mutations";
 
 /// How long a mutation may wait in the offline queue.
-pub const QUEUE_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+pub const QUEUE_LIFETIME: Duration = rustnative_core::server_fn::DEFERRED_LIFETIME;
+
+/// The first delay before a mutation answered "not yet" is sent again; it
+/// doubles with each such answer in a row, up to [`NOT_YET_MOST`].
+const NOT_YET_FIRST: Duration = Duration::from_secs(5);
+
+/// The longest delay before a mutation answered "not yet" is sent again.
+const NOT_YET_MOST: Duration = Duration::from_secs(60 * 60);
 
 /// The mutations' progress, as components observe it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +128,12 @@ pub enum MutationError {
     },
     /// The server could not be reached: the mutation is queued.
     Unreachable(String),
+    /// The server has not run it yet and may later: it is busy or failing
+    /// (`429`, `5xx`), or an earlier attempt of it is still running (a
+    /// `RustNative` server's `409` with `Retry-After`; that run may yet
+    /// fail). The mutation is kept and sent again after a growing delay
+    /// (5 s, doubling, at most an hour); the mutations after it wait.
+    NotYet(String),
 }
 
 /// How a conflict with the server's version is resolved.
@@ -158,6 +172,12 @@ pub struct MutationRequest {
     pub key: String,
     /// The owner it was made under, as the server named it: send it as the
     /// `x-rn-owner` header (`None`: it was made signed out).
+    ///
+    /// Map the answer to the result: a success is `Ok`; `429`, a `5xx`,
+    /// and a `409` with `Retry-After` (the write is still running from an
+    /// earlier attempt, whose answer was lost) are
+    /// [`MutationError::NotYet`] — never a rejection, which would drop a
+    /// write that has not run.
     pub owner: Option<String>,
 }
 
@@ -265,6 +285,10 @@ pub(crate) struct Mutations {
     /// the first owner named adopts them.
     unowned: std::collections::HashSet<String>,
     replaying: bool,
+    /// Answers of "not yet" in a row, for the delay before the next try.
+    not_yet: u32,
+    /// Whether the application has been told its queue is held.
+    told_held: bool,
 }
 
 impl Mutations {
@@ -284,6 +308,8 @@ impl Default for Mutations {
             owner: Owner::Unknown,
             unowned: std::collections::HashSet::new(),
             replaying: false,
+            not_yet: 0,
+            told_held: false,
         }
     }
 }
@@ -322,6 +348,8 @@ type Snapshots = Vec<(QueryKey, Option<Erased>)>;
 enum Outcome {
     Settled,
     Queue,
+    /// Kept, and tried again after the delay.
+    Later,
 }
 
 impl QueryClient {
@@ -474,7 +502,14 @@ impl QueryClient {
         if owner == Owner::Unknown {
             // Not sent until the owner is known; the first owner named
             // adopts it.
-            self.inner.mutations.borrow_mut().unowned.insert(queued.key.clone());
+            let mut mutations = self.inner.mutations.borrow_mut();
+            if !std::mem::replace(&mut mutations.told_held, true) {
+                eprintln!(
+                    "rustnative-data: mutations are held, not sent, until the application names                      who is signed in (QueryClient::set_owner); held ones expire after a day"
+                );
+            }
+            mutations.unowned.insert(queued.key.clone());
+            drop(mutations);
             self.enqueue(queued);
         } else if self.is_online() {
             self.send(queued, snapshots, false);
@@ -521,6 +556,7 @@ impl QueryClient {
             client.inner.cache.update(|cache| cache.mutations.pending -= 1);
             match outcome {
                 Outcome::Settled => {
+                    client.inner.mutations.borrow_mut().not_yet = 0;
                     if replay {
                         // Removed from the queue only now that it is sent,
                         // so a run that ends mid-send sends it next time.
@@ -540,6 +576,29 @@ impl QueryClient {
                     }
                     client.inner.mutations.borrow_mut().replaying = false;
                     client.inner.cache.update(|cache| cache.mutations.online = false);
+                }
+                Outcome::Later => {
+                    if !replay {
+                        client.enqueue(mutation);
+                    }
+                    let delay = {
+                        let mut mutations = client.inner.mutations.borrow_mut();
+                        mutations.replaying = false;
+                        let delay = NOT_YET_FIRST
+                            .saturating_mul(2_u32.saturating_pow(mutations.not_yet))
+                            .min(NOT_YET_MOST);
+                        mutations.not_yet = mutations.not_yet.saturating_add(1);
+                        delay
+                    };
+                    if let Some(background) = client.background() {
+                        let again = client.clone();
+                        background.clone().spawn_local(async move {
+                            background.sleep(delay).await;
+                            if again.is_online() {
+                                again.replay_offline();
+                            }
+                        });
+                    }
                 }
             }
         });
@@ -572,6 +631,7 @@ impl QueryClient {
                     return Outcome::Settled;
                 }
                 Err(MutationError::Unreachable(_)) => return Outcome::Queue,
+                Err(MutationError::NotYet(_)) => return Outcome::Later,
                 Err(MutationError::Conflict { server }) if !request.force => match policy {
                     ConflictPolicy::ServerWins => {
                         self.reject(mutation, snapshots);
