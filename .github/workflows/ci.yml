@@ -74,6 +74,11 @@ jobs:
       - name: cargo test
         # The GTK backend's own tests need a display; `linux-backend` runs them.
         run: cargo test --workspace --exclude rustnative-linux
+      # The soak scenarios (`rustnative soak`, plan task 1.7), seconds each
+      # from their first round: they build and run `examples/soak-app`, so
+      # they are `#[ignore]`d in the run above.
+      - name: the soak scenarios, briefly
+        run: 'cargo test -p rustnative-cli --bin rustnative -- soak:: --ignored --test-threads 1'
       - name: cargo doc
         run: cargo doc --workspace --no-deps
 

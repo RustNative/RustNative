@@ -1,6 +1,7 @@
 //! `rustnative soak`: the soak harness (plan task 1.7).
 //!
-//! It builds `examples/soak-app`, runs one of its scenarios for `--hours`,
+//! It builds `examples/soak-app` (or runs the one `--app` names), waits for
+//! the scenario's first finished round, runs it for `--hours` from there,
 //! and samples the process every 10 seconds (more often in a run too short
 //! for that): its resident set and peak, its handles (file descriptors on
 //! Linux), its threads — read by [`crate::bench::usage`], the sampler
@@ -11,8 +12,9 @@
 //! The verdict is a slope per measure: the least-squares fit over the last
 //! 80 % of the samples (the first 20 % are warm-up), as a percentage of the
 //! measure's mean per hour. A slope over `--max-slope-pct-per-hour`, a
-//! scenario that exits, or one that stops finishing rounds fails the run
-//! (exit 1).
+//! scenario that exits, never finishes a first round, or stops finishing
+//! rounds, or a process that cannot be read [`MISSES`] times in a row,
+//! fails the run (exit 1). A sample that cannot be read is skipped.
 
 use std::io::{BufRead, BufReader, Write as _};
 use std::path::{Path, PathBuf};
@@ -70,7 +72,17 @@ pub struct Options {
     pub max_slope_pct_per_hour: f64,
     /// Where the samples go (default `target/soak-<scenario>.csv`).
     pub csv: Option<PathBuf>,
+    /// A `soak-app` already built, run instead of building one.
+    pub app: Option<PathBuf>,
 }
+
+/// How long a scenario may take to finish its first round (a debug build
+/// on a loaded machine: seconds to start a server, a password hash).
+const STARTUP: Duration = Duration::from_secs(300);
+
+/// Samples that may fail to read in a row before the run fails; one that
+/// fails alone (a sampler restarting, a slow answer) is skipped.
+const MISSES: u32 = 6;
 
 /// One sample.
 #[derive(Debug, Clone, Copy)]
@@ -136,15 +148,22 @@ impl Drop for Running {
     }
 }
 
-/// Runs `exe`'s scenario for `duration`, writing each sample to `csv`.
-fn measure(exe: &Path, scenario: Scenario, duration: Duration, csv: &Path) -> Result<Vec<Sample>> {
+/// The process `command` starts, sampled for `duration` from its first
+/// finished round, each sample read by `read_usage` and written to `csv`.
+/// `name` names it in errors.
+fn measure(
+    mut command: Command,
+    name: &str,
+    duration: Duration,
+    csv: &Path,
+    read_usage: &mut dyn FnMut(u32) -> Option<Usage>,
+) -> Result<Vec<Sample>> {
     let interval = (duration / 30).clamp(Duration::from_millis(250), Duration::from_secs(10));
-    let mut child = Command::new(exe)
-        .args(["--scenario", scenario.name()])
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(io(format!("start {}", exe.display())))?;
+        .map_err(io(format!("start the {name} scenario")))?;
     let stdout = child.stdout.take();
     let mut running = Running(child);
     // The latest `heap <bytes> ops <count>` the scenario printed.
@@ -162,6 +181,27 @@ fn measure(exe: &Path, scenario: Scenario, duration: Duration, csv: &Path) -> Re
             }
         });
     }
+    let read = || *latest.lock().unwrap_or_else(PoisonError::into_inner);
+    let exited = |running: &mut Running, seconds: f64| -> Result<()> {
+        match running.0.try_wait().map_err(io("check on the scenario"))? {
+            Some(status) => Err(Error::Failed(format!(
+                "soak: the {name} scenario exited after {seconds:.0} s ({status})"
+            ))),
+            None => Ok(()),
+        }
+    };
+    // Start-up is not soak: the window opens at the first finished round.
+    let spawned = Instant::now();
+    while read().1 == 0 {
+        exited(&mut running, spawned.elapsed().as_secs_f64())?;
+        if spawned.elapsed() > STARTUP {
+            return Err(Error::Failed(format!(
+                "soak: the {name} scenario never finished a round in {} s",
+                STARTUP.as_secs()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     // Written as it is sampled: a run that fails keeps what it measured.
     let mut file = std::fs::File::create(csv).map_err(io(format!("create {}", csv.display())))?;
     let mut write = |row: String| {
@@ -169,20 +209,24 @@ fn measure(exe: &Path, scenario: Scenario, duration: Duration, csv: &Path) -> Re
     };
     write("seconds,resident_mb,peak_resident_mb,heap_mb,handles,threads,ops\n".to_owned())?;
     let mut samples = Vec::new();
+    let mut misses = 0;
     let started = Instant::now();
     while started.elapsed() < duration {
         std::thread::sleep(interval.min(duration.saturating_sub(started.elapsed())));
         let seconds = started.elapsed().as_secs_f64();
-        let exited = running.0.try_wait().map_err(io("check on the scenario"))?;
-        let Some(usage) = exited.is_none().then(|| usage(running.0.id())).flatten() else {
-            return Err(Error::Failed(format!(
-                "soak: the {} scenario exited after {seconds:.0} s ({})",
-                scenario.name(),
-                exited
-                    .map_or_else(|| "its process could not be read".to_owned(), |s| s.to_string())
-            )));
+        exited(&mut running, seconds)?;
+        let Some(usage) = read_usage(running.0.id()) else {
+            misses += 1;
+            if misses >= MISSES {
+                return Err(Error::Failed(format!(
+                    "soak: the {name} scenario's process could not be read {misses} times in a \
+                     row, the last after {seconds:.0} s"
+                )));
+            }
+            continue;
         };
-        let (heap, ops) = *latest.lock().unwrap_or_else(PoisonError::into_inner);
+        misses = 0;
+        let (heap, ops) = read();
         let sample = Sample { seconds, usage, heap_mb: heap / (1024.0 * 1024.0), ops };
         write(format!(
             "{seconds:.1},{:.3},{:.3},{:.3},{},{},{ops}\n",
@@ -193,9 +237,16 @@ fn measure(exe: &Path, scenario: Scenario, duration: Duration, csv: &Path) -> Re
     Ok(samples)
 }
 
+/// `exe`, started on `scenario`.
+fn scenario_command(exe: &Path, scenario: Scenario) -> Command {
+    let mut command = Command::new(exe);
+    command.args(["--scenario", scenario.name()]);
+    command
+}
+
 /// Runs the harness.
 pub fn run(here: &Path, options: &Options) -> Result<()> {
-    let Options { scenario, hours, max_slope_pct_per_hour: max, ref csv } = *options;
+    let Options { scenario, hours, max_slope_pct_per_hour: max, ref csv, ref app } = *options;
     if !(hours.is_finite() && hours > 0.0) {
         return Err(Error::Usage(format!("--hours must be a positive number, not {hours}")));
     }
@@ -205,12 +256,21 @@ pub fn run(here: &Path, options: &Options) -> Result<()> {
         )));
     }
     let root = root(here)?;
-    let exe = build(&root)?;
+    let exe = match app {
+        Some(app) => app.clone(),
+        None => build(&root)?,
+    };
     let csv = csv.clone().unwrap_or_else(|| {
         crate::dev::target_dir(&root).join(format!("soak-{}.csv", scenario.name()))
     });
     println!("soak: {} for {hours} h, samples in {}", scenario.name(), csv.display());
-    let samples = measure(&exe, scenario, Duration::from_secs_f64(hours * 3600.0), &csv)?;
+    let samples = measure(
+        scenario_command(&exe, scenario),
+        scenario.name(),
+        Duration::from_secs_f64(hours * 3600.0),
+        &csv,
+        &mut usage,
+    )?;
     verdict(scenario, &samples, max)
 }
 
@@ -256,7 +316,7 @@ fn build(root: &Path) -> Result<PathBuf> {
     let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
     println!("soak: building soak-app ({profile})");
     let mut command = cargo();
-    command.current_dir(root).args(["build", "-p", "soak-app"]);
+    command.current_dir(root).args(["build", "--locked", "-p", "soak-app"]);
     if profile == "release" {
         command.arg("--release");
     }
@@ -335,6 +395,85 @@ mod tests {
     }
 
     #[test]
+    fn handles_growing_alone_fail_the_run() {
+        let leaking: Vec<Sample> = (0..20)
+            .map(|hour| {
+                let mut sample = sample(f64::from(hour) * 3600.0, 1000.0);
+                // 50 more an hour, of a mean of 675 over the judged hours: 7.4 %/h.
+                sample.usage.handles = 100.0 + f64::from(hour) * 50.0;
+                sample
+            })
+            .collect();
+        let error = verdict(Scenario::Server, &leaking, 5.0).unwrap_err();
+        assert!(error.to_string().ends_with(": handles grew faster than 5 %/h"), "{error}");
+    }
+
+    /// A process that prints a finished round every 50 ms, as soak-app does.
+    fn counter() -> Command {
+        if cfg!(windows) {
+            let mut command = Command::new("powershell");
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$i = 0; while ($true) { $i++; \"heap 1000 ops $i\"; Start-Sleep -Milliseconds 50 }",
+            ]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args([
+                "-c",
+                "i=0; while :; do i=$((i+1)); echo \"heap 1000 ops $i\"; sleep 0.05; done",
+            ]);
+            command
+        }
+    }
+
+    #[test]
+    fn a_sample_that_cannot_be_read_is_skipped_and_too_many_in_a_row_fail() {
+        let csv = std::env::temp_dir()
+            .join(format!("rustnative-soak-test-misses-{}.csv", std::process::id()));
+        let usage = Usage { resident_mb: 10.0, peak_resident_mb: 10.0, handles: 5.0, threads: 1.0 };
+        // Every other read fails: those samples are skipped, the run goes on.
+        let mut calls = 0;
+        let mut flaky = |_pid: u32| {
+            calls += 1;
+            (calls % 2 == 0).then_some(usage)
+        };
+        let samples =
+            measure(counter(), "counter", Duration::from_secs(3), &csv, &mut flaky).unwrap();
+        assert!(!samples.is_empty() && samples.len() < calls, "{} of {calls}", samples.len());
+        assert!(samples.iter().all(|sample| sample.ops > 0), "the window opens at a round");
+        // Never readable: the run fails after `MISSES` in a row, not at the first.
+        let mut calls = 0;
+        let mut dead = |_pid: u32| -> Option<Usage> {
+            calls += 1;
+            None
+        };
+        let error =
+            measure(counter(), "counter", Duration::from_secs(30), &csv, &mut dead).unwrap_err();
+        assert!(error.to_string().contains("could not be read 6 times in a row"), "{error}");
+        assert_eq!(calls, MISSES);
+        std::fs::remove_file(csv).unwrap();
+    }
+
+    #[test]
+    fn a_scenario_that_exits_fails_the_run() {
+        let mut command = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        command.args(if cfg!(windows) {
+            ["/c", "echo heap 1000 ops 1"]
+        } else {
+            ["-c", "echo heap 1000 ops 1"]
+        });
+        let csv = std::env::temp_dir()
+            .join(format!("rustnative-soak-test-exits-{}.csv", std::process::id()));
+        let error =
+            measure(command, "brief", Duration::from_secs(30), &csv, &mut usage).unwrap_err();
+        assert!(error.to_string().contains("the brief scenario exited"), "{error}");
+        std::fs::remove_file(csv).unwrap();
+    }
+
+    #[test]
     fn nonsense_hours_and_limits_are_refused() {
         let here = std::env::current_dir().unwrap();
         for (hours, max) in [
@@ -345,8 +484,13 @@ mod tests {
             (1.0, -1.0),
             (1.0, f64::NAN),
         ] {
-            let options =
-                Options { scenario: Scenario::Sync, hours, max_slope_pct_per_hour: max, csv: None };
+            let options = Options {
+                scenario: Scenario::Sync,
+                hours,
+                max_slope_pct_per_hour: max,
+                csv: None,
+                app: None,
+            };
             let error = run(&here, &options).unwrap_err();
             assert!(matches!(error, Error::Usage(_)), "{hours} {max}: {error}");
         }
@@ -358,9 +502,9 @@ mod tests {
         EXE.get_or_init(|| build(&root(&std::env::current_dir().unwrap()).unwrap()).unwrap())
     }
 
-    /// Runs `scenario` for `hours` (0.002 h is 7.2 s) and checks the
-    /// harness measured it: samples of a live process, finished rounds, a
-    /// slope for each measure, and the CSV. Whether the slopes pass, or
+    /// Runs `scenario` for `hours` (0.002 h is 7.2 s) from its first round
+    /// and checks the harness measured it: samples of a live process, rounds
+    /// finished in the window, a slope for each measure, and the CSV. Whether the slopes pass, or
     /// rounds kept coming after warm-up, is not asked: a few seconds are all
     /// warm-up, and a debug build finishes few rounds where a round hashes
     /// a password or commits a workflow. `verdict` is tested above.
@@ -374,11 +518,17 @@ mod tests {
             scenario.name(),
             std::process::id()
         ));
-        let samples =
-            measure(exe, scenario, Duration::from_secs_f64(hours * 3600.0), &csv).unwrap();
+        let samples = measure(
+            scenario_command(exe, scenario),
+            scenario.name(),
+            Duration::from_secs_f64(hours * 3600.0),
+            &csv,
+            &mut usage,
+        )
+        .unwrap();
         assert!(samples.len() >= 3, "{scenario:?}: {samples:?}");
         let last = samples[samples.len() - 1];
-        assert!(last.ops > 0, "{scenario:?} finished rounds: {samples:?}");
+        assert!(last.ops > samples[0].ops, "{scenario:?} finished rounds: {samples:?}");
         assert!(last.heap_mb > 0.0, "{scenario:?} reported its heap: {samples:?}");
         assert!(last.usage.resident_mb > 0.0 && last.usage.threads >= 1.0, "{last:?}");
         let judged = judge(&samples, f64::INFINITY);
@@ -396,43 +546,51 @@ mod tests {
     // Starting the server and each sign-in hash a password (Argon2, 19 MiB):
     // seconds apiece in a debug build.
     #[test]
+    #[ignore = "builds and runs soak-app for minutes; CI runs these in one step with --ignored"]
     fn the_server_scenario_soaks() {
         soak_briefly(Scenario::Server, 0.01);
     }
 
     #[test]
+    #[ignore = "builds and runs soak-app for minutes; CI runs these in one step with --ignored"]
     fn the_live_scenario_soaks() {
         soak_briefly(Scenario::Live, 0.002);
     }
 
     #[test]
+    #[ignore = "builds and runs soak-app for minutes; CI runs these in one step with --ignored"]
     fn the_sync_scenario_soaks() {
         soak_briefly(Scenario::Sync, 0.002);
     }
 
     // Each workflow commits several transactions, each a disk sync.
     #[test]
+    #[ignore = "builds and runs soak-app for minutes; CI runs these in one step with --ignored"]
     fn the_durable_scenario_soaks() {
         soak_briefly(Scenario::Durable, 0.004);
     }
 
     #[test]
+    #[ignore = "builds and runs soak-app for minutes; CI runs these in one step with --ignored"]
     fn the_tui_scenario_soaks() {
         soak_briefly(Scenario::Tui, 0.002);
     }
 
     #[test]
+    #[ignore = "builds and runs soak-app for minutes; CI runs these in one step with --ignored"]
     fn the_headless_scenario_soaks() {
         soak_briefly(Scenario::Headless, 0.002);
     }
 
     // U32: the cache-key churn variants.
     #[test]
+    #[ignore = "builds and runs soak-app for minutes; CI runs these in one step with --ignored"]
     fn the_headless_churn_scenario_soaks() {
         soak_briefly(Scenario::HeadlessChurn, 0.002);
     }
 
     #[test]
+    #[ignore = "builds and runs soak-app for minutes; CI runs these in one step with --ignored"]
     fn the_tui_churn_scenario_soaks() {
         soak_briefly(Scenario::TuiChurn, 0.002);
     }

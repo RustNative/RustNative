@@ -10,17 +10,20 @@
 //! - `server`: the notes server (`examples/server-demo`) on loopback, fed
 //!   a fixed mix over keep-alive connections: the sign-in page and the
 //!   signed-in page, each with a new query string each time, a path never
-//!   asked for before, and the sitemap, each round from a new client
-//!   address; a new connection every 20 rounds, and a sign-in through
-//!   the form every 500;
-//! - `live`: Live sessions opened at 10 a second and closed oldest first,
-//!   at most 48 open, on a server holding at most 64;
+//!   asked for before, the sitemap, and two form posts (a sign-in as a name
+//!   no one has, and one with a forged CSRF token), each round from a new
+//!   client address; a new connection every 20 rounds, and a real sign-in
+//!   through the form every 500 (it hashes a password: 19 MiB);
+//! - `live`: Live sessions opened at 10 a second on a server holding at
+//!   most 64, kept at that limit: a refused hello closes the oldest open
+//!   session;
 //! - `sync`: three replicas writing and deleting random records of 200
 //!   and syncing through one server;
 //! - `durable`: the order workflow (`examples/workflow-crash`) started and
 //!   run to completion, again and again;
 //! - `tui`: the to-do list (`examples/tui-demo`) on the synthetic terminal,
-//!   typed into, then closed and opened again every 20 tasks;
+//!   one session for the whole run, holding 20 tasks: each round adds a
+//!   task through the field and Ctrl+S, ticks it done, and removes it;
 //! - `headless`: the reference screen mounted, realized, and unmounted;
 //! - `headless-churn`, `tui-churn`: one screen whose every frame has new
 //!   node ids and new colours (U32: every cache keyed by data the
@@ -203,7 +206,7 @@ fn server() {
         async move { jobs.run(Duration::from_secs(1), std::future::pending()).await }
     });
     let mut connection: Option<BufReader<TcpStream>> = None;
-    let mut cookies = String::new();
+    let (mut cookies, mut csrf) = (String::new(), String::new());
     for round in 0..=u64::MAX {
         // A new connection every 20 rounds (80 requests), keep-alive in
         // between; signed in again through the form every 500 rounds (a
@@ -216,7 +219,7 @@ fn server() {
         });
         let from = client(round);
         if round % 500 == 0 {
-            cookies = sign_in(stream, &from);
+            (cookies, csrf) = sign_in(stream, &from);
         }
         let (status, _) = exchange(stream, &from, "GET", &format!("/?q={round}"), &[], "");
         expect_status("the sign-in page", status, 200);
@@ -227,13 +230,23 @@ fn server() {
         expect_status("a new path", status, 404);
         let (status, _) = exchange(stream, &from, "GET", "/sitemap.xml", &[], "");
         expect_status("the sitemap", status, 200);
+        // Form posts at volume, without a password hash each: a name no one
+        // has (the form, its CSRF check, and the lookup), and a forged token.
+        let token = csrf.trim_start_matches("__Host-csrf=");
+        let body = format!("name=nobody-{round}&password=x&_csrf={token}");
+        let (status, _) = exchange(stream, &from, "POST", "/sign-in", &[&csrf], &body);
+        expect_status("signing in as no one", status, 401);
+        let body = format!("name=ada&password=x&_csrf=forged{round}");
+        let (status, _) = exchange(stream, &from, "POST", "/sign-in", &[&csrf], &body);
+        expect_status("a forged form", status, 403);
         done();
     }
 }
 
 /// Signs in through the form, as a browser does: the CSRF cookie from the
-/// sign-in page, then the post. The cookies a signed-in request carries.
-fn sign_in(stream: &mut BufReader<TcpStream>, from: &str) -> String {
+/// sign-in page, then the post. The cookies a signed-in request carries,
+/// and the CSRF cookie alone.
+fn sign_in(stream: &mut BufReader<TcpStream>, from: &str) -> (String, String) {
     let (status, cookies) = exchange(stream, from, "GET", "/", &[], "");
     expect_status("the sign-in page", status, 200);
     let csrf = cookies
@@ -249,7 +262,7 @@ fn sign_in(stream: &mut BufReader<TcpStream>, from: &str) -> String {
         .iter()
         .find(|cookie| cookie.starts_with("__Host-session="))
         .unwrap_or_else(|| fail("signing in", "no session cookie"));
-    format!("{csrf}; {session}")
+    (format!("{csrf}; {session}"), csrf)
 }
 
 fn expect_status(what: &str, status: u16, expected: u16) {
@@ -339,11 +352,15 @@ impl LiveApp for Reference {
     }
 }
 
+/// The most sessions the `live` scenario's server holds; the scenario keeps
+/// it at that limit.
+const MAX_SESSIONS: usize = 64;
+
 fn live() {
     let runtime = runtime();
     runtime.block_on(async {
         let server = LiveServer::new(Reference, Duration::from_secs(1));
-        server.set_max_sessions(64);
+        server.set_max_sessions(MAX_SESSIONS);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.or_fail("listen");
         let url = format!("ws://{}", listener.local_addr().or_fail("read the address"));
         tokio::spawn(Arc::clone(&server).serve(listener));
@@ -361,20 +378,28 @@ fn live() {
             let (mut socket, _) =
                 tokio_tungstenite::connect_async(url.as_str()).await.or_fail("connect");
             socket.send(Message::Text(hello.clone())).await.or_fail("send the hello");
-            let welcome = match socket.next().await {
-                Some(Ok(Message::Text(text))) => text,
-                other => fail("the welcome", format!("{other:?}")),
-            };
-            let frame: serde_json::Value =
-                serde_json::from_str(&welcome).or_fail("read the welcome");
-            if frame["frame"] != "welcome" {
-                fail("the welcome", welcome);
-            }
-            open.push_back(socket);
-            if open.len() > 48 {
-                if let Some(mut oldest) = open.pop_front() {
-                    oldest.close(None).await.or_fail("close a session");
+            match socket.next().await {
+                Some(Ok(Message::Text(welcome))) => {
+                    let frame: serde_json::Value =
+                        serde_json::from_str(&welcome).or_fail("read the welcome");
+                    if frame["frame"] != "welcome" {
+                        fail("the welcome", welcome);
+                    }
+                    open.push_back(socket);
                 }
+                // At `MAX_SESSIONS` (the open ones and the closed ones still
+                // in their grace) a hello is refused: the connection closes
+                // without a session. Then the oldest goes, to free a place
+                // once its grace ends.
+                Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                    if open.is_empty() {
+                        fail("a hello", "refused with no session open");
+                    }
+                    if let Some(mut oldest) = open.pop_front() {
+                        oldest.close(None).await.or_fail("close a session");
+                    }
+                }
+                other => fail("the welcome", format!("{other:?}")),
             }
             done();
         }
@@ -463,18 +488,33 @@ fn durable() {
 
 fn tui() {
     let control = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
-    for launch in 0..=u64::MAX {
-        let mut terminal =
-            TuiHarness::launch(Window::new("To do", Size::new(0, 0)), 100, 30, || {
-                tui_demo::Todo::new(())
-            });
+    // One session for the whole run: what grows inside a session (realized
+    // nodes, commands, the list's and the field's state) is never freed by
+    // a restart.
+    let mut terminal = TuiHarness::launch(Window::new("To do", Size::new(0, 0)), 100, 30, || {
+        tui_demo::Todo::new(())
+    });
+    terminal.settle();
+    let add = |terminal: &mut TuiHarness, title: &str| {
+        terminal.click_key("draft");
+        terminal.type_text(title);
+        terminal.press(KeyCode::Character('s'), control);
         terminal.settle();
-        for task in 0..20 {
-            terminal.type_text(&format!("task {launch}.{task}"));
-            terminal.press(KeyCode::Character('s'), control);
-            terminal.settle();
-            done();
+    };
+    // The demo's 3 tasks and 17 more: the list holds 20 from here on.
+    for task in 0..17 {
+        add(&mut terminal, &format!("held {task}"));
+    }
+    for round in 0..=u64::MAX {
+        // Added (and so selected), ticked done, removed.
+        add(&mut terminal, &format!("task {round}"));
+        terminal.click_key("done");
+        terminal.click_key("remove");
+        terminal.settle();
+        if round % 100 == 0 && !terminal.text().contains("1 of 20 done") {
+            fail("the to-do list", format!("does not hold 20 tasks:\n{}", terminal.text()));
         }
+        done();
     }
 }
 

@@ -674,14 +674,24 @@ pub(crate) fn usage(pid: u32) -> Option<Usage> {
     })
 }
 
+/// How long [`powershell_line`] waits for an answer before it gives the
+/// shell up as wedged.
+const SHELL_ANSWER: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Runs one single-line PowerShell `command` that prints exactly one line,
 /// and returns that line. One PowerShell, reading commands from its
 /// standard input, serves every call: starting one per sample costs a
-/// second or more on a loaded machine. It exits with this process (its
-/// input closes).
+/// second or more on a loaded machine. A thread reads its answers, so one
+/// that does not come within [`SHELL_ANSWER`] is `None`; a shell that died,
+/// or did not answer in time, is killed and the next call starts another.
+/// It exits with this process (its input closes).
 fn powershell_line(command: &str) -> Option<String> {
     use std::io::{BufRead, Write};
-    type Shell = (std::process::ChildStdin, std::io::BufReader<std::process::ChildStdout>);
+    struct Shell {
+        child: std::process::Child,
+        input: std::process::ChildStdin,
+        answers: std::sync::mpsc::Receiver<String>,
+    }
     static SHELL: std::sync::Mutex<Option<Shell>> = std::sync::Mutex::new(None);
     let mut shell = SHELL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if shell.is_none() {
@@ -692,18 +702,33 @@ fn powershell_line(command: &str) -> Option<String> {
             .stderr(std::process::Stdio::null())
             .spawn()
             .ok()?;
-        *shell = Some((child.stdin.take()?, std::io::BufReader::new(child.stdout.take()?)));
+        let (input, output) = (child.stdin.take()?, child.stdout.take()?);
+        let (send, answers) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(output).lines().map_while(std::io::Result::ok) {
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        *shell = Some(Shell { child, input, answers });
     }
-    let (input, output) = shell.as_mut()?;
-    let mut line = String::new();
-    let answered = writeln!(input, "{command}").and_then(|()| input.flush()).is_ok()
-        && output.read_line(&mut line).is_ok_and(|read| read > 0);
-    if !answered {
-        // A shell that died is started again by the next call.
-        *shell = None;
-        return None;
+    let running = shell.as_mut()?;
+    // A late answer to a call that timed out is not this call's.
+    while running.answers.try_recv().is_ok() {}
+    let answer = writeln!(running.input, "{command}")
+        .and_then(|()| running.input.flush())
+        .ok()
+        .and_then(|()| running.answers.recv_timeout(SHELL_ANSWER).ok());
+    if answer.is_none() {
+        if let Some(mut dead) = shell.take() {
+            // Killing a shell that already exited fails; either way it is gone.
+            if dead.child.kill().is_ok() {
+                drop(dead.child.wait());
+            }
+        }
     }
-    Some(line)
+    answer
 }
 
 /// A Linux process's usage from its `/proc` directory: `VmRSS`, `VmHWM`,

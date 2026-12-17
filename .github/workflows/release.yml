@@ -18,8 +18,31 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  soak:
+    # Plan task 1.7 step 5: the weekly soak (`soak.yml`) gates release tags
+    # only, before anything is built or attested: its latest finished run on
+    # master must have passed. A dry run (`workflow_dispatch`) skips it.
+    name: the latest soak passed
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: the latest soak passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          conclusion="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow soak.yml --branch master \
+            --status completed --limit 1 --json conclusion --jq '.[0].conclusion // "none"')"
+          echo "the latest soak run: $conclusion"
+          [ "$conclusion" = success ]
+
   build:
     name: CLI (${{ matrix.os }})
+    needs: soak
+    # Runs after a passed gate, or a skipped one (a dry run); not after a failed one.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -65,6 +88,8 @@ jobs:
     # The same commit built twice, in two directories, must give the same
     # bytes: paths are remapped and every timestamp comes from the commit.
     name: reproducible Linux CLI
+    needs: soak
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -107,18 +132,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-      actions: read
     steps:
-      # Plan task 1.7 step 5: the weekly soak (`soak.yml`) gates releases
-      # only. Its latest finished run on master must have passed.
-      - name: the latest soak passed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          conclusion="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow soak.yml --branch master \
-            --status completed --limit 1 --json conclusion --jq '.[0].conclusion // "none"')"
-          echo "the latest soak run: $conclusion"
-          [ "$conclusion" = success ]
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist

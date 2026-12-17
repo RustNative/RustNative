@@ -8,8 +8,12 @@ name: Soak
 # artifact. It blocks nothing but release tags: `release.yml` refuses to
 # publish unless this workflow's latest finished run on master passed.
 #
-# Linux runs 5.5 h, not the plan's 6 h: a hosted runner stops a job at 6 h,
-# and the build has to fit in that too.
+# Linux runs 5 h, not the plan's 6 h: a hosted runner stops a job at 6 h,
+# and the build (cold when the last run failed: the cache is saved only on
+# success) has to fit in that too.
+#
+# Until U32 bounds the data-keyed caches, the churn scenarios fail, so every
+# run fails and no release tag can be published: that is the true state.
 on:
   schedule:
     - cron: '0 1 * * 0'
@@ -35,7 +39,7 @@ jobs:
         scenario: [server, live, sync, durable, tui, headless, headless-churn, tui-churn]
         include:
           - os: ubuntu-latest
-            hours: 5.5
+            hours: 5
           - os: windows-latest
             hours: 1
     steps:
@@ -44,13 +48,16 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: cargo build --release -p rustnative-cli
-        run: cargo build --release --locked -p rustnative-cli
+      # Both up front: `rustnative soak --app` runs this soak-app and builds
+      # nothing inside the measured hours.
+      - name: cargo build --release -p rustnative-cli -p soak-app
+        run: cargo build --release --locked -p rustnative-cli -p soak-app
       - name: rustnative soak
         shell: bash
         run: >-
           target/release/rustnative soak --scenario ${{ matrix.scenario }}
           --hours ${{ matrix.hours }} --max-slope-pct-per-hour 5
+          --app target/release/soak-app${{ runner.os == 'Windows' && '.exe' || '' }}
           --csv soak-${{ matrix.scenario }}.csv
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

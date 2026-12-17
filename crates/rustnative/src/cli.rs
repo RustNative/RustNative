@@ -209,6 +209,10 @@ enum Command {
         /// Where to write the samples (default `target/soak-<scenario>.csv`).
         #[arg(long)]
         csv: Option<PathBuf>,
+        /// A `soak-app` already built (`cargo build --release --locked -p
+        /// soak-app`) to run instead of building it here.
+        #[arg(long)]
+        app: Option<PathBuf>,
     },
     /// Inspect a running application: its tree, components and state,
     /// layout and style explanations, trace, tasks, capabilities; the
@@ -676,10 +680,12 @@ impl Cli {
                     crate::bench::Options { check, low_end, unpaced_display, build: build_times };
                 crate::bench::run(&here, target, options)
             }
-            Command::Soak { scenario, hours, max_slope_pct_per_hour, csv } => crate::soak::run(
-                &here,
-                &crate::soak::Options { scenario, hours, max_slope_pct_per_hour, csv },
-            ),
+            Command::Soak { scenario, hours, max_slope_pct_per_hour, csv, app } => {
+                crate::soak::run(
+                    &here,
+                    &crate::soak::Options { scenario, hours, max_slope_pct_per_hour, csv, app },
+                )
+            }
             Command::Expand { file, classes, styles } => {
                 let text = match (file, classes, styles) {
                     (Some(file), _, _) => crate::markup::expand_file(&file)?,
