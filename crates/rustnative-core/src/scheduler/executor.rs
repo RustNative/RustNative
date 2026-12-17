@@ -412,6 +412,13 @@ impl ManualExecutor {
     }
 }
 
+/// A manual executor is the clock its virtual time is ([`crate::Clock`]).
+impl crate::clock::Clock for ManualExecutor {
+    fn now(&self) -> Duration {
+        Self::now(self)
+    }
+}
+
 impl Executor for ManualExecutor {
     fn spawn(&self, future: BoxedTask) -> Box<dyn ExecutorHandle> {
         let ready = Arc::new(AtomicBool::new(true));

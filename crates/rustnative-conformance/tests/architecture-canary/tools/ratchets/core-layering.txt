@@ -1,0 +1,3 @@
+# The canary's frozen layering: one edge that stands, one that is gone.
+low -> high
+low -> gone

@@ -118,15 +118,9 @@ pub struct TaskFailure {
 /// The message a [`TaskScope::spawn_supervised`] task delivers.
 pub type Supervised<M> = Result<M, TaskFailure>;
 
-/// The text of a panic payload.
-#[must_use]
-pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|message| (*message).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "a panic with a non-string payload".to_owned())
-}
+/// The text of a panic payload ([`crate::panic::panic_message`], kept here
+/// too, where it was first named).
+pub use crate::panic::panic_message;
 
 /// A future that turns a panic while polling into an `Err`. `contained`:
 /// the panic is handled where it is caught (a supervised restart);

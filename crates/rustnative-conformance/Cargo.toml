@@ -28,3 +28,8 @@ serde_json = "1"
 rustnative-markup.workspace = true
 proptest = "1"
 trybuild = "1"
+# The architecture tests parse the workspace's sources (`tests/architecture.rs`):
+# test-only items dropped by their `cfg`, lines from spans.
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "2", features = ["full", "visit-mut"] }

@@ -55,9 +55,9 @@ pub fn requested() -> Option<String> {
     std::env::var(PREVIEW_VARIABLE).ok()
 }
 
-/// The pseudo-locale's tag: accented, lengthened, bracketed text
-/// (`crate::localization::pseudo_localize`).
-pub const PSEUDO_LOCALE: &str = "en-XA";
+/// The pseudo-locale's tag ([`crate::i18n::PSEUDO_LOCALE`], kept here too,
+/// where previews first named it).
+pub use crate::i18n::PSEUDO_LOCALE;
 
 /// One configuration a preview is shown in.
 #[derive(Debug, Clone, PartialEq)]

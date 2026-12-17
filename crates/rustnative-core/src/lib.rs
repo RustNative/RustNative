@@ -104,6 +104,7 @@
 //! | Module | Owns |
 //! |---|---|
 //! | [`identity`] | [`NodeId`]/[`ComponentId`]/[`WindowId`] allocation and the collision-free key interner |
+//! | [`perf`] | The startup phases and costs the budgets measure |
 //! | [`capability`] | What a host advertises it supports |
 //! | [`lifecycle`] | Suspend, resume, and terminate, as the platform reports them |
 //! | [`input`] | Pointer/wheel/gesture/IME/clipboard/drag/gamepad payloads, [`GestureRecognizer`], [`GamepadPoller`] |
@@ -150,7 +151,6 @@
 //! | `host_content` | Host content controls: embedded web content, media playback, camera preview |
 //! | `listen` | Accepting connections on a listener that must keep serving |
 //! | [`navigation`] | Routes, navigation stacks, and tabs over the managed component tree |
-//! | [`perf`] | The startup phases and costs the budgets measure |
 //! | [`platform`] | The seam a platform backend implements and drives an `Application` through |
 //! | [`server_fn`] | Typed server functions: one definition for client and server |
 //! | [`teardown`] | What a backend restores on exit and on panic |
@@ -159,14 +159,15 @@
 //! The table is in dependency order: a module refers only to modules above
 //! it (`crates/rustnative-conformance/tests/architecture.rs` checks this,
 //! and that every module is listed). Where today's code refers *down* the
-//! table, the modules form a cycle — the node/layout/style/event group;
-//! the clock, scheduler, and panic handling; the services, the contracts
-//! that name them, the application, the component tree, and inspection —
-//! and each such
-//! reference is a layering bug recorded in
-//! `docs/superpowers/plans/layer-solidity/OWED.md` (Task 1.11) rather than
-//! an allowed exception. (The structure answers the standards audit's
-//! P1.21/P2.22 findings on module boundaries.)
+//! table, the modules form a cycle — the node/layout/style/event group,
+//! and the services, the contracts that name them, the application, the
+//! component tree, and inspection — and each such reference is a layering
+//! bug recorded in `docs/superpowers/plans/layer-solidity/OWED.md` (Task
+//! 1.11) rather than an allowed exception. The test holds them to the list
+//! in `tools/ratchets/core-layering.txt`: a new one fails it, and so does a
+//! listed one that is gone, so the list only shrinks. (The structure
+//! answers the standards audit's P1.21/P2.22 findings on module
+//! boundaries.)
 //!
 //! The public API re-exported below is intentionally flat
 //! (`rustnative_core::NodeId`, `rustnative_core::Component`, ...) even though

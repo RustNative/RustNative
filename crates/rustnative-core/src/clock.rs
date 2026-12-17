@@ -89,12 +89,6 @@ impl Clock for ManualClock {
     }
 }
 
-impl Clock for crate::ManualExecutor {
-    fn now(&self) -> Duration {
-        crate::ManualExecutor::now(self)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

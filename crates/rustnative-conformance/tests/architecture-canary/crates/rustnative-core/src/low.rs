@@ -15,3 +15,25 @@ pub fn split_over_lines() {}
     allow(dead_code, reason = "a lint level, not code")
 )]
 pub fn quiet() {}
+// Test-only code is skipped item by item, and the code after it is not.
+#[cfg(test)]
+use crate::high::Other;
+pub fn after_a_test_use() -> crate::high::Other { crate::high::Other }
+#[cfg(test)]
+fn a_test() { assert!(cfg!(windows)); }
+#[cfg(any(test, unix))]
+pub fn not_only_in_tests() {}
+#[cfg(all(feature = "x", test))]
+impl crate::high::Thing { fn only_in_tests() -> bool { cfg!(unix) } }
+pub struct Fields {
+    #[cfg(test)]
+    pub probe: crate::high::Other,
+    pub kept: u8,
+}
+#[cfg(not(test))]
+pub fn outside_tests() -> crate::high::Other { crate::high::Other }
+use crate::{
+    high::Other as Again,
+};
+#[cfg(test)]
+mod probe;

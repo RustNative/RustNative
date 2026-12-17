@@ -6,6 +6,12 @@
 //! `tests/architecture-canary/` — a repository in miniature that breaks
 //! each rule once — which every check must reject (gap E12: an instrument
 //! whose path or pattern stopped matching would otherwise pass forever).
+//!
+//! The source checks read Rust, not lines: each file is parsed with `syn`,
+//! every item whose `cfg` holds only in test builds is dropped (a test-only
+//! `use`, `fn`, `impl`, field, variant, arm, statement, or `mod` and its
+//! file), and what remains is scanned as tokens, so comments and strings
+//! are not code and nothing after a test-only item is skipped.
 
 #![allow(clippy::unwrap_used, reason = "a failed expectation in a test is the test failing")]
 #![allow(clippy::expect_used, reason = "a failed expectation in a test is the test failing")]
@@ -14,7 +20,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+use quote::ToTokens;
 use serde_json::Value;
+use syn::punctuated::Punctuated;
+use syn::visit_mut::{self, VisitMut};
+use syn::{Attribute, Meta, Token};
 
 const BACKENDS: [&str; 5] = [
     "rustnative-windows",
@@ -88,29 +99,284 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Whether a line opens a file's unit tests: a column-0 `#[cfg(test)]`, or
-/// a `cfg` that requires `test` (`#[cfg(all(test, feature = "x"))]`).
-fn opens_unit_tests(line: &str) -> bool {
-    line.starts_with("#[cfg(")
-        && !line.contains("not(test")
-        && line.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|word| word == "test")
+// ---- Reading the source ----------------------------------------------------
+
+/// Whether a `cfg` predicate holds only in test builds: `test`, an `all(…)`
+/// with such an arm, or an `any(…)` of nothing else. `not(test)` and
+/// `any(test, unix)` hold outside tests too.
+fn requires_test(meta: &Meta) -> bool {
+    let arms = |list: &syn::MetaList| {
+        list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .map(|arms| arms.into_iter().collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    match meta {
+        Meta::Path(path) => path.is_ident("test"),
+        Meta::List(list) if list.path.is_ident("all") => arms(list).iter().any(requires_test),
+        Meta::List(list) if list.path.is_ident("any") => {
+            let arms = arms(list);
+            !arms.is_empty() && arms.iter().all(requires_test)
+        }
+        _ => false,
+    }
 }
 
-/// A file's code lines with their numbers: comments are skipped, and so is
-/// everything from its unit tests on (they may be platform-specific where
-/// the code is not).
-fn code_lines(path: &Path) -> Vec<(usize, String)> {
-    std::fs::read_to_string(path)
-        .unwrap()
-        .lines()
-        .enumerate()
-        .take_while(|(_, line)| !opens_unit_tests(line))
-        .filter(|(_, line)| !line.trim_start().starts_with("//"))
-        .map(|(number, line)| (number + 1, line.to_owned()))
-        .collect()
+fn test_only(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg") && attr.parse_args::<Meta>().is_ok_and(|m| requires_test(&m))
+    })
 }
 
-/// The top-level module a file under `src` belongs to (`lib` for `lib.rs`).
+fn item_attrs(item: &syn::Item) -> &[Attribute] {
+    use syn::Item;
+    match item {
+        Item::Const(item) => &item.attrs,
+        Item::Enum(item) => &item.attrs,
+        Item::ExternCrate(item) => &item.attrs,
+        Item::Fn(item) => &item.attrs,
+        Item::ForeignMod(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
+        Item::Macro(item) => &item.attrs,
+        Item::Mod(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Struct(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        Item::TraitAlias(item) => &item.attrs,
+        Item::Type(item) => &item.attrs,
+        Item::Union(item) => &item.attrs,
+        Item::Use(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
+fn impl_item_attrs(item: &syn::ImplItem) -> &[Attribute] {
+    use syn::ImplItem;
+    match item {
+        ImplItem::Const(item) => &item.attrs,
+        ImplItem::Fn(item) => &item.attrs,
+        ImplItem::Type(item) => &item.attrs,
+        ImplItem::Macro(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
+fn trait_item_attrs(item: &syn::TraitItem) -> &[Attribute] {
+    use syn::TraitItem;
+    match item {
+        TraitItem::Const(item) => &item.attrs,
+        TraitItem::Fn(item) => &item.attrs,
+        TraitItem::Type(item) => &item.attrs,
+        TraitItem::Macro(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
+fn stmt_attrs(stmt: &syn::Stmt) -> &[Attribute] {
+    match stmt {
+        syn::Stmt::Local(local) => &local.attrs,
+        syn::Stmt::Item(item) => item_attrs(item),
+        syn::Stmt::Macro(mac) => &mac.attrs,
+        syn::Stmt::Expr(..) => &[],
+    }
+}
+
+/// Drops every test-only item, and records the files of test-only `mod x;`
+/// declarations (relative to the declaring file's module directory).
+#[derive(Default)]
+struct StripTests {
+    /// Inline modules entered, from the file's own.
+    inline: Vec<String>,
+    /// Test-only module files: (path below the module directory, or a
+    /// `#[path]` relative to the file's directory).
+    test_modules: Vec<(PathBuf, bool)>,
+}
+
+impl StripTests {
+    fn keep_items(&mut self, items: &mut Vec<syn::Item>) {
+        items.retain(|item| {
+            if !test_only(item_attrs(item)) {
+                return true;
+            }
+            let syn::Item::Mod(module) = item else { return false };
+            if module.content.is_none() {
+                let path = module.attrs.iter().find_map(|attr| match &attr.meta {
+                    Meta::NameValue(pair) if pair.path.is_ident("path") => match &pair.value {
+                        syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(path), .. }) => {
+                            Some(path.value())
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                self.test_modules.push(if let Some(path) = path {
+                    (PathBuf::from(path), true)
+                } else {
+                    let mut below: PathBuf = self.inline.iter().collect();
+                    below.push(module.ident.to_string());
+                    (below, false)
+                });
+            }
+            false
+        });
+    }
+}
+
+impl VisitMut for StripTests {
+    fn visit_file_mut(&mut self, file: &mut syn::File) {
+        self.keep_items(&mut file.items);
+        visit_mut::visit_file_mut(self, file);
+    }
+    fn visit_item_mod_mut(&mut self, module: &mut syn::ItemMod) {
+        if let Some((_, items)) = &mut module.content {
+            self.inline.push(module.ident.to_string());
+            self.keep_items(items);
+            visit_mut::visit_item_mod_mut(self, module);
+            self.inline.pop();
+        }
+    }
+    fn visit_item_impl_mut(&mut self, item: &mut syn::ItemImpl) {
+        item.items.retain(|item| !test_only(impl_item_attrs(item)));
+        visit_mut::visit_item_impl_mut(self, item);
+    }
+    fn visit_item_trait_mut(&mut self, item: &mut syn::ItemTrait) {
+        item.items.retain(|item| !test_only(trait_item_attrs(item)));
+        visit_mut::visit_item_trait_mut(self, item);
+    }
+    fn visit_block_mut(&mut self, block: &mut syn::Block) {
+        block.stmts.retain(|stmt| !test_only(stmt_attrs(stmt)));
+        visit_mut::visit_block_mut(self, block);
+    }
+    fn visit_fields_named_mut(&mut self, fields: &mut syn::FieldsNamed) {
+        fields.named = std::mem::take(&mut fields.named)
+            .into_iter()
+            .filter(|field| !test_only(&field.attrs))
+            .collect();
+        visit_mut::visit_fields_named_mut(self, fields);
+    }
+    fn visit_fields_unnamed_mut(&mut self, fields: &mut syn::FieldsUnnamed) {
+        fields.unnamed = std::mem::take(&mut fields.unnamed)
+            .into_iter()
+            .filter(|field| !test_only(&field.attrs))
+            .collect();
+        visit_mut::visit_fields_unnamed_mut(self, fields);
+    }
+    fn visit_item_enum_mut(&mut self, item: &mut syn::ItemEnum) {
+        item.variants = std::mem::take(&mut item.variants)
+            .into_iter()
+            .filter(|variant| !test_only(&variant.attrs))
+            .collect();
+        visit_mut::visit_item_enum_mut(self, item);
+    }
+    fn visit_expr_match_mut(&mut self, expr: &mut syn::ExprMatch) {
+        expr.arms.retain(|arm| !test_only(&arm.attrs));
+        visit_mut::visit_expr_match_mut(self, expr);
+    }
+    fn visit_expr_struct_mut(&mut self, expr: &mut syn::ExprStruct) {
+        expr.fields = std::mem::take(&mut expr.fields)
+            .into_iter()
+            .filter(|field| !test_only(&field.attrs))
+            .collect();
+        visit_mut::visit_expr_struct_mut(self, expr);
+    }
+}
+
+/// A source file as the build outside tests sees it: its tokens with every
+/// test-only item dropped, and its text (to quote a reported line).
+struct Source {
+    path: PathBuf,
+    tokens: TokenStream,
+    text: String,
+}
+
+impl Source {
+    fn line(&self, number: usize) -> &str {
+        self.text.lines().nth(number.saturating_sub(1)).unwrap_or_default().trim()
+    }
+}
+
+/// Every `.rs` file under `dir` that is not a test-only module's, parsed
+/// and stripped of its test-only items.
+fn sources(dir: &Path) -> Vec<Source> {
+    let mut parsed = Vec::new();
+    let mut test_files: Vec<PathBuf> = Vec::new();
+    for path in rust_files(dir) {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut file = syn::parse_file(&text)
+            .unwrap_or_else(|error| panic!("{} does not parse: {error}", path.display()));
+        let mut strip = StripTests::default();
+        strip.visit_file_mut(&mut file);
+        let parent = path.parent().unwrap().to_path_buf();
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        // A `mod x;` in `lib.rs`, `main.rs`, or `mod.rs` is beside it; in
+        // `a.rs`, it is in `a/`.
+        let module_dir = if ["lib", "main", "mod"].contains(&stem.as_str()) {
+            parent.clone()
+        } else {
+            parent.join(&stem)
+        };
+        for (below, by_path) in strip.test_modules {
+            if by_path {
+                test_files.push(parent.join(below));
+            } else {
+                let base = module_dir.join(below);
+                test_files.push(base.with_extension("rs"));
+                test_files.push(base);
+            }
+        }
+        parsed.push(Source { path, tokens: file.into_token_stream(), text });
+    }
+    parsed.retain(|source| !test_files.iter().any(|test| source.path.starts_with(test)));
+    parsed
+}
+
+/// Calls `visit` with every token of `stream`, at any depth, and the tokens
+/// beside it (its own level's).
+fn each_token(stream: TokenStream, visit: &mut dyn FnMut(&[TokenTree], usize)) {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    for at in 0..tokens.len() {
+        visit(&tokens, at);
+        if let TokenTree::Group(group) = &tokens[at] {
+            each_token(group.stream(), visit);
+        }
+    }
+}
+
+fn is_punct(token: Option<&TokenTree>, c: char, spacing: Option<Spacing>) -> bool {
+    matches!(token, Some(TokenTree::Punct(p)) if p.as_char() == c
+        && spacing.is_none_or(|spacing| p.spacing() == spacing))
+}
+
+/// Whether `::` follows `tokens[at]`.
+fn path_follows(tokens: &[TokenTree], at: usize) -> bool {
+    is_punct(tokens.get(at + 1), ':', Some(Spacing::Joint))
+        && is_punct(tokens.get(at + 2), ':', None)
+}
+
+/// Whether `tokens[at]` begins a path: no `::` before it (`std::os::windows`
+/// does not begin with `windows`).
+fn begins_path(tokens: &[TokenTree], at: usize) -> bool {
+    at < 2 || !(is_punct(tokens.get(at - 1), ':', None) && is_punct(tokens.get(at - 2), ':', None))
+}
+
+fn ident_is(token: Option<&TokenTree>, name: &str) -> bool {
+    matches!(token, Some(TokenTree::Ident(ident)) if ident == name)
+}
+
+/// Every place `stream` names `root::…` as a path's first segment: its line.
+fn root_paths(stream: &TokenStream, roots: &[&str]) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    each_token(stream.clone(), &mut |tokens, at| {
+        if let TokenTree::Ident(ident) = &tokens[at] {
+            let name = ident.to_string();
+            if roots.contains(&name.as_str()) && path_follows(tokens, at) && begins_path(tokens, at)
+            {
+                found.push((ident.span().start().line, name));
+            }
+        }
+    });
+    found
+}
+
 fn top_module(src: &Path, file: &Path) -> String {
     let first = file.strip_prefix(src).unwrap().components().next().unwrap();
     first.as_os_str().to_string_lossy().trim_end_matches(".rs").to_owned()
@@ -118,20 +384,6 @@ fn top_module(src: &Path, file: &Path) -> String {
 
 fn located(root: &Path, file: &Path, line: usize) -> String {
     format!("{}:{line}", file.strip_prefix(root).unwrap_or(file).display()).replace('\\', "/")
-}
-
-/// Whether `line` names `binding::` as a path root: not `x::binding::`
-/// (`std::os::windows::`, `crate::gtk::`) and not part of a longer name.
-fn names_root(line: &str, binding: &str) -> bool {
-    let needle = format!("{binding}::");
-    line.match_indices(&needle).any(|(at, _)| {
-        // `at` is a match's start, so a character boundary: `get` is `Some`.
-        line.get(..at)
-            .unwrap_or_default()
-            .chars()
-            .next_back()
-            .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == ':'))
-    })
 }
 
 // ---- 2.4: the core depends on no backend and no OS binding ----------------
@@ -199,55 +451,80 @@ fn no_backend_depends_on_another_backend() {
 const CORE_OS_FILES: [&str; 3] = ["fs.rs", "secret.rs", "crash.rs"];
 const PLATFORM_CFGS: [&str; 4] = ["target_os", "target_family", "windows", "unix"];
 
-/// Whether an attribute or macro (joined onto one line) is a `cfg`,
-/// `cfg!`, or `cfg_attr` on the host. A `cfg_attr` that only sets a lint
-/// level (`allow`, `expect`) is not code: it quiets a toolchain's misfire.
-fn is_platform_cfg(text: &str) -> bool {
-    text.match_indices("cfg").any(|(at, _)| {
-        let rest = text.get(at + 3..).unwrap_or_default();
-        let Some((open, rest)) = ["(", "!(", "_attr("]
-            .iter()
-            .find_map(|open| rest.strip_prefix(open).map(|rest| (*open, rest)))
-        else {
-            return false;
-        };
-        let lint_level = open == "_attr(" && (rest.contains("allow(") || rest.contains("expect("));
-        !lint_level
-            && rest
-                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .any(|word| PLATFORM_CFGS.contains(&word))
+fn names_platform(stream: &TokenStream) -> bool {
+    let mut found = false;
+    each_token(stream.clone(), &mut |tokens, at| {
+        found |= matches!(&tokens[at], TokenTree::Ident(ident)
+            if PLATFORM_CFGS.iter().any(|word| ident == word));
+    });
+    found
+}
+
+/// Whether a `cfg_attr(<predicate>, <attributes>)` only sets lint levels:
+/// that quiets a toolchain's misfire, and is not code.
+fn lint_levels_only(attributes: &[TokenTree]) -> bool {
+    attributes.split(|token| is_punct(Some(token), ',', None)).all(|attribute| {
+        attribute.first().is_none_or(|first| {
+            ["allow", "expect", "warn", "deny", "forbid"]
+                .iter()
+                .any(|lint| ident_is(Some(first), lint))
+        })
     })
+}
+
+/// The lines where `stream` branches on the host: a `cfg` or `cfg_attr`
+/// attribute, or `cfg!`, whose predicate names the platform.
+fn platform_cfgs(stream: &TokenStream) -> Vec<usize> {
+    let mut lines = Vec::new();
+    each_token(stream.clone(), &mut |tokens, at| {
+        let TokenTree::Ident(ident) = &tokens[at] else { return };
+        let (group, attribute) = match (tokens.get(at + 1), tokens.get(at + 2)) {
+            (Some(TokenTree::Group(group)), _) if at == 0 => (group, true),
+            (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group)))
+                if bang.as_char() == '!' && ident == "cfg" =>
+            {
+                (group, false)
+            }
+            _ => return,
+        };
+        if group.delimiter() != Delimiter::Parenthesis {
+            return;
+        }
+        let branches = if ident == "cfg" {
+            names_platform(&group.stream())
+        } else if ident == "cfg_attr" && attribute {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            let comma = inner.iter().position(|token| is_punct(Some(token), ',', None));
+            let (predicate, rest) = inner.split_at(comma.unwrap_or(inner.len()));
+            names_platform(&predicate.iter().cloned().collect())
+                && !lint_levels_only(rest.get(1..).unwrap_or_default())
+        } else {
+            false
+        };
+        if branches {
+            lines.push(ident.span().start().line);
+        }
+    });
+    lines.sort_unstable();
+    lines.dedup();
+    lines
 }
 
 fn core_cfg_violations(root: &Path) -> (usize, Vec<String>) {
     let src = root.join("crates/rustnative-core/src");
-    let files = rust_files(&src);
+    let files = sources(&src);
     let mut bad = Vec::new();
-    for file in &files {
-        let relative = file.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+    for source in &files {
+        let relative = source.path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
         if CORE_OS_FILES.contains(&relative.as_str()) {
             continue;
         }
-        let lines = code_lines(file);
-        for (index, (number, line)) in lines.iter().enumerate() {
-            if !line.contains("cfg") {
-                continue;
-            }
-            // An attribute may span lines: join until its brackets close.
-            let mut text = line.trim().to_owned();
-            for (_, next) in &lines[index + 1..] {
-                if text.matches('(').count() <= text.matches(')').count() {
-                    break;
-                }
-                text.push(' ');
-                text.push_str(next.trim());
-            }
-            if is_platform_cfg(&text) {
-                bad.push(format!(
-                    "2.4: the core branches on the host at {}: {text}",
-                    located(root, file, *number)
-                ));
-            }
+        for line in platform_cfgs(&source.tokens) {
+            bad.push(format!(
+                "2.4: the core branches on the host at {}: {}",
+                located(root, &source.path, line),
+                source.line(line)
+            ));
         }
     }
     (files.len(), bad)
@@ -304,17 +581,34 @@ fn root_exports(lib: &str, modules: &[String]) -> HashMap<String, String> {
     exports
 }
 
-/// The leading names after a `crate::`: one, or each item of a `{…}` group.
-fn referenced_names(after: &str) -> Vec<String> {
-    let name = |text: &str| -> String {
-        text.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()
-    };
-    match after.strip_prefix('{') {
-        Some(group) => group.split('}').next().unwrap().split(',').map(name).collect(),
-        None => vec![name(after)],
-    }
+/// Each `crate::<name>` in `stream` — one name, or each item of a
+/// `crate::{…}` group — with the line of the name.
+fn crate_references(stream: &TokenStream) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    each_token(stream.clone(), &mut |tokens, at| {
+        if !ident_is(tokens.get(at), "crate") || !path_follows(tokens, at) {
+            return;
+        }
+        match tokens.get(at + 3) {
+            Some(TokenTree::Ident(name)) => {
+                found.push((name.span().start().line, name.to_string()));
+            }
+            Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
+                let items: Vec<TokenTree> = group.stream().into_iter().collect();
+                for item in items.split(|token| is_punct(Some(token), ',', None)) {
+                    if let Some(TokenTree::Ident(name)) = item.first() {
+                        found.push((name.span().start().line, name.to_string()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+    found
 }
 
+/// Each reference from a module to one below it in the module map, and
+/// each module the map does not list.
 fn layering_violations(root: &Path) -> Vec<String> {
     let src = root.join("crates/rustnative-core/src");
     let lib = std::fs::read_to_string(src.join("lib.rs")).unwrap();
@@ -330,22 +624,17 @@ fn layering_violations(root: &Path) -> Vec<String> {
         modules.push(module);
     }
     let exports = root_exports(&lib, &modules);
-    for file in rust_files(&src) {
-        let module = top_module(&src, &file);
+    for source in sources(&src) {
+        let module = top_module(&src, &source.path);
         let Some(own) = rank(&module) else { continue };
-        for (number, line) in code_lines(&file) {
-            for (at, _) in line.match_indices("crate::") {
-                for name in referenced_names(line.get(at + 7..).unwrap_or_default()) {
-                    let target =
-                        if modules.contains(&name) { Some(&name) } else { exports.get(&name) };
-                    let Some(target) = target else { continue };
-                    if rank(target).is_some_and(|other| other > own) {
-                        bad.push(format!(
-                            "`{module}` refers to `{target}`, below it in the module map, at {}",
-                            located(root, &file, number)
-                        ));
-                    }
-                }
+        for (line, name) in crate_references(&source.tokens) {
+            let target = if modules.contains(&name) { Some(&name) } else { exports.get(&name) };
+            let Some(target) = target else { continue };
+            if rank(target).is_some_and(|other| other > own) {
+                bad.push(format!(
+                    "`{module}` refers to `{target}`, below it in the module map, at {}",
+                    located(root, &source.path, line)
+                ));
             }
         }
     }
@@ -354,17 +643,52 @@ fn layering_violations(root: &Path) -> Vec<String> {
     bad
 }
 
-/// Ignored until the cycles recorded in OWED.md (Task 1.11) are broken;
-/// the nightly workflow runs it with `--ignored`.
+/// The references down the module map that stand today, one `from -> to`
+/// per line: cycles owed to U36 and U37 (OWED.md, Task 1.11).
+const LAYERING_RATCHET: &str = "tools/ratchets/core-layering.txt";
+
+/// The layering as a ratchet: a module the map does not list, an edge down
+/// the map that the ratchet does not list (a new one), and a listed edge
+/// that no longer occurs (remove it, so the list only shrinks).
+fn layering_ratchet(root: &Path) -> Vec<String> {
+    let listed: Vec<String> = std::fs::read_to_string(root.join(LAYERING_RATCHET))
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect();
+    let mut found: HashMap<String, Vec<String>> = HashMap::new();
+    let mut bad = Vec::new();
+    for violation in layering_violations(root) {
+        let Some((edge, at)) = violation.strip_prefix('`').and_then(|rest| {
+            let (from, rest) = rest.split_once("` refers to `")?;
+            let (to, at) = rest.split_once("`, below it in the module map, at ")?;
+            Some((format!("{from} -> {to}"), at.to_owned()))
+        }) else {
+            bad.push(violation);
+            continue;
+        };
+        found.entry(edge).or_default().push(at);
+    }
+    let mut new: Vec<_> = found.iter().filter(|(edge, _)| !listed.contains(edge)).collect();
+    new.sort();
+    for (edge, at) in new {
+        bad.push(format!("new reference down the module map: {edge} (at {})", at.join(", ")));
+    }
+    for edge in listed.iter().filter(|edge| !found.contains_key(*edge)) {
+        bad.push(format!("{edge} no longer occurs: remove it from {LAYERING_RATCHET}"));
+    }
+    bad
+}
+
 #[test]
-#[ignore = "the core's module cycles are owed (OWED.md, Task 1.11); nightly runs it"]
 fn the_core_modules_refer_only_up_the_module_map() {
-    let bad = layering_violations(&repository());
-    assert!(bad.is_empty(), "{} layering violations:\n{}", bad.len(), bad.join("\n"));
+    let bad = layering_ratchet(&repository());
+    assert!(bad.is_empty(), "{} layering failures:\n{}", bad.len(), bad.join("\n"));
 }
 
 // ---- Backend ownership modules --------------------------------------------
-
 /// Per backend: its host binding crates, and the top-level modules allowed
 /// to name them. Seeded with today's modules (Task 1.11 step 4); narrowing
 /// them to one ownership module each is wave-6 work (U42–U45).
@@ -399,18 +723,16 @@ fn ownership_violations(root: &Path, owners: &[(&str, &[&str], &[&str])]) -> Vec
     let mut bad = Vec::new();
     for (backend, bindings, allowed) in owners {
         let src = root.join("crates").join(backend).join("src");
-        for file in rust_files(&src) {
-            let module = top_module(&src, &file);
+        for source in sources(&src) {
+            let module = top_module(&src, &source.path);
             if allowed.contains(&module.as_str()) {
                 continue;
             }
-            for (number, line) in code_lines(&file) {
-                if let Some(binding) = bindings.iter().find(|binding| names_root(&line, binding)) {
-                    bad.push(format!(
-                        "{backend}: `{module}` names {binding}, which only {allowed:?} may, at {}",
-                        located(root, &file, number)
-                    ));
-                }
+            for (line, binding) in root_paths(&source.tokens, bindings) {
+                bad.push(format!(
+                    "{backend}: `{module}` names {binding}, which only {allowed:?} may, at {}",
+                    located(root, &source.path, line)
+                ));
             }
         }
     }
@@ -427,11 +749,21 @@ fn only_a_backends_ownership_modules_name_its_host_binding() {
 
 /// Examples that exist to show or measure one backend.
 const BACKEND_EXAMPLES: [&str; 3] = ["gdi-font-diagnostic", "android-device-tests", "bench-app"];
-const BACKEND_PATHS: [&str; 3] =
-    ["rustnative_windows::", "rustnative_linux::", "rustnative_android::"];
-/// The Android entry point has no host-neutral spelling yet (OWED, Task
-/// 1.11: `rustnative-host` should re-export it).
-const ANDROID_ENTRY: &str = "rustnative_android::export_main!";
+const BACKEND_CRATES: [&str; 3] = ["rustnative_windows", "rustnative_linux", "rustnative_android"];
+
+/// `rustnative_android::export_main!`: the Android entry point has no
+/// host-neutral spelling yet (OWED, Task 1.11: `rustnative-host` should
+/// re-export it).
+fn is_android_entry(stream: &TokenStream, line: usize) -> bool {
+    let mut found = false;
+    each_token(stream.clone(), &mut |tokens, at| {
+        found |= ident_is(tokens.get(at), "rustnative_android")
+            && tokens[at].span().start().line == line
+            && ident_is(tokens.get(at + 3), "export_main")
+            && is_punct(tokens.get(at + 4), '!', None);
+    });
+    found
+}
 
 fn example_violations(root: &Path) -> (usize, Vec<String>) {
     let mut bad = Vec::new();
@@ -446,17 +778,17 @@ fn example_violations(root: &Path) -> (usize, Vec<String>) {
         if !src.is_dir() {
             continue;
         }
-        for file in rust_files(&src) {
+        for source in sources(&src) {
             scanned += 1;
-            for (number, line) in code_lines(&file) {
-                let line = line.replace(ANDROID_ENTRY, "");
-                if BACKEND_PATHS.iter().any(|path| line.contains(path)) {
-                    bad.push(format!(
-                        "example `{name}` names a backend at {}: an application names none (2.4); \
-                         use rustnative-host",
-                        located(root, &file, number)
-                    ));
+            for (line, _) in root_paths(&source.tokens, &BACKEND_CRATES) {
+                if is_android_entry(&source.tokens, line) {
+                    continue;
                 }
+                bad.push(format!(
+                    "example `{name}` names a backend at {}: an application names none (2.4); \
+                     use rustnative-host",
+                    located(root, &source.path, line)
+                ));
             }
         }
     }
@@ -501,27 +833,42 @@ fn every_check_rejects_the_canary() {
     expect(
         "the core's source",
         &core_cfg_violations(&root).1,
-        &[
-            "low.rs:3: #[cfg(windows)]",
-            "low.rs:5: if cfg!(target_os = \"linux\")",
-            "low.rs:9: #[cfg( all(unix, feature = \"x\") )]",
-        ],
+        &["low.rs:3:", "low.rs:5:", "low.rs:9:", "low.rs:24:"],
     );
+    let below = |line: usize, target: &str| {
+        format!(
+            "`low` refers to `{target}`, below it in the module map, at \
+             crates/rustnative-core/src/low.rs:{line}"
+        )
+    };
+    let layering = [
+        "the module map does not list `unlisted`".to_owned(),
+        below(2, "high"),
+        below(7, "high"),
+        below(8, "fs"),
+        below(8, "high"),
+        below(21, "high"),
+        below(34, "high"),
+        below(36, "high"),
+    ];
     expect(
         "the module map",
         &layering_violations(&root),
+        &layering.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    expect(
+        "the layering ratchet",
+        &layering_ratchet(&root),
         &[
             "the module map does not list `unlisted`",
-            "`low` refers to `high`, below it in the module map, at crates/rustnative-core/src/low.rs:2",
-            "`low` refers to `high`, below it in the module map, at crates/rustnative-core/src/low.rs:7",
-            "`low` refers to `fs`, below it in the module map, at crates/rustnative-core/src/low.rs:8",
-            "`low` refers to `high`, below it in the module map, at crates/rustnative-core/src/low.rs:8",
+            "new reference down the module map: low -> fs (at crates/rustnative-core/src/low.rs:8)",
+            "low -> gone no longer occurs",
         ],
     );
     expect(
         "ownership modules",
         &ownership_violations(&root, &[("rustnative-windows", &["windows_sys"], &["native"])]),
-        &["`stray` names windows_sys"],
+        &["stray.rs:2", "stray.rs:5"],
     );
-    expect("examples", &example_violations(&root).1, &["example `demo` names a backend"]);
+    expect("examples", &example_violations(&root).1, &["main.rs:3", "main.rs:8"]);
 }

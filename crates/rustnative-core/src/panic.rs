@@ -140,7 +140,17 @@ pub fn guarded<R>(entry: &'static str, contains: bool, f: impl FnOnce() -> R) ->
     let outcome = catch(contains, f);
     CONTAINING.with(|depth| depth.set(containing));
     ENTRY.with(|current| current.set(outer));
-    outcome.map_err(|payload| crate::scheduler::panic_message(payload.as_ref()))
+    outcome.map_err(|payload| panic_message(payload.as_ref()))
+}
+
+/// The text of a panic payload.
+#[must_use]
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|message| (*message).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with a non-string payload".to_owned())
 }
 
 /// The host callback a panic raised on this thread now escapes from, when

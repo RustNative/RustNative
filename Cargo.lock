@@ -2410,12 +2410,15 @@ dependencies = [
 name = "rustnative-conformance"
 version = "0.1.0"
 dependencies = [
+ "proc-macro2",
  "proptest",
+ "quote",
  "rustnative-build",
  "rustnative-core",
  "rustnative-headless",
  "rustnative-markup",
  "serde_json",
+ "syn 2.0.119",
  "trybuild",
 ]
 

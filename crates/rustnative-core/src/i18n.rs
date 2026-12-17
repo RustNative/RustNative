@@ -18,7 +18,7 @@
 //!
 //! Two locales are the pseudo-locales, for the layout suite and the
 //! development loop:
-//! - [`crate::preview::PSEUDO_LOCALE`] (`en-XA`): the source text accented,
+//! - [`PSEUDO_LOCALE`] (`en-XA`): the source text accented,
 //!   lengthened, and bracketed;
 //! - [`PSEUDO_RTL_LOCALE`] (`ar-XB`): the same, laid out right to left.
 //!
@@ -67,6 +67,10 @@ use crate::environment::Locale;
 /// The right-to-left pseudo-locale: pseudo-localized text, mirrored layout.
 pub const PSEUDO_RTL_LOCALE: &str = "ar-XB";
 
+/// The pseudo-locale's tag: accented, lengthened, bracketed text
+/// (`crate::localization::pseudo_localize`).
+pub const PSEUDO_LOCALE: &str = "en-XA";
+
 /// A message to show: a catalogue entry and its arguments.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
@@ -107,7 +111,7 @@ impl Message {
         let args: Vec<(&str, Arg)> =
             self.args.iter().map(|(name, value)| (name.as_ref(), value.clone())).collect();
         let tag = locale.tag();
-        if tag == crate::preview::PSEUDO_LOCALE || tag == PSEUDO_RTL_LOCALE {
+        if tag == PSEUDO_LOCALE || tag == PSEUDO_RTL_LOCALE {
             let source = catalogues.format(catalogues.source(), &self.id, &args);
             return crate::localization::pseudo_localize(&source);
         }
