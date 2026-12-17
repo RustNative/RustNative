@@ -130,3 +130,10 @@ job = "mutants-weekly"
 owner = "omar"
 expires = 2027-03-31
 reason = "new (task 1.8): report only until scores are reviewed into docs/quality/mutation-scores.md"
+
+[[test]]
+name = "rustnative-conformance::the_core_modules_refer_only_up_the_module_map"
+owner = "omar"
+expires = 2027-03-31
+reason = "ignored until the core's module cycles are broken (OWED.md, Task 1.11); the nightly property-nightly job runs it (a non-blocking step), so the Windows job's --ignored run skips it"
+

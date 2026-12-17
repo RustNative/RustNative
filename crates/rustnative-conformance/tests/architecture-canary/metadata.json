@@ -1,0 +1,27 @@
+{
+  "packages": [
+    {
+      "name": "rustnative-core",
+      "dependencies": [
+        { "name": "serde", "kind": null, "target": null },
+        { "name": "windows-sys", "kind": null, "target": null },
+        { "name": "libc", "kind": null, "target": null },
+        { "name": "rustnative-windows", "kind": "dev", "target": null }
+      ]
+    },
+    {
+      "name": "rustnative-windows",
+      "dependencies": [
+        { "name": "rustnative-core", "kind": null, "target": null },
+        { "name": "rustnative-linux", "kind": null, "target": null }
+      ]
+    },
+    {
+      "name": "rustnative-linux",
+      "dependencies": [
+        { "name": "rustnative-core", "kind": null, "target": null },
+        { "name": "rustnative-windows", "kind": "dev", "target": null }
+      ]
+    }
+  ]
+}

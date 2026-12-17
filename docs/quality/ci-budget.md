@@ -55,7 +55,7 @@ wall time.
 | Job | Wall minutes | Slots | Cap | Source |
 | --- | --- | --- | --- | --- |
 | fuzz, 18 targets × (≈4 build + 60 fuzz), 6 at a time | ~195 (3 waves × ~65) | 6 | 90 per leg | estimate |
-| property tests at 100 000 cases (U23), then the width table's staleness (U26, a few minutes) | ~65 | 1 | 300 | estimate; measure first |
+| property tests at 100 000 cases (U23), then the width table's staleness and the core's layering (U26, a few minutes) | ~65 | 1 | 300 | estimate; measure first |
 | Miri (types, core, interop) | ~60 | 1 | 75 | estimate |
 | ASan (terminal, interop) | ~25 | 1 | 45 | estimate |
 | ASan (GTK backend) | ~30 | 1 | 60 | estimate |

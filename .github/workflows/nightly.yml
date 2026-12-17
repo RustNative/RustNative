@@ -115,7 +115,7 @@ jobs:
     # Plan task 1.5: every property test at 100 000 cases. Property tests
     # live in a `property` module (so `-- property` selects them), apart
     # from `rustnative-core`'s `property_tests` file, which is nothing else.
-    # Then the vendored data's staleness (E8).
+    # Then the vendored data's staleness (E8) and the core's layering (1.11).
     name: property tests (100 000 cases)
     if: github.event.schedule != '0 3 * * 0'
     runs-on: ubuntu-latest
@@ -151,6 +151,13 @@ jobs:
         run: |
           RUSTNATIVE_UCD_DIR="$PWD/ucd" cargo test -p rustnative-tui --release --lib -- --ignored --exact width::generate::regenerate
           git diff --exit-code -- crates/rustnative-tui/src/width/table.rs
+      # Task 1.11 step 3: the core's modules refer only up its module map.
+      # Ignored, and non-blocking here, while the cycles recorded in OWED.md
+      # stand; it shows how many remain, and is un-ignored once none do.
+      - name: the core's module layering (non-blocking)
+        if: always()
+        continue-on-error: true
+        run: cargo test -p rustnative-conformance --release --test architecture -- --ignored --exact the_core_modules_refer_only_up_the_module_map
 
   miri:
     # Plan task 1.14: the pure-Rust crates' tests under Miri, which reports

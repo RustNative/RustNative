@@ -3,11 +3,15 @@
 //! The core owns application components, the declarative UI tree, events,
 //! layout, styling, structured concurrency, and tree diffing. Platform
 //! crates (e.g. `rustnative-windows`) translate the resulting model into
-//! native objects; **this crate never talks to an operating system** — it
-//! has no `cfg(windows)`/`cfg(target_os = ...)` code and no dependency on a
-//! native windowing/graphics API. Its only non-`std` dependencies are
-//! portable: `tokio` (an OS-abstracted async runtime, not a UI binding),
-//! `parking_lot`, and `async-trait`.
+//! native objects; **this crate never talks to a windowing system** — it
+//! depends on no native windowing/graphics API and no backend. Its
+//! dependencies are portable (`tokio`, an OS-abstracted async runtime, not a
+//! UI binding; `parking_lot`; `async-trait`; `serde`), except `libc` on Unix
+//! for owner-only files. The only host-conditional code is the filesystem's
+//! permission and replace semantics, in [`fs`], [`secret`], and [`crash`];
+//! `crates/rustnative-conformance/tests/architecture.rs` holds the core to
+//! that, and gathering it into one module is owed (Task 1.11 in
+//! `docs/superpowers/plans/layer-solidity/OWED.md`).
 //!
 //! # Getting started
 //!
@@ -99,42 +103,70 @@
 //!
 //! | Module | Owns |
 //! |---|---|
-//! | [`animation`] | Easing, springs, and the [`Timeline`] a backend drives frames from |
-//! | [`accessibility`] | The portable accessibility model and its [`AccessibilityTree`] projection |
 //! | [`identity`] | [`NodeId`]/[`ComponentId`]/[`WindowId`] allocation and the collision-free key interner |
-//! | [`event`] | [`Event`], keyboard/accessibility types |
-//! | [`graphics`] | Canvas draw lists and native surfaces: the custom-rendering escape hatch |
-//! | [`input`] | Pointer/wheel/gesture/IME/clipboard/drag/gamepad payloads, [`GestureRecognizer`], [`GamepadPoller`] |
-//! | [`node`] | The declarative [`Node`] tree a component's `view`/`render` returns |
-//! | [`component`] | [`Component`], [`ComponentContext`], and the framework-managed [`ComponentTree`] |
-//! | [`reconcile`] | Snapshotting a [`Node`] tree and diffing two snapshots |
-//! | [`layout`] | Geometry, per-node constraints, intrinsic measurement, and the layout engine |
-//! | [`style`] | [`Theme`] and per-node [`VisualStyle`] resolution |
-//! | [`scheduler`] | Structured concurrency: [`Scheduler`], [`TaskScope`], the pluggable [`Executor`] backend |
-//! | [`services`] | Platform-independent service contracts (HTTP, storage, clipboard, ...) |
-//! | [`virtualization`] | Realizing only the visible window of a very long list |
-//! | [`navigation`] | Routes, navigation stacks, and tabs over the managed component tree |
+//! | [`capability`] | What a host advertises it supports |
 //! | [`lifecycle`] | Suspend, resume, and terminate, as the platform reports them |
-//! | [`persistence`] | Component state kept across runs, buffered and flushed at lifecycle points |
-//! | [`fs`] | Writing a file atomically, the one way the framework replaces a file |
-//! | [`window`]/[`menu`] | Window-domain state and native menu definitions |
-//! | [`mod@panic`] | What an application does when a component panics |
-//! | [`clock`] | The host clock every timestamp is read from |
-//! | [`environment`] | Typed values flowing down the tree, and preferences flowing up |
+//! | [`input`] | Pointer/wheel/gesture/IME/clipboard/drag/gamepad payloads, [`GestureRecognizer`], [`GamepadPoller`] |
+//! | [`graphics`] | Canvas draw lists and native surfaces: the custom-rendering escape hatch |
+//! | [`layout`] | Geometry, per-node constraints, intrinsic measurement, and the layout engine |
 //! | [`command`] | Actions with identity, bound by menus, buttons, and shortcuts |
-//! | [`permission`] | Permission states as hosts report them, and the request flow |
+//! | [`menu`] | Native menu definitions |
+//! | [`style`] | [`Theme`] and per-node [`VisualStyle`] resolution |
+//! | [`accessibility`] | The portable accessibility model and its [`AccessibilityTree`] projection |
+//! | [`animation`] | Easing, springs, and the [`Timeline`] a backend drives frames from |
+//! | [`control`] | The native controls beyond text, buttons, and tabs |
+//! | [`event`] | [`Event`], keyboard/accessibility types |
+//! | [`window`] | Window-domain state |
+//! | [`node`] | The declarative [`Node`] tree a component's `view`/`render` returns |
+//! | [`reconcile`] | Snapshotting a [`Node`] tree and diffing two snapshots |
+//! | [`virtualization`] | Realizing only the visible window of a very long list |
+//! | [`affinity`] | Thread affinity |
+//! | [`api_schema`] | JSON Schemas derived from types, for the server's contracts |
+//! | [`clock`] | The host clock every timestamp is read from |
+//! | [`mod@panic`] | What an application does when a component panics |
+//! | [`scheduler`] | Structured concurrency: [`Scheduler`], [`TaskScope`], the pluggable [`Executor`] backend |
+//! | [`wire`] | The tree on the wire, for server-rendered and server-interactive screens |
+//! | [`crash`] | Crash reports: the panic, the backtrace, and the tree at failure |
+//! | [`dev`] | What a development run adds |
+//! | [`environment`] | Typed values flowing down the tree, and preferences flowing up |
+//! | [`localization`] | Pseudo-localization |
+//! | [`secret`] | Secrets on the local machine, in owner-only files |
+//! | [`fs`] | Writing a file atomically, the one way the framework replaces a file |
 //! | [`grant`] | Scoped grants: which services a part of the application may reach |
-//! | [`handle`]/[`affinity`] | The escape-hatch contract, and thread affinity |
-//! | [`teardown`] | What a backend restores on exit and on panic |
+//! | [`package`] | Third-party capability packages |
+//! | [`surfaces`] | Surfaces beyond the main window: tray, jump list, taskbar progress |
+//! | [`state`] | Shared stores read by slice |
+//! | [`i18n`] | Typed message catalogues and locale selection |
+//! | [`services`] | Platform-independent service contracts (HTTP, storage, clipboard, ...) |
+//! | [`industrial`] | Industrial service contracts: printing and serial ports |
+//! | [`permission`] | Permission states as hosts report them, and the request flow |
+//! | [`persistence`] | Component state kept across runs, buffered and flushed at lifecycle points |
+//! | [`product`] | Product service contracts: secure storage, feature flags, remote push, commerce |
 //! | [`application`] | Multi-window orchestration |
-//! | [`capability`]/[`platform`] | The seam a platform backend implements and declares support through |
+//! | [`component`] | [`Component`], [`ComponentContext`], and the framework-managed [`ComponentTree`] |
+//! | [`inspect`] | The inspection protocol, overlays, traces, and recordings |
+//! | [`preview`] | Previews and the catalogue |
+//! | [`handle`] | The escape-hatch contract |
+//! | `host_content` | Host content controls: embedded web content, media playback, camera preview |
+//! | `listen` | Accepting connections on a listener that must keep serving |
+//! | [`navigation`] | Routes, navigation stacks, and tabs over the managed component tree |
+//! | [`perf`] | The startup phases and costs the budgets measure |
+//! | [`platform`] | The seam a platform backend implements and drives an `Application` through |
+//! | [`server_fn`] | Typed server functions: one definition for client and server |
+//! | [`teardown`] | What a backend restores on exit and on panic |
+//! | `text_profile` | What text a target can render |
 //!
-//! Each module owns one coherent responsibility and depends only on the
-//! modules "below" it in the table above; nothing here depends back up
-//! toward [`application`] except [`platform`] (which must, since it is the
-//! seam a backend drives an `Application` through) — see the standards
-//! audit's P1.21/P2.22 findings on module boundaries, which this structure
-//! is a direct response to.
+//! The table is in dependency order: a module refers only to modules above
+//! it (`crates/rustnative-conformance/tests/architecture.rs` checks this,
+//! and that every module is listed). Where today's code refers *down* the
+//! table, the modules form a cycle — the node/layout/style/event group;
+//! the clock, scheduler, and panic handling; the services, the contracts
+//! that name them, the application, the component tree, and inspection —
+//! and each such
+//! reference is a layering bug recorded in
+//! `docs/superpowers/plans/layer-solidity/OWED.md` (Task 1.11) rather than
+//! an allowed exception. (The structure answers the standards audit's
+//! P1.21/P2.22 findings on module boundaries.)
 //!
 //! The public API re-exported below is intentionally flat
 //! (`rustnative_core::NodeId`, `rustnative_core::Component`, ...) even though
