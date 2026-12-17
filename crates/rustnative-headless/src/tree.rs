@@ -139,6 +139,7 @@ pub struct HeadlessTree {
     scroll: HashMap<NodeId, Point>,
     focused: Option<NodeId>,
     /// Where the debug shadow's next sample of a large tree starts.
+    #[cfg(debug_assertions)]
     shadow_sample: std::cell::Cell<usize>,
 }
 
