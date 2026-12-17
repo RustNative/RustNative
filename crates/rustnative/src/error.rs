@@ -112,9 +112,10 @@ impl From<ConfigError> for Error {
 /// Removes the folder `path` and everything in it, so what follows starts
 /// from nothing; one already gone is fine. A folder that cannot be removed
 /// is an error: its old contents would otherwise be measured, merged or
-/// packed as new.
+/// packed as new. A file held for a moment on Windows (a scanner, an
+/// indexer) is waited out first.
 pub(crate) fn clear_directory(path: &std::path::Path) -> Result<()> {
-    match std::fs::remove_dir_all(path) {
+    match rustnative_core::fs::retry_sharing(|| std::fs::remove_dir_all(path)) {
         Err(cause) if cause.kind() != std::io::ErrorKind::NotFound => {
             Err(Error::Io { what: format!("clear {}", path.display()), cause })
         }
@@ -125,6 +126,19 @@ pub(crate) fn clear_directory(path: &std::path::Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_removes_the_folder_and_a_missing_one_is_fine() {
+        let folder = std::env::temp_dir()
+            .join(format!("rustnative-clear-{}", std::process::id()))
+            .join("inner");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("stale"), b"old").unwrap();
+        clear_directory(&folder).unwrap();
+        assert!(!folder.exists());
+        clear_directory(&folder).unwrap();
+        std::fs::remove_dir(folder.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn each_kind_of_failure_has_its_own_exit_code() {

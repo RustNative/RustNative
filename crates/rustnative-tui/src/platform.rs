@@ -13,8 +13,10 @@ use crate::probe::TerminalProfile;
 use crate::services::Channel;
 use crate::session::{Session, SessionError, TuiConfig, capabilities_for};
 
-/// Why a terminal application stopped.
+/// Why a terminal application stopped. New reasons may be added, so a
+/// `match` on it needs a wildcard arm.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TuiError {
     /// There is no terminal, or it refused raw mode, or it went away.
     Terminal(std::io::Error),

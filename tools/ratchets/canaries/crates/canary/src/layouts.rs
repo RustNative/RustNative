@@ -66,3 +66,53 @@ fn shown() {
     // SAFETY: canary.
     unsafe {} // counted
 }
+
+// Test-only elements that end at a `,` or at their enclosing brace: a
+// field, a variant, a match arm and a tail expression. Only the element is
+// cut; the library code after each is counted.
+struct Fields {
+    #[cfg(test)]
+    probe: u8,
+    real: u8,
+}
+
+fn after_field(value: Option<u8>) -> u8 {
+    value.unwrap() // counted: unwrap
+}
+
+enum Variants {
+    #[cfg(test)]
+    Probe,
+    Real,
+}
+
+fn after_variant(value: Option<u8>) -> u8 {
+    value.unwrap() // counted: unwrap
+}
+
+fn arms(value: u8) -> u8 {
+    match value {
+        #[cfg(test)]
+        0 => Some(1).unwrap(),
+        _ => 2,
+    }
+}
+
+fn after_arm(value: Option<u8>) -> u8 {
+    value.unwrap() // counted: unwrap
+}
+
+fn tail() {
+    #[cfg(test)]
+    record(Some(1).unwrap())
+}
+
+fn after_tail(value: Option<u8>) -> u8 {
+    value.unwrap() // counted: unwrap
+}
+
+// A feature whose name holds the word: library code, not `cfg(test)`.
+#[cfg(all(feature = "test-utils", unix))]
+fn utilities(value: Result<u8, ()>) -> u8 {
+    value.expect("counted: expect")
+}

@@ -118,8 +118,9 @@ impl Updater {
         // L6-F7: a strict version is one path component, never `..`.
         let target = versions.join(manifest.version.as_str());
         // A staging folder that cannot be cleared would publish its old files
-        // with the new version.
-        match std::fs::remove_dir_all(&staging) {
+        // with the new version. A file held for a moment (a scanner, an
+        // indexer) is waited out first.
+        match rustnative_core::fs::retry_sharing(|| std::fs::remove_dir_all(&staging)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(io(error)),
             _ => {}
         }

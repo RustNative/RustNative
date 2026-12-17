@@ -23,6 +23,18 @@
 //! terminal [`probe`], the realized [`model`], and the widget [`paint`]er.
 //!
 //! The guide is `docs/tui.md`.
+//!
+//! # Migration
+//!
+//! Since the U22 fix round, the end of a session reports a lost final
+//! state flush instead of dropping it:
+//!
+//! - [`session::Session::finish`] returns `Result<(), ServiceError>`. The
+//!   terminal is given back first either way; handle or log the error
+//!   (`session.finish()?`, or `if let Err(error) = session.finish() { .. }`).
+//! - [`TuiError`] has a new variant, [`TuiError::State`], which
+//!   [`TuiPlatform::run`] returns when the run otherwise succeeded, and is
+//!   `#[non_exhaustive]`: an exhaustive `match` on it needs a `_ =>` arm.
 #![deny(missing_docs)]
 
 pub mod color;

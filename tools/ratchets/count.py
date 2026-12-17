@@ -46,8 +46,11 @@ HEADER = """\
 """
 
 # `#[cfg(test)]` and `#[cfg(all(.., test, ..))]` make the next item
-# test-only; `not(test)` and `any(test, ..)` do not.
-TEST_CFG = re.compile(r"#\[cfg\((?:test|all\((?:(?!not\(test\))[^\]])*\btest\b[^\]]*\))\)\]")
+# test-only; `not(test)`, `any(test, ..)` and a string holding the word
+# (`feature = "test-utils"`) do not.
+TEST_CFG = re.compile(
+    r"#\[cfg\((?:test|all\((?:(?!not\(test\))[^\]])*(?<![\"\w-])test(?![\"\w-])[^\]]*\))\)\]"
+)
 
 
 def _ident_before(text, i):
@@ -104,26 +107,41 @@ def _inside_literal(text, start, at):
 
 
 def _item_end(text, i):
-    """The index just past the item starting at `i`: past any further
-    attributes, to the `;` that ends it at depth 0, or to the brace that
-    closes its body (and a `;` straight after it, as in `use a::{b};`)."""
-    depth = 0
+    """The index just past the element starting at `i`: past any further
+    attributes, to the `;` or `,` that ends it at depth 0, or to the brace
+    that closes its body (and a `;` straight after it, as in `use a::{b};`).
+    An element with no end of its own (a tail expression, or the last field,
+    variant or arm before its enclosing closer) ends at that closer, which
+    is not consumed. Angle brackets of generics count as depth, so the
+    commas of `HashMap<K, V>` do not end a field; this reads `<` only
+    straight after a name or `::` and `>` only straight after a non-space
+    other than `-` or `=`, as rustfmt lays them out. A depth-0 comma that is
+    not an element's end (a closure's `|a, b|`) cuts too little, which
+    counts more, never less."""
+    depth = angle = 0
     while i < len(text):
         j = _skip_literal(text, i)
         if j != i:
             i = j
             continue
         c = text[i]
+        before = text[i - 1] if i else " "
         if c in "([{":
             depth += 1
         elif c in ")]}":
+            if depth == 0:
+                return i
             depth -= 1
             if depth == 0 and c == "}":
                 k = i + 1
                 while k < len(text) and text[k] in " \t\r\n":
                     k += 1
                 return k + 1 if text.startswith(";", k) else i + 1
-        elif c == ";" and depth == 0:
+        elif c == "<" and (before.isalnum() or before in "_:"):
+            angle += 1
+        elif c == ">" and angle and not before.isspace() and before not in "-=":
+            angle -= 1
+        elif c in ";," and depth == 0 and not angle:
             return i + 1
         i += 1
     return i
@@ -248,14 +266,15 @@ def write(path, conf):
 # one bare and multi-line, one with its reason on a later line, prove that a
 # reason is looked for across lines) and `layouts.rs` (library code after a
 # test-only `mod x;`, `use ..;`, function and indented module, a `not(test)`
-# item, and a bare allow inside `cfg_attr`).
+# item, a bare allow inside `cfg_attr`, a test-only field, variant, match
+# arm and tail expression, and a `feature = "test-utils"` item).
 EXPECTED = {
     "unsafe": 2,
     "allow": 3,
     "allow_bare": 2,
     "expect_attr": 2,
-    "unwrap": 3,
-    "expect": 2,
+    "unwrap": 7,
+    "expect": 3,
     "panic": 2,
     "let_ignore": 2,
 }

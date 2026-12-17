@@ -217,10 +217,24 @@ fn held_elsewhere(error: &io::Error) -> bool {
 }
 
 /// Runs `operation` again for a moment while Windows reports the file held
-/// by another handle ([`held_elsewhere`]): a scanner, an indexer, or another
-/// writer of the same directory holding it for a few milliseconds.
-/// Elsewhere it runs once.
-pub(crate) fn retry_sharing<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+/// by another handle (access denied, a sharing violation or a lock
+/// violation): a scanner, an indexer, or another writer of the same
+/// directory holding it for a few milliseconds. It tries 20 times, 5 ms
+/// apart. Elsewhere it runs once.
+///
+/// For any file operation that must not fail on a brief hold, such as
+/// clearing a folder before rebuilding it:
+///
+/// ```
+/// let outcome = rustnative_core::fs::retry_sharing(|| std::fs::remove_dir_all("no-such-folder"));
+/// assert_eq!(outcome.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+/// ```
+///
+/// # Errors
+///
+/// The operation's last error: any error other than a hold at once, and a
+/// hold that outlasts the retries.
+pub fn retry_sharing<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     // ponytail: a fixed 20 x 5 ms; a host that holds files longer fails
     // the operation, which callers report and retry later.
     let mut attempts = 20;
