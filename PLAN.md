@@ -280,7 +280,7 @@ Units follow 2.11 rather than the web's: the core keeps one geometry model in lo
 
 # 3. Completed milestones
 
-The following milestones are implemented in the current codebase. The backends built so far are Windows/Win32, Linux (GTK 4), Android, and the Web, with the headless reference backend; macOS, iOS, iPadOS, terminals, and embedded targets are planned (section 8), and what each built backend still owes is recorded in `BUILD_STATUS.md` and `docs/conformance/new-backend-checklist.md`.
+The following milestones are implemented in the current codebase. The backends built so far are Windows/Win32, Linux (GTK 4), Android, the Web, and the terminal, with the headless reference backend; macOS, iOS, iPadOS, and embedded targets are planned (section 8), and what each built backend still owes is recorded in `BUILD_STATUS.md` and `docs/conformance/new-backend-checklist.md`.
 
 (Sections 4 and 5 — the stages these milestones were planned in — were folded into this section when they were completed; the numbers of the sections after them are kept, because the rest of the repository refers to them.)
 

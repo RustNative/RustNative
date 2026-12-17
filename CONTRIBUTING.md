@@ -64,7 +64,12 @@ must not share the Windows build's target directory.
   in `tools/ratchets/quarantine.wallclock.txt`. Move a test to an injected
   clock and lower its count.
 - `docs/status.toml` lists every claimed target triple; CI's `targets` job
-  checks each, and a triple not listed is unsupported.
+  checks each, and a triple not listed is unsupported. It also records each
+  backend's state; `tools/ratchets/claims.py` fails when a test that
+  `docs/guarantees.md` or the new-backend checklist names does not exist,
+  or when a backend's state, its checklist share, README's "Current status",
+  or `BUILD_STATUS.md` disagree with the checklist. Name a test in those
+  tables only once it exists, and update the status in the same commit.
 
 What CI's long-running jobs cost, and what to cut first when they cost too
 much: `docs/quality/ci-budget.md`.

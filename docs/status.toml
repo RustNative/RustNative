@@ -79,3 +79,53 @@ triples = [
     # a fast signal for the MSVC backend; it is not shipped.
     "x86_64-pc-windows-gnu",
 ]
+
+# The state of each backend (Task 1.10): `complete` (every row of
+# `docs/conformance/new-backend-checklist.md` holds a test or an honest
+# answer — no `—`), `built` (it runs, with the `—` rows owed), or
+# `planned`. `name` is its column in the checklist and how README's
+# "Current status" and `BUILD_STATUS.md` name it; `checklist_percent` is the
+# share of its column without a `—`. `tools/ratchets/claims.py` (CI's lint
+# job) fails when any of this disagrees with the checklist or README.
+
+[backends.windows]
+name = "Windows"
+state = "built"
+checklist_percent = 88
+
+[backends.linux]
+name = "Linux"
+state = "built"
+checklist_percent = 88
+
+[backends.android]
+name = "Android"
+state = "built"
+checklist_percent = 88
+
+[backends.web]
+name = "Web"
+state = "built"
+checklist_percent = 88
+
+[backends.terminal]
+name = "Terminal"
+state = "built"
+checklist_percent = 88
+
+[backends.headless]
+name = "Headless"
+state = "built"
+checklist_percent = 84
+
+[backends.macos]
+name = "macOS"
+state = "planned"
+
+[backends.ios]
+name = "iOS"
+state = "planned"
+
+[backends.ipados]
+name = "iPadOS"
+state = "planned"

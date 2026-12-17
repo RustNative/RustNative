@@ -23,8 +23,9 @@ The working backends are Windows/Win32, Linux (GTK 4 on Wayland and X11; see
 [`docs/linux.md`](docs/linux.md)), Android (platform `View`s, verified on a
 phone and an emulator; see [`docs/android.md`](docs/android.md)), and the Web
 (semantic HTML and CSS, in the browser, on a server, as a function, or on an
-edge host; see [`docs/web.md`](docs/web.md)), with the headless reference
-backend for tests. An application names none of them: `rustnative-host`
+edge host; see [`docs/web.md`](docs/web.md)), and the terminal (drawn
+widgets on a terminal's cells; see [`docs/tui.md`](docs/tui.md)), with the
+headless reference backend for tests. An application names none of them: `rustnative-host`
 picks the native backend for the target being compiled and builds its
 services, and components ask for *capabilities*
 (`ComponentContext::capabilities`), never for a platform (see

@@ -46,10 +46,13 @@ Test paths are relative to the crate named; `native::…` tests live in
 | 25 | Decorate the box, never the control (`PLAN.md` 2.2): any extended-range answer realized on a box comes from the host's drawing or composition services, no native control is captured or owner-drawn to satisfy a style, and the limits of mixing the two are answered as capability | — | — | — | n/a (no host objects) | n/a (no native controls: every widget is drawn; a box's border is box drawing) | — |
 | 26 | The inspection protocol answered (Milestone 44): the tree, the realized host objects and their rectangles, lifetimes, capabilities and style tables | `native::inspect_integration::native_inspection_answers_from_the_native_objects_over_the_transport` | `gtk::inspect_integration::the_inspector_sees_each_node_s_widget_and_the_census_balances` | `device_tests::conformance::the_inspector_reads_the_realized_views_over_its_socket` | `tests/inspection.rs::the_headless_backend_answers_what_only_a_backend_knows` | `tests/portable.rs::the_inspection_backend_answers_with_cells_and_its_tables`, `the_inspection_overlay_is_drawn_into_the_grid` | the browser runtime answers `hello`, `realized` (each element, its tag and rectangle), `lifetimes` (the element census), and `capabilities` (this browser against the Web's capability and style tables, `/_rn/inspect.json`) through `rn.inspect`, reachable over the DevTools protocol: `rustnative-server/tests/checklist_browser.rs`; a server-interactive session's tree is the server's, inspectable there |
 
-**The Web column, stated plainly.** The Web backend is built (Web
-milestones A–K), and by this table's own rule it is not yet finished: rows
-4, 6, 8–16, 19, 22, and 26 hold no Web test. `BUILD_STATUS.md` and
-`PLAN.md` call it "built, with these rows owed" rather than complete.
+**What each column owes, stated plainly.** No backend is complete by this
+table's own rule: every column holds `—` in rows 23 and 24 (Milestone 67);
+Windows, Linux, Android, and the Web also in row 25, the headless model in
+rows 2 and 16, and the terminal in row 2.
+`docs/status.toml` records each backend's state and the share of its rows
+answered, and `tools/ratchets/claims.py` (CI's lint job) fails when that
+record, or any test this table names, disagrees with it.
 
 Owed by deferred backends (Milestones 33, 36, 37, and 70): their own column
 in this table, and in particular real safe areas and hinges (36, 70) and host
@@ -62,10 +65,7 @@ host's multitasking edges as gesture conflicts (6), size classes and window
 modes that change while running (11, 13), hardware-keyboard commands and the
 main menu (12), pointer styles as an approximated cursor mapping (19), and the
 style table and unit mapping of a separate target (20, 21). Its rows are
-planned in `docs/superpowers/plans/2026-10-04-ipados-milestone-70.md`. Owed
-on the Web: the rows marked `—`, among them the browser's safe-area insets,
-gesture arbitration against the browser's own (`touch-action`), and runtime
-token switches without a reload. Owed by every backend once Milestone 67 lands:
+planned in `docs/superpowers/plans/2026-10-04-ipados-milestone-70.md`. Owed by every backend once Milestone 67 lands:
 rows 23–25, which no backend satisfies yet; on Windows, row 25 is where
 Milestone 69's composition prototype is recorded, and row 21's unit mapping
 gains its per-monitor scaling there too.
