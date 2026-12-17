@@ -599,6 +599,82 @@ jobs:
           fi
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/gate/targets.py ${{ matrix.runner }}
 
+  public-api:
+    # Task 1.12: the public API of every published crate, as text, diffed
+    # against the committed snapshots in `docs/api/crates/` — an API change
+    # is a reviewed diff. Then the sealing audit and the `Result<_, String>`
+    # caps (`tools/ratchets/sealing.py`). Non-blocking until its first
+    # green run: the first run's artifact holds the first snapshots, which
+    # are committed by hand.
+    name: public API snapshots (nightly rustdoc)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      # Over the pinned `rust-toolchain.toml`: rustdoc's JSON is nightly-only.
+      RUSTUP_TOOLCHAIN: nightly-2026-12-01
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly-2026-12-01
+          targets: x86_64-pc-windows-msvc, aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: public-api
+      - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: cargo-public-api, with the pinned nightly as `nightly`
+        run: |
+          cargo install cargo-public-api --locked
+          rustup toolchain link nightly "$(rustc --print sysroot)"
+      - name: regenerate the snapshots
+        run: tools/ratchets/public-api.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: public-api-snapshots
+          path: docs/api/crates
+      - name: the snapshots are the committed ones
+        run: |
+          if [ -n "$(git status --porcelain -- docs/api/crates)" ]; then
+            git status --short -- docs/api/crates
+            git diff -- docs/api/crates | head -200
+            echo "public API changed: regenerate with tools/ratchets/public-api.sh and commit docs/api/crates;"
+            echo "bump the version if the change is breaking (docs/policy/stability.md)"
+            exit 1
+          fi
+      - name: the sealing audit and the Result<_, String> caps
+        if: always()
+        run: python3 -I tools/ratchets/sealing.py --self-test && python3 -I tools/ratchets/sealing.py
+
+  semver-checks:
+    # Task 1.12 step 3: semver checks against the last release. Off until
+    # the first `v0.1.0` tag (there is no release to compare with before
+    # it; the snapshot diff in `public-api` is the gate until then). To turn
+    # it on, delete the `if:` line (docs/policy/stability.md).
+    name: cargo semver-checks against the last release
+    if: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: semver-checks
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-semver-checks
+      - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: cargo semver-checks
+        run: cargo semver-checks --workspace --baseline-rev "$(git describe --tags --abbrev=0 --match 'v*')"
+
   coverage:
     # Plan task 1.8: line coverage of the portable crates, and at least 80 %
     # of the lines this push changed covered (compared with the previous

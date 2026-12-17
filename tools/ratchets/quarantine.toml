@@ -131,6 +131,13 @@ owner = "omar"
 expires = 2027-03-31
 reason = "new (task 1.8): report only until scores are reviewed into docs/quality/mutation-scores.md"
 
+[[gate]]
+workflow = "ci.yml"
+job = "public-api"
+owner = "omar"
+expires = 2027-01-31
+reason = "new (U26, task 1.12): its first run produces the first snapshots, committed by hand; blocking once they are in and a run is green"
+
 [[test]]
 name = "rustnative-conformance::the_core_modules_refer_only_up_the_module_map"
 owner = "omar"

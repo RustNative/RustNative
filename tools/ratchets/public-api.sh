@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Regenerates the public-API snapshots, `docs/api/crates/<crate>.txt`, one
+# per published crate (Task 1.12), with `cargo public-api --simplified`.
+# Needs `cargo install cargo-public-api --locked` and a nightly toolchain
+# named `nightly` (rustdoc's JSON output is nightly-only); CI's
+# `public-api` job runs it and fails when the result differs from the
+# committed files. The Windows and Android backends are described for
+# their own targets, where their API is.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+mkdir -p docs/api/crates
+for manifest in crates/*/Cargo.toml; do
+    crate="$(basename "$(dirname "$manifest")")"
+    if grep -q '^publish = false' "$manifest"; then continue; fi
+    case "$crate" in
+        rustnative-windows) target=(--target x86_64-pc-windows-msvc) ;;
+        rustnative-android) target=(--target aarch64-linux-android) ;;
+        *) target=() ;;
+    esac
+    echo "== $crate"
+    cargo public-api -p "$crate" --simplified "${target[@]}" > "docs/api/crates/$crate.txt"
+done

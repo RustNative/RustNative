@@ -1,0 +1,13 @@
+pub mod canary
+pub enum canary::Decided
+pub canary::Decided::One
+#[non_exhaustive] pub enum canary::Open
+pub enum canary::NewChoice
+pub canary::NewChoice::A
+pub trait canary::Implemented
+pub trait canary::Closed: canary::private::Sealed
+pub trait canary::NewHook
+pub fn canary::parse(text: &str) -> core::result::Result<canary::Decided, alloc::string::String>
+pub fn canary::load(text: &str) -> core::result::Result<(), alloc::string::String>
+pub fn canary::typed(text: &str) -> core::result::Result<(), canary::Error>
+impl core::clone::Clone for canary::Decided

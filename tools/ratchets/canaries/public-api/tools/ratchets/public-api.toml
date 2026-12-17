@@ -1,0 +1,4 @@
+# Canary: two Result<_, String> signatures against a cap of one.
+
+[string_errors]
+"canary" = 1
