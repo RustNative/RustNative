@@ -14,7 +14,13 @@ Set-Location (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 $out = if ($env:GATE_OUT) { $env:GATE_OUT } else { "target\gate" }
 New-Item -ItemType Directory -Force $out | Out-Null
 $log = Join-Path $out "$name.log"
-& cargo @cargoArgs *> $log
+# Windows PowerShell wraps each stderr line of a native command in an
+# error record ("cargo.exe : error: ...") and `*>` writes UTF-16; each
+# record's own line (its TargetObject) and UTF-8 keep the log readable and
+# the patterns below anchored.
+& cargo @cargoArgs 2>&1 | ForEach-Object {
+    if ($_ -is [System.Management.Automation.ErrorRecord]) { "$($_.TargetObject)" } else { "$_" }
+} | Out-File -Encoding utf8 $log
 $code = $LASTEXITCODE
 Select-String -Path $log -CaseSensitive -Pattern '\.\.\. FAILED|test result: FAILED|panicked at|^error(\[|:)|^warning:' |
     Select-Object -First 40 | ForEach-Object { $_.Line }
