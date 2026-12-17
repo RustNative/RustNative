@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use rustnative_core::api_schema::{ApiSchema, object};
-use rustnative_core::server_fn::ServerFn;
+use rustnative_core::server_fn::{ServerFn, ServerFnError, call};
+use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError};
 use rustnative_server::auth::passkey::Credential;
 use rustnative_server::auth::token::{Claims, TokenSigner};
 use rustnative_server::config::Secret;
@@ -128,6 +129,48 @@ async fn server_fn_v1_bodies_are_still_what_a_call_sends_and_reads() {
     assert_eq!(refused.status().as_u16(), frozen["refused_status"]);
     let body: Value = serde_json::from_slice(refused.body()).unwrap();
     assert_eq!(body, frozen["refused"], "a refusal's body is `{{\"error\": …}}`");
+}
+
+/// Answers a client call with the frozen bodies, after checking the call
+/// sent the frozen request to the frozen path: no server in between, so
+/// the client's encoding and decoding are what is checked.
+struct Frozen(Value);
+
+#[async_trait::async_trait]
+impl HttpService for Frozen {
+    async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        let frozen = &self.0;
+        assert_eq!(
+            request.url(),
+            format!("https://example.com{}", frozen["path"].as_str().unwrap())
+        );
+        let has = |name: &str| {
+            request.headers().iter().any(|(key, value)| key == name && value == "application/json")
+        };
+        assert!(has("content-type") && has("accept"), "{:?}", request.headers());
+        let sent: Value = serde_json::from_slice(request.body_bytes()).unwrap();
+        let (status, body) = if sent == frozen["request"] {
+            (200, &frozen["response"])
+        } else {
+            assert_eq!(sent, frozen["refused_request"], "the call encodes its input as frozen");
+            (u16::try_from(frozen["refused_status"].as_u64().unwrap()).unwrap(), &frozen["refused"])
+        };
+        Ok(HttpResponse::new(status, Vec::new(), body.to_string().into_bytes()))
+    }
+}
+
+#[tokio::test]
+async fn server_fn_v1_bodies_are_what_the_client_sends_and_reads() {
+    let frozen: Value =
+        serde_json::from_str(include_str!("fixtures/formats/server-fn-v1.json")).unwrap();
+    let http = Frozen(frozen);
+    let base = "https://example.com";
+    assert_eq!(call::<Sum>(&http, base, &Add { a: 2, b: 3 }, &[]).await, Ok(5));
+    assert_eq!(
+        call::<Sum>(&http, base, &Add { a: 0, b: 0 }, &[]).await,
+        Err(ServerFnError::Server { status: 400, message: "nothing to add".into() }),
+        "the client reads a refusal's `error`"
+    );
 }
 
 #[test]

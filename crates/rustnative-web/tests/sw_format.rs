@@ -72,10 +72,17 @@ fn rn_sw_v2_is_what_the_worker_opens_writes_and_reads() {
     assert!(SW_JS.contains("all.put({ ...saved, stale: true })"));
     assert_eq!(written, fixture_fields, "a queued call has exactly the fixture's fields");
 
-    // Every field the replay reads is one a version-2 call has.
-    for read in SW_JS.split("saved.").skip(1) {
-        let field: String = read.chars().take_while(|c| c.is_alphanumeric()).collect();
-        assert!(fixture_fields.contains(&field), "the worker reads `saved.{field}`, not in v2");
+    // Every field the worker reads from a stored call is one a version-2
+    // call has: as `saved` in the replay, and as `call` where it picks out
+    // the stale ones (`calls.filter((call) => call.stale)`).
+    let mut read_fields = BTreeSet::new();
+    for name in ["saved.", "call."] {
+        for read in SW_JS.split(name).skip(1) {
+            let field: String = read.chars().take_while(|c| c.is_alphanumeric()).collect();
+            assert!(fixture_fields.contains(&field), "the worker reads `{name}{field}`, not in v2");
+            read_fields.insert(format!("{name}{field}"));
+        }
     }
+    assert!(read_fields.contains("call.stale"), "{read_fields:?}");
     assert!(call["headers"].as_array().unwrap().iter().any(|pair| pair[0] == "x-rn-owner"));
 }
