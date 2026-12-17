@@ -27,3 +27,7 @@ default = []
 # Emits a model value as the Rust expression that constructs it — what the
 # `classes!`/`styles!` macros and `rustnative_build::compile_styles` write.
 tokens = ["dep:proc-macro2", "dep:quote"]
+
+[dev-dependencies]
+# Checks the vendored theme against the digest `VENDORED.md` records.
+sha2 = "0.10"

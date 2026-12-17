@@ -148,3 +148,7 @@ GTK backend's own tests (`--exclude rustnative-linux`); run them through
 - Keep async work owned by a task scope and never mutate component state from
   an executor thread.
 - Add tests for behavior changes, especially lifecycle and reentrancy cases.
+- Changing a format = new version + new fixture; old fixtures are never
+  edited. Every format something reads back is in `docs/formats.md`, with
+  its version field and fixtures; vendored data is in
+  `docs/vendored-data.md`.

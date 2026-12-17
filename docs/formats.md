@@ -1,0 +1,45 @@
+# Formats
+
+Every format RustNative writes that something else — a later version of the
+application, another process, another machine, a person — reads back
+(Task 1.9 of the layer-solidity plan). A format either carries a version,
+with a frozen fixture for each version that a test still loads, or is
+listed as unversioned with the task that versions it.
+
+**The rule** (also in `CONTRIBUTING.md`): changing a format is a new
+version and a new fixture; old fixtures are never edited. A fixture is
+today's representative value, written once, and its test asserts key
+fields, not just that decoding succeeded.
+
+## Versioned
+
+| Format | Owning module | Version field | Fixtures | Test |
+|---|---|---|---|---|
+| State file (`FileStateStore`, one file per key) | `crates/rustnative-core/src/services/file_state.rs` | magic `RNS1` = version 1; no magic = version 0 (Windows, before the checksum) | `crates/rustnative-core/tests/fixtures/state/v0.state`, `v1.state` | `fixture_v0_still_loads`, `fixture_v1_still_loads` (`tests/state_formats.rs`) |
+| Versioned value envelope (`VersionedStore`) | `crates/rustnative-data/src/migrate.rs` | `$version` in the envelope; a bare value is version 1 | `crates/rustnative-data/tests/fixtures/versioned-store/v1.json`, `v2.json` | `the_frozen_store_formats_still_load` (`tests/persistence.rs`) |
+| Inspection protocol (line-delimited JSON over TCP) | `crates/rustnative-core/src/inspect/server.rs`, `inspect/mod.rs` | `version` in every request envelope = `PROTOCOL_VERSION` (1); another version is answered with an error | `crates/rustnative-core/tests/fixtures/inspect/v1.jsonl` | `fixture_v1_still_loads`, `the_current_protocol_has_a_fixture` (`tests/inspect_format.rs`) |
+| Update manifest | `crates/rustnative-update/src/lib.rs` | implicit: version 2 signs a `size`; version 1 (none) is refused by design, so every download is bounded | `crates/rustnative-update/tests/fixtures/manifest/v1.json`, `v2.json` | `the_version_1_fixture_is_refused_and_version_2_loads` (`tests/refusals.rs`) |
+| Update records (a model's `current`) | `crates/rustnative-update/src/lib.rs` | implicit: version 1 wrote any string, version 2 a strict version | `crates/rustnative-update/tests/fixtures/records/v1/current` | `a_model_recorded_before_strict_versions_keeps_updating` (`tests/refusals.rs`); version 2 is what every other test there writes |
+| Device payloads (`Versioned<T>`, desired/reported) | `crates/rustnative-sync/src/device.rs` | implicit, version 1 (the payload's `version` field is the state's version, not the format's); `Versioned<T>` is the shape | `crates/rustnative-sync/tests/fixtures/device/versioned-v1.json` | `the_version_1_payload_still_reads_and_writes_the_same` (`tests/twin.rs`) |
+| Durable workflow journal (SQL tables `_workflow*`) | `crates/rustnative-durable/src/workflow.rs` | implicit, by columns: version 1 lacks the lease, retry, retention, and `ok` columns; `LocalEngine::new` migrates it in place | `crates/rustnative-durable/tests/fixtures/workflow-journal-v1.sql`, `workflow-journal-v2.sql` | `a_version_1_journal_resumes_after_the_migration`, `fixture_v2_still_loads` (`tests/workflows.rs`) |
+
+## Unversioned
+
+Each needs a version before its next shape change; adding it is a format
+change of its own (a commit with a migration and the first fixture). The
+owning unit of the layer-solidity plan does it.
+
+| Format | Owning module | Today | Follow-up (unit) |
+|---|---|---|---|
+| Persisted component values | `crates/rustnative-core/src/persistence` | the application's JSON, tolerant of added `#[serde(default)]` fields; key paths start with the window's state key | by design: an application versions its own values with `VersionedStore` (above); no framework version |
+| Wire tree (`WireNode`) | `crates/rustnative-core/src/wire.rs` | JSON; client and server ship together | version with the Live wire (U37) |
+| Deferred diagnostics frames | `crates/rustnative-core/src/inspect/compact.rs` | LEB128 frames against a `FormatTable` both sides share | a table id or version in the frame stream (U37) |
+| Crash report | `crates/rustnative-core/src/crash.rs` | JSON; `contained` added with `#[serde(default)]` | a `format` field and a fixture, read by `rustnative crash` (U37) |
+| Live wire (`ClientFrame`, `ServerFrame`, sealed state) | `crates/rustnative-sync/src/live.rs` | JSON frames; a page from an older deploy talks to a newer server | a protocol version in `hello` (U47) |
+| Session cookie | `crates/rustnative-server/src/auth/session.rs` | AES-256-GCM over JSON; `id` and `issued` added with `#[serde(default)]` | a version byte before the nonce (U47) |
+| Offline mutation queue | `crates/rustnative-data/src/mutation.rs` (`OFFLINE_QUEUE_KEY`) | JSON list; keys and expiry added with `#[serde(default)]` | a versioned envelope (U46) |
+| Actor storage and events tables | `crates/rustnative-durable/src/actor.rs`, `events.rs` | one schema so far | the journal's migrate-in-place pattern on the first change (U47) |
+| Budget files | `budgets/*.toml`, `budgets/SCHEMA.md` | TOML: `target` and a `[budget]` table of keys | a `schema` key (U49) |
+| `rustnative.toml` | `crates/rustnative/src/config.rs` | TOML; read by the same CLI version that writes it | a `schema` key when a key changes meaning (U49) |
+| Interface descriptions (`.ril`) | `crates/rustnative-interop/src/idl.rs` | source text, hand-written | a `version` statement when the grammar changes (U39) |
+| `docs/api/framework.json` | `crates/rustnative/src/describe.rs` | generated, committed, diffed by a test | read only by tools in this repository; regenerated, never migrated |

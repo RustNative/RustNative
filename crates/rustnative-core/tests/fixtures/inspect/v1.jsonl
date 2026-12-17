@@ -1,0 +1,9 @@
+{"token":"0123456789abcdef","version":1,"request":{"request":"hello"}}
+{"token":"0123456789abcdef","version":1,"request":{"request":"tree","window":2}}
+{"token":"0123456789abcdef","version":1,"request":{"request":"state","path":"main/editor"}}
+{"token":"0123456789abcdef","version":1,"request":{"request":"set_state","path":"main/editor","field":"draft","value":"Dear Ada,"}}
+{"token":"0123456789abcdef","version":1,"request":{"request":"trace","since":40}}
+{"token":"0123456789abcdef","version":1,"request":{"request":"start_recording","redact":["password"]}}
+{"token":"0123456789abcdef","version":1,"request":{"request":"quit"}}
+{"ok":{"version":1,"backend":"headless","windows":[1,2]}}
+{"error":"wrong token"}

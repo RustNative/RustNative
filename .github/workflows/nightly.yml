@@ -115,6 +115,7 @@ jobs:
     # Plan task 1.5: every property test at 100 000 cases. Property tests
     # live in a `property` module (so `-- property` selects them), apart
     # from `rustnative-core`'s `property_tests` file, which is nothing else.
+    # Then the vendored data's staleness (E8).
     name: property tests (100 000 cases)
     if: github.event.schedule != '0 3 * * 0'
     runs-on: ubuntu-latest
@@ -133,6 +134,23 @@ jobs:
         run: cargo test --workspace --exclude rustnative-linux --release -- property
       - name: rustnative-core property_tests
         run: cargo test -p rustnative-core --release --test property_tests
+      # Checks that need a build and fit beside the property tests
+      # rather than in a slot of their own (docs/quality/ci-budget.md).
+      # Gap E8: the committed Unicode width table is what the generator
+      # makes from Unicode 17.0.0's files (docs/vendored-data.md).
+      - name: Unicode 17.0.0's character data
+        if: always()
+        run: |
+          mkdir -p ucd
+          base=https://www.unicode.org/Public/17.0.0/ucd
+          curl -fsSL -o ucd/EastAsianWidth.txt "$base/EastAsianWidth.txt"
+          curl -fsSL -o ucd/emoji-data.txt "$base/emoji/emoji-data.txt"
+          curl -fsSL -o ucd/DerivedGeneralCategory.txt "$base/extracted/DerivedGeneralCategory.txt"
+      - name: the vendored width table is not stale
+        if: always()
+        run: |
+          RUSTNATIVE_UCD_DIR="$PWD/ucd" cargo test -p rustnative-tui --release --lib -- --ignored --exact width::generate::regenerate
+          git diff --exit-code -- crates/rustnative-tui/src/width/table.rs
 
   miri:
     # Plan task 1.14: the pure-Rust crates' tests under Miri, which reports

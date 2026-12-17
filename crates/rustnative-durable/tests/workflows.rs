@@ -308,6 +308,21 @@ async fn a_dead_runners_lease_expires_and_another_runner_carries_on() {
     assert_eq!(keys[0], keys[1], "the retry repeats the idempotency key");
 }
 
+// Task 1.9: the current (version 2) journal, frozen, still resumes: an
+// expired lease is taken over and the recorded step is not run again.
+#[tokio::test]
+async fn fixture_v2_still_loads() {
+    let reserved = Arc::new(AtomicU32::new(0));
+    let db = Db::memory("workflow-journal-v2", 1).unwrap();
+    db.get().execute_batch(include_str!("fixtures/workflow-journal-v2.sql")).unwrap();
+    let clock = Arc::new(AtomicU64::new(2000));
+    let engine =
+        LocalEngine::new(db).unwrap().with_clock(clock).register(Fixture(Arc::clone(&reserved)));
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("order-2").unwrap(), Some(Status::Completed("8".into())));
+    assert_eq!(reserved.load(Ordering::SeqCst), 0, "the recorded step was not run again");
+}
+
 /// The fixture's workflow: reserve, sleep, ship.
 struct Fixture(Arc<AtomicU32>);
 
