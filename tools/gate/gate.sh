@@ -3,9 +3,10 @@
 #
 #   tools/gate/gate.sh [lint|notest|full]      (default: full)
 #
-#   lint    (or `quick`) fmt, clippy, the ratchets and quarantine, the
-#           documents' claims, pinned actions, and the claimed-targets list
-#           — what CI's `lint` job runs
+#   lint    (or `quick`) fmt, clippy (and release clippy for the crates with
+#           debug-only code), the ratchets and quarantine, the documents'
+#           claims, pinned actions, and the claimed-targets list — what CI's
+#           `lint` job runs
 #   notest  lint, then rustdoc, the MSRV build, and cargo-deny
 #   full    notest plus the workspace tests; on Linux the GTK backend's
 #           tests run under `tools/linux-session.sh`, once per display
@@ -112,6 +113,9 @@ linux_backend() {
 
 step fmt cargo fmt --all -- --check
 step clippy cargo clippy --workspace --all-targets --all-features -- -D warnings
+# Release drops `cfg(debug_assertions)` code: the crates that have some must
+# still build without warnings there (CI's release jobs run -D warnings).
+step clippy-release cargo clippy --release -p rustnative-core -p rustnative-headless -p rustnative-windows --all-targets --all-features -- -D warnings
 step ratchets ratchets
 step quarantine quarantine
 step claims claims
