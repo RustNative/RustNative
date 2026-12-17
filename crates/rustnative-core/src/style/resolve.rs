@@ -206,7 +206,9 @@ fn size(value: &StyleValue, rem_px: f64, em_px: f64) -> Option<SizeMode> {
     match value {
         StyleValue::Keyword(Keyword::Auto) => Some(SizeMode::Auto),
         StyleValue::Keyword(Keyword::Fill) => Some(SizeMode::Fill),
-        _ => px(value, rem_px, em_px).map(SizeMode::Fixed),
+        // A negative width or height is invalid CSS: the declaration is
+        // ignored, as a browser ignores it.
+        _ => px(value, rem_px, em_px).and_then(|px| u32::try_from(px).ok()).map(SizeMode::Fixed),
     }
 }
 

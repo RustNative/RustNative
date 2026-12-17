@@ -507,8 +507,8 @@ impl Component for Chart {
         let (width, height) = self.size();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "pixel sizes")]
         let layout = LayoutStyle::new()
-            .width(SizeMode::Fixed(width as i32))
-            .height(SizeMode::Fixed(height as i32));
+            .width(SizeMode::Fixed(width as u32))
+            .height(SizeMode::Fixed(height as u32));
         let focused = self.focused.map_or_else(
             || self.strings.chart_hint.clone(),
             |(series, index)| self.announcement(series, index),

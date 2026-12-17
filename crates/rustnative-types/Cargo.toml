@@ -22,3 +22,7 @@ default = []
 # Serialization for targets that persist or transmit these values; the core
 # enables it, a bare-metal build need not.
 serde = ["dep:serde"]
+
+[dev-dependencies]
+proptest = "1"
+serde_json = "1"

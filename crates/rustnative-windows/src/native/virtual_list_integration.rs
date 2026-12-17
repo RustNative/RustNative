@@ -42,7 +42,7 @@ struct Rows {
     inserted_above: usize,
     estimated: bool,
     /// How tall each row asks to be, for the estimated-extent test.
-    row_height: i32,
+    row_height: u32,
 }
 
 impl Rows {

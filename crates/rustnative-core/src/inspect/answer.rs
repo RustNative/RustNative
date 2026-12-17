@@ -504,7 +504,7 @@ fn size_reason(axis: &str, mode: SizeMode, value: i32, available: Option<i32>) -
             ),
             None => format!("{axis} Fill: takes the whole window's {axis} ({value})"),
         },
-        SizeMode::Fixed(fixed) if fixed == value => {
+        SizeMode::Fixed(fixed) if i32::try_from(fixed) == Ok(value) => {
             format!("{axis} Fixed({fixed}): exactly {fixed}")
         }
         SizeMode::Fixed(fixed) => {

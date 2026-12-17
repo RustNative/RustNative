@@ -2675,7 +2675,9 @@ dependencies = [
 name = "rustnative-types"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

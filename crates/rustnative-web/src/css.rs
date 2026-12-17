@@ -171,7 +171,7 @@ fn insets(out: &mut String, property: &str, insets: EdgeInsets) {
 fn main_axis(out: &mut String, property: &str, mode: SizeMode) {
     match mode {
         SizeMode::Fixed(value) => {
-            let _ = write!(out, "flex:0 0 auto;{property}:{}px;", value.max(0));
+            let _ = write!(out, "flex:0 0 auto;{property}:{value}px;");
         }
         SizeMode::Auto => out.push_str("flex:0 0 auto;"),
         // The engine gives a filling child its natural size plus an equal
@@ -196,8 +196,7 @@ fn cross_axis(out: &mut String, property: &str, mode: SizeMode, alignment: Align
                 if alignment == Alignment::Stretch { Alignment::Start } else { alignment };
             let _ = write!(
                 out,
-                "{property}:{}px;max-{property}:100%;align-self:{};",
-                value.max(0),
+                "{property}:{value}px;max-{property}:100%;align-self:{};",
                 align_css(alignment)
             );
         }
@@ -229,8 +228,7 @@ pub fn layout_css(layout: &LayoutStyle, flow: Flow, container: &Container<'_>) -
                 if let SizeMode::Fixed(value) = mode {
                     let _ = write!(
                         out,
-                        "{property}:{}px;max-{property}:100%;{self_property}:start;",
-                        value.max(0)
+                        "{property}:{value}px;max-{property}:100%;{self_property}:start;"
                     );
                 }
             }
@@ -250,13 +248,13 @@ pub fn layout_css(layout: &LayoutStyle, flow: Flow, container: &Container<'_>) -
             // and grows with its content, which the document then scrolls.
             match layout.height {
                 SizeMode::Fixed(value) => {
-                    let _ = write!(out, "flex:0 0 auto;height:{}px;", value.max(0));
+                    let _ = write!(out, "flex:0 0 auto;height:{value}px;");
                 }
                 SizeMode::Auto | SizeMode::Fill => out.push_str("flex:1 0 auto;"),
             }
             match layout.width {
                 SizeMode::Fixed(value) => {
-                    let _ = write!(out, "width:{}px;align-self:flex-start;", value.max(0));
+                    let _ = write!(out, "width:{value}px;align-self:flex-start;");
                 }
                 SizeMode::Auto | SizeMode::Fill => out.push_str("align-self:stretch;"),
             }
@@ -513,7 +511,7 @@ fn size_mode_value(mode: SizeMode) -> SizeValue {
     match mode {
         SizeMode::Auto => SizeValue::Auto,
         SizeMode::Fill => SizeValue::Fill,
-        SizeMode::Fixed(value) => SizeValue::Length(format!("{}px", value.max(0))),
+        SizeMode::Fixed(value) => SizeValue::Length(format!("{value}px")),
     }
 }
 

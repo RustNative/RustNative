@@ -908,8 +908,8 @@ fn paint_control(
                     rustnative_core::RectF::new(
                         0.0,
                         0.0,
-                        f32::from(u16::try_from(node.rect.width.max(0)).unwrap_or(u16::MAX)),
-                        f32::from(u16::try_from(node.rect.height.max(0)).unwrap_or(u16::MAX)),
+                        f32::from(u16::try_from(node.rect.size().width).unwrap_or(u16::MAX)),
+                        f32::from(u16::try_from(node.rect.size().height).unwrap_or(u16::MAX)),
                     ),
                 );
                 let mut target = CellTarget { grid, clip, context };

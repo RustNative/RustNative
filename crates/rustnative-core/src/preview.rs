@@ -333,7 +333,7 @@ impl Component for PreviewFrame {
             "preview-frame",
             [previewed],
             LayoutStyle::new()
-                .width(SizeMode::Fixed(i32::try_from(configuration.width).unwrap_or(i32::MAX)))
+                .width(SizeMode::Fixed(configuration.width))
                 .direction(configuration.direction),
             crate::layout::ColumnStyle::new(),
         )

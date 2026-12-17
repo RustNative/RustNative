@@ -145,12 +145,7 @@ impl Renderer {
 
     /// A node's laid-out size, if it has been laid out.
     pub(crate) fn layout_size(&self, id: NodeId) -> Option<Size> {
-        self.layout.get(&id).map(|rect| {
-            Size::new(
-                u32::try_from(rect.width.max(0)).unwrap_or(0),
-                u32::try_from(rect.height.max(0)).unwrap_or(0),
-            )
-        })
+        self.layout.get(&id).map(|rect| rect.size())
     }
 
     /// Every laid-out node's rectangle, in its parent's coordinates

@@ -1,22 +1,48 @@
 //! Plain geometric and layout-direction value types.
 //!
 //! These are intentionally simple public-field data carriers rather than
-//! encapsulated types with accessor methods: they have no invariants beyond
-//! "these are numbers", every arithmetic consumer (the layout engine, both
-//! crates' tests, a platform backend translating a `Rect` into a native
-//! placement call) needs unrestricted field access, and getters here would
-//! add call-site noise without protecting anything — the same reasoning the
-//! Rust ecosystem generally applies to types like `std::ops::Range` or a
-//! `Point { x, y }`. Contrast this with `rustnative_core::Constraints`, whose fields *do* carry a real invariant (`min <= max`) and
-//! are therefore private.
+//! encapsulated types with accessor methods: every arithmetic consumer (the
+//! layout engine, both crates' tests, a platform backend translating a
+//! `Rect` into a native placement call) needs unrestricted field access,
+//! and getters here would add call-site noise without protecting anything —
+//! the same reasoning the Rust ecosystem generally applies to types like
+//! `std::ops::Range` or a `Point { x, y }`. Contrast this with
+//! `rustnative_core::Constraints`, whose fields *do* carry a real invariant
+//! (`min <= max`) and are therefore private.
+//!
+//! # Values the types allow and what they mean
+//!
+//! Where a size is meant and nothing negative makes sense, the type is
+//! unsigned, so no consumer has a negative one to handle: [`Size`] and
+//! [`SizeMode::Fixed`]. The signed fields that remain, and what a value
+//! outside the obvious range means:
+//!
+//! - [`Rect`] and [`Point`] coordinates are signed because a child can sit
+//!   left of or above its parent's origin (scrolled, or pulled out by a
+//!   negative margin).
+//! - A [`Rect`]'s `width`/`height` are signed so that coordinate arithmetic
+//!   (`x + width`) stays in one type. The layout engine never produces a
+//!   negative one; a negative extent means an empty rectangle, and
+//!   [`Rect::size`] is the one place that reads it so.
+//! - [`EdgeInsets`] are signed because a negative margin is meaningful: it
+//!   pulls a node toward its neighbour, as in CSS (`margin-top: -4px`,
+//!   `-mt-1`).
+//! - A [`Size`] wider or taller than `i32::MAX` does not fit a [`Rect`];
+//!   the layout engine saturates it at `i32::MAX`.
+//!
+//! With the `serde` feature, every field and variant has its serialized
+//! name written out, so renaming one in Rust does not change a stored or
+//! transmitted format (`tests/serialized.rs` pins each form).
 
 /// A size in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Size {
     /// The width, in logical pixels.
+    #[cfg_attr(feature = "serde", serde(rename = "width"))]
     pub width: u32,
     /// The height, in logical pixels.
+    #[cfg_attr(feature = "serde", serde(rename = "height"))]
     pub height: u32,
 }
 
@@ -34,12 +60,17 @@ impl Size {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rect {
     /// The x-coordinate of the rectangle's top-left corner.
+    #[cfg_attr(feature = "serde", serde(rename = "x"))]
     pub x: i32,
     /// The y-coordinate of the rectangle's top-left corner.
+    #[cfg_attr(feature = "serde", serde(rename = "y"))]
     pub y: i32,
-    /// The rectangle's width.
+    /// The rectangle's width; a negative width is empty (see
+    /// [`Rect::size`]).
+    #[cfg_attr(feature = "serde", serde(rename = "width"))]
     pub width: i32,
-    /// The rectangle's height.
+    /// The rectangle's height; a negative height is empty.
+    #[cfg_attr(feature = "serde", serde(rename = "height"))]
     pub height: i32,
 }
 
@@ -49,6 +80,15 @@ impl Rect {
     pub const fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
         Self { x, y, width, height }
     }
+
+    /// The rectangle's size, a negative width or height read as zero.
+    #[must_use]
+    pub const fn size(self) -> Size {
+        const fn extent(value: i32) -> u32 {
+            if value < 0 { 0 } else { value.unsigned_abs() }
+        }
+        Size::new(extent(self.width), extent(self.height))
+    }
 }
 
 /// How a node's width or height along one axis is determined.
@@ -57,10 +97,13 @@ impl Rect {
 pub enum SizeMode {
     /// Sized to fit the node's content.
     #[default]
+    #[cfg_attr(feature = "serde", serde(rename = "Auto"))]
     Auto,
-    /// Sized to an exact value, in logical pixels.
-    Fixed(i32),
+    /// Sized to an exact value, in logical pixels; never negative.
+    #[cfg_attr(feature = "serde", serde(rename = "Fixed"))]
+    Fixed(u32),
     /// Sized to fill the remaining space its parent offers.
+    #[cfg_attr(feature = "serde", serde(rename = "Fill"))]
     Fill,
 }
 
@@ -69,13 +112,17 @@ pub enum SizeMode {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Alignment {
     /// Aligned to the start of the cross axis.
+    #[cfg_attr(feature = "serde", serde(rename = "Start"))]
     Start,
     /// Centered on the cross axis.
+    #[cfg_attr(feature = "serde", serde(rename = "Center"))]
     Center,
     /// Aligned to the end of the cross axis.
+    #[cfg_attr(feature = "serde", serde(rename = "End"))]
     End,
     /// Stretched to fill the cross axis.
     #[default]
+    #[cfg_attr(feature = "serde", serde(rename = "Stretch"))]
     Stretch,
 }
 
@@ -84,8 +131,10 @@ pub enum Alignment {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Point {
     /// The x-coordinate.
+    #[cfg_attr(feature = "serde", serde(rename = "x"))]
     pub x: i32,
     /// The y-coordinate.
+    #[cfg_attr(feature = "serde", serde(rename = "y"))]
     pub y: i32,
 }
 
@@ -102,11 +151,14 @@ impl Point {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Overflow {
     /// Content is drawn even where it exceeds the container's bounds.
+    #[cfg_attr(feature = "serde", serde(rename = "Visible"))]
     Visible,
     /// Content beyond the container's bounds is clipped.
     #[default]
+    #[cfg_attr(feature = "serde", serde(rename = "Clip"))]
     Clip,
     /// Content beyond the container's bounds is reachable by scrolling.
+    #[cfg_attr(feature = "serde", serde(rename = "Scroll"))]
     Scroll,
 }
 
@@ -115,14 +167,18 @@ pub enum Overflow {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EdgeInsets {
     /// The top inset.
+    #[cfg_attr(feature = "serde", serde(rename = "top"))]
     pub top: i32,
     /// The inset at the end of a line of text: the right in a
     /// left-to-right layout, the left in a right-to-left one.
+    #[cfg_attr(feature = "serde", serde(rename = "end"))]
     pub end: i32,
     /// The bottom inset.
+    #[cfg_attr(feature = "serde", serde(rename = "bottom"))]
     pub bottom: i32,
     /// The inset at the start of a line of text: the left in a
     /// left-to-right layout, the right in a right-to-left one.
+    #[cfg_attr(feature = "serde", serde(rename = "start"))]
     pub start: i32,
 }
 
@@ -192,8 +248,10 @@ impl EdgeInsets {
 pub enum LayoutDirection {
     /// Left to right: Latin, Cyrillic, Greek, CJK, Devanagari, …
     #[default]
+    #[cfg_attr(feature = "serde", serde(rename = "Ltr"))]
     Ltr,
     /// Right to left: Arabic, Hebrew, Persian, Urdu, …
+    #[cfg_attr(feature = "serde", serde(rename = "Rtl"))]
     Rtl,
 }
 

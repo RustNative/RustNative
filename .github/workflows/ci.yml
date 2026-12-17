@@ -247,6 +247,8 @@ jobs:
           targets: thumbv7em-none-eabihf
       - name: cargo build rustnative-types (bare metal)
         run: cargo build -p rustnative-types --target thumbv7em-none-eabihf
+      - name: cargo build rustnative-types (bare metal, serde)
+        run: cargo build -p rustnative-types --target thumbv7em-none-eabihf --features serde
 
   headless:
     # Milestone 45: the application layer's component, interaction, golden,

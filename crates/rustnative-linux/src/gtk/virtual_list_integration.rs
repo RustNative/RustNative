@@ -35,7 +35,7 @@ struct Rows {
     range: VirtualRange,
     inserted_above: usize,
     estimated: bool,
-    row_height: i32,
+    row_height: u32,
 }
 
 impl Rows {

@@ -57,7 +57,7 @@ struct Probe {
     bars: Vec<&'static str>,
 }
 
-fn fixed(width: i32, height: i32) -> LayoutStyle {
+fn fixed(width: u32, height: u32) -> LayoutStyle {
     LayoutStyle::new().width(SizeMode::Fixed(width)).height(SizeMode::Fixed(height))
 }
 

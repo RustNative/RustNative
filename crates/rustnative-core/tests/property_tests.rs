@@ -163,7 +163,7 @@ proptest! {
 // ---------------------------------------------------------------------
 
 fn size_mode() -> impl Strategy<Value = SizeMode> {
-    prop_oneof![Just(SizeMode::Auto), Just(SizeMode::Fill), (0i32..2000).prop_map(SizeMode::Fixed)]
+    prop_oneof![Just(SizeMode::Auto), Just(SizeMode::Fill), (0u32..2000).prop_map(SizeMode::Fixed)]
 }
 
 fn layout_style() -> impl Strategy<Value = LayoutStyle> {
@@ -347,12 +347,7 @@ proptest! {
             let (rect_width, rect_height) = output
                 .rects
                 .get(id)
-                .map_or((0, 0), |rect| {
-                    (
-                        u32::try_from(rect.width.max(0)).unwrap_or(0),
-                        u32::try_from(rect.height.max(0)).unwrap_or(0),
-                    )
-                });
+                .map_or((0, 0), |rect| (rect.size().width, rect.size().height));
             prop_assert!(
                 range.width == 0 || content.width > rect_width,
                 "node {:?} reports a horizontal scroll range of {} with content {} in a \
@@ -414,7 +409,7 @@ mod layout_laws {
         prop_oneof![
             Just(SizeMode::Auto),
             Just(SizeMode::Fill),
-            (0i32..400).prop_map(SizeMode::Fixed)
+            (0u32..400).prop_map(SizeMode::Fixed)
         ]
     }
 
@@ -546,7 +541,7 @@ mod layout_laws {
         /// pushing the filling child past the edge.
         #[test]
         fn a_filling_child_takes_exactly_what_is_left(
-            fixed in proptest::collection::vec(0i32..300, 0..4),
+            fixed in proptest::collection::vec(0u32..300, 0..4),
             margin in 0i32..12,
         ) {
             let mut shapes = fixed
@@ -604,13 +599,13 @@ mod layout_laws {
             count in 1usize..60,
             estimate in 1u32..40,
             first in 0usize..60,
-            heights in proptest::collection::vec((0i32..50, 0i32..8), 1..12),
-            edit in (0usize..12, 0i32..50),
+            heights in proptest::collection::vec((0u32..50, 0i32..8), 1..12),
+            edit in (0usize..12, 0u32..50),
         ) {
             let first = first.min(count - 1);
             let window = heights.len().min(count - first);
             let list = NodeId::from_key("list");
-            let build = |heights: &[(i32, i32)]| {
+            let build = |heights: &[(u32, i32)]| {
                 let items = heights[..window].iter().enumerate().map(|(offset, (height, margin))| {
                     Node::column_with_layout(
                         format!("item-{}", first + offset),
@@ -652,7 +647,7 @@ mod layout_laws {
             // In full: a cache that knows every final slot from the start.
             let mut fresh = ExtentCache::new(count, ItemExtent::Estimated(estimate));
             for (offset, (height, margin)) in edited[..window].iter().enumerate() {
-                fresh.record(first + offset, u32::try_from(height + margin + 1).expect("small"));
+                fresh.record(first + offset, height + margin.unsigned_abs() + 1);
             }
             prop_assert_eq!(incremental.rects, pass(&snapshot, &fresh).rects);
         }
@@ -687,8 +682,8 @@ mod layout_laws {
             const EXTREMES: [i32; 4] = [0, 1, i32::MAX, i32::MAX - 1];
             let value = |index: usize| EXTREMES[pick[index]];
             let layout_style = LayoutStyle::new()
-                .width(SizeMode::Fixed(value(0)))
-                .height(SizeMode::Fixed(value(1)))
+                .width(SizeMode::Fixed(value(0).unsigned_abs()))
+                .height(SizeMode::Fixed(value(1).unsigned_abs()))
                 .margin(EdgeInsets::all(value(2)))
                 .constraints(
                     Constraints::new()

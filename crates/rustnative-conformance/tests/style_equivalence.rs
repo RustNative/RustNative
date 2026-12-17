@@ -391,6 +391,17 @@ fn rem_follows_the_text_scale() {
     assert_eq!(tree.view().layout().width, SizeMode::Fixed(24));
 }
 
+// L0-F4: a negative size is invalid CSS, so the declaration is ignored, as
+// a browser ignores it, rather than reaching layout as a negative size.
+#[test]
+fn a_negative_width_or_height_is_ignored() {
+    let unstyled = resolved(label());
+    let node = resolved(label().with_declarations(styles!("width: -4px")));
+    assert_eq!(node.layout(), unstyled.layout());
+    let node = resolved(label().with_declarations(styles!("height: -1rem")));
+    assert_eq!(node.layout(), unstyled.layout());
+}
+
 #[test]
 fn a_theme_switch_re_resolves_every_token() {
     let mut tree = ComponentTree::new(Show(label().with_class(classes!("bg-blue-500 p-2"))));

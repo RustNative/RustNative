@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn color_from_packed_hex_matches_rgb_components() {
-        let color = Color::from(0xFF_00_FF);
-        assert_eq!(color, Color::rgb(0xFF, 0x00, 0xFF));
+        let color = Color::from_rgb_u32(0xFF_00_FF);
+        assert_eq!(color, Some(Color::rgb(0xFF, 0x00, 0xFF)));
     }
 }

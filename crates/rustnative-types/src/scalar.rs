@@ -1,13 +1,22 @@
 //! Totally ordered scalars.
 
-/// A finite `f32` with total equality, so input payloads that are
-/// inherently fractional (pen pressure, pinch scale, stick deflection) can
-/// live inside `rustnative_core::Event`, which is `Eq`.
+use core::cmp::Ordering;
+
+/// A finite `f32` with total equality and a total order, so input payloads
+/// that are inherently fractional (pen pressure, pinch scale, stick
+/// deflection) can live inside `rustnative_core::Event`, which is `Eq`, and
+/// be sorted or used as `BTreeMap` keys.
 ///
-/// `NaN` is not representable: [`Scalar::new`] maps it to `0.0`, and `-0.0`
-/// is normalized to `0.0`, which is what makes bitwise equality a lawful
-/// `Eq`. Platform input APIs never legitimately produce `NaN`; one arriving
-/// anyway is a driver bug this type absorbs rather than propagates.
+/// Only finite values other than `-0.0` are representable: [`Scalar::new`]
+/// maps `NaN` to `0.0`, `-0.0` to `0.0`, and `±∞` to `±f32::MAX`, the
+/// nearest finite value of the same sign. That is what makes bitwise
+/// equality a lawful `Eq`, and [`f32::total_cmp`] a lawful `Ord` that agrees
+/// with it and with the numbers' own order. Platform input APIs never
+/// legitimately produce `NaN` or an infinity; one arriving anyway is a
+/// driver bug this type absorbs rather than propagates.
+///
+/// `Scalar` implements no `Deserialize`: a derived one would let `NaN` and
+/// `-0.0` in around [`Scalar::new`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Scalar(f32);
 
@@ -17,10 +26,15 @@ impl Scalar {
     /// `1.0`.
     pub const ONE: Self = Self(1.0);
 
-    /// Wraps `value`, mapping `NaN` and `-0.0` to `0.0`.
+    /// Wraps `value`, mapping `NaN` and `-0.0` to `0.0` and `±∞` to
+    /// `±f32::MAX`.
     #[must_use]
     pub fn new(value: f32) -> Self {
-        if value.is_nan() || value == 0.0 { Self(0.0) } else { Self(value) }
+        if value.is_nan() || value == 0.0 {
+            Self(0.0)
+        } else {
+            Self(value.clamp(-f32::MAX, f32::MAX))
+        }
     }
 
     /// The wrapped value.
@@ -37,6 +51,18 @@ impl PartialEq for Scalar {
 }
 
 impl Eq for Scalar {}
+
+impl Ord for Scalar {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl PartialOrd for Scalar {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 impl core::hash::Hash for Scalar {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {

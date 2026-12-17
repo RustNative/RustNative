@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use rustnative_core::{
-    AnimatedProperty, AnimatedValue, Frame, NodeId, Point, Rect, Size, Transition, TreeDiff, TreeOp,
+    AnimatedProperty, AnimatedValue, Frame, NodeId, Point, Rect, Transition, TreeDiff, TreeOp,
 };
 
 use super::controls;
@@ -23,13 +23,6 @@ pub(crate) struct TransitionRequest {
     pub(crate) from: AnimatedValue,
     pub(crate) to: AnimatedValue,
     pub(crate) transition: Transition,
-}
-
-fn size_of(rect: Rect) -> Size {
-    Size::new(
-        u32::try_from(rect.width.max(0)).unwrap_or(0),
-        u32::try_from(rect.height.max(0)).unwrap_or(0),
-    )
 }
 
 impl Renderer {
@@ -128,8 +121,8 @@ impl Renderer {
                         AnimatedValue::Offset(Point::new(new.x, new.y)),
                     ),
                     AnimatedProperty::Size => (
-                        AnimatedValue::Size(overrides.size.unwrap_or(size_of(previous))),
-                        AnimatedValue::Size(size_of(new)),
+                        AnimatedValue::Size(overrides.size.unwrap_or(previous.size())),
+                        AnimatedValue::Size(new.size()),
                     ),
                     _ => continue,
                 };
@@ -159,8 +152,8 @@ impl Renderer {
             geometry.push(TransitionRequest {
                 node: matched.node,
                 property: AnimatedProperty::Size,
-                from: AnimatedValue::Size(size_of(from)),
-                to: AnimatedValue::Size(size_of(new)),
+                from: AnimatedValue::Size(from.size()),
+                to: AnimatedValue::Size(new.size()),
                 transition: matched.transition,
             });
         }
@@ -186,7 +179,7 @@ impl Renderer {
             }
             AnimatedProperty::Size => {
                 let rect = self.placed.get(&node).copied()?;
-                AnimatedValue::Size(overrides.size.unwrap_or(size_of(rect)))
+                AnimatedValue::Size(overrides.size.unwrap_or(rect.size()))
             }
             AnimatedProperty::Translation => {
                 AnimatedValue::Offset(overrides.translation.unwrap_or(Point::new(0, 0)))

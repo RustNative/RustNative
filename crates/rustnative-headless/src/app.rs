@@ -976,13 +976,7 @@ impl HeadlessApp {
                     .into_iter()
                     .filter_map(|node| {
                         let rect = tree.get(node)?.rect;
-                        Some((
-                            node,
-                            Size::new(
-                                u32::try_from(rect.width.max(0)).unwrap_or(0),
-                                u32::try_from(rect.height.max(0)).unwrap_or(0),
-                            ),
-                        ))
+                        Some((node, rect.size()))
                     })
                     .collect();
                 changed |= self.app.report_sizes(id, sizes);

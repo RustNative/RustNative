@@ -413,7 +413,7 @@ mod tests {
         use crate::layout::{LayoutStyle, SizeMode};
         let cells = |x: i32| (x + 4) / 8 * 8;
         let rows = |y: i32| (y + 8) / 16 * 16;
-        let view = |width: i32| {
+        let view = |width: u32| {
             Node::column(
                 "root",
                 [

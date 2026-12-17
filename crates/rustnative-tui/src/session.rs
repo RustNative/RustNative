@@ -932,13 +932,7 @@ impl<T: Terminal> Session<T> {
                     .into_iter()
                     .filter_map(|node| {
                         let rect = model.get(node)?.rect;
-                        Some((
-                            node,
-                            Size::new(
-                                u32::try_from(rect.width.max(0)).unwrap_or(0),
-                                u32::try_from(rect.height.max(0)).unwrap_or(0),
-                            ),
-                        ))
+                        Some((node, rect.size()))
                     })
                     .collect();
                 sized |= self.app.report_sizes(id, sizes);

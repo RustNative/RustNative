@@ -739,8 +739,8 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         result.scroll_ranges.insert(
             node.id,
             Size::new(
-                content_size.width.saturating_sub(rect.width.max(0) as u32),
-                content_size.height.saturating_sub(rect.height.max(0) as u32),
+                content_size.width.saturating_sub(rect.size().width),
+                content_size.height.saturating_sub(rect.size().height),
             ),
         );
     }
@@ -977,7 +977,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         let size = match (alignment, mode) {
             (Alignment::Stretch, SizeMode::Auto) | (_, SizeMode::Fill) => available,
             (_, SizeMode::Auto) => natural(),
-            (_, SizeMode::Fixed(value)) => value,
+            (_, SizeMode::Fixed(value)) => to_i32(value),
         };
         clamp(child.layout.constraints, size.max(0).min(available.max(0)))
     }
@@ -1206,7 +1206,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         }
         tally(1);
         let width = match node.layout.width {
-            SizeMode::Fixed(value) => value.max(0),
+            SizeMode::Fixed(value) => to_i32(value),
             SizeMode::Auto | SizeMode::Fill => self.content_width(node),
         };
         let width = node.layout.constraints.clamp_width(width);
@@ -1226,7 +1226,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         }
         tally(1);
         let height = match node.layout.height {
-            SizeMode::Fixed(value) => value.max(0),
+            SizeMode::Fixed(value) => to_i32(value),
             SizeMode::Auto | SizeMode::Fill => self.content_height(node, width),
         };
         let height = node.layout.constraints.clamp_height(height);
@@ -1407,7 +1407,7 @@ fn track_span(sizes: &[i32], gap: i32, start: usize, count: usize) -> i32 {
 /// before its constraints: its fixed size capped at the cell, or the cell.
 fn grid_box(mode: SizeMode, available: i32) -> i32 {
     match mode {
-        SizeMode::Fixed(value) => value.max(0).min(available),
+        SizeMode::Fixed(value) => to_i32(value).min(available),
         SizeMode::Auto | SizeMode::Fill => available,
     }
 }
@@ -1466,7 +1466,7 @@ mod tests {
         TreeSnapshot::from_node(node).expect("test tree must have unique ids")
     }
 
-    fn virtual_rows(extent: ItemExtent, rows: std::ops::Range<usize>, height: i32) -> Node {
+    fn virtual_rows(extent: ItemExtent, rows: std::ops::Range<usize>, height: u32) -> Node {
         Node::column(
             "root",
             [Node::virtual_list(
@@ -1802,8 +1802,8 @@ mod tests {
                 "huge",
                 "x".repeat(10_000),
                 LayoutStyle::new()
-                    .width(SizeMode::Fixed(i32::MAX))
-                    .height(SizeMode::Fixed(i32::MAX))
+                    .width(SizeMode::Fixed(u32::MAX))
+                    .height(SizeMode::Fixed(u32::MAX))
                     .constraints(Constraints::new().with_max_width(i32::MAX)),
             )],
         );
