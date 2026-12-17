@@ -7,6 +7,12 @@
 #[test]
 fn a_gtk_application_hosts_a_subtree_that_adopts_its_widget() {
     if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
+        // L11-F2: the jobs that provide a display set this; there a missing
+        // one fails instead of skipping.
+        assert!(
+            std::env::var_os("RUSTNATIVE_SESSION_REQUIRED").is_none(),
+            "the session is required (RUSTNATIVE_SESSION_REQUIRED), but there is no display"
+        );
         eprintln!("skipped: no display (run under tools/linux-session.sh)");
         return;
     }
