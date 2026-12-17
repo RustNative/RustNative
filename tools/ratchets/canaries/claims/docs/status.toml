@@ -1,15 +1,18 @@
 # Canary: alpha claims complete with a `—`; beta claims 100 % with one
-# row of two open, and README does not name it; gamma is planned.
+# row of two open, and README does not name it; gamma is planned, and
+# README calls it working. Alpha's column resolves in the Windows crate.
 
 [backends.alpha]
 name = "Alpha"
 state = "complete"
-checklist_percent = 50
+checklist_percent = 66
+crates = ["rustnative-windows"]
 
 [backends.beta]
 name = "Beta"
 state = "built"
 checklist_percent = 100
+crates = ["rustnative-headless"]
 
 [backends.gamma]
 name = "Gamma"

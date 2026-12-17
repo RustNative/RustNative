@@ -92,31 +92,37 @@ triples = [
 name = "Windows"
 state = "built"
 checklist_percent = 88
+crates = ["rustnative-windows"]
 
 [backends.linux]
 name = "Linux"
 state = "built"
 checklist_percent = 88
+crates = ["rustnative-linux"]
 
 [backends.android]
 name = "Android"
 state = "built"
 checklist_percent = 88
+crates = ["rustnative-android"]
 
 [backends.web]
 name = "Web"
 state = "built"
 checklist_percent = 88
+crates = ["rustnative-web", "rustnative-server", "rustnative-sync", "rustnative-web-testing"]
 
 [backends.terminal]
 name = "Terminal"
 state = "built"
 checklist_percent = 88
+crates = ["rustnative-tui"]
 
 [backends.headless]
 name = "Headless"
 state = "built"
 checklist_percent = 84
+crates = ["rustnative-headless"]
 
 [backends.macos]
 name = "macOS"
