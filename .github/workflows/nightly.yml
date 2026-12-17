@@ -22,19 +22,21 @@ env:
 
 jobs:
   fuzz-nightly:
-    # Four minutes a target, not the hour task 1.4 set: eighteen hours of
-    # fuzzing a night broke the nightly budget, and E13's rule is to cut
-    # per-target time before any job (`docs/quality/ci-budget.md`). The
-    # corpus is kept between nights, so the search continues where it was.
+    # An hour a target (task 1.4). Six legs at a time: three waves of about
+    # 65 minutes, a little over three hours of wall clock, inside E13's six
+    # (`docs/quality/ci-budget.md`), while leaving the other nightly jobs
+    # their slots. Over budget, cut `-max_total_time` first. The corpus is
+    # kept between nights, so the search continues where it was.
     name: fuzz (${{ matrix.target }})
     if: github.event.schedule != '0 3 * * 0'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 90
     env:
       # Over the pinned `rust-toolchain.toml`: cargo-fuzz needs nightly.
       RUSTUP_TOOLCHAIN: nightly-2026-12-01
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         target:
           - style_sheet
@@ -73,8 +75,8 @@ jobs:
           path: fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
-      - name: fuzz ${{ matrix.target }} for four minutes
-        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=240 -max_len=65536
+      - name: fuzz ${{ matrix.target }} for an hour
+        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=3600 -max_len=65536
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
@@ -357,6 +359,57 @@ jobs:
             gh issue create --label flaky --title "$title" --body-file body.md
           fi
           exit 1
+
+  latest-stable:
+    # L11.3/L11.10: `rust-toolchain.toml` pins the toolchain; this weekly
+    # lane runs clippy with the newest stable so a new release's lints are
+    # seen before the pin moves. A failure is filed on the open
+    # `newest-stable` issue for its OS (opened if there is none), the way
+    # the flake job files flakes.
+    name: clippy on the newest stable (${{ matrix.os }})
+    if: github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      # Over the pinned `rust-toolchain.toml`.
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+      - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: cargo clippy
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --workspace --all-targets --all-features -- -D warnings 2>&1 | tee clippy.log
+      - name: file the failure
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Newest stable clippy fails (${{ matrix.os }})"
+          gh label create newest-stable --color FBCA04 --description "the newest stable Rust finds something the pin does not" --force
+          number="$(gh issue list --label newest-stable --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          { echo "Run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} on $(git rev-parse --short HEAD), $(rustc --version):"; echo; echo '```'; grep -E '^(error|warning)' clippy.log | sort | uniq -c | head -50; echo '```'; } > body.md
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file body.md
+          else
+            gh issue create --label newest-stable --title "$title" --body-file body.md
+          fi
 
   mutants-weekly:
     # Plan task 1.8: whole-crate mutation testing for the small crates with

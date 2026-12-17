@@ -73,23 +73,38 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Where a Chromium-family browser is installed, if one is.
 #[must_use]
 pub fn find_browser() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("RUSTNATIVE_BROWSER") {
+    browser_in(std::env::var_os("RUSTNATIVE_BROWSER"), BROWSERS, false)
+}
+
+/// Where the usual Chromium-family browsers install themselves.
+const BROWSERS: &[&str] = &[
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/microsoft-edge",
+];
+
+fn browser_in(
+    explicit: Option<std::ffi::OsString>,
+    candidates: &[&str],
+    required: bool,
+) -> Option<PathBuf> {
+    if let Some(path) = explicit {
         return Some(PathBuf::from(path));
     }
-    let candidates: &[&str] = &[
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        "/usr/bin/google-chrome",
-        "/usr/bin/google-chrome-stable",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-        "/usr/bin/microsoft-edge",
-    ];
-    candidates.iter().map(PathBuf::from).find(|path| path.is_file())
+    let found = candidates.iter().map(PathBuf::from).find(|path| path.is_file());
+    assert!(
+        found.is_some() || !required,
+        "a browser is required (RUSTNATIVE_BROWSER_REQUIRED) but no Chromium-family browser is installed (set RUSTNATIVE_BROWSER)"
+    );
+    found
 }
 
 /// Where Node.js is, if it is installed: the generated-JavaScript unit
@@ -233,8 +248,16 @@ impl Browser {
     ///
     /// The browser was found but did not start or did not open its
     /// `DevTools` endpoint.
+    ///
+    /// # Panics
+    ///
+    /// `RUSTNATIVE_BROWSER_REQUIRED` is set (CI and `rustnative test
+    /// --browser` set it) and no browser is found: a required instrument
+    /// that is missing fails the test instead of skipping it.
     pub fn launch() -> Result<Option<Self>> {
-        let Some(executable) = find_browser() else { return Ok(None) };
+        let required = std::env::var_os("RUSTNATIVE_BROWSER_REQUIRED").is_some();
+        let found = browser_in(std::env::var_os("RUSTNATIVE_BROWSER"), BROWSERS, required);
+        let Some(executable) = found else { return Ok(None) };
         Self::launch_with(&executable, &[]).map(Some)
     }
 
@@ -1049,18 +1072,15 @@ fn serve(stream: TcpStream, routes: &Routes) {
 /// # Panics
 ///
 /// A browser was found but would not start: a broken installation is a
-/// failure, not a skip.
+/// failure, not a skip. Also as [`Browser::launch`]: a required browser
+/// that is missing.
 #[must_use]
 #[allow(clippy::panic, reason = "a test helper: a browser that will not start fails the test")]
 pub fn browser_or_skip(test: &str) -> Option<Browser> {
     match Browser::launch() {
         Ok(Some(browser)) => Some(browser),
         Ok(None) => {
-            // `rustnative test --browser`: the browser tests must run.
-            assert!(
-                std::env::var_os("RUSTNATIVE_BROWSER_REQUIRED").is_none(),
-                "{test}: no Chromium-family browser, and the browser tests are required (set RUSTNATIVE_BROWSER)"
-            );
+            // `launch` already failed if the browser tests are required.
             eprintln!("skipped {test}: no Chromium-family browser (set RUSTNATIVE_BROWSER)");
             None
         }
@@ -1070,7 +1090,23 @@ pub fn browser_or_skip(test: &str) -> Option<Browser> {
 
 #[cfg(test)]
 mod tests {
-    use super::node_in;
+    use super::{browser_in, node_in};
+
+    // L11-F2/L4-F13: CI sets `RUSTNATIVE_BROWSER_REQUIRED` where a browser is
+    // installed; every launch, not only `browser_or_skip`'s, then fails
+    // instead of skipping when none is found.
+    #[test]
+    #[should_panic(expected = "a browser is required")]
+    fn a_required_browser_that_is_missing_fails_instead_of_skipping() {
+        let _ = browser_in(None, &[], true);
+    }
+
+    #[test]
+    fn a_missing_browser_skips_when_not_required() {
+        assert_eq!(browser_in(None, &[], false), None);
+        let explicit = Some(std::ffi::OsString::from("browser-here"));
+        assert_eq!(browser_in(explicit, &[], true), Some("browser-here".into()));
+    }
 
     // L11-F2: CI sets `RUSTNATIVE_NODE_REQUIRED` so a runner image without
     // Node fails the translator's differential tests instead of skipping them.

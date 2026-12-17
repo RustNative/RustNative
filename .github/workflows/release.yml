@@ -21,6 +21,7 @@ jobs:
   build:
     name: CLI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -65,6 +66,7 @@ jobs:
     # bytes: paths are remapped and every timestamp comes from the commit.
     name: reproducible Linux CLI
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -78,8 +80,11 @@ jobs:
       - name: build twice
         run: |
           export SOURCE_DATE_EPOCH="$(git -C first log -1 --format=%ct)"
+          # One RUSTFLAGS for both builds: RUSTFLAGS is part of cargo's
+          # metadata hash, so a per-tree value would change symbol names.
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE/first=. --remap-path-prefix=$GITHUB_WORKSPACE/second/tree=. --remap-path-prefix=$HOME=~"
           for tree in first second/tree; do
-            (cd "$tree" && RUSTFLAGS="--remap-path-prefix=$PWD=. --remap-path-prefix=$HOME=~" cargo build --release --locked -p rustnative-cli)
+            (cd "$tree" && cargo build --release --locked -p rustnative-cli)
           done
           sha256sum first/target/release/rustnative second/tree/target/release/rustnative | tee sums.txt
           [ "$(cut -d' ' -f1 sums.txt | sort -u | wc -l)" = 1 ]
@@ -99,6 +104,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, reproducible]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:

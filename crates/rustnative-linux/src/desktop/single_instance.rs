@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn a_second_launch_hands_its_url_to_the_first() {
         if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            eprintln!("skipped: no session bus (run under tools/linux-session.sh)");
+            crate::skip::skip("no session bus (run under tools/linux-session.sh)");
             return;
         }
         let context = glib::MainContext::new();

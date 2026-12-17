@@ -310,7 +310,7 @@ mod tests {
         let tags = ["en-NZ", "de-DE", "fr-FR", "tr-TR"];
         if let Some(missing) = tags.iter().find(|tag| !installed(tag)) {
             // `locale-gen en_NZ.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 tr_TR.UTF-8`.
-            eprintln!("skipped: the {missing} locale is not generated on this system");
+            crate::skip::skip(&format!("the {missing} locale is not generated on this system"));
             return;
         }
         let service = LinuxLocale;

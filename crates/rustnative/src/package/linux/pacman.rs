@@ -205,10 +205,7 @@ mod tests {
     /// metadata and its file list.
     #[test]
     fn pacman_itself_reads_the_package() {
-        let Some(tool) = super::super::which("pacman") else {
-            eprintln!("skipped: pacman is not installed");
-            return;
-        };
+        let Some(tool) = super::super::tool_or_skip("pacman") else { return };
         let directory =
             std::env::temp_dir().join(format!("rustnative-pacman-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("a temporary directory");

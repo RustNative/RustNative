@@ -539,10 +539,7 @@ mod tests {
     /// reads the package back: its metadata, its file list, and its digests.
     #[test]
     fn rpm_itself_reads_the_package_and_verifies_its_digests() {
-        let Some(tool) = super::super::which("rpm") else {
-            eprintln!("skipped: rpm is not installed");
-            return;
-        };
+        let Some(tool) = super::super::tool_or_skip("rpm") else { return };
         let directory = std::env::temp_dir().join(format!("rustnative-rpm-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("a temporary directory");
         let path = directory.join("notes-1.2.3-1.x86_64.rpm");

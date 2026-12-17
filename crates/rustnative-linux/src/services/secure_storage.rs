@@ -375,11 +375,11 @@ mod tests {
     #[test]
     fn a_secret_round_trips_through_the_keyring_and_is_deleted() {
         if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            eprintln!("skipped: no session bus (run under tools/linux-session.sh)");
+            crate::skip::skip("no session bus (run under tools/linux-session.sh)");
             return;
         }
         let Some(mut daemon) = keyring() else {
-            eprintln!("skipped: gnome-keyring-daemon is not installed");
+            crate::skip::skip("gnome-keyring-daemon is not installed");
             return;
         };
         let store = LinuxSecureStorage::new("com.example.Tests");

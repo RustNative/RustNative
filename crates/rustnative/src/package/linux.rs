@@ -614,9 +614,43 @@ pub fn which(program: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// A distribution tool a read-back test runs, or `None` (and a skip line)
+/// when it is not installed (L11-F2). CI lists the tools each job installs
+/// in `RUSTNATIVE_PACKAGING_REQUIRED` (space-separated); a listed tool that
+/// is missing fails the test instead of skipping it.
+#[cfg(test)]
+pub(crate) fn tool_or_skip(program: &str) -> Option<PathBuf> {
+    let required = std::env::var("RUSTNATIVE_PACKAGING_REQUIRED").unwrap_or_default();
+    tool_in(which(program), program, &required)
+}
+
+#[cfg(test)]
+fn tool_in(found: Option<PathBuf>, program: &str, required: &str) -> Option<PathBuf> {
+    assert!(
+        found.is_some() || !required.split_whitespace().any(|tool| tool == program),
+        "{program} is required (RUSTNATIVE_PACKAGING_REQUIRED) but is not installed"
+    );
+    if found.is_none() {
+        eprintln!("skipped: {program} is not installed");
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "rpm is required")]
+    fn a_required_tool_that_is_missing_fails_instead_of_skipping() {
+        let _ = tool_in(None, "rpm", "dpkg-deb rpm");
+    }
+
+    #[test]
+    fn a_missing_tool_skips_when_not_required() {
+        assert_eq!(tool_in(None, "rpm", "dpkg-deb"), None);
+        assert_eq!(tool_in(Some("/bin/rpm".into()), "rpm", "rpm"), Some("/bin/rpm".into()));
+    }
 
     fn config() -> Config {
         let mut config = Config::template("notes");
@@ -670,10 +704,7 @@ mod tests {
     /// it.
     #[test]
     fn desktop_file_utils_validates_the_entry() {
-        let Some(tool) = which("desktop-file-validate") else {
-            eprintln!("skipped: desktop-file-validate is not installed");
-            return;
-        };
+        let Some(tool) = tool_or_skip("desktop-file-validate") else { return };
         let (directory, _) = scratch("desktop");
         let path = directory.join("com.example.Notes.desktop");
         std::fs::write(&path, desktop_entry(&config(), AppKind::Desktop)).expect("written");
@@ -690,10 +721,7 @@ mod tests {
     /// errors software centres check for before listing a component.
     #[test]
     fn appstream_itself_validates_the_metadata() {
-        let Some(tool) = which("appstreamcli") else {
-            eprintln!("skipped: appstreamcli is not installed");
-            return;
-        };
+        let Some(tool) = tool_or_skip("appstreamcli") else { return };
         let (directory, _) = scratch("metainfo");
         let path = directory.join("com.example.Notes.metainfo.xml");
         std::fs::write(&path, metainfo(&config(), AppKind::Desktop)).expect("written");
@@ -795,10 +823,7 @@ mod tests {
     fn gzip_itself_reads_a_stored_stream() {
         use std::io::Write as _;
 
-        let Some(tool) = which("gzip") else {
-            eprintln!("skipped: gzip is not installed");
-            return;
-        };
+        let Some(tool) = tool_or_skip("gzip") else { return };
         let data = (0..200_000_u32)
             .map(|value| u8::try_from(value % 251).expect("under 256"))
             .collect::<Vec<_>>();
@@ -828,10 +853,7 @@ mod tests {
     /// package's control file and file list.
     #[test]
     fn dpkg_itself_reads_the_deb() {
-        let Some(tool) = which("dpkg-deb") else {
-            eprintln!("skipped: dpkg-deb is not installed");
-            return;
-        };
+        let Some(tool) = tool_or_skip("dpkg-deb") else { return };
         let (directory, executable) = scratch("deb");
         let path =
             build_deb(&directory, &executable, None, &config(), AppKind::Desktop).expect("built");

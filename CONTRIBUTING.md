@@ -31,10 +31,23 @@ git config core.hooksPath tools/gate/hooks
 ```
 
 The toolchain is pinned in `rust-toolchain.toml` and CI uses the same one;
-CI's non-blocking `latest-stable` job runs clippy with the newest stable as
-the early warning. Move the pin by hand, together with the fixes the new
-release's lints need. The MSRV is checked by `gate.sh notest` (`cargo +1.85
-check --workspace --all-targets`).
+the weekly `latest-stable` job (`nightly.yml`) runs clippy with the newest
+stable as the early warning and files a `newest-stable` issue when it
+fails. Move the pin by hand, together with the fixes the new release's
+lints need. The MSRV is checked by `gate.sh notest` (`cargo +1.85 check
+--workspace --all-targets`). The pinned toolchain needs the targets the
+tests build, once:
+
+```bash
+rustup target add --toolchain 1.99.1 wasm32-unknown-unknown wasm32-wasip1
+# and for gate-android.sh:
+rustup target add --toolchain 1.99.1 aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+```
+
+In WSL with the repository on a Windows drive (`/mnt/e/...`), set
+`CARGO_TARGET_DIR` to a Linux path (for example `~/target/rustnative`)
+before `gate.sh`: building on the 9P mount is many times slower, and it
+must not share the Windows build's target directory.
 
 ### Ratchets and quarantine
 
@@ -76,6 +89,11 @@ Each backend is verified on its own host:
   translator's differential tests need Node.js. Both skip when the tool is
   missing, unless `RUSTNATIVE_BROWSER_REQUIRED` / `RUSTNATIVE_NODE_REQUIRED`
   is set, as CI sets them: then a missing tool fails the test.
+- The same holds for the Linux packaging read-back tests
+  (`RUSTNATIVE_PACKAGING_REQUIRED`, the space-separated tools that must be
+  there, such as `rpm gzip`) and for the GTK backend's session tests
+  (`RUSTNATIVE_SESSION_REQUIRED`: the session bus, keyring, test locales and
+  private X server). CI's Linux jobs set both for what they install.
 
 `cargo test --workspace` on a Linux machine without a display excludes the
 GTK backend's own tests (`--exclude rustnative-linux`); run them through

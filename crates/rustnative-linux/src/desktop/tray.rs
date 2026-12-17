@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn the_icon_registers_and_its_menu_and_clicks_come_back() {
         if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            eprintln!("skipped: no session bus (run under tools/linux-session.sh)");
+            crate::skip::skip("no session bus (run under tools/linux-session.sh)");
             return;
         }
         let context = glib::MainContext::new();

@@ -61,15 +61,29 @@ def non_blocking_jobs(workflow_text):
 
 def problems(entries, workflows, today):
     found = []
-    for kind in ("test", "gate"):
+    gated = set()
+    for kind, keys in (("test", ("name",)), ("gate", ("workflow", "job"))):
         for entry in entries.get(kind, []):
             label = entry.get("name") or entry.get("job")
-            missing = [key for key in ("owner", "expires", "reason") if key not in entry]
+            missing = [key for key in (*keys, "owner", "expires", "reason") if key not in entry]
             if missing:
                 found.append(f"{kind} {label}: missing {', '.join(missing)}")
+                continue
+            wrong = [key for key in (*keys, "owner", "reason") if not isinstance(entry[key], str)]
+            if wrong:
+                found.append(f"{kind} {label}: {', '.join(wrong)} must be strings")
+                continue
+            if kind == "test" and "::" not in entry["name"]:
+                found.append(f"test {label}: name must be <crate>::<path>")
+            # tomllib reads an unquoted date as `datetime.date`; a datetime
+            # is a date too, so it is refused by name.
+            if type(entry["expires"]) is not datetime.date:
+                kind_of = type(entry["expires"]).__name__.replace("str", "a string")
+                found.append(f"{kind} {label}: expires must be a TOML date (2027-01-31), not {kind_of}")
             elif entry["expires"] < today:
                 found.append(f"{kind} {label}: quarantine expired {entry['expires']} (owner {entry['owner']})")
-    gated = {(entry["workflow"], entry["job"]) for entry in entries.get("gate", [])}
+            if kind == "gate":
+                gated.add((entry["workflow"], entry["job"]))
     for name, text in workflows.items():
         for job in sorted(non_blocking_jobs(text)):
             if (name, job) not in gated:
@@ -153,6 +167,20 @@ def self_test():
         "gate ci.yml:gone: no such continue-on-error job (remove the entry)",
     ], found
     assert skip_args(entries) == ["--skip", "hover", "--skip", "moves"]
+    # Malformed entries are problems, not crashes: a quoted date, a gate
+    # without its workflow, a test name without its crate.
+    bad = tomllib.loads(
+        '[[test]]\nname = "hover"\nowner = "a"\nexpires = "2027-01-01"\nreason = "r"\n'
+        '[[gate]]\njob = "heavy"\nowner = "a"\nexpires = 2027-01-01\nreason = "r"\n'
+    )
+    found = problems(bad, {"ci.yml": workflow}, today)
+    assert found == [
+        "test hover: name must be <crate>::<path>",
+        "test hover: expires must be a TOML date (2027-01-31), not a string",
+        "gate heavy: missing workflow",
+        "ci.yml: job heavy is continue-on-error with no [[gate]] entry",
+        "ci.yml: job other is continue-on-error with no [[gate]] entry",
+    ], found
     assert nextest_filter(entries) == (
         "not ((package(rustnative-windows) & test(native::hover)) | (package(rustnative-core) & test(tree::moves)))"
     )

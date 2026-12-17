@@ -11,8 +11,12 @@ in frustration, and a disabled job is enforcement silently removed.
 | Workflow | Bound | Measured as |
 | --- | --- | --- |
 | `ci.yml`, per push | 60 min wall clock (L11.3) | the slowest blocking job |
-| `nightly.yml`, nightly | 6 h of runner time | the sum over every job of the run |
-| `nightly.yml`, weekly | 12 h of runner time | the sum over every job of the Sunday run |
+| `nightly.yml`, nightly | 6 h wall clock (E13) | from the run's start to its last job's end |
+| `nightly.yml`, weekly | 6 h wall clock | the same, for the Sunday run |
+
+Concurrent-job slots are the second limit: a run may hold at most 12 of the
+account's 20 at once, so a push during the nightly still gets runners.
+`strategy.max-parallel` is the knob that trades slots for wall clock.
 
 **When a run exceeds its bound, reduce the per-target fuzz time first, then
 the iterations of repeated runs, before removing any job.** A job is never
@@ -39,7 +43,6 @@ figure. A job's `timeout-minutes` caps it whatever the estimate says.
 | claimed targets (3 legs) | ~10 | estimate |
 | Windows cross + Wine | ~20 | estimate |
 | terminal tests (macOS) | ~5 | estimate |
-| newest-stable clippy (2 legs) | ~6 | estimate |
 | coverage | ~20 | estimate: an instrumented workspace test run |
 | mutants on changed lines | 0–90 | depends on the diff; capped at 90 |
 
@@ -47,42 +50,42 @@ Wall clock is the slowest job: about 25 minutes, inside the hour. The jobs run
 in parallel, so the 18 fuzz legs and the new matrix jobs cost slots, not
 wall time.
 
-### Nightly (`nightly.yml`, every day) — bound 360 min
+### Nightly (`nightly.yml`, every day) — bound 6 h wall clock
 
-| Job | Minutes | Cap | Source |
-| --- | --- | --- | --- |
-| fuzz, 18 targets × (≈4 build + 4 fuzz) | ~144 | 18 × 20 | estimate |
-| property tests at 100 000 cases (U23) | ~60 | 300 | estimate; measure first |
-| Miri (types, core, interop) | ~60 | 75 | estimate |
-| ASan (terminal, interop) | ~25 | 45 | estimate |
-| ASan (GTK backend) | ~30 | 60 | estimate |
-| TSan (core) | ~20 | 45 | estimate |
-| TSan (server, sync, observe) | ~25 | 60 | estimate |
-| **Total** | **~364** | | at the bound |
+| Job | Wall minutes | Slots | Cap | Source |
+| --- | --- | --- | --- | --- |
+| fuzz, 18 targets × (≈4 build + 60 fuzz), 6 at a time | ~195 (3 waves × ~65) | 6 | 90 per leg | estimate |
+| property tests at 100 000 cases (U23) | ~60 | 1 | 300 | estimate; measure first |
+| Miri (types, core, interop) | ~60 | 1 | 75 | estimate |
+| ASan (terminal, interop) | ~25 | 1 | 45 | estimate |
+| ASan (GTK backend) | ~30 | 1 | 60 | estimate |
+| TSan (core) | ~20 | 1 | 45 | estimate |
+| TSan (server, sync, observe) | ~25 | 1 | 60 | estimate |
+| **Run** | **~195** (the fuzz waves; the rest run beside them) | **12** | | inside 6 h |
 
-The fuzz time was the reduction. Task 1.4 set an hour per target: 18 hours a
-night on its own. Per E13's rule it is four minutes per target, and the
-corpus cache carries each night's search into the next, so coverage still
-accumulates. Property tests are the unknown. If the first run takes more
-than about 60 minutes, cut fuzz time to three minutes per target before
-touching anything else.
+Fuzzing is the hour per target that task 1.4 set: 18 runner-hours a night,
+but six legs at a time, so about three and a quarter hours of wall clock.
+Even at every cap (three waves of 90 minutes, property tests at 300) the run
+ends inside six hours. The corpus cache carries each night's search into the
+next. Over budget, cut `-max_total_time` first, as E13 says.
 
-### Weekly (`nightly.yml`, Sunday) — bound 720 min
+### Weekly (`nightly.yml`, Sunday) — bound 6 h wall clock
 
-| Job | Minutes | Cap | Source |
-| --- | --- | --- | --- |
-| fuzz canary | ~10 | 20 | estimate |
-| flakes, 20 runs (Ubuntu) | ~100 | 330 | estimate: 20 × the ~5 min test step of `build + test (ubuntu)` |
-| flakes, 20 runs (Windows) | ~240 | 330 | estimate: 20 × ~12 min |
-| mutants, 6 crates | ~250 | 6 × 75 | estimate |
-| Application Verifier | ~25 | 60 | estimate |
-| **Total** | **~625** | | |
+| Job | Wall minutes | Slots | Cap | Source |
+| --- | --- | --- | --- | --- |
+| fuzz canary | ~10 | 1 | 30 | estimate |
+| flakes, 20 runs (Ubuntu) | ~100 | 1 | 330 | estimate: 20 × the ~5 min test step of `build + test (ubuntu)` |
+| flakes, 20 runs (Windows) | ~240 | 1 | 330 | estimate: 20 × ~12 min |
+| mutants, 6 crates | ~45 each | 6 | 75 | estimate |
+| Application Verifier | ~25 | 1 | 60 | estimate |
+| newest stable (2 legs) | ~10 | 2 | 30 | estimate |
+| **Run** | **~240** (the Windows flake runs) | **12** | | inside 6 h |
 
-Task 1.6 asked for the twenty flake runs nightly. Forty full-suite runs a
-night (two OSes) would cost about 340 minutes, which leaves nothing of the
-nightly bound for the rest. They run weekly instead, and that is the second
-lever in the rule. Run them nightly only if the nightly total, measured,
-leaves room.
+Task 1.6 asked for the twenty flake runs nightly. That is a plan deviation:
+they run weekly. Forty full-suite runs a night hold two slots for four hours
+beside the fuzz waves, and the Windows leg alone would take two thirds of
+the nightly bound. Run them nightly only if a measured nightly run leaves
+room.
 
 Mutation testing covers six crates rather than the whole workspace: the
 small crates with pure logic (types, update, i18n, markup, style) and the

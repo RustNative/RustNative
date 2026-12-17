@@ -360,8 +360,8 @@ fn clipboard_changes_and_shortcuts_are_reported() {
 #[test]
 fn real_x11_input_reaches_the_component() {
     if std::env::var("RUSTNATIVE_PRIVATE_X").as_deref() != Ok("1") {
-        eprintln!(
-            "skipped: real input is injected through XTest, on a private X server (tools/linux-session.sh xvfb)"
+        crate::skip::skip(
+            "real input is injected through XTest, on a private X server (tools/linux-session.sh xvfb)",
         );
         return;
     }

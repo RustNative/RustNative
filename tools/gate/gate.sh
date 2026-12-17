@@ -55,7 +55,28 @@ toolchains_agree() {
     local pinned msrv
     pinned="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
     msrv="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)"
-    ! grep -nE '^\s*toolchain:' .github/workflows/*.yml | grep -vE "toolchain: ($pinned|$msrv|nightly(-[0-9]{4}-[0-9]{2}-[0-9]{2})?|stable)\s*$"
+    ! grep -nE '^\s*toolchain:' .github/workflows/*.yml | grep -vE "toolchain: ($pinned|$msrv|nightly(-[0-9]{4}-[0-9]{2}-[0-9]{2})?|stable)\s*$" &&
+        overrides_agree "$pinned"
+}
+
+# `rust-toolchain.toml` wins over the toolchain an action installs, so a job
+# that installs another one (`toolchain: X`) must also set
+# `RUSTUP_TOOLCHAIN: X`, or its cargo quietly runs the pin.
+overrides_agree() {
+    local file found=0
+    for file in .github/workflows/*.yml; do
+        awk -v pinned="$1" '
+            function flush(  v) {
+                for (v in want) if (!(v in have)) print FILENAME ": job " job " installs " v " without RUSTUP_TOOLCHAIN: " v
+                split("", want); split("", have)
+            }
+            /^  [A-Za-z0-9_-]+:[ \t]*$/ { flush(); job = $1; next }
+            /^[ \t]*toolchain:/ { v = $2; gsub(/"/, "", v); if (v != pinned) want[v] = 1 }
+            /^[ \t]*RUSTUP_TOOLCHAIN:/ { v = $2; gsub(/"/, "", v); have[v] = 1 }
+            END { flush() }
+        ' "$file" | grep . && found=1
+    done
+    [ "$found" = 0 ]
 }
 
 ratchets() {

@@ -54,6 +54,8 @@ jobs:
       # translator's differential tests must run, not skip (L11-F2).
       RUSTNATIVE_BROWSER_REQUIRED: "1"
       RUSTNATIVE_NODE_REQUIRED: "1"
+      # The packaging read-back tests' tools this image has (L11-F2).
+      RUSTNATIVE_PACKAGING_REQUIRED: dpkg-deb gzip desktop-file-validate appstreamcli
       # Every property test runs this many cases here (plan task 1.5), on
       # one platform; `nightly.yml` runs them with 100 000.
       PROPTEST_CASES: 1024
@@ -65,8 +67,8 @@ jobs:
           # The serverless and web tests build these.
           targets: wasm32-unknown-unknown, wasm32-wasip1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: GTK 4 and libsoup 3, and the packaging tests' validators
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev desktop-file-utils appstream
       - name: cargo check
         run: cargo check --workspace --all-targets
       - name: cargo test
@@ -81,6 +83,10 @@ jobs:
     # a keyring, and the test locales the services' tests read back.
     name: Linux backend (GTK 4 on Xvfb)
     runs-on: ubuntu-latest
+    env:
+      # The session bus, keyring, locales and private X server this job
+      # provides: a test that finds one missing fails (L11-F2).
+      RUSTNATIVE_SESSION_REQUIRED: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -113,15 +119,21 @@ jobs:
         include:
           - distro: fedora
             image: fedora:latest
+            packaging: rpm gzip
             setup: |
               dnf -y install gcc pkgconf-pkg-config git curl gtk4-devel libsoup3-devel xorg-x11-server-Xvfb xdotool dbus-daemon dbus-tools at-spi2-core gnome-keyring mesa-dri-drivers mesa-libEGL libglvnd-gles dejavu-sans-fonts google-noto-sans-fonts glibc-langpack-en glibc-langpack-de glibc-langpack-fr glibc-langpack-tr rpm
           - distro: arch
             image: archlinux:latest
+            packaging: pacman gzip
             setup: |
               pacman -Syu --noconfirm --needed base-devel git curl gtk4 libsoup3 xorg-server-xvfb xdotool dbus at-spi2-core gnome-keyring mesa ttf-dejavu noto-fonts
               sed -i 's/^#\(en_US\|en_NZ\|de_DE\|fr_FR\|tr_TR\)\.UTF-8/\1.UTF-8/' /etc/locale.gen
               locale-gen
     container: ${{ matrix.image }}
+    env:
+      # As `linux-backend`, and the distribution's own packaging tools (L11-F2).
+      RUSTNATIVE_SESSION_REQUIRED: "1"
+      RUSTNATIVE_PACKAGING_REQUIRED: ${{ matrix.packaging }}
     steps:
       - name: GTK, libsoup, and the session's services
         run: ${{ matrix.setup }}
@@ -378,6 +390,7 @@ jobs:
     # apply to `-Z build-std`'s compilation of `core`/`alloc`/`std`.
     name: Windows cross-compile + Wine (ubuntu, fast signal)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     continue-on-error: true
     env:
       RUSTFLAGS: ""
@@ -507,6 +520,7 @@ jobs:
     # `script` (BSD syntax). Quarantined until its first green runs (L11-F5).
     name: terminal backend tests (macOS)
     runs-on: macos-latest
+    timeout-minutes: 30
     continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -526,6 +540,7 @@ jobs:
     # builds because a test pulled something in is caught.
     name: feature combinations (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -558,6 +573,7 @@ jobs:
     # does not list is unsupported (`tools/gate/targets.py`).
     name: claimed targets (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}-latest
+    timeout-minutes: 45
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -583,37 +599,13 @@ jobs:
           fi
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/gate/targets.py ${{ matrix.runner }}
 
-  latest-stable:
-    # L11.10: `rust-toolchain.toml` pins the toolchain; this lane runs
-    # clippy with the newest stable so a new release's lints are seen here
-    # before the pin moves. Non-blocking by design (`quarantine.toml`).
-    name: clippy on the newest stable (${{ matrix.os }}, early warning)
-    runs-on: ${{ matrix.os }}
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    env:
-      RUSTUP_TOOLCHAIN: stable
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-          components: clippy
-      - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-
   coverage:
     # Plan task 1.8: line coverage of the portable crates, and at least 80 %
     # of the lines this push changed covered (compared with the previous
     # commit: work lands directly on master). Non-blocking for two weeks.
     name: coverage of changed lines (ubuntu)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

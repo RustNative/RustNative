@@ -172,9 +172,11 @@ For a provider:
 - The static export's `_headers` is what static hosts such as Netlify and
   Cloudflare Pages read.
 
-The function runs on Linux, so its binary must be built for Linux
-(`--target x86_64-unknown-linux-musl`, or on a Linux machine). The template
-expects `bootstrap` in `target/web/lambda`.
+The function runs on Linux, so its binary must be built on Linux
+(`x86_64-unknown-linux-gnu`; a glibc build runs on `provided.al2023`). The
+template expects `bootstrap` in `target/web/lambda`. A static
+`x86_64-unknown-linux-musl` build is not a supported target
+(`docs/status.toml`): CI does not build it.
 
 ## Equivalence (`W-MF-5`)
 

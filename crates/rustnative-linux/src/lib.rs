@@ -50,6 +50,8 @@ mod toolkit;
 
 #[cfg(all(test, target_os = "linux"))]
 mod capability_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod skip;
 #[cfg(target_os = "linux")]
 mod gtk;
 
