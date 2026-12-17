@@ -279,6 +279,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_runtime_refuses_the_same_tags() {
+        let line = crate::runtime::RUNTIME_JS
+            .lines()
+            .find(|line| line.starts_with("const REFUSED_TAGS = new Set(["))
+            .expect("rn.js names its refused tags");
+        let names: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        assert_eq!(names, REFUSED_TAGS);
+    }
+
+    #[test]
     fn void_elements_have_no_end_tag_and_flags_no_value() {
         let input = Element::new("input").attr("value", "x").flag("disabled", true);
         assert_eq!(render(&input), "<input value=\"x\" disabled>");

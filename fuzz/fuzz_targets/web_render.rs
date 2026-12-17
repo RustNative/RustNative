@@ -15,6 +15,7 @@
 //!   an image's `src`/`href` a `data:image/` address).
 #![no_main]
 use std::cell::RefCell;
+use std::sync::OnceLock;
 
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::states::RawKind;
@@ -25,11 +26,13 @@ use libfuzzer_sys::fuzz_target;
 use rustnative_core::{Node, Theme};
 use rustnative_web::SafeUrl;
 use rustnative_web::dom::Element;
-use rustnative_web::html::REFUSED_TAGS;
 
 /// A start tag `name`, an end tag `/name`, or a comment `!--`, with the
 /// start tag's attributes (name, value) as the tokenizer read them.
 type Tag = (String, Vec<(String, String)>);
+
+/// Tags with their attribute names only.
+type Names = Vec<(String, Vec<String>)>;
 
 #[derive(Default)]
 struct Structure(RefCell<Vec<Tag>>);
@@ -78,7 +81,7 @@ fn structure(html: &str) -> Vec<Tag> {
 }
 
 /// Tags with attribute names only: what "the structure" compares.
-fn names(tags: &[Tag]) -> Vec<(String, Vec<String>)> {
+fn names(tags: &[Tag]) -> Names {
     tags.iter()
         .map(|(tag, attrs)| (tag.clone(), attrs.iter().map(|(name, _)| name.clone()).collect()))
         .collect()
@@ -117,6 +120,48 @@ fn assert_addresses(tags: &[Tag], html: &str) {
             assert!(safe, "<{tag} {name}={value:?}> is not a safe address: {html}");
         }
     }
+}
+
+/// The tags `rustnative_web::html` documents it refuses (its own list is
+/// pinned to `rn.js`'s by `the_runtime_refuses_the_same_tags`).
+const REFUSED_TAGS: [&str; 19] = [
+    "script",
+    "style",
+    "base",
+    "meta",
+    "link",
+    "iframe",
+    "frame",
+    "frameset",
+    "object",
+    "embed",
+    "applet",
+    "portal",
+    "noscript",
+    "template",
+    "animate",
+    "set",
+    "animatemotion",
+    "animatetransform",
+    "discard",
+];
+
+/// What never changes between inputs, made once: the theme, and the
+/// structures the placeholder text "p" renders to.
+struct Fixed {
+    theme: Theme,
+    view: Names,
+    tree: Names,
+}
+
+fn fixed() -> &'static Fixed {
+    static FIXED: OnceLock<Fixed> = OnceLock::new();
+    FIXED.get_or_init(|| {
+        let theme = Theme::default();
+        let view = names(&structure(&rustnative_web::render(&hostile_view("p"), &theme).html));
+        let tree = names(&structure(&rustnative_web::html::render(&hostile_tree("p"))));
+        Fixed { theme, view, tree }
+    })
 }
 
 /// A plain name, as the renderer defines it.
@@ -172,7 +217,7 @@ fn written(tag: &str, name: &str, value: &str) -> bool {
 }
 
 /// What `named_tree(text)` must read as.
-fn named_expected(text: &str) -> Vec<(String, Vec<String>)> {
+fn named_expected(text: &str) -> Names {
     let lower = text.to_ascii_lowercase();
     let refused = REFUSED_TAGS.contains(&lower.as_str());
     let tag = if is_name(text) && !text.contains(':') && !refused { text } else { "span" };
@@ -211,11 +256,11 @@ fn hostile_view(text: &str) -> Node {
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else { return };
 
-    let view = rustnative_web::render(&hostile_view(text), &Theme::default()).html;
-    let placeholder = rustnative_web::render(&hostile_view("p"), &Theme::default()).html;
+    let fixed = fixed();
+    let view = rustnative_web::render(&hostile_view(text), &fixed.theme).html;
     let tags = structure(&view);
     assert_addresses(&tags, &view);
-    assert_eq!(names(&tags), names(&structure(&placeholder)), "{view}");
+    assert_eq!(names(&tags), fixed.view, "{view}");
 
     let html = rustnative_web::html::render(&named_tree(text));
     let tags = structure(&html);
@@ -223,10 +268,9 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(names(&tags), named_expected(text), "{html}");
 
     let html = rustnative_web::html::render(&hostile_tree(text));
-    let placeholder = rustnative_web::html::render(&hostile_tree("p"));
     let tags = structure(&html);
     assert_addresses(&tags, &html);
-    let (mut found, mut expected) = (names(&tags), names(&structure(&placeholder)));
+    let (mut found, mut expected) = (names(&tags), fixed.tree.clone());
     let named = format!("zz{text}").to_ascii_lowercase();
     let plain =
         named.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'));
