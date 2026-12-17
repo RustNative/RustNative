@@ -72,6 +72,10 @@ pub(crate) fn register(runtime: &mut Runtime) {
 /// Revokes the registration made by [`register`]; called from `WM_DESTROY`
 /// while the window still exists, as `RevokeDragDrop` requires.
 pub(crate) fn revoke(hwnd: HWND) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a window that never registered refuses the revoke, and the window is going away either way"
+    )]
     // SAFETY: `hwnd` is live inside its own `WM_DESTROY`. Revoking a window
     // that never registered (OLE was unavailable) is a refused no-op.
     let _ = unsafe { RevokeDragDrop(handle(hwnd)) };

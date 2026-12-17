@@ -362,6 +362,10 @@ struct Proxy {
     open: Arc<Mutex<Vec<std::net::TcpStream>>>,
 }
 
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "the proxy exists to cut connections, so its copies and shutdowns are expected to fail"
+)]
 impl Proxy {
     fn start(upstream: u16) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

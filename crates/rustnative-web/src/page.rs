@@ -381,6 +381,10 @@ impl Session {
         // A component rendered for a page asks the Web backend's question:
         // what a browser realizes (`crate::answers`).
         tree.set_environment(&rustnative_core::keys::CAPABILITIES, crate::answers::capabilities());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in the tree's `last_render_error` and the page serves what did render, as on every backend"
+        )]
         let _ = tree.render();
         Self {
             tree,

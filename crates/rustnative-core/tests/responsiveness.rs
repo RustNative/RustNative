@@ -376,8 +376,14 @@ fn equal_props_skip_a_pure_component_and_unequal_ones_are_reported() {
     let first = ROW_RENDERS.with(Cell::get);
     tree.dispatch(Event::Click { target: NodeId::from_key("bump") });
     assert_eq!(ROW_RENDERS.with(Cell::get), first, "equal props: skipped");
+    // The report is a debug-build check (`unskippable_components`); an
+    // optimized test run (`--profile bench`) keeps the skip, not the report.
     let unskippable = tree.unskippable_components();
-    assert!(unskippable.iter().any(|name| name.ends_with("Stubborn")), "{unskippable:?}");
+    if cfg!(debug_assertions) {
+        assert!(unskippable.iter().any(|name| name.ends_with("Stubborn")), "{unskippable:?}");
+    } else {
+        assert!(unskippable.is_empty(), "{unskippable:?}");
+    }
 }
 
 // ---------------------------------------------------------------------

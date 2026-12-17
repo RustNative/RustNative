@@ -107,6 +107,18 @@ windows-sys = { version = ">=0.59, <=0.61", features = [
 unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
+# A lint exception must say why it is sound where it stands: an `#[allow]`
+# or `#[expect]` without `reason = "..."` is reported. Prefer `#[expect]`,
+# which also reports the exception once it is no longer needed; keep
+# `#[allow]` (with its reason) only where the lint fires on some targets or
+# features and not others. Bare exceptions in library code are also counted
+# per crate by `tools/ratchets/count.py` (`allow_bare`).
+allow_attributes_without_reason = "warn"
+# `let _ = <must_use value>` discards a `Result` (or other must-use value)
+# without saying so. Handle it, route it through the crate's classified
+# helper, or discard it visibly; `let _ =` is counted per crate by the
+# ratchet as well (`let_ignore`).
+let_underscore_must_use = "warn"
 undocumented_unsafe_blocks = "deny"
 too_many_arguments = "warn"
 missing_panics_doc = "warn"

@@ -488,6 +488,7 @@ url-schemes = ["demo"]
                         _ => lines.insert(at, text),
                     }
                 }
+                #[expect(clippy::let_underscore_must_use, reason = "the property is that any input is read or refused without a panic")]
                 let _ = config(&lines.join("\n"));
             }
         }

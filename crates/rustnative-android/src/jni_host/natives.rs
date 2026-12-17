@@ -43,6 +43,10 @@ pub(crate) unsafe fn on_load(vm: *mut jni::sys::JavaVM, main: Option<fn()>) -> j
         let _ = super::pending_exception(&mut env);
         classes.push(found);
     }
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "set once at load; a second call keeps the first value"
+    )]
     let _ = super::CLASSES.set(classes);
     let Ok(bridge) = env.find_class(Class::Bridge.name()) else {
         let _ = super::pending_exception(&mut env);

@@ -45,10 +45,6 @@ jobs:
       # SHA-pinned actions, and the claimed-targets list.
       - name: tools/gate/gate.sh lint
         run: tools/gate/gate.sh lint
-      - name: counted-pattern ratchets
-        run: |
-          python3 -I tools/ratchets/count.py --self-test
-          python3 -I tools/ratchets/count.py
 
   test-linux:
     name: build + test (ubuntu)

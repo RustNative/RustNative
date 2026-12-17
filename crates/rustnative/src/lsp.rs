@@ -944,6 +944,7 @@ mod tests {
                     } });
                     let _ = state.route_server(published);
                 }
+                #[expect(clippy::let_underscore_must_use, reason = "the property is that any input is read or refused without a panic")]
                 let _ = read_message(&mut BufReader::new(frame.as_slice()));
             }
         }

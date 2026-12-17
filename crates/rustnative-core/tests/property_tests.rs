@@ -1796,6 +1796,7 @@ mod url_policy {
                 prop_assert!(["http", "https", "mailto", "notes"].contains(&scheme.as_str()));
                 prop_assert!(!accepted.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\'));
             }
+            #[expect(clippy::let_underscore_must_use, reason = "the property is that any scheme is accepted or refused without a panic")]
             let _ = UrlPolicy::default().allow_scheme(&rest);
         }
     }

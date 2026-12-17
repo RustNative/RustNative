@@ -355,6 +355,7 @@ pub(crate) fn owner(request: &RequestContext, fallback: &[u8; 32]) -> String {
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key) else { return String::new() };
     mac.update(who.as_bytes());
     mac.finalize().into_bytes()[..16].iter().fold(String::with_capacity(32), |mut hex, byte| {
+        #[expect(clippy::let_underscore_must_use, reason = "writing into a `String` cannot fail")]
         let _ = write!(hex, "{byte:02x}");
         hex
     })

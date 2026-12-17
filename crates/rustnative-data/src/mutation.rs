@@ -310,6 +310,7 @@ fn fresh_key() -> String {
         hasher.write_u8(part);
         hasher.write_u64(count);
         hasher.write_u128(nanos);
+        #[expect(clippy::let_underscore_must_use, reason = "writing into a `String` cannot fail")]
         let _ = write!(key, "{:016x}", hasher.finish());
     }
     key

@@ -172,6 +172,10 @@ impl Harness {
 
     fn show(&mut self, show: &[&'static str]) {
         SHOW.with(|slot| *slot.borrow_mut() = show.to_vec());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in the tree's `last_render_error`; these tests check what was shown"
+        )]
         let _ = self.tree.render();
         self.settle();
     }
@@ -200,6 +204,10 @@ fn a_fresh_result_is_reused_and_a_stale_one_is_shown_while_it_refreshes() {
     app.advance(Duration::from_secs(11));
     SERVER.with(|server| server.borrow_mut().push("eggs".into()));
     SHOW.with(|slot| *slot.borrow_mut() = vec!["a"]);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a render error is kept in the tree's `last_render_error`; these tests check what was shown"
+    )]
     let _ = app.tree.render();
     app.executor.run_until_stalled();
     app.tree.pump_tasks();

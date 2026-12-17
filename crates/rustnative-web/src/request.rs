@@ -264,6 +264,10 @@ fn encode_into(out: &mut String, text: &str) {
             }
             b' ' => out.push('+'),
             other => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "writing into a `String` cannot fail"
+                )]
                 let _ = write!(out, "%{other:02X}");
             }
         }

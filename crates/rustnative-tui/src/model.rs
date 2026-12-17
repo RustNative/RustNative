@@ -626,6 +626,7 @@ impl TuiModel {
 
     /// A stable description of the model, for goldens and inspection.
     #[must_use]
+    #[expect(clippy::let_underscore_must_use, reason = "writing into a `String` cannot fail")]
     pub fn describe(&self) -> String {
         use std::fmt::Write as _;
         let mut out = String::new();

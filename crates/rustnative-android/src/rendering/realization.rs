@@ -577,7 +577,9 @@ impl Muted {
     pub(crate) fn new() -> Self {
         let previous = MUTED.with(|muted| muted.replace(true));
         if !previous {
-            let _ = crate::jni_host::set_static_bool(Class::Bridge, "muted", true);
+            if let Err(error) = crate::jni_host::set_static_bool(Class::Bridge, "muted", true) {
+                crate::log::warn(&format!("RnBridge.muted = true failed ({error}); continuing"));
+            }
         }
         Self { previous }
     }
@@ -587,7 +589,9 @@ impl Drop for Muted {
     fn drop(&mut self) {
         MUTED.with(|muted| muted.set(self.previous));
         if !self.previous {
-            let _ = crate::jni_host::set_static_bool(Class::Bridge, "muted", false);
+            if let Err(error) = crate::jni_host::set_static_bool(Class::Bridge, "muted", false) {
+                crate::log::warn(&format!("RnBridge.muted = false failed ({error}); continuing"));
+            }
         }
     }
 }

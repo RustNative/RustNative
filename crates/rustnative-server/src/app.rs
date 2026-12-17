@@ -869,14 +869,23 @@ impl AppService {
                     _ = async { stop.wait_for(|stopping| *stopping).await.is_ok() } => {
                         // The request in flight finishes; no other starts.
                         connection.as_mut().graceful_shutdown();
+                        #[expect(clippy::let_underscore_must_use, reason = "the server is stopping; a connection that ends in error while it drains has no one left to answer")]
                         let _ = connection.await;
                     }
                 }
             });
         };
         drop(listener);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a send fails only when no receiver is left, and then no connection is left to stop"
+        )]
         let _ = stopping.send(true);
         let grace = self.0.app.security.shutdown_grace;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a grace that runs out is handled on the next line: `shutdown` aborts what is left"
+        )]
         let _ =
             tokio::time::timeout(grace, async { while connections.join_next().await.is_some() {} })
                 .await;
