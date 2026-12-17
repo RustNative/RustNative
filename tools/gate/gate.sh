@@ -5,8 +5,9 @@
 #
 #   lint    (or `quick`) fmt, clippy (and release clippy for the crates with
 #           debug-only code), the ratchets and quarantine, the documents'
-#           claims, the public-API ratchets' self-test, pinned actions, and
-#           the claimed-targets list — what CI's `lint` job runs
+#           claims, the public-API ratchets' self-test, the scripts' modes,
+#           pinned actions, and the claimed-targets list — what CI's `lint`
+#           job runs
 #   notest  lint, then rustdoc, the MSRV build, and cargo-deny
 #   full    notest plus the workspace tests; on Linux the GTK backend's
 #           tests run under `tools/linux-session.sh`, once per display
@@ -97,6 +98,12 @@ sealing() {
     "$PYTHON" -I tools/ratchets/sealing.py --self-test
 }
 
+# Every shell script, and every script a workflow runs directly, keeps
+# its executable bit (U26 re-review 1, item 2).
+modes() {
+    "$PYTHON" -I tools/ratchets/modes.py --self-test && "$PYTHON" -I tools/ratchets/modes.py
+}
+
 quarantine() {
     "$PYTHON" -I tools/ratchets/quarantine.py --self-test &&
         "$PYTHON" -I tools/ratchets/quarantine.py &&
@@ -126,6 +133,7 @@ step ratchets ratchets
 step quarantine quarantine
 step claims claims
 step sealing sealing
+step modes modes
 step pinned-actions pinned_actions
 step toolchains toolchains_agree
 step ci-scripts ci_scripts
