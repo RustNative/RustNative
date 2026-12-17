@@ -277,7 +277,10 @@ function replay() {
           break;
         }
         if (await stale(response)) {
-          await store("calls", "readwrite", (all) => all.put({ ...saved, stale: true }));
+          // Still queued (an owner change may have dropped it meanwhile)?
+          if (await store("calls", "readonly", (all) => all.get(saved.id))) {
+            await store("calls", "readwrite", (all) => all.put({ ...saved, stale: true }));
+          }
         } else {
           await store("calls", "readwrite", (all) => all.delete(saved.id));
         }

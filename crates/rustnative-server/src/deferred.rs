@@ -42,7 +42,10 @@
 //!     store sized to the traffic ([`Limits::keys`]) and the rate limiter.
 //!     When only running keys are left, the store holds one more rather
 //!     than refuse a live call or forget a running key: running keys are
-//!     bounded by the requests in flight (`Security`'s connection cap).
+//!     bounded by the requests in flight — `Security`'s connection cap when
+//!     the service serves itself, or, for an application that mounts
+//!     [`AppService`](crate::AppService) in its own server, that server's
+//!     connection limits.
 //! - **An owner.** Every response that is not shared-cacheable (a write's
 //!   answer, a `no-store` or `private` page) names its owner in [`OWNER`],
 //!   and a queued write carries the owner it was queued under. The server
@@ -186,7 +189,8 @@ pub struct Limits {
     /// past this many inside it a settled key is forgotten early (counted
     /// in [`Stats::forgotten`]): the oldest of a bucket over its fair share,
     /// else the oldest of all (see the [module documentation](self)). Only
-    /// running keys may take the store past it, one per write in flight.
+    /// running keys may take the store past it, one per write in flight
+    /// (bounded by the serving server's connection limits).
     pub keys: usize,
     /// Bytes of kept answers, all together; past that the oldest kept
     /// answers are dropped (their keys stay).
@@ -419,17 +423,19 @@ impl Record {
     }
 
     /// Forgets one settled key inside its window to make room in a store
-    /// of `capacity`: the oldest of the heaviest bucket while it holds more
-    /// than its fair share, else the oldest of all. `false`: only running
-    /// keys are left, and none is forgotten.
+    /// of `capacity`: the oldest settled key of the heaviest bucket over its
+    /// fair share that has one, else the oldest of all. `false`: only
+    /// running keys are left, and none is forgotten.
     fn forget_one(&mut self, capacity: usize) -> bool {
         let share = (capacity / self.buckets.len().max(1)).max(FAIR_SHARE_FLOOR);
+        // ponytail: walks the buckets over their share, heaviest first; a
+        // flood of buckets each over share and each all running is rare.
         let heaviest = self
             .weights
-            .last()
-            .filter(|(count, _, _)| *count > share)
-            .and_then(|(_, _, name)| self.buckets.get(name))
-            .and_then(|held| held.settled.first().copied());
+            .iter()
+            .rev()
+            .take_while(|(count, _, _)| *count > share)
+            .find_map(|(_, _, name)| self.buckets.get(name)?.settled.first().copied());
         let Some(seq) = heaviest.or_else(|| self.settled.first().copied()) else {
             return false;
         };
@@ -735,6 +741,25 @@ mod tests {
         }
         assert!(kept(&store, "address:10.0.0.2", "mine"));
         assert_eq!(store.stats().forgotten, 451);
+    }
+
+    #[test]
+    fn a_heavy_bucket_of_running_keys_passes_the_turn_to_the_next_heavy_one() {
+        // Re-review 3, M2: the heaviest bucket holds only running keys; the
+        // next one over its fair share gives up its oldest settled key, not
+        // a light bucket's older one.
+        let store = small(40);
+        write(&store, "light", "old");
+        for n in 0..20 {
+            let claim = store.claim("running", "running", &format!("r-{n}"), [0; 32]);
+            assert!(matches!(claim, Claim::Run { .. }));
+        }
+        for n in 0..19 {
+            write(&store, "heavy", &format!("h-{n}"));
+        }
+        write(&store, "new", "one");
+        assert!(kept(&store, "light", "old"), "the light bucket's key stays");
+        assert!(!kept(&store, "heavy", "h-0"), "the heavy bucket's oldest went");
     }
 
     #[test]

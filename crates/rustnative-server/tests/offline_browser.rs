@@ -17,6 +17,7 @@
     reason = "tests, with client logic written as an application would"
 )]
 
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -386,6 +387,8 @@ fn serve_signed(seen: Arc<Seen>, hold: Duration) -> (String, AppService) {
 struct Proxy {
     port: u16,
     open: Arc<Mutex<Vec<std::net::TcpStream>>>,
+    /// Answers passed back that refuse a call of another build.
+    refused: Arc<AtomicUsize>,
 }
 
 #[expect(
@@ -397,7 +400,8 @@ impl Proxy {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let open: Arc<Mutex<Vec<std::net::TcpStream>>> = Arc::default();
-        let kept = Arc::clone(&open);
+        let refused: Arc<AtomicUsize> = Arc::default();
+        let (kept, counted) = (Arc::clone(&open), Arc::clone(&refused));
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
                 let Ok(server) = std::net::TcpStream::connect(("127.0.0.1", upstream)) else {
@@ -413,13 +417,23 @@ impl Proxy {
                     let _ = server_out.shutdown(std::net::Shutdown::Write);
                 });
                 let (mut server_in, mut client_out) = (server, client);
+                let counted = Arc::clone(&counted);
                 std::thread::spawn(move || {
-                    let _ = std::io::copy(&mut server_in, &mut client_out);
+                    let mut buffer = [0; 16 * 1024];
+                    while let Ok(read @ 1..) = server_in.read(&mut buffer) {
+                        let chunk = &buffer[..read];
+                        if chunk.windows(REFUSED.len()).any(|window| window == REFUSED) {
+                            counted.fetch_add(1, Ordering::SeqCst);
+                        }
+                        if client_out.write_all(chunk).is_err() {
+                            break;
+                        }
+                    }
                     let _ = client_out.shutdown(std::net::Shutdown::Write);
                 });
             }
         });
-        Self { port, open }
+        Self { port, open, refused }
     }
 
     fn cut(&self) {
@@ -428,6 +442,9 @@ impl Proxy {
         }
     }
 }
+
+/// The body of the server's refusal of a call of another build.
+const REFUSED: &[u8] = br#""error":"version""#;
 
 /// How many calls wait in the service worker's queue.
 fn queued(page: &rustnative_web_testing::Page) -> i64 {
@@ -595,6 +612,11 @@ fn a_call_refused_with_no_page_open_is_told_to_the_next_page() {
     let seen = Arc::new(Seen::default());
     // The first call's run holds 3 s: the page leaves meanwhile.
     let (origin, _service) = serve_signed(Arc::clone(&seen), Duration::from_secs(3));
+    // Through a proxy, which sees the refusal: it comes before any
+    // middleware, where `Seen` would count it.
+    let port: u16 = origin.rsplit(':').next().unwrap().parse().unwrap();
+    let proxy = Proxy::start(port);
+    let origin = format!("http://localhost:{}", proxy.port);
     let page = browser.page().unwrap();
     // Every page this tab loads records what it hears, from its start.
     page.call(
@@ -619,8 +641,10 @@ fn a_call_refused_with_no_page_open_is_told_to_the_next_page() {
     // No page open while the worker reaches the earlier build's call.
     page.goto("about:blank").unwrap();
     // The first run's hold ends, then the earlier build's call is refused
-    // (before any middleware, so `attempts` does not see it).
-    pause(Duration::from_secs(6));
+    // while no page is open.
+    wait_for("the earlier build's call to be refused", || {
+        proxy.refused.load(Ordering::SeqCst) == 1
+    });
 
     // The next page hears of it, once.
     page.goto(&format!("{origin}/")).unwrap();
