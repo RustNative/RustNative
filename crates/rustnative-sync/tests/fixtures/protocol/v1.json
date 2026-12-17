@@ -1,0 +1,8 @@
+{
+  "push": {"changes":[{"collection":"notes","id":"n2","value":{"id":"n2","owner":"ada","text":"Call Grace"},"stamp":{"wall":1700000000500,"counter":1,"replica":1},"version":1,"base":0,"sequence":0}],"versions":{"notes":1},"epoch":3},
+  "push_reply": {"accepted":[{"collection":"notes","id":"n2","value":{"id":"n2","owner":"ada","text":"Call Grace"},"stamp":{"wall":1700000000500,"counter":1,"replica":1},"version":1,"base":0,"sequence":6}],"refused":[{"collection":"notes","id":"n9","value":null,"stamp":{"wall":0,"counter":0,"replica":0},"version":1,"base":0,"sequence":0}]},
+  "pull": {"collection":"notes","since":5,"filter":{"field":"owner","value":"ada"},"version":1,"epoch":3},
+  "pull_reply": {"Changes":{"changes":[{"collection":"notes","id":"n1","value":null,"stamp":{"wall":1700000001000,"counter":0,"replica":2},"version":1,"base":5,"sequence":7}],"cursor":7,"epoch":3,"reset":false,"more":true}},
+  "pull_reply_upgrade": {"NeedsUpgrade":{"minimum":2}},
+  "wait": 7
+}

@@ -1,0 +1,8 @@
+{
+  "path": "/_fn/math/sum",
+  "request": {"a": 2, "b": 3},
+  "response": 5,
+  "refused_request": {"a": 0, "b": 0},
+  "refused_status": 400,
+  "refused": {"error": "nothing to add"}
+}

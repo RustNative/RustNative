@@ -146,3 +146,39 @@ fn upgrade_rewrites_in_place_and_reports_the_rest() {
     )]
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// The version 1 package formats (`docs/formats.md`), frozen in
+/// `tests/fixtures/packages/v1/`: a crate's `[package.metadata.rustnative]`
+/// and the package index still read.
+#[test]
+fn package_metadata_and_index_v1_still_read() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/packages/v1");
+    let index = fixtures.join("index.json");
+    let index = index.to_str().unwrap();
+
+    let found = run(&fixtures, &["search", "frozen", "--index", index]);
+    let listed = text(&found);
+    assert!(found.status.success(), "{listed}");
+    assert!(listed.contains("frozen-package 1.2.3"), "{listed}");
+    assert!(listed.contains("frozen-without-grants 0.1.0"), "{listed}");
+
+    let root = project("frozen-metadata", CARGO);
+    let package = fixtures.join("frozen-package");
+    let added = run(&root, &["add", package.to_str().unwrap()]);
+    assert!(added.status.success(), "{}", text(&added));
+    let cargo = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(cargo.contains("frozen-package = { path ="), "{cargo}");
+
+    let from_index = project("frozen-index", CARGO);
+    let added = run(&from_index, &["add", "frozen-without-grants", "--index", index]);
+    assert!(added.status.success(), "{}", text(&added));
+    let cargo = std::fs::read_to_string(from_index.join("Cargo.toml")).unwrap();
+    assert!(cargo.contains("frozen-without-grants = \"0.1.0\""), "{cargo}");
+    for root in [root, from_index] {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

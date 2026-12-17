@@ -5,8 +5,26 @@
 
 #![allow(clippy::unwrap_used, reason = "a failed expectation in a test is the test failing")]
 
-use rustnative_core::inspect::{Hello, PROTOCOL_VERSION, Reply, Request};
+use rustnative_core::inspect::{
+    CapabilityReport, ComponentInfo, Endpoint, Hello, HistoryEntry, LayoutExplanation, NodeInfo,
+    PROTOCOL_VERSION, RealizedObject, Recording, Reply, Request, StyleExplanation, TraceEntry,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
+
+/// `value` reads as a `T` and writes back exactly as frozen: no field the
+/// CLI reads was renamed, dropped, or reshaped.
+fn reads_back<T: DeserializeOwned + Serialize>(value: &Value) -> T {
+    let read: T = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(&serde_json::to_value(&read).unwrap(), value);
+    read
+}
+
+fn ok(line: &str) -> Value {
+    let Reply::Ok(value) = serde_json::from_str(line).unwrap() else { panic!("not ok: {line}") };
+    value
+}
 
 #[test]
 fn fixture_v1_still_loads() {
@@ -44,6 +62,47 @@ fn fixture_v1_still_loads() {
         serde_json::from_str::<Reply>(replies[1]).unwrap(),
         Reply::Error("wrong token".into())
     );
+
+    // One reply of each shape `rustnative inspect` renders.
+    let tree: NodeInfo = reads_back(&ok(replies[2]));
+    assert_eq!(tree.children[0].text.as_deref(), Some("Hello"));
+    let components: Vec<ComponentInfo> = reads_back(&ok(replies[3]));
+    assert_eq!(components[0].path, "main/editor");
+    let realized: Vec<RealizedObject> = reads_back(&ok(replies[4]));
+    assert_eq!(realized[0].rect, Some([0, 0, 120, 24]));
+    let layout: LayoutExplanation = reads_back(&ok(replies[5]));
+    assert_eq!(layout.reasons.len(), 1);
+    let style: StyleExplanation = reads_back(&ok(replies[6]));
+    assert_eq!(style.sources.len(), 2);
+    let trace: Vec<TraceEntry> = reads_back(&ok(replies[7]));
+    assert_eq!(trace[1].seq, 41);
+    let caps: CapabilityReport = reads_back(&ok(replies[8]));
+    assert_eq!(caps.refused[0].what, "menus");
+    let history: Vec<HistoryEntry> = reads_back(&ok(replies[9]));
+    assert_eq!(history[0].cause, "event");
+    assert_eq!(replies.len(), 10, "a new reply line needs its check here");
+}
+
+/// A recording as `rustnative inspect stop` writes it, which `to-test`
+/// reads back and turns into a test.
+#[test]
+fn recording_v1_still_reads_and_becomes_a_test() {
+    let value: Value =
+        serde_json::from_str(include_str!("fixtures/inspect/recording-v1.json")).unwrap();
+    let recording: Recording = reads_back(&value);
+    assert_eq!((recording.version, recording.inputs.len()), (1, 3));
+    let test = recording.to_test("replays_v1", "app::Root::new(())");
+    assert!(test.contains("fn replays_v1"), "{test}");
+}
+
+/// The endpoint file `<pid>.json` an inspectable application publishes and
+/// `rustnative inspect` reads.
+#[test]
+fn endpoint_file_v1_still_reads() {
+    let value: Value =
+        serde_json::from_str(include_str!("fixtures/inspect/endpoint-v1.json")).unwrap();
+    let endpoint: Endpoint = reads_back(&value);
+    assert_eq!((endpoint.pid, endpoint.addr.port()), (4242, 52811));
 }
 
 /// The fixture above is the current version's: a protocol change must add

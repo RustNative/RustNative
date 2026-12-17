@@ -1,0 +1,19 @@
+{
+  "database": "rn-sw",
+  "version": 2,
+  "stores": {"calls": {"keyPath": "id", "autoIncrement": true}, "meta": {}},
+  "meta": {"owner": "ada"},
+  "call": {
+    "id": 1,
+    "url": "https://notes.example/_rn/fn/save_note",
+    "headers": [["content-type", "application/json"], ["idempotency-key", "k-7f3a"], ["x-rn-owner", "ada"]],
+    "body": "{\"text\":\"Buy milk\"}",
+    "key": "k-7f3a",
+    "owner": "ada",
+    "at": 1700000000000,
+    "expires": 1700086400000,
+    "tries": 1,
+    "next": 1700000005000,
+    "stale": false
+  }
+}

@@ -1,0 +1,12 @@
+# A capability package's manifest as `rustnative add` reads it, frozen
+# (`docs/formats.md`): never edited, never built.
+[package]
+name = "frozen-package"
+version = "1.2.3"
+edition = "2024"
+
+[package.metadata.rustnative]
+contract = "FrozenService"
+backends = ["windows", "headless"]
+framework = ">=0.1"
+grants = ["network"]
