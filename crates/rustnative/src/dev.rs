@@ -916,7 +916,7 @@ impl Running {
         let _ = self.child.wait();
         #[expect(
             clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
+            reason = "`Drop` has no caller to tell; a copied executable left in the temporary folder is a stray, not a loss"
         )]
         let _ = std::fs::remove_file(&self.path);
     }
@@ -977,7 +977,7 @@ fn serve_deployment(
     {
         #[expect(
             clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
+            reason = "the error being handled is returned; a partial copy left in the temporary folder is a stray, not a loss"
         )]
         let _ = std::fs::remove_file(&path);
         return failed(format!("cannot write {}: {error}", path.display()));
@@ -993,7 +993,7 @@ fn serve_deployment(
         Err(error) => {
             #[expect(
                 clippy::let_underscore_must_use,
-                reason = "best-effort cleanup: the path may already be gone"
+                reason = "the error being handled is returned; a partial copy left in the temporary folder is a stray, not a loss"
             )]
             let _ = std::fs::remove_file(&path);
             return failed(format!("cannot start {}: {error}", path.display()));

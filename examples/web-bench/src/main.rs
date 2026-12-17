@@ -190,7 +190,7 @@ fn home_script_bytes(unrelated: usize) -> usize {
     let report = site.export(&folder).expect("the export");
     #[expect(
         clippy::let_underscore_must_use,
-        reason = "best-effort cleanup: the path may already be gone"
+        reason = "a scratch export in the temporary folder; a leftover is a stray, not a loss"
     )]
     let _ = std::fs::remove_dir_all(&folder);
     report.routes.iter().find(|route| route.path == "/").map_or(0, |route| route.script_bytes)

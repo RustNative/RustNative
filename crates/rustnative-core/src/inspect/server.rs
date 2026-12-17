@@ -206,7 +206,7 @@ impl Drop for InspectServer {
         if let Some(file) = self.file.take() {
             #[expect(
                 clippy::let_underscore_must_use,
-                reason = "best-effort cleanup: the path may already be gone"
+                reason = "`Drop` has no caller to tell; a leftover address file names a server that no longer answers, which a reader finds on connecting"
             )]
             let _ = std::fs::remove_file(file);
         }

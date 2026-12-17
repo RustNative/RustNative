@@ -332,6 +332,8 @@ impl Capture {
             *last = Some(now);
         }
         private_directory(&self.directory).ok()?;
+        // A report that cannot be removed is logged by `prune` and kept
+        // outside the limit.
         prune(&self.directory, KEPT_REPORTS - 1);
         let time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -364,17 +366,17 @@ impl Capture {
 }
 
 /// Removes the oldest reports, and their dumps, until at most `keep`
-/// remain.
-fn prune(directory: &Path, keep: usize) {
-    let Ok(entries) = std::fs::read_dir(directory) else { return };
+/// remain besides any that cannot be removed. A report that cannot be
+/// removed (locked, or not a file) is logged and left out of the count, so
+/// the newest `keep` others are still all that is kept; returns how many
+/// were left so.
+fn prune(directory: &Path, keep: usize) -> usize {
+    let Ok(entries) = std::fs::read_dir(directory) else { return 0 };
     let mut reports = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
         .collect::<Vec<_>>();
-    if reports.len() <= keep {
-        return;
-    }
     // By the time the name starts with, as a number: names from before
     // the time was padded (`{time}-{pid}`) sort among the newer ones.
     reports.sort_by_cached_key(|path| {
@@ -383,17 +385,38 @@ fn prune(directory: &Path, keep: usize) {
         let time = name.split('-').next().and_then(|time| time.parse::<u64>().ok());
         (time.unwrap_or(0), name)
     });
-    for report in &reports[..reports.len() - keep] {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
-        )]
-        let _ = std::fs::remove_file(report);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
-        )]
-        let _ = std::fs::remove_file(report.with_extension("dmp"));
+    let (mut left, mut stuck) = (reports.len(), 0);
+    for report in &reports {
+        if left - stuck <= keep {
+            break;
+        }
+        match remove_if_present(report) {
+            Ok(()) => {
+                left -= 1;
+                if let Err(error) = remove_if_present(&report.with_extension("dmp")) {
+                    eprintln!(
+                        "rustnative: the crash dump beside {} was not removed: {error}",
+                        report.display()
+                    );
+                }
+            }
+            Err(error) => {
+                stuck += 1;
+                eprintln!(
+                    "rustnative: the crash report {} cannot be removed ({error}); it is kept, outside the limit of {keep}",
+                    report.display()
+                );
+            }
+        }
+    }
+    stuck
+}
+
+/// Removes `path`; one already gone is not an error.
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -439,6 +462,49 @@ pub fn reports(directory: &Path) -> Vec<CrashReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // U22 review item 4: a report that cannot be removed does not hold the
+    // others past the limit.
+    #[test]
+    fn a_report_that_cannot_be_removed_is_left_out_of_the_limit() {
+        let directory =
+            std::env::temp_dir().join(format!("rustnative-prune-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a scratch directory");
+        // The oldest "report" is a directory, which `remove_file` refuses on
+        // every platform.
+        std::fs::create_dir_all(directory.join("0000000001-1-0.json")).expect("a stuck report");
+        for time in 2..=5 {
+            std::fs::write(directory.join(format!("{time:010}-1-0.json")), "{}").expect("a report");
+            std::fs::write(directory.join(format!("{time:010}-1-0.dmp")), "").expect("a dump");
+        }
+        assert_eq!(prune(&directory, 2), 1, "one report could not be removed");
+        let mut left = std::fs::read_dir(&directory)
+            .expect("the directory")
+            .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "0000000001-1-0.json",
+                "0000000004-1-0.dmp",
+                "0000000004-1-0.json",
+                "0000000005-1-0.dmp",
+                "0000000005-1-0.json"
+            ],
+            "the newest two kept, the stuck one beside them"
+        );
+        // Run again with a newer report: still two besides the stuck one.
+        std::fs::write(directory.join("0000000006-1-0.json"), "{}").expect("a report");
+        assert_eq!(prune(&directory, 2), 1);
+        assert!(!directory.join("0000000004-1-0.json").exists());
+        assert!(!directory.join("0000000004-1-0.dmp").exists());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup of the test's scratch directory: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 
     #[test]
     fn the_desktop_directory_is_per_application() {

@@ -30,6 +30,9 @@
 //! application turns them off.
 
 #![deny(missing_docs)]
+// Only the edge host's imports (`serverless::outbound`, `serverless::kv`,
+// built for `wasm32-wasip1`) need `unsafe_code`, each with its own `#[allow]`.
+#![deny(unsafe_code)]
 
 #[cfg(feature = "db")]
 pub mod admin;

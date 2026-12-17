@@ -20,6 +20,9 @@ pub enum TuiError {
     Terminal(std::io::Error),
     /// A component panicked under the terminating policy.
     ComponentPanicked(String),
+    /// The terminal was given back, but the final state flush failed: what
+    /// the application last saved did not reach its store.
+    State(rustnative_core::ServiceError),
 }
 
 impl fmt::Display for TuiError {
@@ -27,6 +30,7 @@ impl fmt::Display for TuiError {
         match self {
             Self::Terminal(error) => write!(f, "terminal: {error}"),
             Self::ComponentPanicked(message) => write!(f, "a component panicked: {message}"),
+            Self::State(error) => write!(f, "the final state was not saved: {error}"),
         }
     }
 }
@@ -146,18 +150,22 @@ impl Platform for TuiPlatform {
         while !session.is_finished() {
             session.step(None);
         }
-        session.finish();
+        let flushed = session.finish();
         let failure = session.take_failure();
         let Session { app, terminal, .. } = session;
         drop(terminal);
         *application = app;
-        match failure {
-            None => Ok(()),
-            Some(SessionError::Io(error)) => Err(TuiError::Terminal(error)),
-            Some(SessionError::ComponentPanicked(message)) => {
-                Err(TuiError::ComponentPanicked(message))
-            }
+        let failure = match failure {
+            None => return flushed.map_err(TuiError::State),
+            Some(SessionError::Io(error)) => TuiError::Terminal(error),
+            Some(SessionError::ComponentPanicked(message)) => TuiError::ComponentPanicked(message),
+        };
+        // The run already failed for another reason, which is returned; the
+        // lost state is said here, on the terminal now given back.
+        if let Err(error) = flushed {
+            eprintln!("rustnative-tui: the final state was not saved: {error}");
         }
+        Err(failure)
     }
 
     /// What this terminal is known to realize before it is asked: the

@@ -117,11 +117,12 @@ impl Updater {
         let staging = versions.join(format!("{}.staging", manifest.version));
         // L6-F7: a strict version is one path component, never `..`.
         let target = versions.join(manifest.version.as_str());
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
-        )]
-        let _ = std::fs::remove_dir_all(&staging);
+        // A staging folder that cannot be cleared would publish its old files
+        // with the new version.
+        match std::fs::remove_dir_all(&staging) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(io(error)),
+            _ => {}
+        }
         std::fs::create_dir_all(&staging).map_err(io)?;
         for (name, contents) in stored_entries(package)? {
             // A package names files below itself only.
@@ -137,7 +138,7 @@ impl Updater {
         }
         #[expect(
             clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
+            reason = "an old folder that stays makes the `rename` below fail, and that error is returned"
         )]
         let _ = std::fs::remove_dir_all(&target);
         std::fs::rename(&staging, &target).map_err(io)?;

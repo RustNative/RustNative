@@ -22,6 +22,7 @@
 //! the construct, naming the three ways forward.
 
 #![deny(missing_docs)]
+#![forbid(unsafe_code)]
 #![allow(
     clippy::too_many_lines,
     clippy::missing_errors_doc,

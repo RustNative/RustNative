@@ -1090,16 +1090,19 @@ impl<T: Terminal> Session<T> {
     }
 
     /// Ends the session: state flushed, the terminal given back.
-    pub fn finish(&mut self) {
-        if self.entered {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the terminal must be given back even when the final state flush fails"
-            )]
-            let _ = self.app.flush_state();
-            self.write(seq::RESTORE.as_bytes());
-            self.entered = false;
+    ///
+    /// # Errors
+    ///
+    /// The final state flush failed: what the application last saved did
+    /// not reach its store. The terminal is given back first either way.
+    pub fn finish(&mut self) -> Result<(), rustnative_core::ServiceError> {
+        if !self.entered {
+            return Ok(());
         }
+        let flushed = self.app.flush_state();
+        self.write(seq::RESTORE.as_bytes());
+        self.entered = false;
+        flushed
     }
 
     // ------------------------------------------------------------------
@@ -2056,4 +2059,91 @@ fn transitioned_values(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod finish_tests {
+    use std::sync::Arc;
+
+    use rustnative_core::{
+        Application, Component, ComponentContext, Event, ManualExecutor, Node, ServiceError,
+        Services, Size, StateStore, Window,
+    };
+
+    use super::{Session, TuiConfig};
+    use crate::emulator::Answers;
+    use crate::encode::seq;
+    use crate::harness::SyntheticTerminal;
+    use crate::services::Channel;
+
+    /// A store that refuses every write.
+    struct Full;
+
+    impl StateStore for Full {
+        fn load(&self, _key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+            Ok(None)
+        }
+        fn save(&self, _key: &str, _value: &[u8]) -> Result<(), ServiceError> {
+            Err(ServiceError::new("the disk is full"))
+        }
+        fn remove(&self, _key: &str) -> Result<(), ServiceError> {
+            Ok(())
+        }
+    }
+
+    /// Saves a value as soon as it renders.
+    struct Saving;
+
+    impl Component for Saving {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("unused", "")
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            context.persisted("value", 0_u32).set(&1);
+            Node::label("saved", "1")
+        }
+        fn update(&mut self, _: Event) {}
+    }
+
+    // U22 review item 5: the final flush's failure reaches the caller, and
+    // the terminal is given back all the same.
+    #[test]
+    fn a_failed_final_flush_is_returned_after_the_terminal_is_restored() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+        let executor = ManualExecutor::new();
+        let services = Services::default()
+            .with_clock(Arc::new(executor.clone()))
+            .with_state_store(Arc::new(Full));
+        let app = Application::with_services(
+            Saving::new(()),
+            Window::new("saving", Size::new(40, 10)),
+            services,
+        );
+        let environment = crate::color::DetectInput { vars: Vec::new(), windows_vt: false };
+        let config = TuiConfig { suspend_key: false, probe: false, ..TuiConfig::default() };
+        let mut session = Session::with_environment(
+            terminal.clone(),
+            app,
+            Arc::new(executor),
+            config,
+            Channel::new(),
+            &environment,
+        );
+        session.start();
+        drop(terminal.take_written());
+        let error = session.finish().expect_err("the store refused the final save");
+        assert!(error.to_string().contains("the disk is full"), "{error}");
+        let written = String::from_utf8_lossy(&terminal.take_written()).into_owned();
+        assert!(written.contains(seq::RESTORE), "the terminal is given back: {written:?}");
+        session.finish().expect("a finished session has nothing left to flush");
+    }
 }

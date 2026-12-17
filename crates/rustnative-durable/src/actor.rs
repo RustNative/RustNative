@@ -151,26 +151,31 @@ impl SqliteBackend {
     /// The alarm set for `at` was handled: delete it, unless the actor set
     /// another meanwhile.
     fn finish_alarm(&self, actor: &str, at: i64) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a row that cannot be deleted keeps its lease and fires again, so a failure retries rather than loses the alarm"
-        )]
-        let _ = self.0.get().execute(
+        // A row that cannot be deleted keeps its lease and fires again once
+        // the lease runs out: delivery stays at least once, and the failure
+        // is said rather than dropped.
+        if let Err(error) = self.0.get().execute(
             "DELETE FROM _actor_alarms WHERE actor = ?1 AND at = ?2",
             rusqlite::params![actor, at],
-        );
+        ) {
+            eprintln!(
+                "rustnative-durable: actors: the handled alarm of {actor} at {at} was not cleared ({error}); it fires again"
+            );
+        }
     }
 
     /// The alarm set for `at` was not handled: deliver it again.
     fn release_alarm(&self, actor: &str, at: i64) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a lease that cannot be released expires on its own and the alarm fires again"
-        )]
-        let _ = self.0.get().execute(
+        // A lease that cannot be released runs out on its own, and the
+        // alarm is delivered again then rather than now.
+        if let Err(error) = self.0.get().execute(
             "UPDATE _actor_alarms SET lease_until = 0 WHERE actor = ?1 AND at = ?2",
             rusqlite::params![actor, at],
-        );
+        ) {
+            eprintln!(
+                "rustnative-durable: actors: the alarm of {actor} at {at} was not released ({error}); it fires again when its lease runs out"
+            );
+        }
     }
 }
 

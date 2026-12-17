@@ -56,7 +56,13 @@ pub fn user_directory(name: &str) -> PathBuf {
 
 /// An absolute directory from the environment variable `variable`; a
 /// relative one is ignored, as the XDG specification requires.
-#[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+#[cfg_attr(
+    not(any(unix, windows)),
+    allow(
+        dead_code,
+        reason = "only the Unix and Windows lookups read a directory from the environment"
+    )
+)]
 fn variable_directory(variable: &str) -> Option<PathBuf> {
     std::env::var_os(variable).map(PathBuf::from).filter(|path| path.is_absolute())
 }
@@ -94,6 +100,10 @@ fn shared_fallback(name: &str) -> PathBuf {
 }
 
 #[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "`geteuid` has no safe wrapper in std; the call is sound, as said below"
+)]
 fn effective_user_id() -> u32 {
     // SAFETY: `geteuid` takes no arguments, touches no memory of ours, and
     // cannot fail.

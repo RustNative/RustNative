@@ -461,6 +461,10 @@ pub mod wagi {
 /// sockets; the host sends for the module, to the hosts it allows). Plain
 /// `http://` only natively — a data service beside the function; TLS is
 /// the host's in the edge shape.
+#[allow(
+    unsafe_code,
+    reason = "the edge host's `rn_http` imports are foreign functions; only the `wasi` build has them"
+)]
 pub mod outbound {
     use serde_json::{Value, json};
 
@@ -650,6 +654,7 @@ pub mod outbound {
 /// The edge host's key-value store (`rn_kv`), as a `wasm32-wasip1` module
 /// reaches it: the storage an edge actor keeps its state in.
 #[cfg(target_os = "wasi")]
+#[allow(unsafe_code, reason = "the edge host's `rn_kv` imports are foreign functions")]
 pub mod kv {
     #[link(wasm_import_module = "rn_kv")]
     unsafe extern "C" {

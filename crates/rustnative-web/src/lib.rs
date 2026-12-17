@@ -57,6 +57,9 @@
 //! let _ = add_one(1);
 //! ```
 #![deny(missing_docs)]
+// Only the browser exports (`wasm`, unmangled names on `wasm32`) need
+// `unsafe_code`, with their own `#[allow]`.
+#![deny(unsafe_code)]
 
 pub mod answers;
 pub mod capability;
@@ -81,6 +84,10 @@ pub mod pwa;
 pub mod request;
 pub mod runtime;
 pub mod svg;
+#[allow(
+    unsafe_code,
+    reason = "the module exports unmangled functions the browser runtime calls by name"
+)]
 pub mod wasm;
 
 pub use answers::capabilities;

@@ -99,21 +99,18 @@ pub fn compile_tree(src: &Path, out: &Path) -> Result<Vec<PathBuf>, Vec<RsxFailu
                 let relative =
                     source_path.strip_prefix(src).unwrap_or(&source_path).with_extension("rs");
                 let target = out.join(relative);
-                if let Some(parent) = target.parent() {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "a missing directory makes the `fs::write` below fail, which is reported"
-                    )]
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                // Unchanged output is not rewritten, so `rustc` does not
-                // see a newer file and rebuild for nothing.
-                if std::fs::read_to_string(&target).ok().as_deref() != Some(output.code.as_str()) {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "a failed write leaves the previous output, which `include!` then reports as stale or missing; the build script has no channel for a warning besides that"
-                    )]
-                    let _ = std::fs::write(&target, &output.code);
+                // A lowered file that cannot be written fails the build: the
+                // previous output would otherwise compile in its place.
+                if let Err(error) = write_lowered(&target, &output.code) {
+                    failures.push(RsxFailure {
+                        path: target,
+                        errors: vec![RsxError {
+                            line: 1,
+                            column: 1,
+                            message: format!("cannot be written: {error}"),
+                        }],
+                    });
+                    continue;
                 }
                 let map_path = PathBuf::from(format!("{}.map", target.display()));
                 #[expect(
@@ -127,6 +124,19 @@ pub fn compile_tree(src: &Path, out: &Path) -> Result<Vec<PathBuf>, Vec<RsxFailu
         }
     }
     if failures.is_empty() { Ok(written) } else { Err(failures) }
+}
+
+/// Writes `code` to `target`, creating its directory; unchanged output is
+/// not rewritten, so `rustc` does not see a newer file and rebuild for
+/// nothing.
+fn write_lowered(target: &Path, code: &str) -> std::io::Result<()> {
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::read_to_string(target).ok().as_deref() == Some(code) {
+        return Ok(());
+    }
+    std::fs::write(target, code)
 }
 
 fn collect(directory: &Path, into: &mut Vec<PathBuf>) {
@@ -163,6 +173,26 @@ mod tests {
         #[expect(
             clippy::let_underscore_must_use,
             reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_lowered_file_that_cannot_be_written_fails_the_build() {
+        let root =
+            std::env::temp_dir().join(format!("rustnative-rsx-unwritable-{}", std::process::id()));
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).expect("dirs");
+        std::fs::write(src.join("app.rsx"), "fn g() -> u8 { 1 < 2; 3 }\n").expect("write");
+        // The output directory is a file, so nothing can be written below it.
+        let out = root.join("out");
+        std::fs::write(&out, "not a directory").expect("write");
+        let failures = compile_tree(&src, &out).expect_err("an unwritable output fails");
+        let text = failures[0].to_string();
+        assert!(text.contains("app.rs:1:1: cannot be written"), "{text}");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup of the test's scratch directory: the path may already be gone"
         )]
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -153,6 +153,9 @@
 //! and the lint is now `deny` rather than `warn` so it cannot silently
 //! regress).
 #![deny(missing_docs)]
+// One call needs `unsafe_code` (`secret.rs`, `geteuid` on Unix) and carries its own
+// `#[expect]`; any other fails the build.
+#![deny(unsafe_code)]
 // `allow`, not `expect`, so the line stays quiet once clippy stops misfiring.
 #![cfg_attr(
     target_os = "android",

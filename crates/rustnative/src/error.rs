@@ -106,6 +106,19 @@ impl From<ConfigError> for Error {
     }
 }
 
+/// Removes the folder `path` and everything in it, so what follows starts
+/// from nothing; one already gone is fine. A folder that cannot be removed
+/// is an error: its old contents would otherwise be measured, merged or
+/// packed as new.
+pub(crate) fn clear_directory(path: &std::path::Path) -> Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(cause) if cause.kind() != std::io::ErrorKind::NotFound => {
+            Err(Error::Io { what: format!("clear {}", path.display()), cause })
+        }
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

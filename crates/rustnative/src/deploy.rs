@@ -157,7 +157,7 @@ fn issue_token(port: u16, kind: TokenKind) -> Result<(String, PathBuf)> {
     let fresh = path.with_extension("token.new");
     #[expect(
         clippy::let_underscore_must_use,
-        reason = "best-effort cleanup: the path may already be gone"
+        reason = "a leftover that cannot be removed makes the `create_new` below fail, and that error is returned"
     )]
     let _ = std::fs::remove_file(&fresh);
     let mut options = std::fs::OpenOptions::new();

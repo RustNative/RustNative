@@ -137,11 +137,7 @@ pub fn build(
     match (mode, host) {
         (WebMode::Client, _) => {
             let folder = target.join("web/client");
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best-effort cleanup: the path may already be gone"
-            )]
-            let _ = std::fs::remove_dir_all(&folder);
+            crate::error::clear_directory(&folder)?;
             let mut command = cargo(&project.root);
             command.arg("run");
             if release {

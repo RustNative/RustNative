@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
-"""Counts declared source patterns per crate and fails when a count rises.
+"""Counts declared source patterns per member and fails when a count rises.
 
 Usage: python3 -I tools/ratchets/count.py [--update | --self-test]
 
-Every crate under `crates/` must have a `[crates."<name>"]` table in
-`ratchets.toml` with a limit for every pattern. A count above its limit, or
-a crate or pattern with no limit, fails (exit 1) and prints
-`crate pattern current limit`. `--update` lowers limits to the current
-counts and never raises one; it also writes a table for a crate that has
-none, at its current counts, so adding a crate is a visible diff to that
-file. `--self-test` runs the counter over the committed canary under
-`canaries/`, whose library code holds a known number of each pattern, and
-fails unless every pattern is counted exactly and the check rejects it.
+Every member (below) must have a table in `ratchets.toml` with a limit for
+every pattern. A count above its limit, or a member or pattern with no
+limit, fails (exit 1) and prints `member pattern current limit`. `--update`
+lowers limits to the current counts and never raises one; it also writes a
+table for a member that has none, at its current counts, so adding a crate
+or example is a visible diff to that file. `--self-test` runs the counter
+over the committed canary under `canaries/`, whose library code holds a
+known number of each pattern, and fails unless every pattern is counted
+exactly and the check rejects it.
 
-Only library code is counted: files under `tests/`, `benches/`, `fuzz/` and
-`device_tests/`, files named `tests.rs` or ending in `_tests.rs` or
-`_integration.rs`, and everything from a line starting with `#[cfg(test)]`
-(at column 0) to the end of its file are skipped. Patterns are matched
-against the remaining text as a whole, so one may span lines.
+Members are every directory with a `src/` under `crates/` (tables
+`[crates."<name>"]`) and under `examples/` (`[examples."<name>"]`). Only
+library code is counted: `src/**/*.rs` and `build.rs`, except files under
+`tests/`, `benches/`, `fuzz/` and `device_tests/`, files named `tests.rs` or
+ending in `_tests.rs` or `_integration.rs`, files with `#![cfg(test)]`, and
+each item under `#[cfg(test)]` or `#[cfg(all(.., test, ..))]` wherever it
+stands, with the file of a test-only `mod x;` (see `library_text`): the
+code around such an item is counted.
+Patterns are matched against the remaining text as a whole, so one may span
+lines; the two `allow` patterns also see an `allow(` inside `cfg_attr(..)`.
 """
 import pathlib
 import re
@@ -28,65 +33,202 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SKIP_PARTS = {"tests", "benches", "device_tests", "fuzz", "target"}
 SKIP_SUFFIXES = ("_integration.rs", "_tests.rs")
+# The ratcheted members: each directory with a `src/` under these has a
+# table in its section of ratchets.toml.
+SECTIONS = ("crates", "examples")
 HEADER = """\
-# Counted-pattern ratchets: per-crate ceilings on library-code occurrences.
-# Checked by `python3 -I tools/ratchets/count.py` in CI's lint job. Lower a
-# limit only with `--update` (which never raises one); see count.py's docs
-# for what is counted.
+# Counted-pattern ratchets: per-member ceilings on library-code occurrences,
+# for every crate under `crates/` and every example under `examples/`.
+# Checked by `tools/gate/gate.sh lint` (which runs `python3 -I
+# tools/ratchets/count.py --self-test` and then `count.py`; CI's lint job
+# runs the gate). Lower a limit only with `--update` (which never raises
+# one); see count.py's docs for what is counted.
 """
 
-
-def library_text(path):
-    lines = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("#[cfg(test)]"):
-            break
-        lines.append(line)
-    return "\n".join(lines)
+# `#[cfg(test)]` and `#[cfg(all(.., test, ..))]` make the next item
+# test-only; `not(test)` and `any(test, ..)` do not.
+TEST_CFG = re.compile(r"#\[cfg\((?:test|all\((?:(?!not\(test\))[^\]])*\btest\b[^\]]*\))\)\]")
 
 
-def library_texts(crate_dir):
+def _ident_before(text, i):
+    return i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+
+
+def _skip_literal(text, i):
+    """If `text[i]` starts a comment, string or char literal, returns the
+    index just past it; otherwise returns `i`."""
+    if text.startswith("//", i):
+        j = text.find("\n", i)
+        return len(text) if j < 0 else j
+    if text.startswith("/*", i):
+        depth, j = 1, i + 2
+        while j < len(text) and depth:
+            if text.startswith("/*", j):
+                depth, j = depth + 1, j + 2
+            elif text.startswith("*/", j):
+                depth, j = depth - 1, j + 2
+            else:
+                j += 1
+        return j
+    if _ident_before(text, i):
+        return i
+    raw = re.match(r'[bc]?r(#*)"', text[i : i + 300])
+    if raw:
+        end = text.find('"' + raw.group(1), i + raw.end())
+        return len(text) if end < 0 else end + 1 + len(raw.group(1))
+    plain = re.match(r'[bc]?"', text[i : i + 2])
+    if plain:
+        j = i + plain.end()
+        while j < len(text) and text[j] != '"':
+            j += 2 if text[j] == "\\" else 1
+        return j + 1
+    char = re.match(r"b?'(?:\\u\{[0-9a-fA-F]+\}|\\.|[^\\'])'", text[i : i + 14])
+    if char:
+        return i + char.end()
+    return i
+
+
+def _inside_literal(text, start, at):
+    """Whether `at` lies inside a comment or literal, scanning from `start`
+    (a point outside any)."""
+    i = start
+    while i < at:
+        j = _skip_literal(text, i)
+        if j == i:
+            i += 1
+        elif j > at:
+            return True
+        else:
+            i = j
+    return False
+
+
+def _item_end(text, i):
+    """The index just past the item starting at `i`: past any further
+    attributes, to the `;` that ends it at depth 0, or to the brace that
+    closes its body (and a `;` straight after it, as in `use a::{b};`)."""
+    depth = 0
+    while i < len(text):
+        j = _skip_literal(text, i)
+        if j != i:
+            i = j
+            continue
+        c = text[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0 and c == "}":
+                k = i + 1
+                while k < len(text) and text[k] in " \t\r\n":
+                    k += 1
+                return k + 1 if text.startswith(";", k) else i + 1
+        elif c == ";" and depth == 0:
+            return i + 1
+        i += 1
+    return i
+
+
+MOD_DECL = re.compile(r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;\s*$")
+
+
+def library_text(path, test_modules=None):
+    """The file's text without its test-only items. An item under a
+    test-only `#[cfg]` is cut out wherever it stands (a one-line `mod x;` or
+    `use ..;`, a function in the middle of the file, a module nested at any
+    indent) and the code after it is still counted. A file whose inner
+    attributes say `#![cfg(test)]` is test-only as a whole."""
+    text = path.read_text(encoding="utf-8")
+    if re.search(r"^\s*#!\[cfg\(test\)\]", text, re.M):
+        return ""
+    out, i = [], 0
+    while True:
+        m = TEST_CFG.search(text, i)
+        while m and _inside_literal(text, i, m.start()):
+            m = TEST_CFG.search(text, m.end())
+        if not m:
+            out.append(text[i:])
+            return "".join(out)
+        out.append(text[i : m.start()])
+        end = _item_end(text, m.end())
+        declared = MOD_DECL.match(text[m.end() : end])
+        if declared and test_modules is not None:
+            test_modules.add(_child_module_dir(path) / declared.group(1))
+        i = end
+
+
+def _child_module_dir(path):
+    """Where the modules `path` declares live: beside it for `lib.rs`,
+    `main.rs`, `mod.rs` and `build.rs`, else in the folder named after it."""
+    if path.name in ("lib.rs", "main.rs", "mod.rs", "build.rs"):
+        return path.parent
+    return path.parent / path.stem
+
+
+def _declaration_order(path):
+    """Sorts a file that declares modules before their files: by depth,
+    `lib.rs`, `main.rs` and `mod.rs` counting one level up (their modules
+    are their siblings)."""
+    owns_siblings = path.name in ("lib.rs", "main.rs", "mod.rs")
+    return (len(path.parts) - owns_siblings, not owns_siblings, path)
+
+
+def library_texts(member_dir):
     texts = []
-    for path in sorted((crate_dir / "src").rglob("*.rs")):
-        rel = path.relative_to(crate_dir)
+    paths = sorted((member_dir / "src").rglob("*.rs"), key=_declaration_order)
+    if (member_dir / "build.rs").is_file():
+        paths.append(member_dir / "build.rs")
+    # Modules declared by a test-only `mod x;`: their files (`x.rs`, and
+    # everything under `x/`) are test code. Parents come before children
+    # (`_declaration_order`), so a declaration is seen before its file.
+    test_modules = set()
+    for path in paths:
+        stem = path.parent / path.stem if path.name != "mod.rs" else path.parent
+        if any(stem == module or module in stem.parents for module in test_modules):
+            continue
+        rel = path.relative_to(member_dir)
         if (
             SKIP_PARTS & set(rel.parts)
             or path.name.endswith(SKIP_SUFFIXES)
             or path.name == "tests.rs"
         ):
             continue
-        texts.append(library_text(path))
+        texts.append(library_text(path, test_modules))
     return texts
 
 
 def check(root, conf, update):
     """Returns (failed, rows); with `update`, lowers `conf`'s limits in place."""
     patterns = {name: re.compile(rx) for name, rx in conf["patterns"].items()}
-    crates = conf.setdefault("crates", {})
     failed, rows = False, []
-    for crate_dir in sorted(p for p in (root / "crates").iterdir() if (p / "src").is_dir()):
-        texts = library_texts(crate_dir)
-        limits = crates.get(crate_dir.name)
-        if limits is None:
-            limits = {}
-            if update:
-                crates[crate_dir.name] = limits
-        for name, regex in patterns.items():
-            current = sum(len(regex.findall(text)) for text in texts)
-            limit = limits.get(name)
-            if limit is None:
+    for section in SECTIONS:
+        if not (root / section).is_dir():
+            continue
+        tables = conf.setdefault(section, {})
+        for member in sorted(p for p in (root / section).iterdir() if (p / "src").is_dir()):
+            texts = library_texts(member)
+            label = member.name if section == "crates" else f"{section}/{member.name}"
+            limits = tables.get(member.name)
+            if limits is None:
+                limits = {}
                 if update:
-                    limits[name] = current
-                    print(f"NEW   {crate_dir.name:28} {name:12} {current:5}")
-                else:
+                    tables[member.name] = limits
+            for name, regex in patterns.items():
+                current = sum(len(regex.findall(text)) for text in texts)
+                limit = limits.get(name)
+                if limit is None:
+                    if update:
+                        limits[name] = current
+                        print(f"NEW   {label:28} {name:12} {current:5}")
+                    else:
+                        failed = True
+                        print(f"NOLIM {label:28} {name:12} {current:5} (no limit in ratchets.toml)")
+                elif current > limit:
                     failed = True
-                    print(f"NOLIM {crate_dir.name:28} {name:12} {current:5} (no limit in ratchets.toml)")
-            elif current > limit:
-                failed = True
-                print(f"RISE  {crate_dir.name:28} {name:12} {current:5} > {limit}")
-            elif current < limit and update:
-                limits[name] = current
-            rows.append((crate_dir.name, name, current, limit))
+                    print(f"RISE  {label:28} {name:12} {current:5} > {limit}")
+                elif current < limit and update:
+                    limits[name] = current
+                rows.append((label, name, current, limit))
     return failed, rows
 
 
@@ -95,24 +237,27 @@ def write(path, conf):
     for name, rx in conf["patterns"].items():
         assert "'" not in rx and "\n" not in rx, f"pattern {name} cannot be a TOML literal string"
         out.append(f"{name} = '{rx}'")
-    for crate, limits in sorted(conf["crates"].items()):
-        out.append(f'\n[crates."{crate}"]')
-        out += [f"{k} = {v}" for k, v in limits.items()]
+    for section in SECTIONS:
+        for member, limits in sorted(conf.get(section, {}).items()):
+            out.append(f'\n[{section}."{member}"]')
+            out += [f"{k} = {v}" for k, v in limits.items()]
     path.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
 
 
-# What the canary's library code holds, per pattern. Two `allow`s (one bare
-# and multi-line, one with its reason on a later line) prove that a reason
-# is looked for across lines.
+# What the canary's library code holds, per pattern: `lib.rs` (two `allow`s,
+# one bare and multi-line, one with its reason on a later line, prove that a
+# reason is looked for across lines) and `layouts.rs` (library code after a
+# test-only `mod x;`, `use ..;`, function and indented module, a `not(test)`
+# item, and a bare allow inside `cfg_attr`).
 EXPECTED = {
-    "unsafe": 1,
-    "allow": 2,
-    "allow_bare": 1,
-    "expect_attr": 1,
-    "unwrap": 1,
-    "expect": 1,
-    "panic": 1,
-    "let_ignore": 1,
+    "unsafe": 2,
+    "allow": 3,
+    "allow_bare": 2,
+    "expect_attr": 2,
+    "unwrap": 3,
+    "expect": 2,
+    "panic": 2,
+    "let_ignore": 2,
 }
 
 
@@ -124,6 +269,7 @@ def self_test():
     # The real patterns, each against a limit one below the canary's count:
     # every one must be reported as a rise, at exactly the expected count.
     conf["crates"] = {"canary": {name: n - 1 for name, n in EXPECTED.items()}}
+    conf.pop("examples", None)
     failed, rows = check(HERE / "canaries", conf, update=False)
     counted = {name: current for _, name, current, _ in rows}
     if not failed or counted != EXPECTED:

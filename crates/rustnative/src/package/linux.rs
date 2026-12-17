@@ -538,11 +538,7 @@ pub fn build_appimage(
     let binary = read(executable, "the built executable")?;
     let icon = icon.map(|icon| read(icon, "the icon")).transpose()?;
     let appdir = output.join(format!("{}.AppDir", config.app.name));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "best-effort cleanup: the path may already be gone"
-    )]
-    let _ = std::fs::remove_dir_all(&appdir);
+    crate::error::clear_directory(&appdir)?;
     let mut files = installed_files(config, kind, &binary, icon.as_deref(), "usr/");
     // The AppDir's root holds the desktop entry, the icon, and `AppRun`.
     files.push(File {

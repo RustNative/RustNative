@@ -62,6 +62,10 @@ pub fn exists(path: &Path) -> bool {
 }
 
 #[cfg(test)]
+#[allow(
+    unsafe_code,
+    reason = "`set_var`/`remove_var` need `unsafe_code`; the test is the only reader of its variable"
+)]
 mod tests {
     use super::*;
 

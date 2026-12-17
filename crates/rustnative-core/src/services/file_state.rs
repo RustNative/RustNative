@@ -77,7 +77,7 @@ impl FileStateStore {
                 // Best effort: a leftover is ignored by every read anyway.
                 #[expect(
                     clippy::let_underscore_must_use,
-                    reason = "best-effort cleanup: the path may already be gone"
+                    reason = "every read ignores a leftover temporary, and the next sweep tries again"
                 )]
                 let _ = fs::remove_file(path);
             }

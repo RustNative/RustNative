@@ -274,7 +274,7 @@ impl Browser {
         ));
         #[expect(
             clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
+            reason = "the profile name is this process\'s and this launch\'s; a leftover from a recycled process id only carries a stale browser cache"
         )]
         let _ = std::fs::remove_dir_all(&profile);
         std::fs::create_dir_all(&profile)?;
@@ -385,7 +385,7 @@ impl Drop for Browser {
         let _ = self.child.wait();
         #[expect(
             clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
+            reason = "`Drop` has no caller to tell; a profile left in the temporary folder is a stray, not a loss"
         )]
         let _ = std::fs::remove_dir_all(&self.profile);
     }

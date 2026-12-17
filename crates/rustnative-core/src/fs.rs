@@ -99,7 +99,7 @@ fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     {
         #[expect(
             clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
+            reason = "the write or rename already failed and that error is returned; a temporary file left behind is a stray, not a loss"
         )]
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
@@ -152,7 +152,7 @@ fn umask() -> u32 {
             .map(|metadata| metadata.permissions().mode() & 0o777);
         #[expect(
             clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
+            reason = "the probe may not have been made; one left behind is an empty file in the temporary folder, not a loss"
         )]
         let _ = std::fs::remove_file(&probe);
         // The usual umask when the probe cannot be made.

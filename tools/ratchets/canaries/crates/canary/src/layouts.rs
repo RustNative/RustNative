@@ -1,0 +1,68 @@
+// Ratchet canary: library code around test-only items of every layout. Only
+// the test-only items themselves may be skipped; each pattern marked
+// "counted" below is library code and must be counted (see `EXPECTED` in
+// count.py). Never compiled.
+
+// A one-line test-only module, then library code. Its file
+// (`layouts/declared.rs`) is test code too.
+#[cfg(test)]
+mod declared;
+
+fn after_mod(value: Option<u8>) -> u8 {
+    value.unwrap() // counted: unwrap
+}
+
+// A test-only `use` with a brace group, then library code.
+#[cfg(test)]
+use std::{collections::HashMap, fmt::Write as _};
+
+fn after_use(value: Result<u8, ()>) -> u8 {
+    value.expect("counted: expect")
+}
+
+// A test-only function in the middle of the file, with braces and the
+// patterns in strings, chars and comments inside it.
+#[cfg(test)]
+#[expect(dead_code, reason = "hidden with the function it belongs to")]
+fn helper() -> u8 {
+    let brace = "} unsafe {";
+    let close = '}';
+    /* } */
+    // }
+    let _ = brace;
+    Some(1).unwrap()
+}
+
+fn after_fn() {
+    let _ = std::fs::remove_file("y"); // counted: let_ignore
+}
+
+// An indented module under a compound test cfg, inside library code.
+mod outer {
+    #[cfg(all(test, feature = "canary"))]
+    mod inner {
+        fn hidden() -> u8 {
+            Some(1).unwrap()
+        }
+    }
+
+    pub fn after_inner() {
+        unreachable!() // counted: panic
+    }
+}
+
+// `not(test)` is library code.
+#[cfg(not(test))]
+fn real(value: Option<u8>) -> u8 {
+    value.unwrap() // counted: unwrap
+}
+
+// A bare allow inside `cfg_attr`: counted as an allow and a bare one.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn conditional() {}
+
+#[expect(dead_code, reason = "counted: expect_attr")]
+fn shown() {
+    // SAFETY: canary.
+    unsafe {} // counted
+}

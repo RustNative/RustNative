@@ -415,10 +415,7 @@ impl ImageLoader {
                         }
                         // Damaged: fetch it again rather than fail for ever
                         // (L8-F1).
-                        #[expect(
-                            clippy::let_underscore_must_use,
-                            reason = "best-effort cleanup: the path may already be gone"
-                        )]
+                        #[expect(clippy::let_underscore_must_use, reason = "a damaged entry that stays is refused again on the next read, which fetches the image instead, as here")]
                         let _ = std::fs::remove_file(file);
                     }
                 }

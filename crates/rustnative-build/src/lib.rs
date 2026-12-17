@@ -26,6 +26,10 @@
 //! where a missing SDK is reported as a problem.
 
 #![deny(missing_docs)]
+// The library has no `unsafe_code`; the tests' one environment write
+// (`sdk.rs`) is allowed on its test module alone.
+#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(test, deny(unsafe_code))]
 
 pub mod android;
 pub mod assets;
