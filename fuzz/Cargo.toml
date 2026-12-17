@@ -35,7 +35,7 @@ rustnative-sync = { path = "../crates/rustnative-sync" }
 rustnative-tui = { path = "../crates/rustnative-tui" }
 rustnative-update = { path = "../crates/rustnative-update" }
 rustnative-web = { path = "../crates/rustnative-web" }
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 # The `web_render` oracle: a real HTML tokenizer reads what was rendered.
 html5ever = "0.39"
 http = "1"

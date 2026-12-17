@@ -1,5 +1,27 @@
 [advisories]
 yanked = "deny"
+# Each ignore names the advisory, the code that reaches the crate, why that
+# use is not exposed, and what lifts it (OWED.md, Task 1.6). `.cargo/audit.toml`
+# mirrors this list for `cargo audit`.
+ignore = [
+    # Bundled C SQLite before 3.54 returns stale page-cache bytes when it opens
+    # a database whose `-wal` file has a different page size. The fix is in
+    # libsqlite3-sys 0.39 / rusqlite 0.41, which declare Rust 1.88 / 1.89; this
+    # workspace's MSRV is 1.85. rusqlite opens the application's own database
+    # (rustnative-server `db`, which rustnative-durable `local` goes through),
+    # in-memory databases (the schema check and the server macros), and the
+    # file a developer names to `rustnative db`. None opens a database and
+    # `-wal` pair that a less trusted party wrote, which the advisory needs;
+    # a developer who runs `rustnative db` on a stranger's files is the residue.
+    { id = "RUSTSEC-2026-0459", reason = "rusqlite 0.41 needs Rust 1.89 (MSRV 1.85); only app-owned database files are opened" },
+    # crypto-bigint 0.5 under p256 0.13 (the server's passkeys and Web Push).
+    # The fix is in crypto-bigint 0.7.9, reached through p256 0.14 /
+    # elliptic-curve 0.14, which declare Rust 1.87. Passkey verification works
+    # on public data only. Web Push signs VAPID tokens and derives ECDH secrets
+    # with secret scalars, so a timing side channel is the residual exposure;
+    # it needs an attacker who can time the push sender's arithmetic.
+    { id = "RUSTSEC-2026-0387", reason = "p256 0.14 needs Rust 1.87 (MSRV 1.85); secret use limited to Web Push signing/ECDH" },
+]
 
 [licenses]
 version = 2
@@ -21,7 +43,8 @@ confidence-threshold = 0.8
 # exception names the version that is held back and why; when its holder
 # moves, `cargo deny check` reports the skip as unmatched and it goes.
 # (`clippy.toml`'s `allowed-duplicate-crates` covers the three that clippy
-# sees inside one build; the lockfile has four.)
+# sees inside one build; the lockfile has four more outside
+# dev-dependencies, plus the RustCrypto digest 0.10/0.11 split below.)
 multiple-versions = "deny"
 skip = [
     # curve25519-dalek-derive (the updater's ed25519) and glib-macros (the
@@ -35,6 +58,15 @@ skip = [
     # rand_core 0.6 (under p256/elliptic-curve, the server's passkeys) uses
     # getrandom 0.2; everything else is on 0.3.
     { crate = "getrandom@0.2.17", reason = "the RustCrypto elliptic-curve 0.13 stack is on rand_core 0.6" },
+    # ed25519-dalek 3 (the updater, for RUSTSEC-2026-0620) is on the digest
+    # 0.11 stack; p256 0.13, hmac/hkdf 0.12 and the workspace's own sha2 stay
+    # on 0.10 until p256 0.14 (Rust 1.87) is within the MSRV.
+    { crate = "sha2@0.10.9", reason = "p256 0.13 and hmac/hkdf 0.12 are on digest 0.10; ed25519-dalek 3 is on 0.11" },
+    { crate = "digest@0.10.7", reason = "the digest 0.10 stack, as sha2 0.10" },
+    { crate = "block-buffer@0.10.4", reason = "the digest 0.10 stack, as sha2 0.10" },
+    { crate = "crypto-common@0.1.6", reason = "the digest 0.10 stack, as sha2 0.10" },
+    { crate = "cpufeatures@0.2.17", reason = "the digest 0.10 stack, as sha2 0.10" },
+    { crate = "signature@2.2.0", reason = "p256 0.13's ecdsa is on signature 2; ed25519 3 is on 3" },
 ]
 wildcards = "deny"
 # A path-only dev-dependency on an example is dropped by `cargo publish`;

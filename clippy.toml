@@ -24,7 +24,12 @@ too-many-lines-threshold = 200
 # `jni-sys` 0.3.1 is a compatibility shim re-exporting `jni-sys` 0.4 (the
 # "semver trick"), and its `windows-sys` 0.45 is a Windows-only dependency
 # never built for Android. Neither is code this workspace runs twice.
-allowed-duplicate-crates = ["syn", "jni-sys", "windows-sys"]
+#
+# `rustnative-update`'s ed25519-dalek 3 (taken for RUSTSEC-2026-0620) is on
+# the RustCrypto digest 0.11 stack while p256 0.13, hmac/hkdf 0.12 and the
+# workspace's sha2 are on 0.10, until p256 0.14 (Rust 1.87) is within the
+# MSRV; deny.toml's `[bans] skip` names the same six.
+allowed-duplicate-crates = ["syn", "jni-sys", "windows-sys", "sha2", "digest", "block-buffer", "crypto-common", "cpufeatures", "signature"]
 
 # `unwrap_used`/`expect_used` (see `[workspace.lints.clippy]` in the root
 # Cargo.toml) are about *library* code panicking inside somebody else's
