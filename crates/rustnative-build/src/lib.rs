@@ -75,6 +75,8 @@ pub mod sdk;
 pub mod styles;
 
 #[cfg(test)]
+mod bypass;
+#[cfg(test)]
 mod determinism;
 
 use std::path::{Path, PathBuf};
@@ -381,49 +383,6 @@ mod tests {
         let (_compiler, trace) = script::trace::traced(resource_compiler);
         assert!(trace.watched_env.contains("RUSTNATIVE_RC_EXE"), "{trace:?}");
         assert!(NO_RESOURCE_COMPILER.contains("touch build.rs"), "{NO_RESOURCE_COMPILER}");
-    }
-
-    /// What may reach the file system, the environment, or Cargo outside
-    /// `script.rs`, and why.
-    const BYPASSES_ALLOWED: &[(&str, &str)] = &[(
-        "sdk.rs",
-        "finding rc.exe inspects the machine, not the project; \
-         `resource_compiler` watches RUSTNATIVE_RC_EXE",
-    )];
-
-    #[test]
-    fn inputs_triggers_and_outputs_go_through_the_script_module() {
-        // A read that bypasses `script` is not traced, so the trigger
-        // coverage test cannot see it go unwatched.
-        let needles = [
-            concat!("std::", "fs"),
-            concat!("read", "_dir"),
-            concat!(".is_", "file()"),
-            concat!(".is_", "dir()"),
-            concat!("var", "_os"),
-            concat!("env::", "var"),
-            concat!("cargo", ":"),
-        ];
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut bypasses = Vec::new();
-        for entry in std::fs::read_dir(&src).expect("src") {
-            let path = entry.expect("entry").path();
-            let name = path.file_name().expect("name").to_string_lossy().into_owned();
-            if ["script.rs", "determinism.rs"].contains(&name.as_str())
-                || BYPASSES_ALLOWED.iter().any(|(file, _)| *file == name)
-            {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).expect("read");
-            // Tests may use the file system directly.
-            let code = text.split(concat!("#[cfg(", "test)]\nmod tests {")).next().unwrap_or("");
-            for (number, line) in code.lines().enumerate() {
-                for needle in needles.iter().filter(|needle| line.contains(**needle)) {
-                    bypasses.push(format!("{name}:{}: {needle}", number + 1));
-                }
-            }
-        }
-        assert!(bypasses.is_empty(), "outside script.rs:\n{}", bypasses.join("\n"));
     }
 
     #[test]

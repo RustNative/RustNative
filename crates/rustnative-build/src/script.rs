@@ -2,7 +2,7 @@
 //!
 //! Every generator in this crate reads its inputs, names its rebuild
 //! triggers, talks to Cargo, and writes its outputs through this module —
-//! a test in `lib.rs` scans the other files for a way around it — so that:
+//! `bypass.rs` walks the other files for a way around it — so that:
 //!
 //! - a missing `CARGO_MANIFEST_DIR` or `OUT_DIR` is an error, never the
 //!   current directory (L2-RP2);

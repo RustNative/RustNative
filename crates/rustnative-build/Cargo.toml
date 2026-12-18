@@ -28,7 +28,8 @@ toml = "1"
 
 [dev-dependencies]
 # Task 2.6's output checks: the generated XML must be well formed, and the
-# generated Rust must parse. Both are already in the lockfile (`syn` is a
+# generated Rust must parse; `bypass.rs` walks this crate's own source with
+# `syn`. Both are already in the lockfile (`syn` is a
 # dependency of `rustnative-markup`).
 quick-xml = "0.41"
-syn = { version = "2", features = ["full"] }
+syn = { version = "2", features = ["full", "visit"] }
