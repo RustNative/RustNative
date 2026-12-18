@@ -3191,7 +3191,13 @@ function serviceWorker() {
 
 /// Asks the server for a new build now (the browser also checks on its own).
 export async function checkUpdate() {
-  if (registration) await registration.update();
+  if (!registration) return;
+  await registration.update();
+  // A check the browser had already begun (its own, after a navigation)
+  // answers for this one too, with the script it fetched before the new
+  // build was there: one that found nothing is asked again, now that it
+  // has settled.
+  if (!registration.installing && !registration.waiting) await registration.update();
 }
 
 /// Applies a waiting build: the page reloads, and its islands come back

@@ -129,6 +129,23 @@ async function store(name, mode, act) {
   }
 }
 
+/// Writes `call` back to the queue only if it is still there (an owner
+/// change may have dropped it during its fetch): the check and the write
+/// are one transaction, so a drop cannot land between them. Whether it was.
+async function putBack(call) {
+  return store("calls", "readwrite", (calls) => {
+    let kept = false;
+    const found = calls.get(call.id);
+    found.onsuccess = () => {
+      if (found.result) {
+        kept = true;
+        calls.put(call);
+      }
+    };
+    return { get result() { return kept; } };
+  });
+}
+
 /// Notes the owner the server named on `response` (who is signed in).
 /// When it changes, the pages kept for the previous owner and the calls
 /// queued under any other owner are dropped: signing out clears both.
@@ -199,6 +216,8 @@ async function keep(copy, response) {
 }
 
 let replaying = null;
+/// Replays in a row that found no network: the next try waits longer.
+let unreachable = 0;
 
 /// Tells every open page about each call made for an earlier build
 /// (`rn:stale-calls`, its address and body), then removes it. With no page
@@ -264,23 +283,23 @@ function replay() {
         try {
           response = await fetch(saved.url, { method: "POST", headers: saved.headers, body: saved.body, credentials: "same-origin" });
         } catch (_) {
+          // No network after all (an `online` event can come before it
+          // works): tried again after a growing delay, or sooner when the
+          // page or Background Sync asks.
+          unreachable += 1;
+          wait = Math.min(2 ** (unreachable - 1) * 5000, 60 * 60 * 1000);
           break;
         }
+        unreachable = 0;
         await owned(response);
         if (notYet(response)) {
-          // Still queued (an owner change may have dropped it meanwhile)?
-          if (await store("calls", "readonly", (all) => all.get(saved.id))) {
-            const tries = (saved.tries || 0) + 1;
-            wait = Math.min(2 ** (tries - 1) * 5000, 60 * 60 * 1000);
-            await store("calls", "readwrite", (all) => all.put({ ...saved, tries, next: Date.now() + wait }));
-          }
+          const tries = (saved.tries || 0) + 1;
+          const delay = Math.min(2 ** (tries - 1) * 5000, 60 * 60 * 1000);
+          if (await putBack({ ...saved, tries, next: Date.now() + delay })) wait = delay;
           break;
         }
         if (await stale(response)) {
-          // Still queued (an owner change may have dropped it meanwhile)?
-          if (await store("calls", "readonly", (all) => all.get(saved.id))) {
-            await store("calls", "readwrite", (all) => all.put({ ...saved, stale: true }));
-          }
+          await putBack({ ...saved, stale: true });
         } else {
           await store("calls", "readwrite", (all) => all.delete(saved.id));
         }

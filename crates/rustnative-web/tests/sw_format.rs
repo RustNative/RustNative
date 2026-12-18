@@ -69,7 +69,9 @@ fn rn_sw_v2_is_what_the_worker_opens_writes_and_reads() {
     assert!(SW_JS.contains("saved.tries = 1; saved.next = now + 5000;"));
     // The store's key, and the mark a stale call gets.
     written.extend(["id", "stale"].map(String::from));
-    assert!(SW_JS.contains("all.put({ ...saved, stale: true })"));
+    // Written back through `putBack`, which checks the call is still
+    // queued in the same transaction.
+    assert!(SW_JS.contains("putBack({ ...saved, stale: true })"));
     assert_eq!(written, fixture_fields, "a queued call has exactly the fixture's fields");
 
     // Every field the worker reads from a stored call is one a version-2

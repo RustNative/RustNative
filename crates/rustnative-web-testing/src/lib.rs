@@ -810,15 +810,23 @@ impl Page {
         Ok(())
     }
 
-    /// Emulates the network as offline (or not) for this page and for every
-    /// service worker the browser runs — whose requests a page's own
-    /// emulation does not reach.
+    /// Emulates the network as offline (or not) for this page and for the
+    /// service workers of its origin — whose requests a page's own
+    /// emulation does not reach. Going online, the workers go first, so the
+    /// page's `online` event finds them able to reach the network.
+    ///
+    /// The browser's own workers (an extension's, which it starts and stops
+    /// as it likes) are left alone.
     ///
     /// # Errors
     ///
     /// The browser refused.
     pub fn set_offline_everywhere(&self, offline: bool) -> Result<()> {
-        self.set_offline(offline)?;
+        if offline {
+            self.set_offline(true)?;
+        }
+        let origin = self.eval("location.origin")?;
+        let scope = format!("{}/", origin.as_str().unwrap_or_default());
         let mut connection = self.connection.lock().unwrap_or_else(PoisonError::into_inner);
         let targets = connection.call(None, "Target.getTargets", &json!({}))?;
         let workers: Vec<String> = targets["targetInfos"]
@@ -826,6 +834,7 @@ impl Page {
             .into_iter()
             .flatten()
             .filter(|target| target["type"] == "service_worker")
+            .filter(|target| target["url"].as_str().is_some_and(|url| url.starts_with(&scope)))
             .filter_map(|target| target["targetId"].as_str().map(str::to_owned))
             .collect();
         let mut sessions = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
@@ -852,6 +861,11 @@ impl Page {
                 "Network.emulateNetworkConditions",
                 &json!({ "offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 }),
             )?;
+        }
+        drop(sessions);
+        drop(connection);
+        if !offline {
+            self.set_offline(false)?;
         }
         Ok(())
     }

@@ -287,7 +287,8 @@ fn an_offline_application_in_a_browser() {
     page.wait_until("document.documentElement.hasAttribute('data-rn-update')", WAIT).unwrap();
     page.eval("window.beforeUpdate = true").unwrap();
     assert_eq!(page.eval(&format!("(async () => (await {rt}).applyUpdate())()")).unwrap(), true);
-    page.wait_until("window.beforeUpdate === undefined && document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    // The reload's new document has no root element for a moment.
+    page.wait_until("window.beforeUpdate === undefined && document.documentElement?.hasAttribute('data-rn-ready') === true", WAIT).unwrap();
     page.wait_until("document.getElementById('i0-count')?.textContent === '1'", WAIT).unwrap();
 
     // The manifest.
