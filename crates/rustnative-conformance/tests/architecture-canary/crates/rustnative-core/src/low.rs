@@ -50,3 +50,9 @@ pub mod inner {
     pub fn deep() -> super::super::fs::File { todo!() }
     pub fn shallow() -> super::high::Other { todo!() }
 }
+// A glob of the root hides every edge behind it; a sibling's glob does not.
+use crate::*;
+pub mod globbed {
+    use super::super::*;
+    use super::*;
+}

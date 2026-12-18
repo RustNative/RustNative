@@ -631,7 +631,8 @@ fn root_exports(lib: &str, modules: &[String]) -> HashMap<String, String> {
 
 /// Each `crate::<name>` in `stream` — one name, or each item of a
 /// `crate::{…}` group, or the same through `super::` chains that reach the
-/// crate root from a file at `depth` — with the line of the name.
+/// crate root from a file at `depth` — with the line of the name; a glob
+/// of the root (`crate::*`, `super::*` at depth 1) is the name `*`.
 fn crate_references(stream: &TokenStream, depth: usize) -> Vec<(usize, String)> {
     let mut found = Vec::new();
     references_at(stream.clone(), depth, &mut found);
@@ -672,11 +673,21 @@ fn references_at(stream: TokenStream, depth: usize, found: &mut Vec<(usize, Stri
             Some(TokenTree::Ident(name)) => {
                 found.push((name.span().start().line, name.to_string()));
             }
+            // A glob of the root: reported as `*` (U26 re-review 2, item 6).
+            Some(TokenTree::Punct(glob)) if glob.as_char() == '*' => {
+                found.push((glob.span().start().line, "*".to_owned()));
+            }
             Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
                 let items: Vec<TokenTree> = group.stream().into_iter().collect();
                 for item in items.split(|token| is_punct(Some(token), ',', None)) {
-                    if let Some(TokenTree::Ident(name)) = item.first() {
-                        found.push((name.span().start().line, name.to_string()));
+                    match item.first() {
+                        Some(TokenTree::Ident(name)) => {
+                            found.push((name.span().start().line, name.to_string()));
+                        }
+                        Some(TokenTree::Punct(glob)) if glob.as_char() == '*' => {
+                            found.push((glob.span().start().line, "*".to_owned()));
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -710,6 +721,15 @@ fn layering_violations(root: &Path) -> Vec<String> {
         let depth = relative.components().count()
             - usize::from(relative.file_name().is_some_and(|name| name == "mod.rs"));
         for (line, name) in crate_references(&source.tokens, depth) {
+            if name == "*" {
+                // Every root name, with no path: the edges it makes cannot
+                // be seen, so the glob itself is refused.
+                bad.push(format!(
+                    "`{module}` glob-imports the crate root, which hides what it refers to, at {}",
+                    located(root, &source.path, line)
+                ));
+                continue;
+            }
             let target = if modules.contains(&name) { Some(&name) } else { exports.get(&name) };
             let Some(target) = target else { continue };
             if rank(target).is_some_and(|other| other > own) {
@@ -954,6 +974,12 @@ fn every_check_rejects_the_canary() {
              crates/rustnative-core/src/low.rs:{line}"
         )
     };
+    let glob = |line: usize| {
+        format!(
+            "`low` glob-imports the crate root, which hides what it refers to, at \
+             crates/rustnative-core/src/low.rs:{line}"
+        )
+    };
     let layering = [
         "the module map does not list `unlisted`".to_owned(),
         below(2, "high"),
@@ -966,6 +992,8 @@ fn every_check_rejects_the_canary() {
         below(44, "high"),
         below(48, "high"),
         below(50, "fs"),
+        glob(54),
+        glob(56),
     ];
     expect(
         "the module map",
@@ -981,6 +1009,10 @@ fn every_check_rejects_the_canary() {
             "new reference down the module map: low -> fs (at crates/rustnative-core/src/low.rs:50, \
              crates/rustnative-core/src/low.rs:8)",
             "low -> gone no longer occurs",
+            "glob-imports the crate root, which hides what it refers to, at \
+             crates/rustnative-core/src/low.rs:54",
+            "glob-imports the crate root, which hides what it refers to, at \
+             crates/rustnative-core/src/low.rs:56",
         ],
     );
     expect(
