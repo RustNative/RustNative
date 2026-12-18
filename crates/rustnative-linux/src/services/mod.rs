@@ -101,3 +101,38 @@ where
         .recv_timeout(std::time::Duration::from_secs(60))
         .map_err(|_| ServiceError::new("the GTK main loop is not running, or did not answer"))?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gtk::testing;
+
+    /// Checklist row 7: service work asked for from any thread runs on the
+    /// GTK thread, the default main context's owner, and its answer comes
+    /// back to the thread that asked.
+    #[test]
+    fn service_work_asked_for_from_another_thread_runs_on_the_gtk_thread() {
+        testing::on_gtk(|| {
+            let gtk_thread = std::thread::current().id();
+            let on_gtk_thread = || {
+                let context = gtk::glib::MainContext::default();
+                Ok((context.is_owner(), std::thread::current().id()))
+            };
+            let asker = std::thread::spawn(move || {
+                let blocking = on_gtk_blocking(on_gtk_thread);
+                let asynchronous = gtk::glib::MainContext::new()
+                    .block_on(on_gtk(move || async move { on_gtk_thread() }));
+                (blocking, asynchronous)
+            });
+            while !asker.is_finished() {
+                testing::pump_for(std::time::Duration::from_millis(5));
+            }
+            let (blocking, asynchronous) = asker.join().expect("the asking thread finishes");
+            for answer in [blocking, asynchronous] {
+                let (owner, thread) = answer.expect("the GTK thread answers");
+                assert!(owner, "the work ran with the default main context held");
+                assert_eq!(thread, gtk_thread, "the work ran on the GTK thread");
+            }
+        });
+    }
+}
