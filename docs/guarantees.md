@@ -16,7 +16,7 @@ Suites written once and run on every backend live in
 |---|---|---|
 | **Syntax equivalence** (2.9): every node kind and modifier, builder = `rsx!` = `.rsx` | `rustnative-conformance/tests/syntax_equivalence.rs` (backend-independent) | same |
 | **Style equivalence** (2.14): every style property, typed = utility = declaration | `rustnative-conformance/tests/style_equivalence.rs` | same, plus the capability table read back: `native::style_integration::the_windows_capability_table_is_what_the_backend_applies` |
-| **Unrealizable styles fail the build** | — | `rustnative-conformance/tests/style_ui_windows` (compile-fail) |
+| **Unrealizable styles fail the build** | — | `rustnative-conformance/tests/compile_fail.rs::style_diagnostics` (the compile-fail cases in `rustnative-conformance/tests/style_ui_windows`) |
 | **The invalidation contract** (`docs/invalidation.md`): exactly the components the change concerns re-render | `rustnative-core/tests/invalidation.rs` (`an_event_renders_only_the_component_that_handled_it`, `new_props_render_the_parent_and_the_child_whose_props_changed`, `an_environment_change_renders_only_its_readers`, …) | the same core, driven by the backend |
 | **Render-cause tracing**: every render records its cause and component | `ComponentTree::last_render_log` / `RenderCause`, asserted throughout `rustnative-core/tests/invalidation.rs` | same |
 | **Transient fast path** (2.10): typing re-renders only the owning component | `suites::typing_renders_only_the_owning_component` | same suite |

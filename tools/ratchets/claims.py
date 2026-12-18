@@ -35,9 +35,11 @@ Usage: python3 -I tools/ratchets/claims.py [--self-test]
    the Android device tests' table); a `pub fn` is not one. A shared suite
    (a `fn` taking a `ConformanceHost`) is a test for a column when a test
    in that column's own crates runs it, directly or through another suite
-   (`suites::all`).
+   (`suites::all`): the call is in a test's body or a file under `tests/`,
+   and comments never count, for a suite's call or a macro's invocation.
    Each backend cell that is not `—` or `n/a` cites at least one test (a
-   test, a module or a `tests/` path holding tests), says it is the `same`
+   test, a module holding tests, or a `.rs` file or a directory of them
+   holding tests; trybuild fixtures do not), says it is the `same`
    as an earlier cell of its row that does, or, in a row the document says
    is "answered by a document", cites an existing document (`*.md`). An
    `API` name never counts as the test.
@@ -59,6 +61,7 @@ Prints each failure and exits 1. `--self-test` runs the checks over the
 canary under `canaries/claims/`, where each kind of false claim is planted,
 and fails unless exactly those are rejected.
 """
+import functools
 import pathlib
 import re
 import sys
@@ -90,6 +93,7 @@ class Scope:
     def __init__(self):
         self.tests, self.items, self.modules = set(), set(), set()
         self.suites = {}  # name → its body
+        self.bodies = {}  # every `fn` here → its body
         self.children = []  # the scopes of its inline modules
 
 
@@ -118,6 +122,16 @@ def body_of(lines, start):
         if opened and depth <= 0:
             break
     return "\n".join(out)
+
+
+COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+
+
+@functools.lru_cache(maxsize=None)
+def code_of(text):
+    """`text` without its comments (line, block, and doc comments), for
+    searching it for calls and invocations."""
+    return COMMENT.sub(" ", text)
 
 
 MACRO = re.compile(r"^\s*(?:#\[[^\]]*\]\s*)*macro_rules!\s*(\w+)")
@@ -167,6 +181,7 @@ def tests_in(text):
                     defined.macro_tests.setdefault(macro[0], []).append((path, name))
             else:
                 here.items.add(name)
+                here.bodies[name] = body_of(lines, i)
                 if attributed or proptest_depth is not None:
                     here.tests.add(name)
                 elif "ConformanceHost" in " ".join(lines[i : i + 3]):
@@ -224,7 +239,7 @@ def index(roots):
     for rel, defined in files.items():
         for macro, tests in defined.macro_tests.items():
             invoked = re.compile(rf"(?<!macro_rules!)(?<![\w!])\b{re.escape(macro)}!\s*[({{\[]")
-            if any(invoked.search(text) for text in crate_text[crate_of(rel)]):
+            if any(invoked.search(code_of(text)) for text in crate_text[crate_of(rel)]):
                 for path, name in tests:
                     defined.scopes.setdefault(path, Scope()).tests.add(name)
     return files, texts
@@ -258,7 +273,7 @@ def rows(text):
 class Resolver:
     def __init__(self, roots, crates_of):
         self.files, self.texts = index(roots)
-        self.all_paths = paths(roots[0])
+        self.all_paths = set().union(*(paths(root) for root in roots))
         self.crates_of = crates_of  # column name → the crates it resolves in
 
     def scope_of(self, column):
@@ -294,6 +309,18 @@ class Resolver:
         """Whether a file or directory whose path ends with `path` exists."""
         return path in self.all_paths or any(p.endswith("/" + path) for p in self.all_paths)
 
+    def path_holds_tests(self, span):
+        """Whether the `.rs` file `span`, or a `.rs` file under the directory
+        `span`, holds a test."""
+        return any(
+            self.holds_tests(defined.all())
+            for rel, defined in self.files.items()
+            if rel == span
+            or rel.endswith("/" + span)
+            or rel.startswith(span + "/")
+            or "/" + span + "/" in rel
+        )
+
     @staticmethod
     def holds_tests(scopes):
         """Whether any of `scopes`, or an inline module inside one, holds a test."""
@@ -301,17 +328,22 @@ class Resolver:
 
     def called_by_a_test(self, suite, own, seen=()):
         """Whether a test in the crates `own` (None: any crate) runs the
-        shared suite `suite`: a file that holds tests, or one under `tests/`,
-        calls it, or calls a suite that calls it (`suites::all`)."""
+        shared suite `suite`: the call, outside comments, is in a test's
+        body or in a file under `tests/`, or in a suite that is itself run
+        so (`suites::all`)."""
         call = re.compile(rf"(?<!fn )\b{re.escape(suite)}\s*\(")
         for rel, text in self.texts.items():
             if own is not None and not self.in_scope(rel, own):
                 continue
-            holds_tests = "/tests/" in rel or any(s.tests for s in self.files[rel].all())
-            if holds_tests and call.search(text):
-                return True
+            if "/tests/" in rel:
+                if call.search(code_of(text)):
+                    return True
+                continue
+            for scope in self.files[rel].all():
+                if any(call.search(code_of(scope.bodies.get(test, ""))) for test in scope.tests):
+                    return True
         return any(
-            call.search(body) and self.called_by_a_test(caller, own, seen + (suite,))
+            call.search(code_of(body)) and self.called_by_a_test(caller, own, seen + (suite,))
             for f in self.files.values()
             for scope in f.all()
             for caller, body in scope.suites.items()
@@ -370,8 +402,9 @@ class Resolver:
         if "/" in span:
             span = span.rstrip("/")
             if span in self.all_paths or any(p.endswith("/" + span) for p in self.all_paths):
-                # A test file (`…/tests/x.rs`) cites its tests.
-                return None, test_column and "tests/" in span
+                # A `.rs` file, or a directory of them, cites tests when
+                # one of them holds a test (not trybuild fixtures).
+                return None, test_column and self.path_holds_tests(span)
             return "names no such file", False
         segments = span.split("::")
         if segments[0].startswith("rustnative_") and len(segments) > 1:
@@ -562,7 +595,15 @@ def self_test():
         "docs/formats.md line 5: `fixture_v9_that_was_never_frozen`",
         "docs/vendored-data.md line 5: `vendor/no-such-table.css`",
         "backends.alpha: complete, but checklist rows [2]",
-        "backends.beta: checklist_percent is 100, the checklist says 83",
+        "backends.beta: checklist_percent is 100, the checklist says 87",
+        # A macro named only in a comment, a suite run only from production
+        # code or named only in a comment, and a directory of fixtures
+        # (U26 re-review 3, item 3).
+        "`planted_probe::macro_test_only_mentioned_in_a_comment` names no test",
+        "`planted_suites::suite_called_only_from_production` names no test",
+        "`planted_suites::suite_named_only_in_a_comment` names no test",
+        "line 11: the Alpha cell cites no test",
+        "line 12: the Alpha cell cites no test",
         # A backend cell whose citations all fail cites no test (U26
         # re-review 2, item 1), and neither does one citing only an API.
         "line 7: the Alpha cell cites no test",

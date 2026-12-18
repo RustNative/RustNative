@@ -33,3 +33,11 @@ invoked!();
 fn runs_the_suite_alpha_runs() {
     rustnative_conformance::planted_suites::a_suite_alpha_runs(&mut AlphaHost);
 }
+
+// A macro named only in a comment is not invoked: mentioned!()
+macro_rules! mentioned {
+    () => {
+        #[test]
+        fn macro_test_only_mentioned_in_a_comment() {}
+    };
+}
