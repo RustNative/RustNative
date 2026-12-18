@@ -116,3 +116,42 @@ fn after_tail(value: Option<u8>) -> u8 {
 fn utilities(value: Result<u8, ()>) -> u8 {
     value.expect("counted: expect")
 }
+
+// Generics whose closing `>` stands alone on its line, as rustfmt lays out a
+// long one, and a `<` that is a comparison: only the test-only element is
+// cut; the library code after each is counted.
+#[cfg(test)]
+type Table = std::collections::HashMap<
+    u8,
+    u8,
+>;
+
+fn after_alias(value: Option<u8>) -> u8 {
+    value.unwrap() // counted: unwrap
+}
+
+fn after_turbofish_let(items: Vec<(u8, u8)>, value: Option<u8>) -> u8 {
+    #[cfg(test)]
+    let table = items.into_iter().collect::<
+        std::collections::HashMap<u8, u8>,
+    >();
+    value.unwrap() // counted: unwrap
+}
+
+fn after_turbofish_arm(key: u8, value: Option<u8>) -> u8 {
+    match key {
+        #[cfg(test)]
+        0 => [1u8].into_iter().sum::<
+            u8,
+        >(),
+        _ => value.unwrap(), // counted: unwrap
+    }
+}
+
+#[rustfmt::skip]
+#[cfg(test)]
+const LESS: bool = 1<2;
+
+fn after_comparison(value: Option<u8>) -> u8 {
+    value.unwrap() // counted: unwrap
+}

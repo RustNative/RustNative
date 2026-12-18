@@ -106,6 +106,11 @@ def _inside_literal(text, start, at):
     return False
 
 
+def _first_on_line(text, i):
+    """Whether only spaces stand between the line's start and `i`."""
+    return text[text.rfind("\n", 0, i) + 1 : i].strip() == ""
+
+
 def _item_end(text, i):
     """The index just past the element starting at `i`: past any further
     attributes, to the `;` or `,` that ends it at depth 0, or to the brace
@@ -114,10 +119,13 @@ def _item_end(text, i):
     variant or arm before its enclosing closer) ends at that closer, which
     is not consumed. Angle brackets of generics count as depth, so the
     commas of `HashMap<K, V>` do not end a field; this reads `<` only
-    straight after a name or `::` and `>` only straight after a non-space
-    other than `-` or `=`, as rustfmt lays them out. A depth-0 comma that is
-    not an element's end (a closure's `|a, b|`) cuts too little, which
-    counts more, never less."""
+    straight after a name or `::`, and `>` straight after a non-space other
+    than `-` or `=`, or first on its line (rustfmt's closer of a long
+    generic). Only a `,` asks whether a generic is open: a `;` cannot stand
+    inside generic arguments outside `[T; N]`, whose brackets are depth, so
+    a depth-0 `;` ends the element whatever `<` came before (`x<y;`). A
+    depth-0 comma that is not an element's end (a closure's `|a, b|`) cuts
+    too little, which counts more, never less."""
     depth = angle = 0
     while i < len(text):
         j = _skip_literal(text, i)
@@ -139,9 +147,11 @@ def _item_end(text, i):
                 return k + 1 if text.startswith(";", k) else i + 1
         elif c == "<" and (before.isalnum() or before in "_:"):
             angle += 1
-        elif c == ">" and angle and not before.isspace() and before not in "-=":
+        elif c == ">" and angle and before not in "-=" and (
+            not before.isspace() or _first_on_line(text, i)
+        ):
             angle -= 1
-        elif c in ";," and depth == 0 and not angle:
+        elif depth == 0 and (c == ";" or (c == "," and not angle)):
             return i + 1
         i += 1
     return i
@@ -267,13 +277,14 @@ def write(path, conf):
 # reason is looked for across lines) and `layouts.rs` (library code after a
 # test-only `mod x;`, `use ..;`, function and indented module, a `not(test)`
 # item, a bare allow inside `cfg_attr`, a test-only field, variant, match
-# arm and tail expression, and a `feature = "test-utils"` item).
+# arm and tail expression, a `feature = "test-utils"` item, and generics
+# closed by a `>` alone on its line or a `<` that is a comparison).
 EXPECTED = {
     "unsafe": 2,
     "allow": 3,
     "allow_bare": 2,
     "expect_attr": 2,
-    "unwrap": 7,
+    "unwrap": 11,
     "expect": 3,
     "panic": 2,
     "let_ignore": 2,
