@@ -9,9 +9,13 @@ Every tracked `*.sh`, and every tracked file a workflow in
 in that commit). A private-index commit can write 100644 without anyone
 noticing until a Linux runner says "Permission denied" (U26 re-review 1,
 item 2: `gate.sh` lost its bit in 91d7dad). PowerShell scripts are
-exempt: Windows runs them without the bit. `--self-test` checks the
-rule against a planted index and workflow.
+exempt: Windows runs them without the bit. In WSL, a worktree Windows git
+created names its gitdir by drive letter; git is retried with that path
+under `/mnt` (never with another source, such as HEAD's tree, which would
+miss a staged mode). `--self-test` checks the rule against a planted index
+and workflow, and the gitdir translation.
 """
+import os
 import pathlib
 import re
 import subprocess
@@ -61,11 +65,44 @@ def check(entries, workflows):
     return [f"{path} is {entries[path]}, not 100755: `git update-index --chmod=+x {path}`" for path in sorted(wanted) if entries[path] != "100755"]
 
 
+def linux_gitdir(dot_git_text, mounts="/mnt"):
+    """The Linux path of a Windows-created worktree's gitdir: `.git` holds
+    `gitdir: E:/Users/…`, which Linux git cannot open, and the drive is
+    mounted at `/mnt/e`. None when the line names no drive."""
+    match = re.match(r"gitdir:\s*([A-Za-z]):[\\/](.*?)\s*$", dot_git_text.strip())
+    if not match:
+        return None
+    return f"{mounts}/{match.group(1).lower()}/" + match.group(2).replace("\\", "/")
+
+
+def git(*args):
+    """`git *args` in the checkout. When it fails on Linux because `.git`
+    names a Windows drive (a worktree Windows git created, read from WSL),
+    it runs again with GIT_DIR translated to `/mnt/<drive>/…` and
+    GIT_WORK_TREE set to the checkout. Never falls back to another source:
+    a failure exits non-zero, saying why and what to do."""
+    command = ["git", *args]
+    first = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    if first.returncode == 0:
+        return first.stdout
+    dot_git = ROOT / ".git"
+    gitdir = linux_gitdir(dot_git.read_text(encoding="utf-8")) if dot_git.is_file() else None
+    if gitdir and sys.platform.startswith("linux") and pathlib.Path(gitdir).is_dir():
+        env = dict(os.environ, GIT_DIR=gitdir, GIT_WORK_TREE=str(ROOT))
+        second = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, env=env)
+        if second.returncode == 0:
+            return second.stdout
+        first = second
+    sys.exit(
+        f"modes: `{' '.join(command)}` failed: {first.stderr.strip()}\n"
+        "git cannot read this checkout's index (a worktree created by Windows git, read "
+        "from Linux?): run the gate from Windows, or set GIT_DIR to the worktree's gitdir "
+        "under /mnt and GIT_WORK_TREE to the checkout"
+    )
+
+
 def index(tree):
-    if tree:
-        lines = subprocess.run(["git", "ls-tree", "-r", tree], cwd=ROOT, capture_output=True, text=True, check=True).stdout
-        return {line.split("\t", 1)[1]: line.split()[0] for line in lines.splitlines()}
-    lines = subprocess.run(["git", "ls-files", "-s"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    lines = git("ls-tree", "-r", tree) if tree else git("ls-files", "-s")
     return {line.split("\t", 1)[1]: line.split()[0] for line in lines.splitlines()}
 
 
@@ -85,12 +122,25 @@ def self_test():
         "        run: tools/w.ps1\n"
         "      # tools/a.sh in a comment\n"
     )
+    translated = [
+        (linux_gitdir("gitdir: E:/Users/me/repo/.git/worktrees/x\n"), "/mnt/e/Users/me/repo/.git/worktrees/x"),
+        (linux_gitdir("gitdir: c:\\work\\repo\\.git"), "/mnt/c/work/repo/.git"),
+        (linux_gitdir("gitdir: /home/me/repo/.git/worktrees/x"), None),
+        (linux_gitdir("gitdir: ../repo/.git/worktrees/x"), None),
+    ]
+    wrong = [(got, want) for got, want in translated if got != want]
+    if wrong:
+        print("SELF-TEST FAILED: gitdir translation", *wrong, sep="\n  ")
+        return 1
     bad = check(entries, {"ci.yml": workflow})
     expected = ["tools/a.sh is 100644", "tools/run-me is 100644"]
     if len(bad) != len(expected) or not all(any(line.startswith(want) for line in bad) for want in expected):
         print("SELF-TEST FAILED", *bad, sep="\n  ")
         return 1
-    print(f"self-test ok: the {len(expected)} planted modes were rejected")
+    print(
+        f"self-test ok: the {len(expected)} planted modes were rejected, "
+        f"and {len(translated)} gitdir lines translate"
+    )
     return 0
 
 
