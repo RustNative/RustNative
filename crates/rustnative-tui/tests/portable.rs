@@ -172,6 +172,36 @@ fn capabilities_are_what_the_terminal_answered() {
     assert!(capabilities.supports(Capability::CustomDrawing));
 }
 
+/// Checklist row 15: a terminal advertises no surface beyond its screen
+/// (no widget, tile, tray, jump list, …), however much the terminal
+/// answered.
+#[test]
+fn a_terminal_advertises_no_surface_beyond_its_screen() {
+    let modern = TuiHarness::launch(common::window("m"), 20, 4, || Colored);
+    let capabilities = modern.session().capabilities();
+    assert!(capabilities.supports(Capability::Clipboard), "the most capable terminal");
+    let surfaces: Vec<Capability> =
+        capabilities.iter().filter(|c| matches!(c, Capability::Surface(_))).collect();
+    assert!(surfaces.is_empty(), "a terminal advertises {surfaces:?}");
+}
+
+/// Checklist row 9: the escape hatch. The platform hands out itself, and a
+/// session the terminal it drives.
+#[test]
+fn the_escape_hatch_reaches_the_platform_and_the_terminal() {
+    use rustnative_core::Platform;
+    let platform = rustnative_tui::TuiPlatform::new().with_app_id("hatch");
+    let extension = platform.native_extension().downcast_ref::<rustnative_tui::TuiPlatform>();
+    assert_eq!(extension.and_then(rustnative_tui::TuiPlatform::app_id), Some("hatch"));
+    let mut harness = TuiHarness::launch(common::window("e"), 20, 4, || Colored);
+    harness.session_mut().terminal_mut().resize(30, 6);
+    assert_eq!(
+        rustnative_tui::term::Terminal::size(harness.terminal()),
+        (30, 6),
+        "the session's own terminal"
+    );
+}
+
 const SAVE: CommandId = CommandId::new("tui.save");
 const QUIT: CommandId = CommandId::new("tui.quit");
 

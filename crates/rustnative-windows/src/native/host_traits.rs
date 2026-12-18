@@ -143,10 +143,20 @@ pub(crate) fn window_mode(window: HWND) -> WindowMode {
     let have_info = unsafe { GetMonitorInfoW(monitor, &raw mut info) } != 0;
     // SAFETY: `window` is live.
     let maximized = unsafe { IsZoomed(window) } != 0;
-    if !have_rect || !have_info || maximized {
+    if !have_rect || !have_info {
         return WindowMode::Full;
     }
-    let work = info.rcWork;
+    mode_of(rect, info.rcWork, maximized)
+}
+
+/// The mode of a window at `rect` on a monitor whose work area is `work`:
+/// split, with its share of the width, when it fills the work area's height
+/// but less than 90 % of its width (snapped to a half or a third); full
+/// otherwise, and always when maximized.
+fn mode_of(rect: RECT, work: RECT, maximized: bool) -> WindowMode {
+    if maximized {
+        return WindowMode::Full;
+    }
     let work_width = (work.right - work.left).max(1);
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
@@ -207,6 +217,29 @@ fn user_locale() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Checklist row 4: `WINDOW_MODE` from the snapped width.
+    #[test]
+    fn the_window_mode_follows_the_snapped_width() {
+        let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let work = rect(0, 0, 1920, 1040);
+        let split = |mode| match mode {
+            WindowMode::Split { fraction } => Some(fraction.get()),
+            _ => None,
+        };
+        // Snapped to a half, to a third, and a half with its frame's slack.
+        assert_eq!(split(mode_of(rect(0, 0, 960, 1040), work, false)), Some(0.5));
+        assert_eq!(split(mode_of(rect(1280, 0, 1920, 1040), work, false)), Some(640.0 / 1920.0));
+        assert_eq!(split(mode_of(rect(-7, 0, 967, 1047), work, false)), Some(974.0 / 1920.0));
+        // Full height but nearly full width, a floating window, and a
+        // maximized one are full.
+        assert_eq!(mode_of(rect(0, 0, 1800, 1040), work, false), WindowMode::Full);
+        assert_eq!(mode_of(rect(100, 100, 900, 700), work, false), WindowMode::Full);
+        assert_eq!(mode_of(rect(0, 0, 960, 1040), work, true), WindowMode::Full);
+        // A monitor whose work area starts away from the origin.
+        let second = rect(1920, 40, 3840, 1080);
+        assert_eq!(split(mode_of(rect(2880, 40, 3840, 1080), second, false)), Some(0.5));
+    }
 
     #[test]
     fn the_host_palette_reads_without_failing() {
