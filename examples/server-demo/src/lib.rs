@@ -150,11 +150,35 @@ pub fn database(db: &Db) -> Result<(), DbError> {
 }
 
 fn find_user(db: &Db, name: &str, pass: &str) -> Option<User> {
+    find_user_with(db, name, pass, &mut password::verify)
+}
+
+/// A hash of the same cost as a user's, verified for a name no one has, so
+/// an unknown name and a wrong password take the same time: the time of a
+/// sign-in does not tell which names exist. Made once, by the first
+/// sign-in that needs it.
+fn dummy_hash() -> &'static str {
+    static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DUMMY.get_or_init(|| password::hash("no one has this password").unwrap_or_default())
+}
+
+/// [`find_user`], with its password check `verify(password, stored)`.
+fn find_user_with(
+    db: &Db,
+    name: &str,
+    pass: &str,
+    verify: &mut dyn FnMut(&str, &str) -> bool,
+) -> Option<User> {
     let connection = db.get();
     let row = query!("SELECT id, name, password_hash, admin FROM users WHERE name = ?", name)
         .fetch_optional(&connection)
-        .ok()??;
-    password::verify(pass, &row.password_hash).then_some(User {
+        .ok()?;
+    let Some(row) = row else {
+        // Verified and thrown away: the same work as a wrong password.
+        verify(pass, dummy_hash());
+        return None;
+    };
+    verify(pass, &row.password_hash).then_some(User {
         id: row.id,
         name: row.name,
         admin: row.admin != 0,
@@ -299,4 +323,27 @@ pub fn app(db: &Db, jobs: &Jobs, key: [u8; 32]) -> ServerApp {
             let db = db.clone();
             move || db.get().query_row("SELECT 1", [], |row| row.get::<_, i64>(0)).is_ok()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_name_and_a_wrong_password_both_verify_a_hash() {
+        let db = Db::memory("server-demo-find-user", 1).unwrap();
+        database(&db).unwrap();
+        let mut verified = Vec::new();
+        let mut verify = |pass: &str, stored: &str| {
+            verified.push((pass.to_owned(), stored.to_owned()));
+            false
+        };
+        assert!(find_user_with(&db, "nobody", "guess", &mut verify).is_none());
+        assert!(find_user_with(&db, "ada", "guess", &mut verify).is_none());
+        assert_eq!(verified.len(), 2, "one verification each: {verified:?}");
+        assert_eq!(verified[0].1, dummy_hash(), "an unknown name meets the dummy hash");
+        assert!(dummy_hash().starts_with("$argon2id$"), "of a user's cost: {}", dummy_hash());
+        assert_ne!(verified[1].1, dummy_hash(), "a known name meets its own hash");
+        assert!(find_user(&db, "ada", "analytical engine").is_some());
+    }
 }

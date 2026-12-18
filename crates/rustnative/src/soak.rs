@@ -80,6 +80,14 @@ pub struct Options {
 /// on a loaded machine: seconds to start a server, a password hash).
 const STARTUP: Duration = Duration::from_secs(300);
 
+/// The fewest samples a run takes: one shorter than [`MIN_SAMPLES`] samples
+/// (a loaded machine's slow reads) is extended, by at most
+/// [`MIN_SAMPLES_GRACE`].
+const MIN_SAMPLES: usize = 3;
+
+/// How far a run is extended to take [`MIN_SAMPLES`].
+const MIN_SAMPLES_GRACE: Duration = Duration::from_secs(120);
+
 /// Samples that may fail to read in a row before the run fails; one that
 /// fails alone (a sampler restarting, a slow answer) is skipped.
 const MISSES: u32 = 6;
@@ -211,8 +219,12 @@ fn measure(
     let mut samples = Vec::new();
     let mut misses = 0;
     let started = Instant::now();
-    while started.elapsed() < duration {
-        std::thread::sleep(interval.min(duration.saturating_sub(started.elapsed())));
+    let extended = duration + MIN_SAMPLES_GRACE;
+    while started.elapsed() < duration
+        || (samples.len() < MIN_SAMPLES && started.elapsed() < extended)
+    {
+        let left = duration.saturating_sub(started.elapsed());
+        std::thread::sleep(if left.is_zero() { interval } else { interval.min(left) });
         let seconds = started.elapsed().as_secs_f64();
         exited(&mut running, seconds)?;
         let Some(usage) = read_usage(running.0.id()) else {
@@ -278,7 +290,7 @@ pub fn run(here: &Path, options: &Options) -> Result<()> {
 /// samples, or a scenario that stopped finishing rounds.
 fn verdict(scenario: Scenario, samples: &[Sample], max: f64) -> Result<()> {
     let name = scenario.name();
-    if samples.len() < 3 {
+    if samples.len() < MIN_SAMPLES {
         return Err(Error::Failed(format!(
             "soak: {name} gave {} samples; a slope needs at least 3",
             samples.len()
@@ -454,6 +466,22 @@ mod tests {
             measure(counter(), "counter", Duration::from_secs(30), &csv, &mut dead).unwrap_err();
         assert!(error.to_string().contains("could not be read 6 times in a row"), "{error}");
         assert_eq!(calls, MISSES);
+        std::fs::remove_file(csv).unwrap();
+    }
+
+    #[test]
+    fn a_run_with_slow_reads_is_extended_to_three_samples() {
+        let csv = std::env::temp_dir()
+            .join(format!("rustnative-soak-test-slow-{}.csv", std::process::id()));
+        let usage = Usage { resident_mb: 10.0, peak_resident_mb: 10.0, handles: 5.0, threads: 1.0 };
+        // Each read takes longer than the whole one-second run.
+        let mut slow = |_pid: u32| {
+            std::thread::sleep(Duration::from_millis(1200));
+            Some(usage)
+        };
+        let samples =
+            measure(counter(), "counter", Duration::from_secs(1), &csv, &mut slow).unwrap();
+        assert_eq!(samples.len(), MIN_SAMPLES);
         std::fs::remove_file(csv).unwrap();
     }
 

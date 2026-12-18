@@ -372,6 +372,10 @@ fn live() {
         })
         .or_fail("encode the hello");
         let mut open = VecDeque::new();
+        // When each of the last sessions closed: the server holds a closed
+        // one through its grace (1 s), so a refusal is right only while the
+        // open ones and these are at `MAX_SESSIONS`.
+        let mut closed: VecDeque<std::time::Instant> = VecDeque::new();
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         loop {
             tick.tick().await;
@@ -392,11 +396,20 @@ fn live() {
                 // without a session. Then the oldest goes, to free a place
                 // once its grace ends.
                 Some(Ok(Message::Close(_)) | Err(_)) | None => {
-                    if open.is_empty() {
-                        fail("a hello", "refused with no session open");
+                    // The grace, and a margin for the server to see a close.
+                    while closed.front().is_some_and(|at| at.elapsed() > Duration::from_secs(3)) {
+                        closed.pop_front();
+                    }
+                    let held = open.len() + closed.len();
+                    if held < MAX_SESSIONS {
+                        fail(
+                            "a hello",
+                            format!("refused with {held} sessions held, under {MAX_SESSIONS}"),
+                        );
                     }
                     if let Some(mut oldest) = open.pop_front() {
                         oldest.close(None).await.or_fail("close a session");
+                        closed.push_back(std::time::Instant::now());
                     }
                 }
                 other => fail("the welcome", format!("{other:?}")),
