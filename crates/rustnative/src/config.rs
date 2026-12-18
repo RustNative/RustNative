@@ -132,6 +132,15 @@ pub struct Android {
     /// The release keystore.
     #[serde(default)]
     pub keystore: Option<AndroidKeystore>,
+    /// The version code, when `app.version` gives none: a pre-release, or
+    /// a part beyond `2099.999.999` (`rustnative_build::android::version_code`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_code: Option<u32>,
+    /// Whether Android backs the application's data up (cloud backup and
+    /// device-to-device transfer). Off by default: the persisted state and
+    /// the stores stay on the device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_backup: bool,
 }
 
 /// A widget or tile (`[[android.widgets]]`, `[[android.tiles]]`).

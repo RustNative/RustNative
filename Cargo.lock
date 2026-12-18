@@ -2355,12 +2355,14 @@ dependencies = [
 name = "rustnative-build"
 version = "0.1.0"
 dependencies = [
+ "quick-xml",
  "quote",
  "rustnative-i18n",
  "rustnative-markup",
  "rustnative-style",
  "serde",
  "sha2 0.10.9",
+ "syn 2.0.119",
  "toml",
 ]
 

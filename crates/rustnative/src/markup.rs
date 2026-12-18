@@ -140,7 +140,7 @@ pub fn expand_file(path: &Path) -> Result<String> {
 /// The style file or the input does not compile.
 pub fn expand_style(here: &Path, input: &str, classes: bool) -> Result<String> {
     let project = here.ancestors().find(|dir| dir.join("Cargo.toml").is_file()).unwrap_or(here);
-    let vocabulary = match rustnative_build::styles::style_file(project) {
+    let vocabulary = match rustnative_build::styles::style_file(project).map_err(Error::Usage)? {
         Some(path) => {
             let source = read(&path)?;
             rustnative_style::Vocabulary::with_style_file(&source).map_err(|errors| {

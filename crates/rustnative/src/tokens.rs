@@ -19,9 +19,10 @@ pub fn import(here: &Path, file: &Path, out: Option<PathBuf>) -> Result<()> {
     let json = std::fs::read_to_string(file)
         .map_err(|cause| Error::Io { what: format!("read {}", file.display()), cause })?;
     let imported = rustnative_style::design_tokens::import(&json).map_err(Error::Usage)?;
-    let style = out
-        .or_else(|| rustnative_build::styles::style_file(&project.root))
-        .unwrap_or_else(|| project.root.join("app.css"));
+    let style = match out {
+        Some(out) => out,
+        None => rustnative_build::styles::style_path(&project.root).map_err(Error::Usage)?,
+    };
     let existing = std::fs::read_to_string(&style).unwrap_or_default();
     let updated = rustnative_style::design_tokens::replace_block(&existing, &imported.css);
     // The result must compile, exactly as the build will compile it.

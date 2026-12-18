@@ -38,15 +38,40 @@ pub use idl::{Idl, IdlError, parse_idl};
 /// When the description does not parse — a mistake in the project, which
 /// must stop the build — with its file, line, and column.
 pub fn generate_rust(path: &str) {
-    let root =
-        std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from).unwrap_or_default();
-    let out = std::env::var_os("OUT_DIR").map(std::path::PathBuf::from).unwrap_or_default();
+    if let Err(error) = try_generate_rust(path) {
+        panic!("{error}");
+    }
+}
+
+fn try_generate_rust(path: &str) -> Result<(), String> {
+    let root = build_directory("CARGO_MANIFEST_DIR")?;
+    let out = build_directory("OUT_DIR")?;
     let file = root.join(path);
     println!("cargo:rerun-if-changed={}", file.display());
     let source = std::fs::read_to_string(&file)
-        .unwrap_or_else(|cause| panic!("reading {}: {cause}", file.display()));
-    let idl = parse_idl(&source).unwrap_or_else(|error| panic!("{}:{error}", file.display()));
+        .map_err(|cause| format!("reading {}: {cause}", file.display()))?;
+    let idl = parse_idl(&source).map_err(|error| format!("{}:{error}", file.display()))?;
     let target = out.join(format!("{}.rs", idl.library));
     std::fs::write(&target, generate::rust(&idl))
-        .unwrap_or_else(|cause| panic!("writing {}: {cause}", target.display()));
+        .map_err(|cause| format!("writing {}: {cause}", target.display()))
+}
+
+/// A directory Cargo gives a build script. Unset is a mistake, never the
+/// current directory, which would read and write the wrong files (L2-RP2).
+fn build_directory(name: &str) -> Result<std::path::PathBuf, String> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| format!("{name} is not set: generate_rust runs from a build script"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_missing_build_directory_stops_the_build() {
+        // L2-RP2: this was the empty path, so the `.ril` file was read from,
+        // and the output written to, the current directory.
+        let error = super::build_directory("RUSTNATIVE_INTEROP_TEST_NEVER_SET").unwrap_err();
+        assert!(error.contains("RUSTNATIVE_INTEROP_TEST_NEVER_SET is not set"), "{error}");
+    }
 }

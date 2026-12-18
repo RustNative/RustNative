@@ -61,11 +61,22 @@ pub fn compile_rsx() {
 ///
 /// Every file that did not compile.
 pub fn try_compile_rsx() -> Result<Vec<PathBuf>, Vec<RsxFailure>> {
-    let project = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from).unwrap_or_default();
-    let out = std::env::var_os("OUT_DIR").map(PathBuf::from).unwrap_or_default();
-    let src = project.join("src");
-    println!("cargo:rerun-if-changed=src");
-    compile_tree(&src, &out.join("rsx"))
+    let script = crate::script::Script::from_env().map_err(|message| {
+        vec![RsxFailure {
+            path: PathBuf::from("build script"),
+            errors: vec![RsxError { line: 1, column: 1, message }],
+        }]
+    })?;
+    compile_rsx_in(&script)
+}
+
+/// [`try_compile_rsx`] for one package and output directory.
+pub(crate) fn compile_rsx_in(
+    script: &crate::script::Script,
+) -> Result<Vec<PathBuf>, Vec<RsxFailure>> {
+    let src = script.project.join("src");
+    crate::script::watch(&src);
+    compile_tree(&src, &script.out.join("rsx"))
 }
 
 /// Compiles every `.rsx` file under `src` into `out`, mirroring paths.
@@ -75,14 +86,17 @@ pub fn try_compile_rsx() -> Result<Vec<PathBuf>, Vec<RsxFailure>> {
 ///
 /// Every file that did not compile.
 pub fn compile_tree(src: &Path, out: &Path) -> Result<Vec<PathBuf>, Vec<RsxFailure>> {
-    let mut sources = Vec::new();
-    collect(src, &mut sources);
-    sources.sort();
+    let sources = rsx_files(src).map_err(|error| {
+        vec![RsxFailure {
+            path: src.to_path_buf(),
+            errors: vec![RsxError { line: 1, column: 1, message: error.to_string() }],
+        }]
+    })?;
     let mut written = Vec::new();
     let mut failures = Vec::new();
     for source_path in sources {
-        println!("cargo:rerun-if-changed={}", source_path.display());
-        let Ok(source) = std::fs::read_to_string(&source_path) else {
+        crate::script::watch(&source_path);
+        let Ok(source) = crate::script::read_to_string(&source_path) else {
             failures.push(RsxFailure {
                 path: source_path.clone(),
                 errors: vec![RsxError { line: 1, column: 1, message: "cannot be read".to_owned() }],
@@ -112,12 +126,21 @@ pub fn compile_tree(src: &Path, out: &Path) -> Result<Vec<PathBuf>, Vec<RsxFailu
                     });
                     continue;
                 }
+                // A stale map would point diagnostics at the wrong lines
+                // (L2-RP1).
                 let map_path = PathBuf::from(format!("{}.map", target.display()));
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "the source map only improves diagnostics; a build does not fail without it"
-                )]
-                let _ = std::fs::write(map_path, output.map.to_json());
+                if let Err(error) = crate::script::write(&map_path, output.map.to_json().as_bytes())
+                {
+                    failures.push(RsxFailure {
+                        path: map_path,
+                        errors: vec![RsxError {
+                            line: 1,
+                            column: 1,
+                            message: format!("cannot be written: {error}"),
+                        }],
+                    });
+                    continue;
+                }
                 written.push(target);
             }
             Err(errors) => failures.push(RsxFailure { path: source_path, errors }),
@@ -126,29 +149,22 @@ pub fn compile_tree(src: &Path, out: &Path) -> Result<Vec<PathBuf>, Vec<RsxFailu
     if failures.is_empty() { Ok(written) } else { Err(failures) }
 }
 
-/// Writes `code` to `target`, creating its directory; unchanged output is
-/// not rewritten, so `rustc` does not see a newer file and rebuild for
-/// nothing.
+/// Writes `code` to `target` (`script::write`: atomic, and unchanged output
+/// is not rewritten, so `rustc` does not see a newer file and rebuild for
+/// nothing).
 fn write_lowered(target: &Path, code: &str) -> std::io::Result<()> {
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    if std::fs::read_to_string(target).ok().as_deref() == Some(code) {
-        return Ok(());
-    }
-    std::fs::write(target, code)
+    crate::script::write(target, code.as_bytes())
 }
 
-fn collect(directory: &Path, into: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(directory) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect(&path, into);
-        } else if path.extension().is_some_and(|extension| extension == "rsx") {
-            into.push(path);
-        }
+/// Every `.rsx` file under `src`, sorted; none when there is no `src`.
+fn rsx_files(src: &Path) -> std::io::Result<Vec<PathBuf>> {
+    if !src.is_dir() {
+        return Ok(Vec::new());
     }
+    Ok(crate::script::files(src)?
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|extension| extension == "rsx"))
+        .collect())
 }
 
 #[cfg(test)]
@@ -195,6 +211,22 @@ mod tests {
             reason = "best-effort cleanup of the test's scratch directory: the path may already be gone"
         )]
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_source_map_that_cannot_be_written_fails_the_build() {
+        // L2-RP1: the map's write was ignored, so diagnostics read the
+        // previous build's map.
+        let root = crate::script::tests::scratch("rsx-map");
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).expect("dirs");
+        std::fs::write(src.join("app.rsx"), "fn g() -> u8 { 1 < 2; 3 }\n").expect("write");
+        // The map's path is a directory, so it cannot be written.
+        let out = root.join("out");
+        std::fs::create_dir_all(out.join("app.rs.map")).expect("dirs");
+        let failures = compile_tree(&src, &out).expect_err("an unwritable map fails");
+        let text = failures[0].to_string();
+        assert!(text.contains("app.rs.map:1:1: cannot be written"), "{text}");
     }
 
     #[test]

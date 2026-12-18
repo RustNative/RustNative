@@ -57,24 +57,68 @@ const TEMPLATE: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 </assembly>
 "#;
 
-/// The manifest for an application called `name` at `version`
-/// (`major.minor.patch`).
-#[must_use]
-pub fn application_manifest(name: &str, version: &str) -> String {
-    TEMPLATE.replace("{{name}}", &escape(name)).replace("{{version}}", &four_part_version(version))
+/// An application's version as Windows holds it: four numbers from 0 to
+/// 65535, and the text it was written as.
+///
+/// `rustnative.toml` carries `major.minor.patch`, perhaps with a
+/// pre-release or build suffix (`1.3.0-beta.2`, `1.3.0+abc`). The numbers
+/// are those before the suffix, padded with zeros to four; the suffix,
+/// which no number can hold, stays in the text people read. A part that is
+/// not a number, or does not fit in 16 bits, is an error — never 0 (L2-F20).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    text: String,
+    numbers: [u16; 4],
 }
 
-/// A manifest version is always four numbers; `rustnative.toml` carries three.
-fn four_part_version(version: &str) -> String {
-    let mut parts = version
-        .split('.')
-        .map(|part| part.parse::<u16>().unwrap_or(0))
-        .chain(std::iter::repeat(0))
-        .take(4)
-        .map(|part| part.to_string())
-        .collect::<Vec<_>>();
-    parts.truncate(4);
-    parts.join(".")
+impl Version {
+    /// Reads `text`.
+    ///
+    /// # Errors
+    ///
+    /// Why the version cannot be a Windows version.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let numeric = text.split(['-', '+']).next().unwrap_or_default();
+        let parts: Vec<&str> = numeric.split('.').collect();
+        if parts.len() > 4 {
+            return Err(format!("version `{text}` has more than four numbers"));
+        }
+        let mut numbers = [0; 4];
+        for (number, part) in numbers.iter_mut().zip(&parts) {
+            *number = part
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+                .then(|| part.parse::<u16>().ok())
+                .flatten()
+                .ok_or_else(|| {
+                    format!("version `{text}`: `{part}` is not a number from 0 to 65535")
+                })?;
+        }
+        Ok(Self { text: text.to_owned(), numbers })
+    }
+
+    /// The four numbers.
+    #[must_use]
+    pub fn numbers(&self) -> [u16; 4] {
+        self.numbers
+    }
+
+    /// The version as it was written.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The four numbers joined by `separator`.
+    pub(crate) fn joined(&self, separator: &str) -> String {
+        self.numbers.map(|number| number.to_string()).join(separator)
+    }
+}
+
+/// The manifest for an application called `name` at `version`.
+#[must_use]
+pub fn application_manifest(name: &str, version: &Version) -> String {
+    TEMPLATE.replace("{{name}}", &escape(name)).replace("{{version}}", &version.joined("."))
 }
 
 /// XML-escapes the characters that would otherwise end an attribute.
@@ -99,7 +143,7 @@ mod tests {
 
     #[test]
     fn the_manifest_declares_everything_this_framework_depends_on() {
-        let manifest = application_manifest("demo", "1.2.3");
+        let manifest = application_manifest("demo", &Version::parse("1.2.3").unwrap());
         for required in [
             ">PerMonitorV2<",
             "Microsoft.Windows.Common-Controls",
@@ -117,16 +161,26 @@ mod tests {
 
     #[test]
     fn a_name_with_xml_in_it_cannot_break_the_manifest() {
-        let manifest = application_manifest("A & B\"</assembly>", "1.0.0");
+        let manifest =
+            application_manifest("A & B\"</assembly>", &Version::parse("1.0.0").unwrap());
         assert!(manifest.contains("A &amp; B&quot;&lt;/assembly&gt;"), "{manifest}");
         assert_eq!(manifest.matches("</assembly>").count(), 1, "still one document");
     }
 
     #[test]
-    fn versions_are_padded_and_trimmed_to_four_parts() {
-        assert_eq!(four_part_version("1.2.3"), "1.2.3.0");
-        assert_eq!(four_part_version("1"), "1.0.0.0");
-        assert_eq!(four_part_version("1.2.3.4.5"), "1.2.3.4");
-        assert_eq!(four_part_version("x.y.z"), "0.0.0.0", "unparsable parts become zero");
+    fn versions_are_padded_to_four_parts() {
+        let four = |text: &str| Version::parse(text).map(|version| version.joined("."));
+        assert_eq!(four("1.2.3").unwrap(), "1.2.3.0");
+        assert_eq!(four("1").unwrap(), "1.0.0.0");
+        assert_eq!(four("1.3.0-beta.2").unwrap(), "1.3.0.0");
+        assert_eq!(Version::parse("1.3.0-beta.2").unwrap().text(), "1.3.0-beta.2");
+    }
+
+    #[test]
+    fn a_version_windows_cannot_hold_is_refused_not_zeroed() {
+        // L2-F20: these became `1.0.0.0`, `0.0.0.0`, and `1.2.3.4`.
+        for text in ["1.70000.0", "x.y.z", "1.2.3.4.5", "1..2", "+1.2.3", ""] {
+            assert!(Version::parse(text).is_err(), "{text}");
+        }
     }
 }

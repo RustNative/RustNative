@@ -10,9 +10,15 @@ use std::path::{Path, PathBuf};
 /// The newest installed `rc.exe`, if there is one.
 #[must_use]
 pub fn resource_compiler() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("RUSTNATIVE_RC_EXE").map(PathBuf::from) {
-        // An escape hatch for a machine whose SDK is somewhere unusual,
-        // and how this crate's own tests point at a stand-in.
+    // `RUSTNATIVE_RC_EXE`: an escape hatch for a machine whose SDK is
+    // somewhere unusual.
+    resource_compiler_from(std::env::var_os("RUSTNATIVE_RC_EXE").map(PathBuf::from))
+}
+
+/// [`resource_compiler`] with the override passed in, so a test needs no
+/// change to the process environment (L2-F23).
+fn resource_compiler_from(override_path: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(path) = override_path {
         return path.is_file().then_some(path);
     }
     latest_sdk_bin().and_then(|bin| {
@@ -23,7 +29,9 @@ pub fn resource_compiler() -> Option<PathBuf> {
 
 /// The `bin\<version>\<arch>` folder of the newest installed Windows SDK.
 fn latest_sdk_bin() -> Option<PathBuf> {
-    let architecture = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    // `rc.exe` runs on the machine running the build script, so this is
+    // that machine's architecture, not the target's (L2.18).
+    let architecture = if std::env::consts::ARCH == "aarch64" { "arm64" } else { "x64" };
     let mut best: Option<(Vec<u64>, PathBuf)> = None;
     for root in ["ProgramFiles(x86)", "ProgramFiles"]
         .into_iter()
@@ -62,10 +70,6 @@ pub fn exists(path: &Path) -> bool {
 }
 
 #[cfg(test)]
-#[allow(
-    unsafe_code,
-    reason = "`set_var`/`remove_var` need `unsafe_code`; the test is the only reader of its variable"
-)]
 mod tests {
     use super::*;
 
@@ -76,18 +80,13 @@ mod tests {
 
     #[test]
     fn the_override_is_used_when_it_points_at_a_real_file() {
-        // Safe: this test's process is the only reader of the variable, and
-        // the value is removed before the test returns.
+        // L2-F23: the override is passed in; the environment, which other
+        // test threads read, is never written.
         let temporary =
             std::env::temp_dir().join(format!("rustnative-rc-{}.exe", std::process::id()));
         std::fs::write(&temporary, b"not really a compiler").expect("a scratch file");
-        // SAFETY: `set_var` is unsafe because another thread could be
-        // reading the environment; this test reads it back itself on the
-        // same thread and clears it immediately.
-        unsafe { std::env::set_var("RUSTNATIVE_RC_EXE", &temporary) };
-        assert_eq!(resource_compiler(), Some(temporary.clone()));
-        // SAFETY: as above.
-        unsafe { std::env::remove_var("RUSTNATIVE_RC_EXE") };
+        assert_eq!(resource_compiler_from(Some(temporary.clone())), Some(temporary.clone()));
         std::fs::remove_file(&temporary).ok();
+        assert_eq!(resource_compiler_from(Some(temporary)), None, "a missing file is no compiler");
     }
 }

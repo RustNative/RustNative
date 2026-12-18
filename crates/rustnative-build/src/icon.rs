@@ -18,8 +18,11 @@ pub enum IconError {
     Unreadable(std::io::Error),
     /// The file is neither a PNG nor an ICO.
     UnknownFormat,
-    /// The PNG's header does not say what size it is.
+    /// The PNG's header does not say what size it is: it ends early, or
+    /// its first chunk is not a 13-byte `IHDR`.
     Truncated,
+    /// The ICO's directory names no image, or images beyond its end.
+    BadDirectory,
     /// The PNG is larger than an icon directory can describe.
     TooLarge {
         /// Its width in pixels.
@@ -34,7 +37,10 @@ impl std::fmt::Display for IconError {
         match self {
             Self::Unreadable(error) => write!(f, "could not read the icon: {error}"),
             Self::UnknownFormat => f.write_str("an icon must be a .png or a .ico file"),
-            Self::Truncated => f.write_str("the PNG ends before its header does"),
+            Self::Truncated => {
+                f.write_str("the PNG does not start with its header (a 13-byte IHDR chunk)")
+            }
+            Self::BadDirectory => f.write_str("the ICO's directory does not describe its images"),
             Self::TooLarge { width, height } => {
                 write!(f, "a {width}x{height} PNG is too large for an icon (256 is the maximum)")
             }
@@ -65,6 +71,7 @@ pub fn to_ico(path: &Path) -> Result<Vec<u8>, IconError> {
 pub fn ico_from_bytes(bytes: &[u8]) -> Result<Vec<u8>, IconError> {
     // An ICO starts with a zero reserved word and image type 1.
     if bytes.starts_with(&[0, 0, 1, 0]) {
+        check_ico(bytes)?;
         return Ok(bytes.to_vec());
     }
     if !bytes.starts_with(&PNG_SIGNATURE) {
@@ -90,13 +97,46 @@ pub fn ico_from_bytes(bytes: &[u8]) -> Result<Vec<u8>, IconError> {
     Ok(ico)
 }
 
-/// A PNG's dimensions, from the `IHDR` chunk that must come first.
+/// A PNG's dimensions, from the `IHDR` chunk that must come first: its
+/// length (13) and type are checked, so the bytes after the signature are
+/// not taken for a size whatever they are (L2-F20).
 fn png_size(bytes: &[u8]) -> Result<(u32, u32), IconError> {
-    let header = bytes.get(16..24).ok_or(IconError::Truncated)?;
+    let chunk = bytes.get(8..24).ok_or(IconError::Truncated)?;
     let read = |at: usize| -> u32 {
-        u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
+        u32::from_be_bytes([chunk[at], chunk[at + 1], chunk[at + 2], chunk[at + 3]])
     };
-    Ok((read(0), read(4)))
+    if read(0) != 13 || chunk.get(4..8) != Some(b"IHDR".as_slice()) || bytes.len() < 33 {
+        return Err(IconError::Truncated);
+    }
+    Ok((read(8), read(12)))
+}
+
+/// Checks an ICO's directory: at least one image, and every image's bytes
+/// inside the file.
+fn check_ico(bytes: &[u8]) -> Result<(), IconError> {
+    let count =
+        bytes.get(4..6).map_or(0, |count| usize::from(u16::from_le_bytes([count[0], count[1]])));
+    if count == 0 {
+        return Err(IconError::BadDirectory);
+    }
+    for index in 0..count {
+        let entry =
+            bytes.get(6 + 16 * index..6 + 16 * (index + 1)).ok_or(IconError::BadDirectory)?;
+        let read = |at: usize| -> usize {
+            usize::try_from(u32::from_le_bytes([
+                entry[at],
+                entry[at + 1],
+                entry[at + 2],
+                entry[at + 3],
+            ]))
+            .unwrap_or(usize::MAX)
+        };
+        let (size, offset) = (read(8), read(12));
+        if size == 0 || offset.checked_add(size).is_none_or(|end| end > bytes.len()) {
+            return Err(IconError::BadDirectory);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -112,6 +152,7 @@ mod tests {
         bytes.extend_from_slice(&width.to_be_bytes());
         bytes.extend_from_slice(&height.to_be_bytes());
         bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        // The chunk's CRC, then nothing in particular.
         bytes.extend_from_slice(&[0; 16]);
         bytes
     }
@@ -136,8 +177,28 @@ mod tests {
 
     #[test]
     fn an_ico_is_passed_through_unchanged() {
-        let source = vec![0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0];
+        let source = ico_from_bytes(&png(16, 16)).expect("an ICO");
         assert_eq!(ico_from_bytes(&source).expect("an ICO"), source);
+    }
+
+    #[test]
+    fn bytes_after_the_signature_must_be_a_png_header() {
+        // L2-F20: any eight bytes after the signature were read as a size.
+        let mut not_ihdr = png(32, 32);
+        not_ihdr[12..16].copy_from_slice(b"tEXt");
+        assert!(matches!(ico_from_bytes(&not_ihdr), Err(IconError::Truncated)));
+        let mut wrong_length = png(32, 32);
+        wrong_length[8..12].copy_from_slice(&7u32.to_be_bytes());
+        assert!(matches!(ico_from_bytes(&wrong_length), Err(IconError::Truncated)));
+    }
+
+    #[test]
+    fn an_ico_whose_directory_lies_is_refused() {
+        // L2-F20: a header alone, and an image past the end of the file.
+        assert!(matches!(ico_from_bytes(&[0, 0, 1, 0, 0, 0]), Err(IconError::BadDirectory)));
+        let mut ico = ico_from_bytes(&png(16, 16)).expect("an ICO");
+        ico[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(ico_from_bytes(&ico), Err(IconError::BadDirectory)));
     }
 
     #[test]

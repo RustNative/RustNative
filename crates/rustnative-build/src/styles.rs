@@ -12,9 +12,20 @@ use std::path::{Path, PathBuf};
 use quote::quote;
 use rustnative_style::Vocabulary;
 
-/// The style file for the crate at `project`, if there is one.
-#[must_use]
-pub fn style_file(project: &Path) -> Option<PathBuf> {
+use crate::script::{self, Script};
+
+/// Where the project's style file is, whether or not it exists:
+/// `rustnative.toml`'s `[style] file`, or `app.css`.
+///
+/// # Errors
+///
+/// `rustnative.toml` cannot be read or does not parse (L2-F8).
+pub fn style_path(project: &Path) -> Result<PathBuf, String> {
+    Ok(project.join(configured_style(project)?.unwrap_or_else(|| PathBuf::from("app.css"))))
+}
+
+/// `rustnative.toml`'s `[style] file`.
+fn configured_style(project: &Path) -> Result<Option<PathBuf>, String> {
     #[derive(serde::Deserialize, Default)]
     struct Config {
         #[serde(default)]
@@ -24,13 +35,27 @@ pub fn style_file(project: &Path) -> Option<PathBuf> {
     struct Style {
         file: Option<PathBuf>,
     }
-    let configured = std::fs::read_to_string(project.join("rustnative.toml"))
-        .ok()
-        .and_then(|text| toml::from_str::<Config>(&text).ok())
-        .and_then(|config| config.style)
-        .and_then(|style| style.file);
-    let path = project.join(configured.unwrap_or_else(|| PathBuf::from("app.css")));
-    path.is_file().then_some(path)
+    Ok(script::config::<Config>(project)?.style.and_then(|style| style.file))
+}
+
+/// The style file for the crate at `project`: `None` when the project has
+/// none, and uses the default theme.
+///
+/// # Errors
+///
+/// `rustnative.toml` does not parse, or its `[style] file` names a file
+/// that does not exist — a mistake, never a silent fall back to the default
+/// theme (L2-F8).
+pub fn style_file(project: &Path) -> Result<Option<PathBuf>, String> {
+    let named = configured_style(project)?;
+    let path = project.join(named.clone().unwrap_or_else(|| PathBuf::from("app.css")));
+    if script::is_file(&path) {
+        Ok(Some(path))
+    } else if named.is_some() {
+        Err(format!("rustnative.toml's [style] file is {}, which does not exist", path.display()))
+    } else {
+        Ok(None)
+    }
 }
 
 /// The Rust source of `app_theme.rs` for a style file's contents.
@@ -78,26 +103,31 @@ pub fn theme_source(path: &Path, source: &str) -> Result<String, String> {
 /// # Panics
 ///
 /// When the style file does not compile — a mistake in the project, which
-/// must stop the build — with every error by file, line, and column.
+/// must stop the build — with every error by file, line, and column; when
+/// `rustnative.toml` is malformed; or when the theme cannot be written.
 pub fn compile_styles() {
-    let project = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from).unwrap_or_default();
-    let out = std::env::var_os("OUT_DIR").map(PathBuf::from).unwrap_or_default();
-    println!("cargo:rerun-if-changed=rustnative.toml");
-    let source = match style_file(&project) {
+    if let Err(error) = Script::from_env().and_then(|script| compile_styles_in(&script)) {
+        panic!("{error}");
+    }
+}
+
+/// [`compile_styles`] for one package and output directory.
+pub(crate) fn compile_styles_in(script: &Script) -> Result<(), String> {
+    script::watch(&script.project.join("rustnative.toml"));
+    // The expected file is watched whether or not it exists, so creating
+    // it later rebuilds the theme the `classes!` macros already read
+    // (L2-F32).
+    script::watch(&style_path(&script.project)?);
+    let source = match style_file(&script.project)? {
         Some(path) => {
-            println!("cargo:rerun-if-changed={}", path.display());
-            let text = std::fs::read_to_string(&path)
-                .unwrap_or_else(|cause| panic!("reading {}: {cause}", path.display()));
+            let text = script::read_to_string(&path).map_err(|error| error.to_string())?;
             theme_source(&path, &text)
-                .unwrap_or_else(|errors| panic!("the style file does not compile:\n{errors}"))
+                .map_err(|errors| format!("the style file does not compile:\n{errors}"))?
         }
         None => "::rustnative_core::Theme::default()".to_owned(),
     };
-    let target = out.join("app_theme.rs");
-    if std::fs::read_to_string(&target).ok().as_deref() != Some(source.as_str()) {
-        std::fs::write(&target, source)
-            .unwrap_or_else(|cause| panic!("writing {}: {cause}", target.display()));
-    }
+    script::write(&script.out.join("app_theme.rs"), source.as_bytes())
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -133,5 +163,38 @@ mod tests {
     fn a_mistake_is_reported_at_its_position() {
         let errors = theme_source(Path::new("app.css"), "\n.button { color: red; }\n").unwrap_err();
         assert!(errors.starts_with("app.css:2:1:"), "{errors}");
+    }
+
+    #[test]
+    fn a_malformed_configuration_is_an_error_not_the_default_theme() {
+        // L2-F8
+        let project = crate::script::tests::scratch("styles-malformed");
+        std::fs::write(project.join("rustnative.toml"), "[style\nfile = 3").expect("write");
+        let error = style_file(&project).expect_err("malformed");
+        assert!(error.contains("rustnative.toml"), "{error}");
+        std::fs::write(project.join("rustnative.toml"), "[style]\nfile = 3\n").expect("write");
+        assert!(style_file(&project).is_err(), "a file that is not a path is an error");
+    }
+
+    #[test]
+    fn a_named_style_file_that_does_not_exist_is_an_error() {
+        // L2-F8
+        let project = crate::script::tests::scratch("styles-missing");
+        std::fs::write(project.join("rustnative.toml"), "[style]\nfile = \"theme.css\"\n")
+            .expect("write");
+        let error = style_file(&project).expect_err("missing");
+        assert!(error.contains("theme.css"), "{error}");
+    }
+
+    #[test]
+    fn without_a_style_file_its_expected_path_is_still_watched() {
+        // L2-F32: creating `app.css` later must rerun the build script.
+        let project = crate::script::tests::scratch("styles-absent");
+        let out = project.join("out");
+        let script = Script { project: project.clone(), out };
+        let (result, trace) = crate::script::trace::traced(|| compile_styles_in(&script));
+        result.expect("the default theme");
+        assert!(trace.watched.contains(&project.join("app.css")), "{trace:?}");
+        assert!(trace.unwatched().is_empty(), "{trace:?}");
     }
 }

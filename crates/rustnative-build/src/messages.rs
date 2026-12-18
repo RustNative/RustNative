@@ -23,13 +23,28 @@ use std::path::{Path, PathBuf};
 
 use rustnative_i18n::Bundle;
 
-/// The project's source locale: `rustnative.toml`'s `[i18n] source`.
-fn source_locale(project: &Path) -> String {
-    std::fs::read_to_string(project.join("rustnative.toml"))
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|table| table.get("i18n")?.get("source")?.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "en".to_owned())
+use crate::script::Script;
+
+/// The project's source locale: `rustnative.toml`'s `[i18n] source`
+/// (default `en`).
+///
+/// # Errors
+///
+/// `rustnative.toml` does not parse, or `source` is not a string (L2.17).
+fn source_locale(project: &Path) -> Result<String, String> {
+    #[derive(serde::Deserialize, Default)]
+    struct Config {
+        #[serde(default)]
+        i18n: Option<I18n>,
+    }
+    #[derive(serde::Deserialize)]
+    struct I18n {
+        source: Option<String>,
+    }
+    Ok(crate::script::config::<Config>(project)?
+        .i18n
+        .and_then(|i18n| i18n.source)
+        .unwrap_or_else(|| "en".to_owned()))
 }
 
 /// A Rust identifier for message `id` (`inbox-count` → `inbox_count`).
@@ -199,31 +214,37 @@ pub fn {}({}) -> ::rustnative_core::i18n::Message {{
 /// # Panics
 ///
 /// When a catalogue does not parse, or a translation reads a variable its
-/// source message is not given — the build fails with each problem.
+/// source message is not given — the build fails with each problem — and
+/// when `rustnative.toml` is malformed or the output cannot be written.
 pub fn compile_messages() {
-    let project = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from).unwrap_or_default();
-    let out = std::env::var_os("OUT_DIR").map(PathBuf::from).unwrap_or_default();
-    let locales = project.join("locales");
-    println!("cargo:rerun-if-changed={}", locales.display());
-    println!("cargo:rerun-if-changed=rustnative.toml");
-    let source = source_locale(&project);
+    if let Err(error) = Script::from_env().and_then(|script| compile_messages_in(&script)) {
+        panic!("{error}");
+    }
+}
+
+/// [`compile_messages`] for one package and output directory.
+pub(crate) fn compile_messages_in(script: &Script) -> Result<(), String> {
+    let locales = script.project.join("locales");
+    crate::script::watch(&locales);
+    crate::script::watch(&script.project.join("rustnative.toml"));
+    let source = source_locale(&script.project)?;
     let mut files = Vec::new();
     let mut bundles = BTreeMap::new();
     let mut errors = Vec::new();
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(&locales)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "ftl"))
-        .collect();
-    entries.sort();
+    let entries: Vec<PathBuf> = if locales.is_dir() {
+        crate::script::files(&locales)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .filter(|path| path.parent() == Some(locales.as_path()))
+            .filter(|path| path.extension().is_some_and(|extension| extension == "ftl"))
+            .collect()
+    } else {
+        Vec::new()
+    };
     for path in entries {
-        println!("cargo:rerun-if-changed={}", path.display());
         let locale =
             path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|cause| panic!("reading {}: {cause}", path.display()));
+        let text = crate::script::read_to_string(&path).map_err(|error| error.to_string())?;
         match rustnative_i18n::parse(&text) {
             Ok(bundle) => {
                 bundles.insert(locale.clone(), bundle);
@@ -241,13 +262,12 @@ pub fn compile_messages() {
     for warning in warnings {
         println!("cargo:warning={warning}");
     }
-    assert!(errors.is_empty(), "the message catalogues do not compile:\n{}", errors.join("\n"));
-    let generated = generate(&source, &files, &bundles);
-    let target = out.join("messages.rs");
-    if std::fs::read_to_string(&target).ok().as_deref() != Some(generated.as_str()) {
-        std::fs::write(&target, generated)
-            .unwrap_or_else(|cause| panic!("writing {}: {cause}", target.display()));
+    if !errors.is_empty() {
+        return Err(format!("the message catalogues do not compile:\n{}", errors.join("\n")));
     }
+    let generated = generate(&source, &files, &bundles);
+    crate::script::write(&script.out.join("messages.rs"), generated.as_bytes())
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

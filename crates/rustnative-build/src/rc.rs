@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use crate::manifest;
+use crate::manifest::{self, Version};
 
 /// What goes into the resource script.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,7 +16,7 @@ pub struct Resources {
     /// The name people see.
     pub display_name: String,
     /// `major.minor.patch`.
-    pub version: String,
+    pub version: Version,
     /// Who publishes it.
     pub company: String,
     /// One sentence about it.
@@ -35,8 +35,8 @@ pub struct Resources {
 /// the script's own folder, which is where the build script puts them.
 #[must_use]
 pub fn script(resources: &Resources) -> String {
-    let version = comma_version(&resources.version);
-    let dotted = dotted_version(&resources.version);
+    let version = resources.version.joined(",");
+    let dotted = resources.version.joined(".");
     let mut script = String::new();
     if let Some(icon) = &resources.icon_file {
         // Id 1: the first icon in an executable is the one Explorer, the
@@ -70,7 +70,7 @@ pub fn script(resources: &Resources) -> String {
          \x20           VALUE \"InternalName\", \"{name}\"\n\
          \x20           VALUE \"OriginalFilename\", \"{name}.exe\"\n\
          \x20           VALUE \"ProductName\", \"{product}\"\n\
-         \x20           VALUE \"ProductVersion\", \"{dotted}\"\n\
+         \x20           VALUE \"ProductVersion\", \"{text}\"\n\
          \x20       END\n\
          \x20   END\n\
          \x20   BLOCK \"VarFileInfo\"\n\
@@ -82,6 +82,7 @@ pub fn script(resources: &Resources) -> String {
         description = escape(&resources.description),
         name = escape(&resources.name),
         product = escape(&resources.display_name),
+        text = escape(resources.version.text()),
     );
     script
 }
@@ -90,24 +91,6 @@ pub fn script(resources: &Resources) -> String {
 #[must_use]
 pub fn manifest_for(resources: &Resources) -> String {
     manifest::application_manifest(&resources.display_name, &resources.version)
-}
-
-/// `1.2.3` as `rc.exe`'s comma-separated four-part form.
-fn comma_version(version: &str) -> String {
-    parts(version).map(|part| part.to_string()).collect::<Vec<_>>().join(",")
-}
-
-/// `1.2.3` as the four-part string a person reads in the file's properties.
-fn dotted_version(version: &str) -> String {
-    parts(version).map(|part| part.to_string()).collect::<Vec<_>>().join(".")
-}
-
-fn parts(version: &str) -> impl Iterator<Item = u16> {
-    version
-        .split('.')
-        .map(|part| part.parse::<u16>().unwrap_or(0))
-        .chain(std::iter::repeat(0))
-        .take(4)
 }
 
 /// Escapes what a quoted `.rc` string cannot hold literally.
@@ -123,7 +106,7 @@ mod tests {
         Resources {
             name: "demo".to_owned(),
             display_name: "Demo \"App\"".to_owned(),
-            version: "1.2.3".to_owned(),
+            version: Version::parse("1.2.3").unwrap(),
             company: "Example \\ Co".to_owned(),
             description: "A demo".to_owned(),
             icon_file: Some("demo.ico".to_owned()),

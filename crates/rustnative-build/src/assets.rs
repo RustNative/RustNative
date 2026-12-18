@@ -3,43 +3,43 @@
 //! them.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-/// The media type for a file name.
+use crate::script::{self, Script};
+
+/// The media type for a file name. A browser instantiates WebAssembly as
+/// it streams only when it is served as `application/wasm` (L2-F22).
 #[must_use]
 pub fn content_type(name: &str) -> &'static str {
-    match name.rsplit('.').next().unwrap_or_default() {
+    match name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str() {
         "css" => "text/css; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
-        "html" => "text/html; charset=utf-8",
-        "json" => "application/json",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "json" | "map" => "application/json",
+        "webmanifest" => "application/manifest+json",
+        "wasm" => "application/wasm",
+        "xml" => "application/xml",
+        "pdf" => "application/pdf",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
         "webp" => "image/webp",
-        "woff2" => "font/woff2",
+        "avif" => "image/avif",
         "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
         "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
-}
-
-fn files(directory: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    let mut entries = std::fs::read_dir(directory)?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .collect::<Vec<_>>();
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
-            files(&path, out)?;
-        } else {
-            out.push(path);
-        }
-    }
-    Ok(())
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -65,18 +65,19 @@ fn base64(bytes: &[u8]) -> String {
 /// The Rust source declaring the assets under `directory` as a
 /// `rustnative_server::assets::Asset` slice named `ASSETS`: each file with
 /// its content-hashed name and integrity digest, its bytes included.
+/// Names starting with a dot (`.env`, `.DS_Store`, `.git`) are not
+/// embedded, so they are never served (L2-F22).
 ///
 /// # Errors
 ///
-/// The directory cannot be read.
+/// The directory cannot be read, or links to a directory that contains it.
 pub fn assets_source(directory: &Path) -> std::io::Result<String> {
-    let mut paths = Vec::new();
-    files(directory, &mut paths)?;
+    let paths = script::files(directory)?;
     let mut source = String::from(
         "/// The embedded assets (`rustnative_build::embed_assets`).\npub static ASSETS: &[::rustnative_server::assets::Asset] = &[\n",
     );
     for path in paths {
-        let bytes = std::fs::read(&path)?;
+        let bytes = script::read(&path)?;
         let digest = Sha256::digest(&bytes);
         let relative =
             path.strip_prefix(directory).unwrap_or(&path).to_string_lossy().replace('\\', "/");
@@ -118,21 +119,45 @@ pub fn assets_source(directory: &Path) -> std::io::Result<String> {
 /// that cannot embed its assets must not produce an artifact without them.
 #[allow(clippy::panic, reason = "a build script reports failure by panicking")]
 pub fn embed_assets(directory: &str) {
-    let root = std::env::var("CARGO_MANIFEST_DIR")
-        .unwrap_or_else(|_| panic!("embed_assets runs in a build script"));
-    let out =
-        std::env::var("OUT_DIR").unwrap_or_else(|_| panic!("embed_assets runs in a build script"));
-    let directory = Path::new(&root).join(directory);
-    println!("cargo::rerun-if-changed={}", directory.display());
+    if let Err(error) = Script::from_env().and_then(|script| embed_assets_in(&script, directory)) {
+        panic!("{error}");
+    }
+}
+
+/// [`embed_assets`] for one package and output directory. Unchanged
+/// output is not rewritten, so nothing rebuilds for it.
+pub(crate) fn embed_assets_in(script: &Script, directory: &str) -> Result<(), String> {
+    let directory = script.project.join(directory);
+    script::watch(&directory);
     let source = assets_source(&directory)
-        .unwrap_or_else(|error| panic!("assets {}: {error}", directory.display()));
-    std::fs::write(Path::new(&out).join("assets.rs"), source)
-        .unwrap_or_else(|error| panic!("assets.rs: {error}"));
+        .map_err(|error| format!("assets {}: {error}", directory.display()))?;
+    script::write(&script.out.join("assets.rs"), source.as_bytes())
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webassembly_and_fonts_are_served_as_what_they_are() {
+        // L2-F22
+        assert_eq!(content_type("app_bg.wasm"), "application/wasm");
+        assert_eq!(content_type("font.woff"), "font/woff");
+        assert_eq!(content_type("site.webmanifest"), "application/manifest+json");
+        assert_eq!(content_type("LOGO.PNG"), "image/png");
+    }
+
+    #[test]
+    fn dotfiles_are_never_embedded() {
+        // L2-F22
+        let root = crate::script::tests::scratch("assets-dotfiles");
+        std::fs::write(root.join(".env"), "SECRET=1").expect("write");
+        std::fs::write(root.join("app.js"), "x").expect("write");
+        let source = assets_source(&root).expect("source");
+        assert!(source.contains("\"app.js\""), "{source}");
+        assert!(!source.contains(".env"), "{source}");
+    }
 
     #[test]
     fn integrity_is_standard_base64_of_sha256() {

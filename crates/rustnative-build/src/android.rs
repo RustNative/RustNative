@@ -10,6 +10,26 @@
 //! the theme, and the strings. The files are build outputs, regenerated on
 //! every build and never edited by hand (`C63`); the same input writes the
 //! same bytes.
+//!
+//! Every string from `rustnative.toml` is escaped for the file it lands in
+//! (XML, or a single-quoted Groovy string), and every name that becomes a
+//! path, a Gradle project, a resource, or a component is checked first:
+//! [`AndroidProject::files`] refuses a project it cannot write faithfully
+//! rather than writing a different one (L2-F20).
+//!
+//! Two choices are explicit, with safe defaults:
+//!
+//! - **Backup is off** unless `allow_backup` is set: the persisted state and
+//!   the SQLite stores would otherwise go to cloud backup and to a new
+//!   device. Off means `android:allowBackup="false"` and data-extraction
+//!   rules that exclude every domain from both (Android 12 still transfers
+//!   an application's data device to device when only `allowBackup` is
+//!   false) (L2-F19).
+//! - **The version code** is `major·1 000 000 + minor·1 000 + patch + 1`,
+//!   which grows with every release version; a pre-release, or a part
+//!   beyond what the scheme holds, needs an explicit `version_code`, since
+//!   no formula keeps `1.3.0-beta.2` below `1.3.0` and both distinct
+//!   (L2-F18).
 
 #![expect(
     clippy::let_underscore_must_use,
@@ -73,8 +93,12 @@ pub struct AndroidProject {
     pub label: String,
     /// The version people see.
     pub version_name: String,
-    /// The version Android compares.
-    pub version_code: u32,
+    /// The version Android compares, when it is not computed from
+    /// `version_name` ([`version_code`]).
+    pub version_code: Option<u32>,
+    /// Whether Android backs the application's data up (cloud backup and
+    /// device-to-device transfer). Off by default.
+    pub allow_backup: bool,
     /// The Rust library's name: `lib<name>.so` in `jniLibs`.
     pub library: String,
     /// The oldest API level it runs on.
@@ -123,7 +147,8 @@ impl AndroidProject {
             application_id: application_id_from(application_id),
             label: label.to_owned(),
             version_name: version.to_owned(),
-            version_code: version_code(version),
+            version_code: None,
+            allow_backup: false,
             library: library.replace('-', "_"),
             min_sdk: 26,
             target_sdk: 35,
@@ -144,18 +169,33 @@ impl AndroidProject {
 
     /// Every generated file, as a path relative to the project and its
     /// contents.
-    #[must_use]
-    pub fn files(&self) -> Vec<(String, String)> {
+    ///
+    /// # Errors
+    ///
+    /// What in the project cannot be written as it is: more widgets or
+    /// tiles than [`SURFACE_SLOTS`], two widgets whose resource names are
+    /// the same, an asset pack whose name is not a Gradle project name or
+    /// whose delivery is unknown, a password variable that is not an
+    /// environment variable's name, or a version with no version code.
+    pub fn files(&self) -> Result<Vec<(String, String)>, String> {
+        let version_code = self.check()?;
+        let plugin = groovy(&self.gradle_plugin);
         let mut files = vec![
             ("settings.gradle".to_owned(), self.settings()),
-            ("build.gradle".to_owned(), format!("plugins {{\n    id 'com.android.application' version '{}' apply false\n    id 'com.android.asset-pack' version '{}' apply false\n}}\n", self.gradle_plugin, self.gradle_plugin)),
+            ("build.gradle".to_owned(), format!("plugins {{\n    id 'com.android.application' version {plugin} apply false\n    id 'com.android.asset-pack' version {plugin} apply false\n}}\n")),
             ("gradle.properties".to_owned(), "org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8\nandroid.useAndroidX=false\nandroid.nonTransitiveRClass=true\n".to_owned()),
-            ("app/build.gradle".to_owned(), self.app_build()),
+            ("app/build.gradle".to_owned(), self.app_build(version_code)),
             ("app/src/main/AndroidManifest.xml".to_owned(), self.manifest()),
             ("app/src/main/res/values/strings.xml".to_owned(), self.strings()),
             ("app/src/main/res/values/styles.xml".to_owned(), theme("@android:style/Theme.DeviceDefault.Light.NoActionBar")),
             ("app/src/main/res/values-night/styles.xml".to_owned(), theme("@android:style/Theme.DeviceDefault.NoActionBar")),
         ];
+        if !self.allow_backup {
+            files.push((
+                "app/src/main/res/xml/rn_data_extraction_rules.xml".to_owned(),
+                DATA_EXTRACTION_RULES.to_owned(),
+            ));
+        }
         if !self.widgets.is_empty() {
             files.push((
                 "app/src/main/res/layout/rn_widget.xml".to_owned(),
@@ -169,52 +209,104 @@ impl AndroidProject {
             }
         }
         for pack in &self.asset_packs {
-            files.push((format!("{}/build.gradle", pack.name), format!("plugins {{\n    id 'com.android.asset-pack'\n}}\n\nassetPack {{\n    packName = \"{}\"\n    dynamicDelivery {{\n        deliveryType = \"{}\"\n    }}\n}}\n", pack.name, pack.delivery)));
+            files.push((format!("{}/build.gradle", pack.name), format!("plugins {{\n    id 'com.android.asset-pack'\n}}\n\nassetPack {{\n    packName = {}\n    dynamicDelivery {{\n        deliveryType = {}\n    }}\n}}\n", groovy(&pack.name), groovy(&pack.delivery))));
         }
-        files
+        Ok(files)
+    }
+
+    /// Refuses what [`files`](Self::files) cannot write faithfully; returns
+    /// the version code.
+    fn check(&self) -> Result<u32, String> {
+        if self.widgets.len() > SURFACE_SLOTS || self.tiles.len() > SURFACE_SLOTS {
+            return Err(format!(
+                "an application may declare at most {SURFACE_SLOTS} widgets and {SURFACE_SLOTS} tiles"
+            ));
+        }
+        let mut names = std::collections::BTreeMap::new();
+        for widget in &self.widgets {
+            if let Some(other) = names.insert(resource_name(&widget.id), &widget.id) {
+                return Err(format!(
+                    "widgets `{other}` and `{}` would share the resource name `rn_widget_{}`",
+                    widget.id,
+                    resource_name(&widget.id)
+                ));
+            }
+        }
+        for pack in &self.asset_packs {
+            // A Gradle project and a directory of the generated project.
+            let mut chars = pack.name.chars();
+            if !chars.next().is_some_and(|first| first.is_ascii_alphabetic())
+                || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return Err(format!(
+                    "asset pack `{}`: a name is a letter, then letters, digits, and `_`",
+                    pack.name
+                ));
+            }
+            if !matches!(pack.delivery.as_str(), "install-time" | "fast-follow" | "on-demand") {
+                return Err(format!(
+                    "asset pack `{}`: delivery `{}` is not install-time, fast-follow, or on-demand",
+                    pack.name, pack.delivery
+                ));
+            }
+        }
+        if let Some(signing) = &self.signing {
+            for variable in [&signing.store_password_env, &signing.key_password_env] {
+                let mut chars = variable.chars();
+                if !chars.next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+                    || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    return Err(format!("`{variable}` is not an environment variable's name"));
+                }
+            }
+        }
+        self.version_code.map_or_else(|| version_code(&self.version_name), Ok)
     }
 
     fn settings(&self) -> String {
         let mut out = String::from(
             "pluginManagement {\n    repositories {\n        google()\n        mavenCentral()\n        gradlePluginPortal()\n    }\n}\ndependencyResolutionManagement {\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\n",
         );
-        let _ = writeln!(out, "rootProject.name = \"{}\"", xml(&self.label).replace('"', ""));
+        let _ = writeln!(out, "rootProject.name = {}", groovy(&self.label));
         out.push_str("include ':app'\n");
         for pack in &self.asset_packs {
-            let _ = writeln!(out, "include ':{}'", pack.name);
+            let _ = writeln!(out, "include {}", groovy(&format!(":{}", pack.name)));
         }
         out
     }
 
-    fn app_build(&self) -> String {
+    fn app_build(&self, version_code: u32) -> String {
         let mut out = String::from("plugins {\n    id 'com.android.application'\n}\n\nandroid {\n");
-        let _ = writeln!(out, "    namespace '{}'", self.application_id);
+        let _ = writeln!(out, "    namespace {}", groovy(&self.application_id));
         let _ = writeln!(out, "    compileSdk {}", self.target_sdk);
         if let Some(ndk) = &self.ndk_version {
-            let _ = writeln!(out, "    ndkVersion '{}'", ndk.replace('\'', ""));
+            let _ = writeln!(out, "    ndkVersion {}", groovy(ndk));
         }
         out.push_str("    defaultConfig {\n");
-        let _ = writeln!(out, "        applicationId '{}'", self.application_id);
+        let _ = writeln!(out, "        applicationId {}", groovy(&self.application_id));
         let _ = writeln!(out, "        minSdk {}", self.min_sdk);
         let _ = writeln!(out, "        targetSdk {}", self.target_sdk);
-        let _ = writeln!(out, "        versionCode {}", self.version_code);
-        let _ = writeln!(out, "        versionName '{}'", self.version_name.replace('\'', ""));
+        let _ = writeln!(out, "        versionCode {version_code}");
+        let _ = writeln!(out, "        versionName {}", groovy(&self.version_name));
         out.push_str("    }\n");
         out.push_str("    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }\n");
         if let Some(signing) = &self.signing {
             out.push_str("    signingConfigs {\n        release {\n");
-            let _ =
-                writeln!(out, "            storeFile file('{}')", signing.store.replace('\\', "/"));
             let _ = writeln!(
                 out,
-                "            storePassword System.getenv('{}')",
-                signing.store_password_env
+                "            storeFile file({})",
+                groovy(&signing.store.replace('\\', "/"))
             );
-            let _ = writeln!(out, "            keyAlias '{}'", signing.alias);
             let _ = writeln!(
                 out,
-                "            keyPassword System.getenv('{}')",
-                signing.key_password_env
+                "            storePassword System.getenv({})",
+                groovy(&signing.store_password_env)
+            );
+            let _ = writeln!(out, "            keyAlias {}", groovy(&signing.alias));
+            let _ = writeln!(
+                out,
+                "            keyPassword System.getenv({})",
+                groovy(&signing.key_password_env)
             );
             out.push_str("        }\n    }\n");
         }
@@ -226,7 +318,7 @@ impl AndroidProject {
         out.push_str("    packagingOptions {\n        jniLibs {\n            useLegacyPackaging = false\n        }\n    }\n");
         if !self.asset_packs.is_empty() {
             let packs: Vec<String> =
-                self.asset_packs.iter().map(|pack| format!("':{}'", pack.name)).collect();
+                self.asset_packs.iter().map(|pack| groovy(&format!(":{}", pack.name))).collect();
             let _ = writeln!(out, "    assetPacks = [{}]", packs.join(", "));
         }
         out.push_str("}\n");
@@ -248,9 +340,9 @@ impl AndroidProject {
         out
     }
 
-    /// The manifest.
-    #[must_use]
-    pub fn manifest(&self) -> String {
+    /// The manifest (part of [`files`](Self::files), which checks the
+    /// project first).
+    fn manifest(&self) -> String {
         let mut out = String::from(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n",
         );
@@ -277,7 +369,12 @@ impl AndroidProject {
         if self.icon {
             out.push_str("        android:icon=\"@mipmap/ic_launcher\"\n");
         }
-        out.push_str("        android:theme=\"@style/RnTheme\"\n        android:enableOnBackInvokedCallback=\"true\"\n        android:supportsRtl=\"true\"\n        android:allowBackup=\"true\">\n");
+        out.push_str("        android:theme=\"@style/RnTheme\"\n        android:enableOnBackInvokedCallback=\"true\"\n        android:supportsRtl=\"true\"\n");
+        if self.allow_backup {
+            out.push_str("        android:allowBackup=\"true\">\n");
+        } else {
+            out.push_str("        android:allowBackup=\"false\"\n        android:fullBackupContent=\"false\"\n        android:dataExtractionRules=\"@xml/rn_data_extraction_rules\">\n");
+        }
         let _ = writeln!(
             out,
             "        <meta-data android:name=\"dev.rustnative.library\" android:value=\"{}\" />",
@@ -376,6 +473,36 @@ fn theme(parent: &str) -> String {
     )
 }
 
+/// Every domain excluded from cloud backup and from device-to-device
+/// transfer (Android 12 and later; earlier versions follow
+/// `allowBackup="false"`).
+const DATA_EXTRACTION_RULES: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain=\"root\" path=\".\" />
+        <exclude domain=\"file\" path=\".\" />
+        <exclude domain=\"database\" path=\".\" />
+        <exclude domain=\"sharedpref\" path=\".\" />
+        <exclude domain=\"external\" path=\".\" />
+        <exclude domain=\"device_root\" path=\".\" />
+        <exclude domain=\"device_file\" path=\".\" />
+        <exclude domain=\"device_database\" path=\".\" />
+        <exclude domain=\"device_sharedpref\" path=\".\" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain=\"root\" path=\".\" />
+        <exclude domain=\"file\" path=\".\" />
+        <exclude domain=\"database\" path=\".\" />
+        <exclude domain=\"sharedpref\" path=\".\" />
+        <exclude domain=\"external\" path=\".\" />
+        <exclude domain=\"device_root\" path=\".\" />
+        <exclude domain=\"device_file\" path=\".\" />
+        <exclude domain=\"device_database\" path=\".\" />
+        <exclude domain=\"device_sharedpref\" path=\".\" />
+    </device-transfer>
+</data-extraction-rules>
+";
+
 const WIDGET_LAYOUT: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\"\n    android:id=\"@android:id/background\"\n    android:layout_width=\"match_parent\"\n    android:layout_height=\"match_parent\"\n    android:orientation=\"vertical\"\n    android:padding=\"12dp\"\n    android:background=\"@android:drawable/dialog_holo_light_frame\" />\n";
 
 fn widget_info(widget: &AndroidWidget) -> String {
@@ -410,18 +537,57 @@ pub fn application_id_from(id: &str) -> String {
     }
 }
 
-/// The version code for `major.minor.patch`: `major·10000 + minor·100 +
-/// patch`, at least 1 (Android refuses 0).
-#[must_use]
-pub fn version_code(version: &str) -> u32 {
-    let mut parts = version.split(['.', '-', '+']).map(|part| part.parse::<u32>().unwrap_or(0));
-    let (major, minor, patch) =
-        (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-    major
-        .saturating_mul(10_000)
-        .saturating_add(minor.min(99) * 100)
-        .saturating_add(patch.min(99))
-        .max(1)
+/// The version code for a release `major.minor.patch`:
+/// `major·1 000 000 + minor·1 000 + patch + 1`, so a later release always
+/// has a larger code, the smallest is 1 (Android refuses 0), and the largest,
+/// `2099.999.999`, is Google Play's limit of 2 100 000 000. Build metadata
+/// (`+abc`) does not order versions and is ignored. Codes from the earlier
+/// `major·10 000 + minor·100 + patch` scheme are never larger than this
+/// one's for the same version, so updates still install.
+///
+/// # Errors
+///
+/// A pre-release (`1.3.0-beta.2` must sort below `1.3.0`, and no formula
+/// keeps every pre-release distinct and below its release), a part beyond
+/// the scheme (minor or patch over 999, major over 2099), or a version that
+/// is not `major.minor.patch`: set the code explicitly (L2-F18).
+pub fn version_code(version: &str) -> Result<u32, String> {
+    let core = version.split('+').next().unwrap_or_default();
+    let explicit = "set the version code explicitly ([android] version-code)";
+    if core.contains('-') {
+        return Err(format!("version `{version}` is a pre-release: {explicit}"));
+    }
+    let numbers: Vec<u32> = core
+        .split('.')
+        .map(|part| {
+            part.bytes().all(|byte| byte.is_ascii_digit()).then(|| part.parse().ok()).flatten()
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default();
+    let &[major, minor, patch] = numbers.as_slice() else {
+        return Err(format!("version `{version}` is not major.minor.patch: {explicit}"));
+    };
+    if major > 2099 || minor > 999 || patch > 999 {
+        return Err(format!("version `{version}` is beyond 2099.999.999 in some part: {explicit}"));
+    }
+    Ok(major * 1_000_000 + minor * 1_000 + patch + 1)
+}
+
+/// `text` as a single-quoted Groovy string, which nothing interpolates.
+fn groovy(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('\'');
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out.push('\'');
+    out
 }
 
 fn resource_name(id: &str) -> String {
@@ -447,9 +613,117 @@ mod tests {
         assert_eq!(application_id_from("dev.rustnative.hello-label"), "dev.rustnative.hello_label");
         assert_eq!(application_id_from("com.example.2do"), "com.example.a2do");
         assert_eq!(application_id_from("notes"), "dev.rustnative.notes");
-        assert_eq!(version_code("1.2.3"), 10_203);
-        assert_eq!(version_code("0.1.0"), 100);
-        assert_eq!(version_code("0.0.0"), 1);
+        assert_eq!(version_code("1.2.3"), Ok(1_002_004));
+        assert_eq!(version_code("0.1.0"), Ok(1_001));
+        assert_eq!(version_code("0.0.0"), Ok(1));
+        assert_eq!(version_code("2099.999.999"), Ok(2_100_000_000), "Google Play's largest");
+    }
+
+    #[test]
+    fn later_versions_get_larger_codes_or_need_an_explicit_one() {
+        // L2-F18, L2.22: `1.2.99`/`1.2.100` and `1.3.0-beta.2`/`1.3.0`
+        // shared a code, and Play refuses the second upload.
+        let parts = [0, 1, 2, 98, 99, 100, 101, 998, 999];
+        let mut versions = Vec::new();
+        for major in [0, 1, 2, 99, 100, 2099] {
+            for minor in parts {
+                for patch in parts {
+                    versions.push((major, minor, patch));
+                }
+            }
+        }
+        versions.sort_unstable();
+        let codes: Vec<u32> = versions
+            .iter()
+            .map(|(major, minor, patch)| version_code(&format!("{major}.{minor}.{patch}")).unwrap())
+            .collect();
+        assert!(codes.windows(2).all(|pair| pair[0] < pair[1]), "strictly increasing");
+        for refused in ["1.3.0-beta.2", "1.2.1000", "2100.0.0", "1.2", "1.2.3.4", "1.x.0", "+1.2.3"]
+        {
+            assert!(version_code(refused).is_err(), "{refused}");
+        }
+        assert_eq!(version_code("1.2.3+build.7"), version_code("1.2.3"), "build metadata");
+        let mut project =
+            AndroidProject::new("dev.rustnative.notes", "Notes", "1.3.0-beta.2", "notes");
+        assert!(project.files().is_err(), "a pre-release needs an explicit code");
+        project.version_code = Some(1_002_999);
+        let files = project.files().expect("explicit");
+        assert!(file(&files, "app/build.gradle").contains("versionCode 1002999"));
+    }
+
+    #[test]
+    fn backup_is_off_unless_the_application_asks_for_it() {
+        // L2-F19: `allowBackup="true"` sent the persisted state and the
+        // SQLite stores to cloud backup and to a new device.
+        let mut project = AndroidProject::new("dev.rustnative.notes", "Notes", "1.0.0", "notes");
+        let files = project.files().expect("files");
+        let manifest = file(&files, "app/src/main/AndroidManifest.xml");
+        assert!(manifest.contains("android:allowBackup=\"false\""), "{manifest}");
+        assert!(manifest.contains("@xml/rn_data_extraction_rules"), "{manifest}");
+        let rules = file(&files, "app/src/main/res/xml/rn_data_extraction_rules.xml");
+        for section in ["<cloud-backup>", "<device-transfer>"] {
+            assert!(rules.contains(section), "{rules}");
+        }
+        assert_eq!(rules.matches("<exclude domain=\"database\"").count(), 2, "{rules}");
+        project.allow_backup = true;
+        let files = project.files().expect("files");
+        let manifest = file(&files, "app/src/main/AndroidManifest.xml");
+        assert!(manifest.contains("android:allowBackup=\"true\""), "{manifest}");
+        assert!(!manifest.contains("dataExtractionRules"), "{manifest}");
+    }
+
+    #[test]
+    fn a_project_the_files_cannot_express_is_refused() {
+        // L2-F20: the check lived only in the CLI, and names reached Gradle
+        // and the file system as they were.
+        let base = AndroidProject::new("dev.rustnative.notes", "Notes", "1.0.0", "notes");
+        let widget = |id: &str| AndroidWidget { id: id.into(), label: id.into() };
+        let mut project = base.clone();
+        project.widgets = (0..=SURFACE_SLOTS).map(|n| widget(&format!("w{n}"))).collect();
+        assert!(project.files().is_err(), "a fifth widget names a class that does not exist");
+        let mut project = base.clone();
+        project.widgets = vec![widget("a-b"), widget("a_b")];
+        assert!(project.files().unwrap_err().contains("rn_widget_a_b"));
+        for (name, delivery) in
+            [("../escape", "on-demand"), ("pack'x", "on-demand"), ("pack", "never")]
+        {
+            let mut project = base.clone();
+            project.asset_packs =
+                vec![AndroidAssetPack { name: name.into(), delivery: delivery.into() }];
+            assert!(project.files().is_err(), "{name} {delivery}");
+        }
+        let mut project = base;
+        project.signing = Some(AndroidSigning {
+            store: "release.jks".into(),
+            alias: "release".into(),
+            store_password_env: "X') + evil + ('".into(),
+            key_password_env: "KEY".into(),
+        });
+        assert!(project.files().is_err());
+    }
+
+    #[test]
+    fn strings_from_the_configuration_cannot_end_a_groovy_string() {
+        // L2-F20: `keyAlias`, `storeFile`, and the label were written
+        // between quotes unescaped.
+        let mut project =
+            AndroidProject::new("dev.rustnative.notes", "Notes 'n' \"More\" $x", "1.0.0", "notes");
+        project.signing = Some(AndroidSigning {
+            store: "C:\\keys\\it's.jks".into(),
+            alias: "o'brien".into(),
+            store_password_env: "STORE".into(),
+            key_password_env: "KEY".into(),
+        });
+        let files = project.files().expect("files");
+        let build = file(&files, "app/build.gradle");
+        assert!(build.contains("keyAlias 'o\\'brien'"), "{build}");
+        assert!(build.contains("storeFile file('C:/keys/it\\'s.jks')"), "{build}");
+        let settings = file(&files, "settings.gradle");
+        assert!(settings.contains("rootProject.name = 'Notes \\'n\\' \"More\" $x'"), "{settings}");
+    }
+
+    fn file<'a>(files: &'a [(String, String)], path: &str) -> &'a str {
+        &files.iter().find(|(name, _)| name == path).unwrap_or_else(|| panic!("{path}")).1
     }
 
     #[test]
@@ -477,15 +751,11 @@ mod tests {
             manifest.contains("android:supportsRtl=\"true\""),
             "right to left is the framework's to decide"
         );
-        let files = project.files();
-        let strings = &files
-            .iter()
-            .find(|(path, _)| path.ends_with("values/strings.xml"))
-            .expect("strings")
-            .1;
+        let files = project.files().expect("files");
+        let strings = file(&files, "app/src/main/res/values/strings.xml");
         assert!(strings.contains("Notes &amp; More"));
         // The same input writes the same bytes.
-        assert_eq!(files, project.files());
+        assert_eq!(files, project.files().expect("files"));
     }
 
     #[test]
@@ -497,7 +767,7 @@ mod tests {
             store_password_env: "NOTES_STORE_PASSWORD".into(),
             key_password_env: "NOTES_KEY_PASSWORD".into(),
         });
-        let build = project.app_build();
+        let build = project.app_build(1);
         assert!(build.contains("storeFile file('C:/keys/release.jks')"));
         assert!(build.contains("System.getenv('NOTES_STORE_PASSWORD')"));
         assert!(build.contains("signingConfig signingConfigs.release"));

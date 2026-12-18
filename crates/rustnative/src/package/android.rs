@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use rustnative_build::android::{
-    AndroidAssetPack, AndroidProject, AndroidSigning, AndroidTile, AndroidWidget, SURFACE_SLOTS,
+    AndroidAssetPack, AndroidProject, AndroidSigning, AndroidTile, AndroidWidget,
 };
 
 use crate::config::Config;
@@ -144,18 +144,16 @@ pub fn project_dir(target_directory: &Path, config: &Config) -> PathBuf {
     target_directory.join("rustnative").join("android").join(&config.app.name)
 }
 
-/// The project description `config` gives.
-///
-/// # Errors
-///
-/// [`Error::Usage`] for more widgets or tiles than the host library has
-/// slots for.
+/// The project description `config` gives. What it cannot express (too
+/// many widgets, say) is refused when its files are written
+/// (`AndroidProject::files`).
+#[must_use]
 pub fn describe(
     config: &Config,
     library: &str,
     instrumentation: bool,
     root: &Path,
-) -> Result<AndroidProject> {
+) -> AndroidProject {
     let app = &config.app;
     let android = config.android.clone().unwrap_or_default();
     // `RUSTNATIVE_ANDROID_APPLICATION_ID` overrides it for one build: a
@@ -177,11 +175,8 @@ pub fn describe(
     project.share_types.clone_from(&android.share_types);
     project.permissions.clone_from(&android.permissions);
     project.launcher.clone_from(&android.launcher);
-    if android.widgets.len() > SURFACE_SLOTS || android.tiles.len() > SURFACE_SLOTS {
-        return Err(usage(format!(
-            "an application may declare at most {SURFACE_SLOTS} widgets and {SURFACE_SLOTS} tiles"
-        )));
-    }
+    project.version_code = android.version_code;
+    project.allow_backup = android.allow_backup;
     project.widgets = android
         .widgets
         .iter()
@@ -209,7 +204,7 @@ pub fn describe(
     });
     project.instrumentation = instrumentation;
     project.icon = app.icon.is_some();
-    Ok(project)
+    project
 }
 
 /// Builds the libraries and writes the Gradle project; returns its folder.
@@ -281,7 +276,7 @@ pub fn prepare(root: &Path, config: &Config, options: &Options) -> Result<PathBu
         std::fs::copy(&built, destination.join(format!("lib{}.so", metadata.library)))
             .map_err(io(format!("copy {}", built.display())))?;
     }
-    let mut project = describe(config, &metadata.library, options.instrumentation, root)?;
+    let mut project = describe(config, &metadata.library, options.instrumentation, root);
     // The NDK's version is its directory's name (`ndk/29.0.14206865`).
     project.ndk_version = toolchain
         .ndk
@@ -294,7 +289,7 @@ pub fn prepare(root: &Path, config: &Config, options: &Options) -> Result<PathBu
         // server listens on the device's loopback: a socket needs INTERNET.
         project.permissions.push("android.permission.INTERNET".to_owned());
     }
-    for (path, contents) in project.files() {
+    for (path, contents) in project.files().map_err(usage)? {
         let path = project_dir.join(path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(io(format!("create {}", parent.display())))?;

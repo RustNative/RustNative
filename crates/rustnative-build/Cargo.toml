@@ -25,3 +25,10 @@ quote = "1"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+
+[dev-dependencies]
+# Task 2.6's output checks: the generated XML must be well formed, and the
+# generated Rust must parse. Both are already in the lockfile (`syn` is a
+# dependency of `rustnative-markup`).
+quick-xml = "0.41"
+syn = { version = "2", features = ["full"] }

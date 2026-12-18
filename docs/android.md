@@ -347,6 +347,24 @@ key-password-env = "NOTES_KEY_PASSWORD"
 Without `[android.keystore]` a release is left unsigned (`…-unsigned.apk`),
 and `rustnative` says so: sign it before installing or publishing.
 
+The version code Android and Google Play compare is computed from
+`app.version`: `major·1 000 000 + minor·1 000 + patch + 1`, so every later
+release has a larger code. A pre-release (`1.3.0-beta.2`), or a part beyond
+`2099.999.999`, has no code a formula can keep in order; packaging stops
+and asks for one:
+
+```toml
+[android]
+version-code = 1002999
+```
+
+Backup is off: the generated manifest sets `android:allowBackup="false"`
+and data-extraction rules that keep every file, database, and preference
+out of cloud backup and device-to-device transfer, so the persisted state
+and the stores stay on the device. An application whose data should follow
+the person to a new phone opts in with `allow-backup = true` under
+`[android]`; then Android backs up everything the application writes.
+
 ## Testing
 
 The device suite runs inside a real activity on a connected phone or
