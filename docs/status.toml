@@ -91,7 +91,7 @@ triples = [
 [backends.windows]
 name = "Windows"
 state = "built"
-checklist_percent = 88
+checklist_percent = 84
 crates = ["rustnative-windows"]
 
 [backends.linux]
@@ -122,7 +122,9 @@ crates = ["rustnative-tui"]
 name = "Headless"
 state = "built"
 checklist_percent = 84
-crates = ["rustnative-headless"]
+# The conformance crate holds `HeadlessHost`, which runs the shared suites
+# for this backend.
+crates = ["rustnative-headless", "rustnative-conformance"]
 
 [backends.macos]
 name = "macOS"

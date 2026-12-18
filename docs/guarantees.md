@@ -31,8 +31,8 @@ Suites written once and run on every backend live in
 | **Text through the host's stack**: complex scripts, bidi, clusters, emoji sequences, spaceless scripts, CJK | — | `text_goes_through_the_systems_own_stack` (round trip, caret positions, measurement agreeing with the system's) |
 | **Layout conformance**: text scales 1.0/1.5/2.0 × pseudo-localized × mirrored; no clipping, no overlap, targets ≥ 24×24 and inside their container, all reachable by Tab | `rustnative-conformance/tests/layout_conformance.rs` | `the_reference_screen_fits_its_text_at_every_scale` (the system's own font metrics) |
 | **Accessibility in CI**: roles, names, states, relationships, focus order, live regions | the portable tree: `rustnative-headless` queries (`Query::role`, …) in `tests/portable_surface.rs` | through UI Automation: `native_uia_reads_names_types_relationships_and_positions`, `native_uia_patterns_round_trip_through_the_component`, `native_uia_virtual_elements_are_navigable_invokable_and_disconnected`, `native_uia_live_region_change_is_announced`; focus order: `native_focus_traversal` |
-| **A recorded pass with the host's own assistive technology** | n/a | **owed to a person**: `docs/conformance/windows-screen-reader-pass.md` is the checklist; no pass is claimed until one is recorded there |
-| **The published comparison** | n/a | `docs/comparison/methodology.md`; the Windows column is measured by the tests above against `examples/reference-app`; the self-drawing and embedded-engine columns are **not yet measured** |
+| **A recorded pass with the host's own assistive technology** | n/a | — (**owed to a person**: `docs/conformance/windows-screen-reader-pass.md` is the checklist; no pass is claimed until one is recorded there) |
+| **The published comparison** | n/a | — (`docs/comparison/methodology.md`; the Windows column is measured by the tests above against `examples/reference-app`; the self-drawing and embedded-engine columns are **not yet measured**) |
 
 ## The Web backend
 
