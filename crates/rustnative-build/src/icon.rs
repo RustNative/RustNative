@@ -9,8 +9,6 @@
 //!
 //! A file that is already an `.ico` is used as it is.
 
-use std::path::Path;
-
 /// Why an icon could not be prepared.
 #[derive(Debug)]
 pub enum IconError {
@@ -53,21 +51,11 @@ impl std::error::Error for IconError {}
 /// The eight bytes every PNG starts with.
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// Reads `path` and returns the bytes of an `.ico` holding it.
-///
-/// # Errors
-///
-/// [`IconError`] if the file cannot be read or is not a PNG or ICO.
-pub fn to_ico(path: &Path) -> Result<Vec<u8>, IconError> {
-    let bytes = std::fs::read(path).map_err(IconError::Unreadable)?;
-    ico_from_bytes(&bytes)
-}
-
 /// The `.ico` form of `bytes`, which may already be one.
 ///
 /// # Errors
 ///
-/// As [`to_ico`].
+/// [`IconError`] if `bytes` are not a PNG or ICO, or are malformed.
 pub fn ico_from_bytes(bytes: &[u8]) -> Result<Vec<u8>, IconError> {
     // An ICO starts with a zero reserved word and image type 1.
     if bytes.starts_with(&[0, 0, 1, 0]) {

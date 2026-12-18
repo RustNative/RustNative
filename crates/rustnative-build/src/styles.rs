@@ -98,7 +98,9 @@ pub fn theme_source(path: &Path, source: &str) -> Result<String, String> {
 }
 
 /// Compiles the project's style file into `OUT_DIR/app_theme.rs`. With no
-/// style file, the theme is the default one.
+/// style file, the theme is the default one — and, since the expected file
+/// and `rustnative.toml` are both watched, Cargo reruns the script on every
+/// build while either is missing: add an empty `app.css` to stop that.
 ///
 /// # Panics
 ///

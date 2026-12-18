@@ -209,7 +209,10 @@ pub fn {}({}) -> ::rustnative_core::i18n::Message {{
 }
 
 /// Reads `locales/*.ftl`, checks the translations, and writes
-/// `OUT_DIR/messages.rs`. Run from a build script.
+/// `OUT_DIR/messages.rs`. Run from a build script. Without a `locales`
+/// directory or a `rustnative.toml`, Cargo reruns the script on every
+/// build, since it watches both: create them (an empty `locales`
+/// directory will do) to stop that.
 ///
 /// # Panics
 ///
@@ -231,7 +234,7 @@ pub(crate) fn compile_messages_in(script: &Script) -> Result<(), String> {
     let mut files = Vec::new();
     let mut bundles = BTreeMap::new();
     let mut errors = Vec::new();
-    let entries: Vec<PathBuf> = if locales.is_dir() {
+    let entries: Vec<PathBuf> = if crate::script::is_dir(&locales) {
         crate::script::files(&locales)
             .map_err(|error| error.to_string())?
             .into_iter()
@@ -260,7 +263,7 @@ pub(crate) fn compile_messages_in(script: &Script) -> Result<(), String> {
     let (checked, warnings) = check(&source, &bundles);
     errors.extend(checked);
     for warning in warnings {
-        println!("cargo:warning={warning}");
+        crate::script::warn(&warning);
     }
     if !errors.is_empty() {
         return Err(format!("the message catalogues do not compile:\n{}", errors.join("\n")));

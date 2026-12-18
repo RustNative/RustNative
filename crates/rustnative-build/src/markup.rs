@@ -158,7 +158,7 @@ fn write_lowered(target: &Path, code: &str) -> std::io::Result<()> {
 
 /// Every `.rsx` file under `src`, sorted; none when there is no `src`.
 fn rsx_files(src: &Path) -> std::io::Result<Vec<PathBuf>> {
-    if !src.is_dir() {
+    if !crate::script::is_dir(src) {
         return Ok(Vec::new());
     }
     Ok(crate::script::files(src)?

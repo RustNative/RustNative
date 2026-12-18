@@ -52,7 +52,13 @@
 //!   a 13-byte `IHDR` is `Truncated`.
 //! - Every build helper panics when `CARGO_MANIFEST_DIR` or `OUT_DIR` is
 //!   unset, instead of reading and writing the current directory, and
-//!   `embed_assets` no longer embeds names starting with a dot.
+//!   `embed_assets` no longer embeds names starting with a dot (except
+//!   `.well-known`).
+//! - `icon::to_ico` is gone: it read a file outside the build script's
+//!   watched inputs, and nothing called it. Read the file and call
+//!   `icon::ico_from_bytes`.
+//! - An explicit `AndroidProject::version_code` outside
+//!   `1..=2_100_000_000`, the codes Google Play accepts, is refused.
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
@@ -138,29 +144,30 @@ impl std::error::Error for BuildError {}
 /// Panics only if `rustnative.toml` itself is wrong — a mistake in the project
 /// rather than in the machine, and one that should stop the build.
 pub fn embed_resources() {
-    let os = std::env::var("CARGO_CFG_TARGET_OS").ok();
-    let env = std::env::var("CARGO_CFG_TARGET_ENV").ok();
+    let (os, env) = script::target();
     if !embeds_for(os.as_deref(), env.as_deref()) {
         if os.as_deref() == Some("windows") {
-            println!(
-                "cargo:warning=resources are embedded only for MSVC targets: this build has no \
-                 icon, version information, or application manifest"
+            script::warn(
+                "resources are embedded only for MSVC targets: this build has no icon, version \
+                 information, or application manifest",
             );
         }
         return;
     }
     match try_embed_resources() {
         Ok(true) => {}
-        Ok(false) => {
-            println!(
-                "cargo:warning=the Windows SDK's rc.exe was not found: this build has no icon, \
-                 version information, or application manifest (run `rustnative doctor`)"
-            );
-        }
+        Ok(false) => script::warn(NO_RESOURCE_COMPILER),
         Err(error @ BuildError::Manifest(_)) => panic!("{error}"),
-        Err(error) => println!("cargo:warning=resources were not embedded: {error}"),
+        Err(error) => script::warn(&format!("resources were not embedded: {error}")),
     }
 }
+
+/// The warning for a build without `rc.exe`. Cargo cannot watch for an SDK
+/// being installed, so it says how to make the script run again.
+const NO_RESOURCE_COMPILER: &str = "the Windows SDK's rc.exe was not found: this build has no \
+     icon, version information, or application manifest (run `rustnative doctor`; after \
+     installing the SDK, touch build.rs or run `cargo clean -p` for this package so this build \
+     script runs again)";
 
 /// Whether the target being built takes resources: Windows, linked by
 /// MSVC's linker, which reads a `.res`. Decided from Cargo's
@@ -182,7 +189,7 @@ pub fn try_embed_resources() -> Result<bool, BuildError> {
     let script = Script::from_env().map_err(BuildError::Manifest)?;
     let resources = prepare(&script)?;
 
-    let Some(compiler) = sdk::resource_compiler() else {
+    let Some(compiler) = resource_compiler() else {
         return Ok(false);
     };
     let out = &script.out;
@@ -201,8 +208,15 @@ pub fn try_embed_resources() -> Result<bool, BuildError> {
             String::from_utf8_lossy(&output.stdout).trim().to_owned(),
         ));
     }
-    println!("cargo:rustc-link-arg-bins={}", object.display());
+    script::link_into_binaries(&object);
     Ok(true)
+}
+
+/// [`sdk::resource_compiler`], with `RUSTNATIVE_RC_EXE` as a rebuild
+/// trigger: setting or changing it reruns the script.
+fn resource_compiler() -> Option<PathBuf> {
+    script::watch_env("RUSTNATIVE_RC_EXE");
+    sdk::resource_compiler()
 }
 
 /// Reads `rustnative.toml` and writes the icon, manifest, and script into
@@ -360,6 +374,56 @@ mod tests {
             let text = std::fs::read_to_string(&path).expect("read");
             assert!(!text.contains(needle), "{} uses {needle}", path.display());
         }
+    }
+
+    #[test]
+    fn choosing_another_resource_compiler_reruns_the_script() {
+        let (_compiler, trace) = script::trace::traced(resource_compiler);
+        assert!(trace.watched_env.contains("RUSTNATIVE_RC_EXE"), "{trace:?}");
+        assert!(NO_RESOURCE_COMPILER.contains("touch build.rs"), "{NO_RESOURCE_COMPILER}");
+    }
+
+    /// What may reach the file system, the environment, or Cargo outside
+    /// `script.rs`, and why.
+    const BYPASSES_ALLOWED: &[(&str, &str)] = &[(
+        "sdk.rs",
+        "finding rc.exe inspects the machine, not the project; \
+         `resource_compiler` watches RUSTNATIVE_RC_EXE",
+    )];
+
+    #[test]
+    fn inputs_triggers_and_outputs_go_through_the_script_module() {
+        // A read that bypasses `script` is not traced, so the trigger
+        // coverage test cannot see it go unwatched.
+        let needles = [
+            concat!("std::", "fs"),
+            concat!("read", "_dir"),
+            concat!(".is_", "file()"),
+            concat!(".is_", "dir()"),
+            concat!("var", "_os"),
+            concat!("env::", "var"),
+            concat!("cargo", ":"),
+        ];
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bypasses = Vec::new();
+        for entry in std::fs::read_dir(&src).expect("src") {
+            let path = entry.expect("entry").path();
+            let name = path.file_name().expect("name").to_string_lossy().into_owned();
+            if ["script.rs", "determinism.rs"].contains(&name.as_str())
+                || BYPASSES_ALLOWED.iter().any(|(file, _)| *file == name)
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read");
+            // Tests may use the file system directly.
+            let code = text.split(concat!("#[cfg(", "test)]\nmod tests {")).next().unwrap_or("");
+            for (number, line) in code.lines().enumerate() {
+                for needle in needles.iter().filter(|needle| line.contains(**needle)) {
+                    bypasses.push(format!("{name}:{}: {needle}", number + 1));
+                }
+            }
+        }
+        assert!(bypasses.is_empty(), "outside script.rs:\n{}", bypasses.join("\n"));
     }
 
     #[test]

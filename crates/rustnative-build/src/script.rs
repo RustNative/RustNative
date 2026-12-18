@@ -1,7 +1,8 @@
 //! What a build script is given, and what it tells Cargo.
 //!
 //! Every generator in this crate reads its inputs, names its rebuild
-//! triggers, and writes its outputs through this module, so that:
+//! triggers, talks to Cargo, and writes its outputs through this module —
+//! a test in `lib.rs` scans the other files for a way around it — so that:
 //!
 //! - a missing `CARGO_MANIFEST_DIR` or `OUT_DIR` is an error, never the
 //!   current directory (L2-RP2);
@@ -45,6 +46,40 @@ pub(crate) fn watch(path: &Path) {
     trace::record(|trace| trace.watched.insert(path.to_path_buf()));
 }
 
+/// Tells Cargo to rerun the build script when the environment variable
+/// `name` changes.
+pub(crate) fn watch_env(name: &str) {
+    println!("cargo:rerun-if-env-changed={name}");
+    #[cfg(test)]
+    trace::record(|trace| trace.watched_env.insert(name.to_owned()));
+}
+
+/// A warning Cargo shows with the build's output.
+pub(crate) fn warn(message: &str) {
+    println!("cargo:warning={message}");
+}
+
+/// Links `object` into the package's binaries.
+pub(crate) fn link_into_binaries(object: &Path) {
+    println!("cargo:rustc-link-arg-bins={}", object.display());
+}
+
+/// The operating system and environment of the target being built
+/// (`CARGO_CFG_TARGET_OS`, `CARGO_CFG_TARGET_ENV`), never the machine
+/// running the build script; `None` outside a build script.
+pub(crate) fn target() -> (Option<String>, Option<String>) {
+    let os = std::env::var("CARGO_CFG_TARGET_OS").ok();
+    let env = std::env::var("CARGO_CFG_TARGET_ENV").ok();
+    (os, env)
+}
+
+/// Whether `path` is a directory: an input, like [`is_file`].
+pub(crate) fn is_dir(path: &Path) -> bool {
+    #[cfg(test)]
+    trace::record(|trace| trace.read.insert(path.to_path_buf()));
+    path.is_dir()
+}
+
 /// Whether `path` is a file: an input, since its appearing changes the
 /// output.
 pub(crate) fn is_file(path: &Path) -> bool {
@@ -83,8 +118,10 @@ pub(crate) fn config<T: serde::de::DeserializeOwned + Default>(
 }
 
 /// Every file under `directory`, sorted, skipping names that start with a
-/// dot (`.env`, `.DS_Store`). Symbolic links are followed, but a directory
-/// that contains itself is an error rather than an endless walk (L2-F22).
+/// dot (`.env`, `.DS_Store`) except `.well-known`, which App Links and
+/// `apple-app-site-association` must be served from. Symbolic links are
+/// followed, but a directory that contains itself is an error rather than
+/// an endless walk (L2-F22).
 pub(crate) fn files(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     walk(directory, &mut Vec::new(), &mut found)?;
@@ -114,7 +151,8 @@ fn walk(
     entries.sort();
     ancestors.push(canonical);
     for path in entries {
-        if path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
+        let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+        if name.starts_with('.') && name != ".well-known" {
             continue;
         }
         if path.is_dir() {
@@ -169,6 +207,8 @@ pub(crate) mod trace {
     pub(crate) struct Trace {
         pub(crate) read: BTreeSet<PathBuf>,
         pub(crate) watched: BTreeSet<PathBuf>,
+        /// The environment variables watched.
+        pub(crate) watched_env: BTreeSet<String>,
     }
 
     impl Trace {
@@ -246,6 +286,47 @@ pub(crate) mod tests {
         std::fs::write(root.join(".env"), "SECRET=1").expect("write");
         std::fs::write(root.join("app.js"), "x").expect("write");
         assert_eq!(files(&root).expect("walk"), [root.join("app.js")]);
+    }
+
+    #[test]
+    fn well_known_is_walked_though_it_starts_with_a_dot() {
+        // App Links and `apple-app-site-association` are served from
+        // `/.well-known/`.
+        let root = scratch("well-known");
+        std::fs::create_dir_all(root.join(".well-known")).expect("dir");
+        std::fs::write(root.join(".well-known").join("assetlinks.json"), "[]").expect("write");
+        std::fs::write(root.join(".env"), "SECRET=1").expect("write");
+        assert_eq!(files(&root).expect("walk"), [root.join(".well-known").join("assetlinks.json")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_looping_directory_link_is_an_error_and_a_plain_one_is_followed() {
+        // L2-F22: a link to an ancestor, or two directories linking to
+        // each other, walked forever.
+        use std::os::unix::fs::symlink;
+
+        let root = scratch("loop-self");
+        std::fs::create_dir_all(root.join("a")).expect("dir");
+        std::fs::write(root.join("a").join("x.txt"), "x").expect("write");
+        symlink("..", root.join("a").join("up")).expect("link");
+        let error = files(&root).expect_err("a link to its own ancestor");
+        assert!(error.to_string().contains("contains it"), "{error}");
+
+        let root = scratch("loop-mutual");
+        std::fs::create_dir_all(root.join("p")).expect("dir");
+        std::fs::create_dir_all(root.join("q")).expect("dir");
+        symlink("../q", root.join("p").join("toq")).expect("link");
+        symlink("../p", root.join("q").join("top")).expect("link");
+        let error = files(&root).expect_err("two directories linking to each other");
+        assert!(error.to_string().contains("contains it"), "{error}");
+
+        let root = scratch("loop-none");
+        std::fs::create_dir_all(root.join("real")).expect("dir");
+        std::fs::write(root.join("real").join("one.txt"), "1").expect("write");
+        symlink("real", root.join("alias")).expect("link");
+        let found = files(&root).expect("a link that does not loop is followed");
+        assert_eq!(found, [root.join("alias").join("one.txt"), root.join("real").join("one.txt")]);
     }
 
     pub(crate) fn scratch(name: &str) -> PathBuf {

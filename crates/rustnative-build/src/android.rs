@@ -260,7 +260,14 @@ impl AndroidProject {
                 }
             }
         }
-        self.version_code.map_or_else(|| version_code(&self.version_name), Ok)
+        match self.version_code {
+            None => version_code(&self.version_name),
+            Some(code @ 1..=MAX_VERSION_CODE) => Ok(code),
+            Some(code) => Err(format!(
+                "[android] version-code {code} is outside 1..={MAX_VERSION_CODE}, \
+                 the codes Google Play accepts"
+            )),
+        }
     }
 
     fn settings(&self) -> String {
@@ -573,6 +580,9 @@ pub fn version_code(version: &str) -> Result<u32, String> {
     Ok(major * 1_000_000 + minor * 1_000 + patch + 1)
 }
 
+/// The largest version code Google Play accepts.
+const MAX_VERSION_CODE: u32 = 2_100_000_000;
+
 /// `text` as a single-quoted Groovy string, which nothing interpolates.
 fn groovy(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
@@ -649,6 +659,18 @@ mod tests {
         project.version_code = Some(1_002_999);
         let files = project.files().expect("explicit");
         assert!(file(&files, "app/build.gradle").contains("versionCode 1002999"));
+    }
+
+    #[test]
+    fn an_explicit_version_code_play_refuses_is_refused() {
+        let mut project = AndroidProject::new("dev.rustnative.notes", "Notes", "1.3.0", "notes");
+        for refused in [0, 2_100_000_001, u32::MAX] {
+            project.version_code = Some(refused);
+            let error = project.files().expect_err("outside Play's range");
+            assert!(error.contains("version-code"), "{error}");
+        }
+        project.version_code = Some(2_100_000_000);
+        assert!(project.files().is_ok(), "Play's largest");
     }
 
     #[test]

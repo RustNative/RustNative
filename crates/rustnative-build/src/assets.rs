@@ -149,13 +149,16 @@ mod tests {
     }
 
     #[test]
-    fn dotfiles_are_never_embedded() {
-        // L2-F22
+    fn dotfiles_are_never_embedded_but_well_known_is() {
+        // L2-F22; App Links are served from `/.well-known/`.
         let root = crate::script::tests::scratch("assets-dotfiles");
         std::fs::write(root.join(".env"), "SECRET=1").expect("write");
         std::fs::write(root.join("app.js"), "x").expect("write");
+        std::fs::create_dir_all(root.join(".well-known")).expect("dir");
+        std::fs::write(root.join(".well-known").join("assetlinks.json"), "[]").expect("write");
         let source = assets_source(&root).expect("source");
         assert!(source.contains("\"app.js\""), "{source}");
+        assert!(source.contains("\".well-known/assetlinks.json\""), "{source}");
         assert!(!source.contains(".env"), "{source}");
     }
 

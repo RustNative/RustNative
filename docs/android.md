@@ -358,6 +358,9 @@ and asks for one:
 version-code = 1002999
 ```
 
+An explicit code must be between 1 and 2 100 000 000, the range Google
+Play accepts.
+
 Backup is off: the generated manifest sets `android:allowBackup="false"`
 and data-extraction rules that keep every file, database, and preference
 out of cloud backup and device-to-device transfer, so the persisted state
