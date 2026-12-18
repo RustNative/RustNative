@@ -728,9 +728,43 @@ fn native_gamepad_polling_is_opt_in_and_active_window_only() {
     *state.borrow_mut() = Some(GamepadState::new());
     harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
     assert_eq!(fixture.take(), vec!["gamepad:pad:0:Button { button: South, pressed: false }"]);
+    // A tick with input costs the event's dispatch and the choice of its
+    // target, which reads only the interested nodes' ancestors: at most a
+    // walk to the root per interested node more than the same event
+    // dispatched directly (U20b re-review 3).
     *state.borrow_mut() = Some(GamepadState::new().with_button(GamepadButton::South));
+    let _before_the_press = rustnative_core::perf::take_visits();
     harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
+    let ticked = rustnative_core::perf::take_visits();
+    assert_eq!(fixture.take(), vec!["gamepad:pad:0:Button { button: South, pressed: true }"]);
+    let (target, interested, depth) = harness.with_runtime(WindowId::PRIMARY, |runtime| {
+        let snapshot = &runtime.renderer.snapshot;
+        let target = gamepad::first_interested(runtime).expect("a node takes gamepad input");
+        let depth = std::iter::successors(snapshot.get(target), |node| {
+            node.parent.and_then(|parent| snapshot.get(parent))
+        })
+        .count();
+        (target, runtime.renderer.gamepad_nodes.len(), depth)
+    });
+    let press = Event::Gamepad {
+        target,
+        gamepad: 0,
+        input: rustnative_core::GamepadInput::Button {
+            button: GamepadButton::South,
+            pressed: true,
+        },
+    };
+    let _before_the_dispatch = rustnative_core::perf::take_visits();
+    assert!(
+        harness.with_runtime_mut(WindowId::PRIMARY, move |runtime| runtime.dispatch_or_quit(press))
+    );
+    let dispatched = rustnative_core::perf::take_visits();
+    println!("tick with input: {ticked} visits; its event dispatched: {dispatched}");
     fixture.take();
+    assert!(
+        ticked <= dispatched + interested * depth,
+        "{ticked} visits for the tick, {dispatched} for its event, {interested} interested nodes {depth} deep"
+    );
 
     *state.borrow_mut() = None;
     harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);

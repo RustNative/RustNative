@@ -12,7 +12,6 @@
 
 use rustnative_style::{ConditionEnv, Keyword, State, StyleProperty, StyleValue};
 
-use crate::identity::NodeId;
 use crate::input::Scalar;
 use crate::layout::{Alignment, Constraints, EdgeInsets, Overflow, SizeMode};
 use crate::node::Node;
@@ -27,46 +26,14 @@ pub(crate) struct ResolveEnv {
     pub(crate) rem_px: f64,
 }
 
-/// Resolves the declarations of `node` and its descendants in place.
-/// Returns whether any declaration's condition reads the environment —
-/// whether an environment change can change the result.
-pub(crate) fn resolve_tree(
-    node: &mut Node,
-    theme: &Theme,
-    env_for: &mut dyn FnMut(NodeId) -> ResolveEnv,
-) -> bool {
+/// Resolves `node`'s own declarations in place (its children are the
+/// caller's: the runtime resolves each component's output alone, see
+/// `ComponentTree::resolved_output`).
+pub(crate) fn resolve_node(node: &mut Node, theme: &Theme, env: &ResolveEnv) {
     crate::perf::visit(1);
-    let mut reads = false;
     if !node.declarations().is_empty() {
-        let env = env_for(node.id());
-        reads |= apply(node, theme, &env);
+        apply(node, theme, env);
     }
-    // Only subtrees that declare something are touched, so the rest stay
-    // shared with the component outputs they came from (L3-F30).
-    // ponytail: each level re-walks its subtree to ask; a declared-anywhere
-    // flag kept per node if this shows up in a profile.
-    if node.child_nodes().iter().any(declares) {
-        for child in node.child_nodes_mut() {
-            if declares(child) {
-                reads |= resolve_tree(child, theme, env_for);
-            }
-        }
-    }
-    reads
-}
-
-/// Whether `node` or anything under it has declarations to resolve,
-/// stopping at the first one found.
-pub(crate) fn declares(node: &Node) -> bool {
-    let mut pending = vec![node];
-    while let Some(node) = pending.pop() {
-        crate::perf::visit(1);
-        if !node.declarations().is_empty() {
-            return true;
-        }
-        pending.extend(node.child_nodes());
-    }
-    false
 }
 
 const fn control_state(state: State) -> ControlState {

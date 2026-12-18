@@ -12,9 +12,10 @@
 //! When several components declare the same command — a "Copy" in each of
 //! two editors — the invocation is routed through the focus chain, as every
 //! desktop host routes it: the component owning the focused node, then its
-//! ancestors, then (if none of them declares it) the first declarer by
-//! place in the tree — its path, so a parent before its descendants and
-//! siblings by key — whichever rendered last.
+//! ancestors, then (if none of them declares it) the first declarer in
+//! tree order — where its output sits in the window's view, so a parent
+//! before its descendants and siblings as they appear — whichever
+//! rendered last.
 //!
 //! ```
 //! use rustnative_core::{Command, CommandId, KeyCode, KeyModifiers, Shortcut};
@@ -245,33 +246,57 @@ impl Command {
 /// Every command declared in a window's last render, with who declared it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommandRegistry {
-    /// Each command's declarations, by where their declarers sit in the
-    /// component tree, so the one answering without a focus chain does not
-    /// depend on which declarer rendered last (U20b fix round 3).
-    declared: HashMap<CommandId, Vec<(String, ComponentId, Command)>>,
+    /// Each command's declarations, in tree order once the window's view
+    /// is placed ([`Self::order_by`]), so the one answering without a
+    /// focus chain does not depend on which declarer rendered last.
+    declared: HashMap<CommandId, Vec<(ComponentId, Command)>>,
     order: Vec<CommandId>,
+    /// The commands more than one component declares: the only ones whose
+    /// declarations need ordering.
+    shared: Vec<CommandId>,
 }
 
 impl CommandRegistry {
     pub(crate) fn clear_owner(&mut self, owner: ComponentId) {
         for declarations in self.declared.values_mut() {
-            declarations.retain(|(_, declarer, _)| *declarer != owner);
+            declarations.retain(|(declarer, _)| *declarer != owner);
         }
         self.declared.retain(|_, declarations| !declarations.is_empty());
         let declared = &self.declared;
         self.order.retain(|id| declared.contains_key(id));
+        self.shared.retain(|id| declared.get(id).is_some_and(|all| all.len() > 1));
     }
 
-    /// Records `owner`'s declaration of `command`; `place` is where the
-    /// owner sits in the component tree (its path).
-    pub(crate) fn declare(&mut self, owner: ComponentId, place: &str, command: Command) {
+    /// Records `owner`'s declaration of `command`.
+    pub(crate) fn declare(&mut self, owner: ComponentId, command: Command) {
         let id = command.id;
         let declarations = self.declared.entry(id).or_default();
-        declarations.retain(|(_, declarer, _)| *declarer != owner);
-        let at = declarations.partition_point(|(other, _, _)| other.as_str() <= place);
-        declarations.insert(at, (place.to_owned(), owner, command));
+        declarations.retain(|(declarer, _)| *declarer != owner);
+        declarations.push((owner, command));
+        if declarations.len() == 2 {
+            self.shared.push(id);
+        }
         if !self.order.contains(&id) {
             self.order.push(id);
+        }
+    }
+
+    /// Puts each shared command's declarations in tree order: by `place`,
+    /// a declarer's child indices from the window's root, compared segment
+    /// by segment, then its depth in the component tree (a component that
+    /// renders a child's output as its own sits where the child does, and
+    /// comes first); a declarer not in the view goes last.
+    pub(crate) fn order_by<'a>(
+        &mut self,
+        place: impl Fn(ComponentId) -> Option<(&'a [usize], usize)>,
+    ) {
+        for id in &self.shared {
+            if let Some(declarations) = self.declared.get_mut(id) {
+                declarations.sort_by_key(|(owner, _)| {
+                    let place = place(*owner);
+                    (place.is_none(), place)
+                });
+            }
         }
     }
 
@@ -286,9 +311,9 @@ impl CommandRegistry {
         let declarations = self.declared.get(&id)?;
         focus_chain
             .iter()
-            .find_map(|owner| declarations.iter().find(|(_, declarer, _)| declarer == owner))
+            .find_map(|owner| declarations.iter().find(|(declarer, _)| declarer == owner))
             .or_else(|| declarations.first())
-            .map(|(_, owner, command)| (*owner, command))
+            .map(|(owner, command)| (*owner, command))
     }
 
     /// The command a shortcut invokes, if any is declared and enabled.
@@ -318,7 +343,7 @@ impl CommandRegistry {
     pub fn commands(&self) -> impl Iterator<Item = &Command> {
         self.order
             .iter()
-            .filter_map(|id| self.declared.get(id)?.first().map(|(_, _, command)| command))
+            .filter_map(|id| self.declared.get(id)?.first().map(|(_, command)| command))
     }
 }
 
@@ -332,8 +357,12 @@ mod tests {
     fn a_command_is_routed_to_the_focused_declarer_first() {
         let mut registry = CommandRegistry::default();
         let (first, second) = (ComponentId::ROOT, ComponentId::next(&mut 7));
-        registry.declare(first, "main", Command::new(COPY, "Copy"));
-        registry.declare(second, "main/child", Command::new(COPY, "Copy selection"));
+        registry.declare(second, Command::new(COPY, "Copy selection"));
+        registry.declare(first, Command::new(COPY, "Copy"));
+        let places: [(ComponentId, &[usize]); 2] = [(first, &[]), (second, &[0])];
+        registry.order_by(|owner| {
+            places.iter().find(|(id, _)| *id == owner).map(|(_, place)| (*place, 0))
+        });
         assert_eq!(registry.resolve(COPY, &[second]).map(|(owner, _)| owner), Some(second));
         assert_eq!(registry.resolve(COPY, &[]).map(|(owner, _)| owner), Some(first));
         registry.clear_owner(second);
@@ -346,12 +375,11 @@ mod tests {
         let shortcut = Shortcut::ctrl(KeyCode::Character('c'));
         registry.declare(
             ComponentId::ROOT,
-            "main",
             Command::new(COPY, "Copy").shortcut(shortcut).enabled(false),
         );
         let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
         assert!(registry.for_shortcut(KeyCode::Character('C'), ctrl, &[]).is_none());
-        registry.declare(ComponentId::ROOT, "main", Command::new(COPY, "Copy").shortcut(shortcut));
+        registry.declare(ComponentId::ROOT, Command::new(COPY, "Copy").shortcut(shortcut));
         assert!(registry.for_shortcut(KeyCode::Character('C'), ctrl, &[]).is_some());
         assert!(
             registry.for_shortcut(KeyCode::Character('c'), KeyModifiers::default(), &[]).is_none()

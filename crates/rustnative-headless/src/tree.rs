@@ -119,7 +119,6 @@ pub struct HeadlessTree {
     children: HashMap<Option<NodeId>, Vec<NodeId>>,
     lists: VirtualLists,
     nodes: HashMap<NodeId, RealizedNode>,
-    order: Vec<NodeId>,
     snapshot: TreeSnapshot,
     /// What layout keeps between passes, so a pass redoes only what changed.
     cache: LayoutCache,
@@ -129,8 +128,6 @@ pub struct HeadlessTree {
     placement: Option<(Size, rustnative_core::LayoutDirection, rustnative_core::EdgeInsets)>,
     /// Which nodes each node labels (its text names them).
     labelled: HashMap<NodeId, HashSet<NodeId>>,
-    /// Whether the objects' structure changed since `order` was computed.
-    order_changed: bool,
     accessibility: AccessibilityTree,
     size: Size,
     stats: RealizationStats,
@@ -273,10 +270,6 @@ impl HeadlessTree {
                     queue.entry(level + 1).or_default().extend(children);
                 }
             }
-        }
-        if self.order_changed || everything {
-            self.order = self.applied_order();
-            self.order_changed = false;
         }
         self.size = size;
     }
@@ -434,7 +427,6 @@ impl HeadlessTree {
                 children.sort_by_key(|id| order.get(id).copied());
             }
         }
-        self.order_changed |= !touched.is_empty();
         touched
     }
 
@@ -474,6 +466,7 @@ impl HeadlessTree {
         let mut stack: Vec<NodeId> =
             self.children.get(&None).into_iter().flatten().rev().copied().collect();
         while let Some(id) = stack.pop() {
+            rustnative_core::perf::visit(1);
             order.push(id);
             stack.extend(self.children.get(&Some(id)).into_iter().flatten().rev().copied());
         }
@@ -596,9 +589,12 @@ impl HeadlessTree {
         self.nodes.get(&id)
     }
 
-    /// Every realized node, in tree (preorder) order.
+    /// Every realized node, in tree (preorder) order: a walk of the
+    /// applied children, taken when asked and never by a render, so a
+    /// render that inserts, moves, or removes a node costs what it touched
+    /// (L3-F30).
     pub fn nodes(&self) -> impl Iterator<Item = &RealizedNode> {
-        self.order.iter().filter_map(|id| self.nodes.get(id))
+        self.applied_order().into_iter().filter_map(|id| self.nodes.get(&id))
     }
 
     /// The accessibility tree assistive technology would see.

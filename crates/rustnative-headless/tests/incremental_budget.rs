@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use rustnative_core::{
-    Component, ComponentContext, Event, LayoutStyle, Node, NodeId, Size, SizeMode, Window, perf,
+    Component, ComponentContext, Event, LayoutStyle, Node, NodeId, RowStyle, Size, SizeMode,
+    Window, classes, perf,
 };
 use rustnative_headless::HeadlessApp;
 
@@ -55,6 +56,19 @@ struct Shape {
     /// The block sits at a fixed width beside a row of three cells, and the
     /// first of those is clicked: what it moves is its row, not the block.
     split: bool,
+    mode: Mode,
+}
+
+/// What a click on a cell changes besides its text (U20b re-review 3).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+enum Mode {
+    /// Nothing else.
+    #[default]
+    Text,
+    /// Its button is styled by a class.
+    Styled,
+    /// A label beside its button comes or goes.
+    Toggle,
 }
 
 /// A container of ten child blocks, or a cell at the bottom.
@@ -93,7 +107,7 @@ impl Component for Block {
                 if *levels == 1 {
                     context.child_with_props::<Cell, _>(
                         format!("c{index}"),
-                        CellProps { path, resize: shape.resize },
+                        CellProps { path, resize: shape.resize, mode: shape.mode },
                         Cell::new,
                     )
                 } else {
@@ -120,6 +134,7 @@ struct Cell {
 struct CellProps {
     path: String,
     resize: bool,
+    mode: Mode,
 }
 
 impl Component for Cell {
@@ -142,7 +157,25 @@ impl Component for Cell {
         } else {
             format!("{}#{}", self.props.path, self.clicks % 10)
         };
-        Node::button("cell", text)
+        let button = Node::button("cell", text);
+        match self.props.mode {
+            Mode::Text => button,
+            Mode::Styled => button.with_class(classes!("font-semibold")),
+            // A row of a fixed size, so the label's coming and going moves
+            // nothing outside it: the cost is the insert or remove alone.
+            Mode::Toggle => {
+                let mut children = vec![button];
+                if self.clicks % 2 == 1 {
+                    children.push(Node::label("note", "!"));
+                }
+                Node::row_with_layout(
+                    "box",
+                    children,
+                    LayoutStyle::new().width(SizeMode::Fixed(300)).height(SizeMode::Fixed(40)),
+                    RowStyle::default(),
+                )
+            }
+        }
     }
     fn update(&mut self, event: Event) {
         if matches!(event, Event::Click { .. }) {
@@ -180,7 +213,7 @@ impl Component for Root {
             return Node::column("root", [block]);
         }
         let cells = ["g", "h", "i"].map(|path| {
-            let props = CellProps { path: path.to_owned(), resize: true };
+            let props = CellProps { path: path.to_owned(), resize: true, mode: Mode::Text };
             context.child_with_props::<Cell, _>(path, props, Cell::new)
         });
         Node::row(
@@ -219,7 +252,7 @@ struct Cost {
 }
 
 fn one_click(depth: u32, resize: bool) -> Cost {
-    click_in(Shape { depth, resize, split: false })
+    click_in(Shape { depth, resize, split: false, mode: Mode::Text })
 }
 
 fn click_in(shape: Shape) -> Cost {
@@ -349,8 +382,8 @@ fn a_click_that_resizes_its_cell_costs_what_it_moves() {
 /// would visit every node of the block.
 #[test]
 fn a_resize_that_moves_few_nodes_costs_those_few() {
-    let small = click_in(Shape { depth: 3, resize: true, split: true });
-    let large = click_in(Shape { depth: 4, resize: true, split: true });
+    let small = click_in(Shape { depth: 3, resize: true, split: true, mode: Mode::Text });
+    let large = click_in(Shape { depth: 4, resize: true, split: true, mode: Mode::Text });
     println!(
         "few moved: {} nodes {} moved {} visits; {} nodes {} moved {} visits",
         small.nodes, small.moved, small.visits, large.nodes, large.moved, large.visits
@@ -366,4 +399,38 @@ fn a_resize_that_moves_few_nodes_costs_those_few() {
         large.visits
     );
     assert!(ratio(small.allocations, large.allocations) <= 1.5);
+}
+
+/// The visits of one click in `mode` at 10^3 and 10^4 cells: bounded by
+/// the click, not the window (U20b re-review 3).
+fn visits_ten_times_larger(mode: Mode) {
+    let small = click_in(Shape { depth: 3, mode, ..Shape::default() });
+    let large = click_in(Shape { depth: 4, mode, ..Shape::default() });
+    println!(
+        "{mode:?}: {} nodes {} visits; {} nodes {} visits",
+        small.nodes, small.visits, large.nodes, large.visits
+    );
+    assert!(large.nodes > 9 * small.nodes);
+    if cfg!(debug_assertions) {
+        assert!(small.visits > 0, "the click was counted");
+        let ratio = ratio(small.visits, large.visits);
+        assert!(
+            ratio <= 1.5,
+            "{mode:?}: {} visits at {} nodes, {} at {}",
+            small.visits,
+            small.nodes,
+            large.visits,
+            large.nodes
+        );
+    }
+}
+
+#[test]
+fn one_click_on_a_styled_cell_visits_about_as_many_nodes_in_a_window_ten_times_larger() {
+    visits_ten_times_larger(Mode::Styled);
+}
+
+#[test]
+fn one_click_that_inserts_or_removes_a_node_visits_about_as_many_in_a_window_ten_times_larger() {
+    visits_ten_times_larger(Mode::Toggle);
 }

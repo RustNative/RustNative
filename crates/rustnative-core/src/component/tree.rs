@@ -131,6 +131,12 @@ struct ComponentEntry {
     used_generation: u64,
     task_scope: TaskScope,
     effects: HashMap<String, EffectEntry>,
+    /// `view` with its declarations folded into typed properties, as of
+    /// style revision `.0`, and whether it differs from `view` at all:
+    /// reused while the component neither renders nor sees a theme or
+    /// environment change, so a render resolves only what rendered
+    /// (L3-F30).
+    resolved: Option<(u64, Node, bool)>,
 }
 
 /// Framework-owned keyed component tree.
@@ -150,9 +156,13 @@ pub struct ComponentTree {
     /// are brought up to date for those alone after a render (L3-F30).
     owned: HashMap<ComponentId, Vec<(NodeId, NodeId)>>,
     owners_changed: HashSet<ComponentId>,
-    /// The components whose output (with their children's) carries style
-    /// declarations; while none does, styles need no resolving pass.
+    /// The components whose own nodes carry style declarations; while
+    /// none does, styles need no resolving pass.
     declaring: HashSet<ComponentId>,
+    /// Bumped by whatever changes how every declaration resolves — the
+    /// theme, or an environment value a condition or `rem` reads — which
+    /// makes every component's resolved output stale.
+    style_rev: u64,
     /// Where each component's output sits (see [`Above`]).
     above: HashMap<ComponentId, Above>,
     /// The commands each component's own nodes are bound to: where a
@@ -308,6 +318,7 @@ impl ComponentTree {
             owned: HashMap::new(),
             owners_changed: HashSet::new(),
             declaring: HashSet::new(),
+            style_rev: 0,
             above: HashMap::new(),
             binders: HashMap::new(),
             placements: HashMap::new(),
@@ -373,6 +384,7 @@ impl ComponentTree {
                 used_generation: 0,
                 task_scope: root_scope,
                 effects: HashMap::new(),
+                resolved: None,
             },
         );
         // The initial render's result is captured into `last_render_error`
@@ -455,7 +467,12 @@ impl ComponentTree {
             let rendered =
                 self.render_log.iter().map(|record| record.component).collect::<Vec<_>>();
             self.update_visibility_of(&rendered);
-            self.apply_command_states();
+            let (above, parents) = (&self.above, &self.parents);
+            self.commands.order_by(|owner| {
+                let depth =
+                    std::iter::successors(Some(owner), |id| parents.get(id).copied()).count();
+                above.get(&owner).map(|place| (place.path.as_slice(), depth))
+            });
             self.resolve_styles();
             self.commit_effects();
             force = false;
@@ -562,6 +579,11 @@ impl ComponentTree {
                         .get(&child)
                         .and_then(|entry| entry.view.as_ref())
                         .map(|own| (own.id(), own.is_hidden(), own.item_index()));
+                    let previous_resolved = self
+                        .components
+                        .get(&child)
+                        .and_then(|entry| entry.resolved.as_ref())
+                        .map(|(_, own, _)| (own.is_hidden(), own.item_index()));
                     let fresh = self.render_or_reuse(child, generation);
                     let fresh_depth = fresh.depth();
                     if let Some((previous_root, hidden, index)) = previous_root {
@@ -578,7 +600,16 @@ impl ComponentTree {
                             replace_subtree(&mut view, previous_root, fresh, (hidden, index), known)
                         {
                             deepest = deepest.max(path.len() + fresh_depth);
+                            self.splice_resolved(
+                                id,
+                                child,
+                                previous_root,
+                                previous_resolved,
+                                &path,
+                            );
                             self.placements.insert(child, path);
+                        } else {
+                            self.drop_resolved(id);
                         }
                     }
                 } else {
@@ -589,6 +620,7 @@ impl ComponentTree {
             // measured where it was spliced, not over the whole output.
             if deepest > Node::MAX_DEPTH {
                 self.cut_too_deep(id, &mut view);
+                self.drop_resolved(id);
             }
             if let Some(entry) = self.components.get_mut(&id) {
                 entry.view = Some(view.clone());
@@ -597,6 +629,55 @@ impl ComponentTree {
         }
         self.mark_used(id, generation);
         self.components.get(&id).and_then(|entry| entry.view.clone()).expect("checked above")
+    }
+
+    /// Puts `child`'s re-resolved output into `parent`'s resolved output at
+    /// `path`, where it was just spliced into `parent`'s view, so a parent
+    /// that did not render keeps its resolved output current at the cost
+    /// of the path (L3-F30). A stale or mismatched copy is dropped and
+    /// resolved again when it is next asked for.
+    fn splice_resolved(
+        &mut self,
+        parent: ComponentId,
+        child: ComponentId,
+        previous_root: NodeId,
+        own: Option<(bool, Option<usize>)>,
+        path: &[usize],
+    ) {
+        let rev = self.style_rev;
+        let current = self
+            .components
+            .get(&parent)
+            .and_then(|entry| entry.resolved.as_ref())
+            .is_some_and(|(at, _, _)| *at == rev);
+        let (Some(own), true) = (own, current) else {
+            self.drop_resolved(parent);
+            return;
+        };
+        let Some(fresh) = self.resolved_output(child) else {
+            self.drop_resolved(parent);
+            return;
+        };
+        let child_styled = self
+            .components
+            .get(&child)
+            .and_then(|entry| entry.resolved.as_ref())
+            .is_some_and(|(_, _, styled)| *styled);
+        let Some(entry) = self.components.get_mut(&parent) else { return };
+        let Some((_, resolved, styled)) = entry.resolved.as_mut() else { return };
+        match node_at_mut(resolved, path) {
+            Some(at) if at.id() == previous_root => {
+                *at = keep_placement(at, fresh, own);
+                *styled |= child_styled;
+            }
+            _ => entry.resolved = None,
+        }
+    }
+
+    fn drop_resolved(&mut self, id: ComponentId) {
+        if let Some(entry) = self.components.get_mut(&id) {
+            entry.resolved = None;
+        }
     }
 
     /// Cuts `node`, `id`'s output, at [`Node::MAX_DEPTH`], recording
@@ -643,32 +724,93 @@ impl ComponentTree {
         let Some(mut root) = self.root_view.take() else { return };
         // Known per component as each renders, so a window styled without
         // declarations is not walked to find that out (L3-F30).
-        let any = !self.declaring.is_empty();
-        if !any {
+        if self.declaring.is_empty() {
+            apply_command_states(&self.commands, &self.binders, &mut root);
             self.unresolved_root = None;
             self.root_view = Some(root);
             return;
         }
-        let unresolved = root.clone();
-        let mut cache: HashMap<Option<ComponentId>, crate::style::ResolveEnv> = HashMap::new();
-        crate::style::resolve_tree(&mut root, &self.theme, &mut |id| {
-            let owner = self.node_owners.get(&id).map(|(component, _)| *component);
-            *cache.entry(owner).or_insert_with(|| self.style_env(owner))
-        });
+        let mut resolved = self.resolved_output(ComponentId::ROOT).unwrap_or_else(|| root.clone());
+        apply_command_states(&self.commands, &self.binders, &mut root);
+        apply_command_states(&self.commands, &self.binders, &mut resolved);
         // Kept whenever anything is styled: besides conditions, a length
         // in `rem` follows the text scale.
-        self.unresolved_root = Some(unresolved);
-        self.root_view = Some(root);
+        self.unresolved_root = Some(root);
+        self.root_view = Some(resolved);
     }
 
     /// Re-resolves the last render's output after an environment change
     /// that re-rendered nothing (a scheme switch with no component reading
-    /// the scheme still changes every `dark:` class).
+    /// the scheme still changes every `dark:` class). Every component's
+    /// resolved output is stale: an event, not a render.
     fn reresolve_styles(&mut self) {
-        if let Some(unresolved) = self.unresolved_root.clone() {
-            self.root_view = Some(unresolved);
-            self.resolve_styles();
+        if self.declaring.is_empty() {
+            return;
         }
+        self.style_rev += 1;
+        self.root_view =
+            self.components.get(&ComponentId::ROOT).and_then(|entry| entry.view.clone());
+        self.resolve_styles();
+    }
+
+    /// `id`'s output with its declarations resolved: its cached copy while
+    /// that is current, else its own nodes resolved against its
+    /// environment with each child's resolved output in place of the
+    /// child's — so the work is the component's own output, and a
+    /// component that did not render costs nothing (L3-F30).
+    fn resolved_output(&mut self, id: ComponentId) -> Option<Node> {
+        let rev = self.style_rev;
+        let entry = self.components.get(&id)?;
+        crate::perf::visit(1);
+        if let Some((at, node, _)) = &entry.resolved {
+            if *at == rev {
+                return Some(node.clone());
+            }
+        }
+        let view = entry.view.clone()?;
+        let children = entry.children.values().copied().collect::<Vec<_>>();
+        let mut below = HashMap::new();
+        let mut known = HashMap::new();
+        let mut styled = self.declaring.contains(&id);
+        for child in children {
+            let Some(resolved) = self.resolved_output(child) else { continue };
+            let Some(entry) = self.components.get(&child) else { continue };
+            let (Some(own), Some((_, _, child_styled))) = (&entry.view, &entry.resolved) else {
+                continue;
+            };
+            styled |= *child_styled;
+            below.insert(own.id(), (resolved, (own.is_hidden(), own.item_index())));
+            // Where it sits in this output, for a child whose output this
+            // component passed into another child's (content handed to a
+            // container): the walk below stops at that other child.
+            let path = self.placements.get(&child).cloned().or_else(|| {
+                let below = &self.above.get(&child)?.path;
+                let parent = &self.above.get(&id)?.path;
+                below.strip_prefix(parent.as_slice()).map(<[usize]>::to_vec)
+            });
+            known.insert(own.id(), path);
+        }
+        let resolved = if styled {
+            let env = self.style_env(Some(id));
+            let mut node = view;
+            resolve_own(&mut node, &self.theme, &env, &mut below);
+            // A child's output inside another child's: that child's
+            // resolved copy holds it as it was when that child rendered,
+            // so this child's own resolved output replaces it.
+            for (root, (fresh, own)) in below {
+                let at = known.remove(&root).flatten();
+                // A child whose output this component left out has
+                // nowhere to go: not found is not an error.
+                replace_subtree(&mut node, root, fresh, own, at);
+            }
+            node
+        } else {
+            view
+        };
+        if let Some(entry) = self.components.get_mut(&id) {
+            entry.resolved = Some((rev, resolved.clone(), styled));
+        }
+        Some(resolved)
     }
 
     fn env_at<T: EnvValue>(&self, owner: Option<ComponentId>, key: &EnvKey<T>) -> T {
@@ -794,8 +936,7 @@ impl ComponentTree {
     }
 
     pub(crate) fn declare_command(&mut self, owner: ComponentId, command: crate::command::Command) {
-        let place = self.paths.get(&owner).map_or("", String::as_str);
-        self.commands.declare(owner, place, command);
+        self.commands.declare(owner, command);
     }
 
     /// The focus chain for `focused`: the component owning that node, then
@@ -1353,6 +1494,7 @@ impl ComponentTree {
     /// The re-render's first [`RenderError`], as [`Self::render`] reports it.
     pub fn set_theme(&mut self, theme: Theme) -> Result<(), RenderError> {
         self.theme = theme;
+        self.style_rev += 1;
         for id in self.components.keys().copied().collect::<Vec<_>>() {
             self.mark_dirty(id, RenderCause::Theme);
         }
@@ -1544,6 +1686,7 @@ impl ComponentTree {
                     used_generation: generation,
                     task_scope: TaskScope::new(self.scheduler.clone(), Rc::clone(&self.local), id),
                     effects: HashMap::new(),
+                    resolved: None,
                 },
             );
             self.pending_children.entry(parent).or_default().insert(key.clone(), id);
@@ -1625,7 +1768,24 @@ impl ComponentTree {
         }
         // Before any pass recurses through it (L3-F8).
         self.cut_too_deep(id, &mut node);
-        self.provided_previous.remove(&id);
+        if let Some(previous) = self.provided_previous.remove(&id) {
+            // What this component provides below it changed a value styles
+            // resolve against: every resolved output may be stale.
+            let now = self.provided.get(&id);
+            if STYLE_KEYS.iter().any(|name| {
+                let before = previous.values.get(name).map(|stored| stored.version);
+                let after = now.and_then(|env| env.values.get(name)).map(|stored| stored.version);
+                before != after
+            }) {
+                self.style_rev += 1;
+            }
+        } else if self
+            .provided
+            .get(&id)
+            .is_some_and(|env| STYLE_KEYS.iter().any(|name| env.values.contains_key(name)))
+        {
+            self.style_rev += 1;
+        }
         let child_node_ids = self
             .pending_children
             .get(&id)
@@ -1648,12 +1808,20 @@ impl ComponentTree {
             &mut self.pending_render_errors,
         );
         self.owners_changed.insert(id);
-        if crate::style::declares(&node) {
+        let child_roots = self
+            .pending_children
+            .get(&id)
+            .into_iter()
+            .flat_map(|children| children.values())
+            .filter_map(|child| self.components.get(child)?.view.as_ref().map(Node::id))
+            .collect::<HashSet<_>>();
+        if declares_own(&node, &child_roots) {
             self.declaring.insert(id);
         } else {
             self.declaring.remove(&id);
         }
         entry.view = Some(node.clone());
+        entry.resolved = None;
         entry.node_ids = node_ids;
         entry.children = self.pending_children.remove(&id).unwrap_or_default();
         self.components.insert(id, entry);
@@ -1881,27 +2049,6 @@ impl ComponentTree {
         keep_first(failure, crate::panic::catch(contains, || entry.component.unmounted()));
     }
 
-    /// Folds each disabled command's state into the assembled view, at the
-    /// nodes bound to one alone, found by the paths the visibility walk
-    /// recorded (most windows bind none, and then nothing is walked): the
-    /// view is assembled from the components' own outputs, which carry no
-    /// command state (L3-F30).
-    fn apply_command_states(&mut self) {
-        let commands = &self.commands;
-        if !commands.commands().any(|command| !command.is_enabled()) {
-            return;
-        }
-        let Some(root) = self.root_view.as_mut() else { return };
-        for (command, path) in self.binders.values().flatten() {
-            crate::perf::visit(1);
-            if commands.state(*command, &[]).is_some_and(|state| !state.is_enabled()) {
-                if let Some(at) = node_at_mut(root, path) {
-                    at.disable_for_command();
-                }
-            }
-        }
-    }
-
     /// Drops the invalidation and environment bookkeeping of a removed
     /// component.
     fn forget(&mut self, id: ComponentId) {
@@ -2081,6 +2228,81 @@ pub(crate) struct Above {
 mod incremental_oracle_tests;
 #[cfg(test)]
 mod tests;
+
+/// Folds each disabled command's state into an assembled view, at the
+/// nodes bound to one alone, found by the paths the visibility walk
+/// recorded (most windows bind none, and then nothing is walked): the
+/// view is assembled from the components' own outputs, which carry no
+/// command state (L3-F30).
+fn apply_command_states(
+    commands: &crate::command::CommandRegistry,
+    binders: &HashMap<ComponentId, Vec<(crate::command::CommandId, Vec<usize>)>>,
+    root: &mut Node,
+) {
+    if !commands.commands().any(|command| !command.is_enabled()) {
+        return;
+    }
+    for (command, path) in binders.values().flatten() {
+        crate::perf::visit(1);
+        if commands.state(*command, &[]).is_some_and(|state| !state.is_enabled()) {
+            if let Some(at) = node_at_mut(root, path) {
+                at.disable_for_command();
+            }
+        }
+    }
+}
+
+/// The environment keys a declaration resolves against (see
+/// `ComponentTree::style_env`).
+const STYLE_KEYS: [&str; 6] = [
+    crate::environment::keys::COLOR_SCHEME.name(),
+    crate::environment::keys::WINDOW_WIDTH.name(),
+    crate::environment::keys::LAYOUT_DIRECTION.name(),
+    crate::environment::keys::REDUCED_MOTION.name(),
+    crate::environment::keys::POINTER.name(),
+    crate::environment::keys::TEXT_SCALE.name(),
+];
+
+/// Whether any node of `node` that its own component authored — stopping
+/// at `child_roots`, the roots of its children's outputs — declares a
+/// style.
+fn declares_own(node: &Node, child_roots: &HashSet<NodeId>) -> bool {
+    let mut pending = vec![node];
+    while let Some(node) = pending.pop() {
+        crate::perf::visit(1);
+        if !node.declarations().is_empty() {
+            return true;
+        }
+        pending
+            .extend(node.child_nodes().iter().filter(|child| !child_roots.contains(&child.id())));
+    }
+    false
+}
+
+/// Resolves the nodes of one component's output that it authored, against
+/// `env`, and puts each child component's resolved output (`below`, keyed
+/// by the id of the child's root, with what the child set on its root
+/// itself) where the child's output is, taking each from `below` as it is
+/// placed.
+fn resolve_own(
+    node: &mut Node,
+    theme: &Theme,
+    env: &crate::style::ResolveEnv,
+    below: &mut HashMap<NodeId, (Node, (bool, Option<usize>))>,
+) {
+    if let Some((resolved, own)) = below.remove(&node.id()) {
+        crate::perf::visit(1);
+        *node = keep_placement(node, resolved, own);
+        return;
+    }
+    crate::style::resolve_node(node, theme, env);
+    if node.child_nodes().is_empty() {
+        return;
+    }
+    for child in node.child_nodes_mut() {
+        resolve_own(child, theme, env, below);
+    }
+}
 
 /// Escapes a component key for use as one segment of a key path, so a key
 /// containing `/` or `#` cannot impersonate a deeper path or a value key.

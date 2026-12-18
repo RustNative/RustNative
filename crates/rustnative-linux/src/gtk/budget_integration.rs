@@ -1,4 +1,5 @@
-//! L3.0.4 through the GTK backend (L3-F30): one click on one cell costs
+//! L3.0.4 through the GTK backend (L3-F30): one click on one cell — on a
+//! plain or a styled cell, or adding or removing a node beside it — costs
 //! about the same in a window ten times larger — through the component
 //! runtime, the snapshot and diff, layout, and every pass the GTK
 //! realization makes (operations, accessibility, placement). Work is
@@ -9,26 +10,38 @@
 
 use gtk::prelude::*;
 use rustnative_core::{
-    Application, Component, ComponentContext, Event, Node, Size, Window, WindowId, perf,
+    Application, Component, ComponentContext, Event, LayoutStyle, Node, RowStyle, Size, SizeMode,
+    Window, WindowId, classes, perf,
 };
 
 use super::testing::{Harness, on_gtk};
 
+/// What a click on a cell changes besides its text (U20b re-review 3).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    /// Nothing else.
+    Text,
+    /// Its button is styled by a class.
+    Styled,
+    /// A label beside its button comes or goes.
+    Toggle,
+}
+
 /// A container of ten child blocks, or of ten cells at the bottom.
 struct Block {
-    props: (String, u32),
+    props: (String, u32, Mode),
 }
 
 impl Component for Block {
-    type Props = (String, u32);
+    type Props = (String, u32, Mode);
     type Message = ();
-    fn new(props: (String, u32)) -> Self {
+    fn new(props: (String, u32, Mode)) -> Self {
         Self { props }
     }
-    fn props(&self) -> &(String, u32) {
+    fn props(&self) -> &(String, u32, Mode) {
         &self.props
     }
-    fn set_props(&mut self, props: (String, u32)) {
+    fn set_props(&mut self, props: (String, u32, Mode)) {
         self.props = props;
     }
     fn view(&self) -> Node {
@@ -36,16 +49,20 @@ impl Component for Block {
     }
     fn update(&mut self, _event: Event) {}
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        let (path, levels) = &self.props;
+        let (path, levels, mode) = &self.props;
         let children = (0..10)
             .map(|index| {
                 let path = format!("{path}.{index}");
                 if *levels == 1 {
-                    context.child_with_props::<Cell, _>(format!("c{index}"), path, Cell::new)
+                    context.child_with_props::<Cell, _>(
+                        format!("c{index}"),
+                        (path, *mode),
+                        Cell::new,
+                    )
                 } else {
                     context.child_with_props::<Self, _>(
                         format!("b{index}"),
-                        (path, levels - 1),
+                        (path, levels - 1, *mode),
                         Self::new,
                     )
                 }
@@ -62,24 +79,43 @@ impl Component for Block {
 /// A button whose text counts its clicks, the same length whatever the
 /// count.
 struct Cell {
-    path: String,
+    props: (String, Mode),
     clicks: u32,
 }
 
 impl Component for Cell {
-    type Props = String;
+    type Props = (String, Mode);
     type Message = ();
-    fn new(path: String) -> Self {
-        Self { path, clicks: 0 }
+    fn new(props: (String, Mode)) -> Self {
+        Self { props, clicks: 0 }
     }
-    fn props(&self) -> &String {
-        &self.path
+    fn props(&self) -> &(String, Mode) {
+        &self.props
     }
-    fn set_props(&mut self, path: String) {
-        self.path = path;
+    fn set_props(&mut self, props: (String, Mode)) {
+        self.props = props;
     }
     fn view(&self) -> Node {
-        Node::button(format!("cell{}", self.path), format!("{}#{}", self.path, self.clicks % 10))
+        let (path, mode) = &self.props;
+        let button = Node::button(format!("cell{path}"), format!("{path}#{}", self.clicks % 10));
+        match mode {
+            Mode::Text => button,
+            Mode::Styled => button.with_class(classes!("font-semibold")),
+            // A row of a fixed size, so the label's coming and going moves
+            // nothing outside it: the cost is the insert or remove alone.
+            Mode::Toggle => {
+                let mut children = vec![button];
+                if self.clicks % 2 == 1 {
+                    children.push(Node::label(format!("note{path}"), "!"));
+                }
+                Node::row_with_layout(
+                    format!("box{path}"),
+                    children,
+                    LayoutStyle::new().width(SizeMode::Fixed(300)).height(SizeMode::Fixed(40)),
+                    RowStyle::default(),
+                )
+            }
+        }
     }
     fn update(&mut self, event: Event) {
         if matches!(event, Event::Click { .. }) {
@@ -89,36 +125,37 @@ impl Component for Cell {
 }
 
 struct Root {
-    depth: u32,
+    props: (u32, Mode),
 }
 
 impl Component for Root {
-    type Props = u32;
+    type Props = (u32, Mode);
     type Message = ();
-    fn new(depth: u32) -> Self {
-        Self { depth }
+    fn new(props: (u32, Mode)) -> Self {
+        Self { props }
     }
-    fn props(&self) -> &u32 {
-        &self.depth
+    fn props(&self) -> &(u32, Mode) {
+        &self.props
     }
-    fn set_props(&mut self, depth: u32) {
-        self.depth = depth;
+    fn set_props(&mut self, props: (u32, Mode)) {
+        self.props = props;
     }
     fn view(&self) -> Node {
         Node::column("unused", [])
     }
     fn update(&mut self, _event: Event) {}
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        let props = ("n".to_owned(), self.depth);
+        let (depth, mode) = self.props;
+        let props = ("n".to_owned(), depth, mode);
         Node::column("root", [context.child_with_props::<Block, _>("top", props, Block::new)])
     }
 }
 
 /// The nodes in the window, and the node visits of the costliest of five
 /// clicks on one cell deep down the third branch.
-fn one_click(depth: u32) -> (usize, usize) {
+fn one_click(depth: u32, mode: Mode) -> (usize, usize) {
     let mut application =
-        Application::new(Root::new(depth), Window::new("budget", Size::new(4000, 3000)));
+        Application::new(Root::new((depth, mode)), Window::new("budget", Size::new(4000, 3000)));
     // SAFETY: `application` outlives `harness`, declared after it.
     let harness = unsafe { Harness::attach(&mut application) };
     let nodes = harness
@@ -136,18 +173,33 @@ fn one_click(depth: u32) -> (usize, usize) {
     (nodes, most)
 }
 
+fn ten_times_larger(mode: Mode) {
+    let (small_nodes, small) = one_click(2, mode);
+    let (large_nodes, large) = one_click(3, mode);
+    println!("{mode:?}: {small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits");
+    assert!(large_nodes > 9 * small_nodes);
+    assert!(small > 0, "the click was counted");
+    // Bounded by the click, not the window: a whole-tree pass would make
+    // this about ten.
+    #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+    let ratio = large as f64 / small as f64;
+    assert!(
+        ratio <= 1.5,
+        "{mode:?}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
+    );
+}
+
 #[test]
 fn one_click_visits_about_as_many_nodes_in_a_window_ten_times_larger() {
-    on_gtk(|| {
-        let (small_nodes, small) = one_click(2);
-        let (large_nodes, large) = one_click(3);
-        println!("{small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits");
-        assert!(large_nodes > 9 * small_nodes);
-        assert!(small > 0, "the click was counted");
-        // Bounded by the click, not the window: a whole-tree pass would
-        // make this about ten.
-        #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
-        let ratio = large as f64 / small as f64;
-        assert!(ratio <= 1.5, "{small} visits at {small_nodes} nodes, {large} at {large_nodes}");
-    });
+    on_gtk(|| ten_times_larger(Mode::Text));
+}
+
+#[test]
+fn one_click_on_a_styled_cell_visits_about_as_many_nodes_in_a_window_ten_times_larger() {
+    on_gtk(|| ten_times_larger(Mode::Styled));
+}
+
+#[test]
+fn one_click_that_inserts_or_removes_a_node_visits_about_as_many_in_a_window_ten_times_larger() {
+    on_gtk(|| ten_times_larger(Mode::Toggle));
 }

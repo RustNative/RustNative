@@ -172,7 +172,7 @@ fn set_interval(runtime: &mut Runtime, next: Option<u32>) {
 /// The first node in tree order that takes gamepad input, chosen among
 /// the nodes that do (`gamepad_nodes`) by their paths from the root: a
 /// read of their ancestors, not of the tree (L3-F30).
-fn first_interested(runtime: &Runtime) -> Option<rustnative_core::NodeId> {
+pub(crate) fn first_interested(runtime: &Runtime) -> Option<rustnative_core::NodeId> {
     let snapshot = &runtime.renderer.snapshot;
     let path = |id: rustnative_core::NodeId| {
         let mut path = Vec::new();

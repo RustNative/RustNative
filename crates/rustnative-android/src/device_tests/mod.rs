@@ -67,6 +67,14 @@ const TESTS: &[(&str, Test)] = &[
         budget::one_tap_visits_about_as_many_nodes_in_a_window_ten_times_larger,
     ),
     (
+        "budget::one_tap_on_a_styled_cell_visits_about_as_many_nodes_in_a_window_ten_times_larger",
+        budget::one_tap_on_a_styled_cell_visits_about_as_many_nodes_in_a_window_ten_times_larger,
+    ),
+    (
+        "budget::one_tap_that_inserts_or_removes_a_node_visits_about_as_many_in_a_window_ten_times_larger",
+        budget::one_tap_that_inserts_or_removes_a_node_visits_about_as_many_in_a_window_ten_times_larger,
+    ),
+    (
         "styling::the_android_table_is_what_the_backend_applies",
         styling::the_android_table_is_what_the_backend_applies,
     ),

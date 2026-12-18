@@ -10,7 +10,9 @@ thread_local! {
     pub(crate) static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Counts `steps` of work in a test build; compiles to nothing otherwise.
+/// Counts `steps` of work: in this crate's tests as `WORK`, and as node
+/// visits ([`crate::perf::visit`]) wherever visits are counted, so a
+/// backend's witness sees the snapshot update and diff too (L3-F30).
 /// ponytail: counts only the steps this file takes (`HashMap` work is
 /// amortized O(1) per step); an instruction count (`iai-callgrind`, owed to
 /// U24's CI job) sees everything.
@@ -18,8 +20,7 @@ thread_local! {
 pub(crate) fn tally(steps: usize) {
     #[cfg(test)]
     WORK.with(|work| work.set(work.get() + steps));
-    #[cfg(not(test))]
-    let _ = steps;
+    crate::perf::visit(steps);
 }
 
 /// One structural change a backend must apply to keep its native objects

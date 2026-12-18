@@ -23,7 +23,7 @@ mod theme;
 
 pub use host::{HostPalette, HostRole};
 pub use phase::{ResolvedStyle, StyleOverride};
-pub(crate) use resolve::{ResolveEnv, declares, resolve_tree};
+pub(crate) use resolve::{ResolveEnv, resolve_node};
 pub use theme::{
     Color, ComponentStyle, ControlState, ShadowLayer, StateStyles, StyleValue, Theme, TokenTable,
     Typography, VisualStyle,

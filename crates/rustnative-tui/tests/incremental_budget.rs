@@ -1,5 +1,7 @@
 //! L3.0.4 through the terminal backend (L3-F30): one click on one cell
-//! costs about the same in a window ten times larger — through the
+//! costs about the same in a window ten times larger — whether it changes
+//! the cell's text, re-renders a styled cell, or inserts and removes a
+//! node beside it (U20b re-review 3) — through the
 //! component runtime, the snapshot and diff, layout, the realization, the
 //! paint, and the hit test. Work is counted in node visits
 //! (`rustnative_core::perf::visit`), deterministic on any machine; a
@@ -13,24 +15,38 @@
 
 mod common;
 
-use rustnative_core::{Component, ComponentContext, Event, MotionPreference, Node, perf};
+use rustnative_core::{
+    Component, ComponentContext, Event, LayoutStyle, MotionPreference, Node, RowStyle, SizeMode,
+    classes, perf,
+};
 use rustnative_tui::TuiHarness;
+
+/// What a click on a cell changes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    /// The button's text.
+    Text,
+    /// The text of a button styled by a class.
+    Styled,
+    /// Whether a label beside the button exists.
+    Toggle,
+}
 
 /// A column of ten child blocks, or of ten cells at the bottom.
 struct Block {
-    props: (String, u32),
+    props: (String, u32, Mode),
 }
 
 impl Component for Block {
-    type Props = (String, u32);
+    type Props = (String, u32, Mode);
     type Message = ();
-    fn new(props: (String, u32)) -> Self {
+    fn new(props: (String, u32, Mode)) -> Self {
         Self { props }
     }
-    fn props(&self) -> &(String, u32) {
+    fn props(&self) -> &(String, u32, Mode) {
         &self.props
     }
-    fn set_props(&mut self, props: (String, u32)) {
+    fn set_props(&mut self, props: (String, u32, Mode)) {
         self.props = props;
     }
     fn view(&self) -> Node {
@@ -38,16 +54,20 @@ impl Component for Block {
     }
     fn update(&mut self, _event: Event) {}
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        let (path, levels) = &self.props;
+        let (path, levels, mode) = &self.props;
         let children = (0..10)
             .map(|index| {
                 let path = format!("{path}.{index}");
                 if *levels == 1 {
-                    context.child_with_props::<Cell, _>(format!("c{index}"), path, Cell::new)
+                    context.child_with_props::<Cell, _>(
+                        format!("c{index}"),
+                        (path, *mode),
+                        Cell::new,
+                    )
                 } else {
                     context.child_with_props::<Self, _>(
                         format!("b{index}"),
-                        (path, levels - 1),
+                        (path, levels - 1, *mode),
                         Self::new,
                     )
                 }
@@ -60,24 +80,44 @@ impl Component for Block {
 /// A button whose text counts its clicks, the same length whatever the
 /// count.
 struct Cell {
-    path: String,
+    props: (String, Mode),
     clicks: u32,
 }
 
 impl Component for Cell {
-    type Props = String;
+    type Props = (String, Mode);
     type Message = ();
-    fn new(path: String) -> Self {
-        Self { path, clicks: 0 }
+    fn new(props: (String, Mode)) -> Self {
+        Self { props, clicks: 0 }
     }
-    fn props(&self) -> &String {
-        &self.path
+    fn props(&self) -> &(String, Mode) {
+        &self.props
     }
-    fn set_props(&mut self, path: String) {
-        self.path = path;
+    fn set_props(&mut self, props: (String, Mode)) {
+        self.props = props;
     }
     fn view(&self) -> Node {
-        Node::button(format!("cell{}", self.path), format!("{}#{}", self.path, self.clicks % 10))
+        let (path, mode) = &self.props;
+        let button = Node::button(format!("cell{path}"), format!("{path}#{}", self.clicks % 10));
+        match mode {
+            Mode::Text => button,
+            Mode::Styled => button.with_class(classes!("font-semibold")),
+            // A row of a fixed width, as tall as its button, so the label's
+            // coming and going moves nothing outside it: the cost is the
+            // insert or remove alone.
+            Mode::Toggle => {
+                let mut children = vec![button];
+                if self.clicks % 2 == 1 {
+                    children.push(Node::label(format!("note{path}"), "!"));
+                }
+                Node::row_with_layout(
+                    format!("box{path}"),
+                    children,
+                    LayoutStyle::new().width(SizeMode::Fixed(480)),
+                    RowStyle::default(),
+                )
+            }
+        }
     }
     fn update(&mut self, event: Event) {
         if matches!(event, Event::Click { .. }) {
@@ -87,35 +127,37 @@ impl Component for Cell {
 }
 
 struct Root {
-    depth: u32,
+    props: (u32, Mode),
 }
 
 impl Component for Root {
-    type Props = u32;
+    type Props = (u32, Mode);
     type Message = ();
-    fn new(depth: u32) -> Self {
-        Self { depth }
+    fn new(props: (u32, Mode)) -> Self {
+        Self { props }
     }
-    fn props(&self) -> &u32 {
-        &self.depth
+    fn props(&self) -> &(u32, Mode) {
+        &self.props
     }
-    fn set_props(&mut self, depth: u32) {
-        self.depth = depth;
+    fn set_props(&mut self, props: (u32, Mode)) {
+        self.props = props;
     }
     fn view(&self) -> Node {
         Node::column("unused", [])
     }
     fn update(&mut self, _event: Event) {}
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        let props = ("n".to_owned(), self.depth);
+        let (depth, mode) = self.props;
+        let props = ("n".to_owned(), depth, mode);
         common::dense("root", [context.child_with_props::<Block, _>("top", props, Block::new)])
     }
 }
 
 /// The nodes in the window, and the node visits of the costliest of five
 /// clicks on the first cell (most of the rest are below the bottom).
-fn one_click(depth: u32) -> (usize, usize) {
-    let mut terminal = TuiHarness::launch(common::window("budget"), 80, 24, || Root::new(depth));
+fn one_click(depth: u32, mode: Mode) -> (usize, usize) {
+    let mut terminal =
+        TuiHarness::launch(common::window("budget"), 80, 24, move || Root::new((depth, mode)));
     terminal.session_mut().set_motion_preference(MotionPreference::Reduced);
     terminal.settle();
     let nodes = terminal.model().nodes().count();
@@ -133,11 +175,10 @@ fn one_click(depth: u32) -> (usize, usize) {
     (nodes, most)
 }
 
-#[test]
-fn one_click_visits_about_as_many_nodes_in_a_window_ten_times_larger() {
-    let (small_nodes, small) = one_click(3);
-    let (large_nodes, large) = one_click(4);
-    println!("{small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits");
+fn ten_times_larger(mode: Mode) {
+    let (small_nodes, small) = one_click(3, mode);
+    let (large_nodes, large) = one_click(4, mode);
+    println!("{mode:?}: {small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits");
     assert!(large_nodes > 9 * small_nodes);
     // Visits are counted in debug builds only.
     if cfg!(debug_assertions) {
@@ -146,6 +187,24 @@ fn one_click_visits_about_as_many_nodes_in_a_window_ten_times_larger() {
         // make this about ten.
         #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
         let ratio = large as f64 / small as f64;
-        assert!(ratio <= 1.5, "{small} visits at {small_nodes} nodes, {large} at {large_nodes}");
+        assert!(
+            ratio <= 1.5,
+            "{mode:?}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
+        );
     }
+}
+
+#[test]
+fn one_click_visits_about_as_many_nodes_in_a_window_ten_times_larger() {
+    ten_times_larger(Mode::Text);
+}
+
+#[test]
+fn one_click_on_a_styled_cell_visits_about_as_many_nodes_in_a_window_ten_times_larger() {
+    ten_times_larger(Mode::Styled);
+}
+
+#[test]
+fn one_click_that_inserts_or_removes_a_node_visits_about_as_many_in_a_window_ten_times_larger() {
+    ten_times_larger(Mode::Toggle);
 }

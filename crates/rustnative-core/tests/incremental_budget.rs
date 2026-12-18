@@ -1,0 +1,207 @@
+//! L3.0.4 in the core (L3-F30): one click on one cell costs about the same
+//! in a tree ten times larger — through the component runtime (render,
+//! splice, owners, visibility, commands, styles) and the snapshot update
+//! and diff — whether it changes the cell's text, re-renders a cell styled
+//! by a class, or inserts and removes a node beside it (U20b re-review 3).
+//! Work is counted in node visits (`rustnative_core::perf::visit`), which
+//! a whole-tree pass anywhere shows as visits growing with the tree. The
+//! backends' witnesses add layout and realization on top.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed expectation in an integration test is the test failing"
+)]
+
+use rustnative_core::{
+    Component, ComponentContext, ComponentTree, Event, LayoutStyle, Node, NodeId, RowStyle,
+    SizeMode, TreeSnapshot, classes, perf,
+};
+
+/// What a click on a cell changes besides its text.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    /// Nothing else.
+    Text,
+    /// Its button is styled by a class.
+    Styled,
+    /// A label beside its button comes or goes.
+    Toggle,
+}
+
+/// A column of ten child blocks, or of ten cells at the bottom.
+struct Block {
+    props: (String, u32, Mode),
+}
+
+impl Component for Block {
+    type Props = (String, u32, Mode);
+    type Message = ();
+    fn new(props: (String, u32, Mode)) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &(String, u32, Mode) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (String, u32, Mode)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (path, levels, mode) = &self.props;
+        let children = (0..10)
+            .map(|index| {
+                let path = format!("{path}.{index}");
+                if *levels == 1 {
+                    context.child_with_props::<Cell, _>(
+                        format!("c{index}"),
+                        (path, *mode),
+                        Cell::new,
+                    )
+                } else {
+                    context.child_with_props::<Self, _>(
+                        format!("b{index}"),
+                        (path, levels - 1, *mode),
+                        Self::new,
+                    )
+                }
+            })
+            .collect::<Vec<_>>();
+        Node::column(path.as_str(), children)
+    }
+}
+
+/// A button whose text counts its clicks.
+struct Cell {
+    props: (String, Mode),
+    clicks: u32,
+}
+
+impl Component for Cell {
+    type Props = (String, Mode);
+    type Message = ();
+    fn new(props: (String, Mode)) -> Self {
+        Self { props, clicks: 0 }
+    }
+    fn props(&self) -> &(String, Mode) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (String, Mode)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        let (path, mode) = &self.props;
+        let button = Node::button(format!("cell{path}"), format!("{path}#{}", self.clicks % 10));
+        match mode {
+            Mode::Text => button,
+            Mode::Styled => button.with_class(classes!("font-semibold")),
+            Mode::Toggle => {
+                let mut children = vec![button];
+                if self.clicks % 2 == 1 {
+                    children.push(Node::label(format!("note{path}"), "!"));
+                }
+                Node::row_with_layout(
+                    format!("box{path}"),
+                    children,
+                    LayoutStyle::new().width(SizeMode::Fixed(300)).height(SizeMode::Fixed(40)),
+                    RowStyle::default(),
+                )
+            }
+        }
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.clicks += 1;
+        }
+    }
+}
+
+struct Root {
+    props: (u32, Mode),
+}
+
+impl Component for Root {
+    type Props = (u32, Mode);
+    type Message = ();
+    fn new(props: (u32, Mode)) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &(u32, Mode) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (u32, Mode)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (depth, mode) = self.props;
+        let props = ("n".to_owned(), depth, mode);
+        Node::column("root", [context.child_with_props::<Block, _>("top", props, Block::new)])
+    }
+}
+
+/// The nodes in the tree, and the node visits of the costliest of five
+/// clicks on one cell deep down the fourth branch, each followed by the
+/// snapshot's update.
+fn one_click(depth: u32, mode: Mode) -> (usize, usize) {
+    let mut tree = ComponentTree::new(Root::new((depth, mode)));
+    let mut snapshot = TreeSnapshot::default();
+    let _first = snapshot.update(&tree.view(), Some(tree.theme())).unwrap();
+    let prefix = format!("n{}#", ".3".repeat(depth as usize));
+    let target: NodeId = snapshot
+        .nodes()
+        .find(|node| node.text.as_deref().is_some_and(|text| text.starts_with(&prefix)))
+        .expect("the target cell")
+        .id;
+    let mut most = 0;
+    for _ in 0..5 {
+        let _before_this_click = perf::take_visits();
+        assert!(tree.dispatch(Event::Click { target }));
+        let view = tree.view();
+        let _diff = snapshot.update(&view, Some(tree.theme())).unwrap();
+        most = most.max(perf::take_visits());
+    }
+    let text = snapshot.get(target).and_then(|node| node.text.clone()).unwrap_or_default();
+    assert!(text.ends_with("#5"), "the clicks rendered: {text}");
+    (snapshot.len(), most)
+}
+
+fn ten_times_larger(mode: Mode) {
+    let (small_nodes, small) = one_click(3, mode);
+    let (large_nodes, large) = one_click(4, mode);
+    println!("{mode:?}: {small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits");
+    assert!(large_nodes > 9 * small_nodes);
+    // Visits are counted in debug builds only.
+    if cfg!(debug_assertions) {
+        assert!(small > 0, "the click was counted");
+        // Bounded by the click, not the tree: a whole-tree pass would make
+        // this about ten.
+        #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+        let ratio = large as f64 / small as f64;
+        assert!(
+            ratio <= 1.5,
+            "{mode:?}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
+        );
+    }
+}
+
+#[test]
+fn one_click_visits_about_as_many_nodes_in_a_tree_ten_times_larger() {
+    ten_times_larger(Mode::Text);
+}
+
+#[test]
+fn one_click_on_a_styled_cell_visits_about_as_many_nodes_in_a_tree_ten_times_larger() {
+    ten_times_larger(Mode::Styled);
+}
+
+#[test]
+fn one_click_that_inserts_or_removes_a_node_visits_about_as_many_in_a_tree_ten_times_larger() {
+    ten_times_larger(Mode::Toggle);
+}

@@ -146,7 +146,8 @@ impl RealizationStats {
 #[derive(Debug, Clone, Default)]
 pub struct TuiModel {
     nodes: HashMap<NodeId, RealizedNode>,
-    order: Vec<NodeId>,
+    /// The root of the realized tree: where a walk in tree order starts.
+    root: Option<NodeId>,
     snapshot: TreeSnapshot,
     /// What layout keeps between passes (L3-F30).
     layout_cache: LayoutCache,
@@ -176,8 +177,6 @@ pub struct TuiModel {
     /// Containers scrolled since the last realization: their content is
     /// placed again.
     scrolled: HashSet<NodeId>,
-    /// Where each node stands in `order`, for painting in tree order.
-    position: HashMap<NodeId, usize>,
     /// The nodes drawn on the window: shown, with a cell inside it.
     on_screen: HashSet<NodeId>,
     /// The virtual lists and indeterminate progress indicators, so a
@@ -272,14 +271,12 @@ impl TuiModel {
         let everything = self.placement != Some((size, direction, safe_area, mapping));
         self.placement = Some((size, direction, safe_area, mapping));
         let mut changed = everything;
-        let mut structure = everything;
         let mut again: HashSet<NodeId> = HashSet::new();
         for op in diff.operations() {
             match op {
                 TreeOp::Insert(node) | TreeOp::Update(node) => {
                     if matches!(op, TreeOp::Insert(_)) {
                         self.stats.created += 1;
-                        structure = true;
                         // Its parent lists one more child.
                         again.extend(node.parent);
                     }
@@ -311,7 +308,6 @@ impl TuiModel {
                     }
                 }
                 TreeOp::Move { id, parent, .. } => {
-                    structure = true;
                     again.insert(*id);
                     // Its new parent lists its children in a new order, and
                     // its old one lost it.
@@ -320,7 +316,6 @@ impl TuiModel {
                 }
                 TreeOp::Remove(node) => {
                     self.stats.destroyed += 1;
-                    structure = true;
                     self.native_values.remove(&node.id);
                     self.rendered_values.remove(&node.id);
                     self.widgets.remove(&node.id);
@@ -362,20 +357,19 @@ impl TuiModel {
                 *slot = None;
             }
         }
-        if structure {
-            self.order = self.snapshot.ordered_nodes().iter().map(|node| node.id).collect();
-            self.position = self.order.iter().enumerate().map(|(at, id)| (*id, at)).collect();
-        }
+        self.root = self.snapshot.root().map(|node| node.id);
         if everything {
-            again.extend(self.order.iter().copied());
+            again.extend(self.snapshot.nodes().map(|node| node.id));
         }
         // Parents first, so each child is placed inside its parent's new
         // rectangle; a child is realized again only when something it
-        // inherits changed.
+        // inherits changed. Ordered by depth, which each node's ancestors
+        // give: no order of the whole tree is kept, so a render that
+        // inserts, moves, or removes a node costs what it touched (L3-F30).
         let mut queue: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
         for id in again {
-            if let Some(at) = self.position.get(&id) {
-                queue.entry(*at).or_default().push(id);
+            if let Some(depth) = self.depth(id) {
+                queue.entry(depth).or_default().push(id);
             }
         }
         let window = mapping.rect(Rect::new(
@@ -393,10 +387,9 @@ impl TuiModel {
                 if self.realize_node(id, mapping, direction, safe_area, window)
                     || scrolled.contains(&id)
                 {
-                    for child in self.snapshot.children_of(id) {
-                        if let Some(at) = self.position.get(&child.id) {
-                            queue.entry(*at).or_default().push(child.id);
-                        }
+                    let children = self.snapshot.children_of(id).map(|child| child.id);
+                    if let Some(depth) = self.depth(id) {
+                        queue.entry(depth + 1).or_default().extend(children);
                     }
                 }
             }
@@ -404,6 +397,29 @@ impl TuiModel {
         self.size = size;
         self.direction = direction;
         changed
+    }
+
+    /// How many ancestors node `id` has in the snapshot.
+    fn depth(&self, id: NodeId) -> Option<usize> {
+        let mut at = self.snapshot.get(id)?;
+        let mut depth = 0;
+        while let Some(parent) = at.parent.and_then(|parent| self.snapshot.get(parent)) {
+            depth += 1;
+            at = parent;
+        }
+        Some(depth)
+    }
+
+    /// Node `id`'s child indices from the root: its place in tree order.
+    fn tree_path(&self, id: NodeId) -> Vec<usize> {
+        let mut path = Vec::new();
+        let mut at = self.snapshot.get(id);
+        while let Some(node) = at {
+            path.push(node.index);
+            at = node.parent.and_then(|parent| self.snapshot.get(parent));
+        }
+        path.reverse();
+        path
     }
 
     /// Drops what the model keeps for node `id`, gone.
@@ -585,7 +601,7 @@ impl TuiModel {
     /// window's cells bound how many there are, not the tree.
     pub(crate) fn on_screen(&self) -> Vec<NodeId> {
         let mut ids: Vec<NodeId> = self.on_screen.iter().copied().collect();
-        ids.sort_by_key(|id| self.position.get(id).copied());
+        ids.sort_by_cached_key(|id| self.tree_path(*id));
         ids
     }
 
@@ -595,12 +611,18 @@ impl TuiModel {
         self.nodes.get(&id)
     }
 
-    /// Every node, in tree (painting) order.
+    /// Every node, in tree (painting) order: a walk of the realized tree
+    /// from its root, which a render never takes (L3-F30).
     pub fn nodes(&self) -> impl Iterator<Item = &RealizedNode> {
-        self.order
-            .iter()
-            .filter_map(|id| self.nodes.get(id))
-            .inspect(|_| rustnative_core::perf::visit(1))
+        let mut ordered = Vec::new();
+        let mut pending: Vec<NodeId> = self.root.into_iter().collect();
+        while let Some(id) = pending.pop() {
+            let Some(node) = self.nodes.get(&id) else { continue };
+            rustnative_core::perf::visit(1);
+            ordered.push(node);
+            pending.extend(node.children.iter().rev().copied());
+        }
+        ordered.into_iter()
     }
 
     /// The snapshot last realized.

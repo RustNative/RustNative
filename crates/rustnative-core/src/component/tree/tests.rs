@@ -428,3 +428,170 @@ fn a_tree_on_the_host_executor_is_driven_only_by_pump_tasks() {
     assert_eq!(stage(&tree), "refreshed");
     assert_eq!(executor.pending_task_count(), 0);
 }
+
+/// A component that may declare COPY and renders its children in the
+/// order given.
+#[derive(Clone, PartialEq, Default)]
+struct PartSpec {
+    declares: bool,
+    children: Vec<(&'static str, PartSpec)>,
+}
+
+struct Part {
+    spec: PartSpec,
+}
+
+const COPY: crate::command::CommandId = crate::command::CommandId::new("test.copy");
+
+impl Component for Part {
+    type Props = PartSpec;
+    type Message = ();
+    fn new(spec: PartSpec) -> Self {
+        Self { spec }
+    }
+    fn props(&self) -> &PartSpec {
+        &self.spec
+    }
+    fn set_props(&mut self, spec: PartSpec) {
+        self.spec = spec;
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if self.spec.declares {
+            context.command(crate::command::Command::new(COPY, "Copy"));
+        }
+        let children = self
+            .spec
+            .children
+            .iter()
+            .map(|(key, spec)| context.child_with_props::<Self, _>(*key, spec.clone(), Self::new))
+            .collect::<Vec<_>>();
+        Node::column("part", children)
+    }
+    fn view(&self) -> Node {
+        unreachable!()
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+// U20b re-review 3, finding 4: without a focus chain a command reaches its
+// first declarer where it appears in the window, not by key: `k2` shown
+// before `k10`, and `main/child` (inside `main`) before its parent's later
+// sibling `main-x`, though a string order puts `k10` and `main-x` first.
+#[test]
+fn a_command_without_focus_reaches_its_first_declarer_in_tree_order() {
+    let declarer = PartSpec { declares: true, children: Vec::new() };
+    let quiet = |children| PartSpec { declares: false, children };
+    let owner = |tree: &ComponentTree| tree.commands().resolve(COPY, &[]).map(|(owner, _)| owner);
+    let id_of = |tree: &ComponentTree, path: &str| {
+        let path = format!("{}{path}", tree.paths[&ComponentId::ROOT]);
+        tree.paths.iter().find(|(_, at)| **at == path).map(|(id, _)| *id)
+    };
+
+    let siblings = quiet(vec![("k2", declarer.clone()), ("k10", declarer.clone())]);
+    let tree = ComponentTree::new(Part::new(siblings));
+    assert!(id_of(&tree, "/k2").is_some());
+    assert_eq!(owner(&tree), id_of(&tree, "/k2"), "k2 is shown first");
+
+    let nested = quiet(vec![
+        ("main", quiet(vec![("child", declarer.clone())])),
+        ("main-x", declarer.clone()),
+    ]);
+    let tree = ComponentTree::new(Part::new(nested));
+    assert!(id_of(&tree, "/main/child").is_some());
+    assert_eq!(owner(&tree), id_of(&tree, "/main/child"), "main's child is shown first");
+}
+
+// Declares styles through `classes!`, which the `markup` feature brings.
+#[cfg(feature = "markup")]
+mod handed {
+    use super::*;
+
+    /// A styled button whose text counts its clicks: it re-renders alone.
+    struct Counted {
+        clicks: u32,
+    }
+
+    impl Component for Counted {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self { clicks: 0 }
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::button("counted", format!("clicks {}", self.clicks))
+                .with_class(crate::classes!("font-semibold"))
+        }
+        fn update(&mut self, event: Event) {
+            if matches!(event, Event::Click { .. }) {
+                self.clicks += 1;
+            }
+        }
+    }
+
+    /// A container that shows the content its parent hands it.
+    struct Frame {
+        content: Vec<Node>,
+    }
+
+    impl Component for Frame {
+        type Props = Vec<Node>;
+        type Message = ();
+        fn new(content: Vec<Node>) -> Self {
+            Self { content }
+        }
+        fn props(&self) -> &Vec<Node> {
+            &self.content
+        }
+        fn set_props(&mut self, content: Vec<Node>) {
+            self.content = content;
+        }
+        fn view(&self) -> Node {
+            Node::column("frame", self.content.clone())
+        }
+        fn update(&mut self, _event: Event) {}
+    }
+
+    /// Hands its child `counted`'s output to its other child, `frame`.
+    struct Handing;
+
+    impl Component for Handing {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            unreachable!()
+        }
+        fn update(&mut self, _event: Event) {}
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let counted = context.child::<Counted>("counted");
+            let frame = context.child_with_props::<Frame, _>("frame", vec![counted], Frame::new);
+            Node::column("handing", [frame])
+        }
+    }
+
+    // A child's output its parent handed to another child is resolved as the
+    // child last rendered it, not as the container's resolved copy holds it,
+    // when the parent's resolved output is rebuilt without the parent or the
+    // container rendering (U20b fix round 4: the gallery's sectioned grid).
+    #[test]
+    fn a_child_shown_inside_another_childs_output_resolves_as_it_last_rendered() {
+        let mut tree = ComponentTree::new(Handing);
+        let counted = NodeId::from_key("counted");
+        let shows = |tree: &ComponentTree, text: &str| format!("{:?}", tree.view()).contains(text);
+        assert!(tree.dispatch(Event::Click { target: counted }));
+        assert!(shows(&tree, "clicks 1"));
+        // Nothing reads the scheme, so this re-resolves without a render.
+        tree.set_environment(&crate::environment::keys::COLOR_SCHEME, crate::ColorScheme::Dark);
+        assert!(shows(&tree, "clicks 1"), "the handed output is current");
+    }
+}
