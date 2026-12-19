@@ -323,6 +323,13 @@ fn every_property_has_a_case() {
     for property in StyleProperty::ALL {
         assert!(covered.contains(property), "`{property}` has no equivalence case");
     }
+    // Plan Task 2.2 step 3: one case per property, so the count of cases is
+    // the count of properties the vocabulary documents.
+    let mut distinct = covered.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), covered.len(), "a property has two cases");
+    assert_eq!(covered.len(), StyleProperty::ALL.len());
 }
 
 #[test]
