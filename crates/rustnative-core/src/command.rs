@@ -27,7 +27,7 @@
 //! assert_eq!(save.shortcut_label().as_deref(), Some("Ctrl+S"));
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::event::{KeyCode, KeyModifiers};
 use crate::identity::ComponentId;
@@ -243,59 +243,113 @@ impl Command {
     }
 }
 
+/// Where a declarer sits, for tree order: whether it is outside the view
+/// (those go last), its child indices from the window's root, its depth in
+/// the component tree, then — for one outside the view only — its key
+/// path, so the order does not depend on which declarer rendered last.
+pub(crate) type Place = (bool, Vec<usize>, usize, String);
+
+/// One command's declarations: each declarer's, with where it sits, and
+/// the declarers in tree order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Declarations {
+    by_owner: HashMap<ComponentId, (Place, Command)>,
+    in_order: BTreeSet<(Place, ComponentId)>,
+}
+
 /// Every command declared in a window's last render, with who declared it.
+///
+/// Kept by owner as well as by command, so a component that renders again
+/// costs its own declarations, not every declaration in the window
+/// (L3-F30): clearing an owner's declarations, declaring one, and placing
+/// a declarer in tree order are each about one entry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommandRegistry {
     /// Each command's declarations, in tree order once the window's view
     /// is placed ([`Self::order_by`]), so the one answering without a
     /// focus chain does not depend on which declarer rendered last.
-    declared: HashMap<CommandId, Vec<(ComponentId, Command)>>,
-    order: Vec<CommandId>,
-    /// The commands more than one component declares: the only ones whose
-    /// declarations need ordering.
-    shared: Vec<CommandId>,
+    declared: HashMap<CommandId, Declarations>,
+    /// The commands each component declares.
+    owned: HashMap<ComponentId, Vec<CommandId>>,
+    /// The commands in first-declaration order, by when each was first
+    /// declared.
+    order: BTreeMap<u64, CommandId>,
+    first: HashMap<CommandId, u64>,
+    next: u64,
+    /// The components that declared since the last [`Self::order_by`]:
+    /// their place is not known yet.
+    unplaced: Vec<ComponentId>,
 }
+
+/// Where a declarer goes before it is placed: after every placed one.
+const UNPLACED: Place = (true, Vec::new(), 0, String::new());
 
 impl CommandRegistry {
     pub(crate) fn clear_owner(&mut self, owner: ComponentId) {
-        for declarations in self.declared.values_mut() {
-            declarations.retain(|(declarer, _)| *declarer != owner);
+        for id in self.owned.remove(&owner).unwrap_or_default() {
+            crate::perf::visit(1);
+            let Some(declarations) = self.declared.get_mut(&id) else { continue };
+            if let Some((place, _)) = declarations.by_owner.remove(&owner) {
+                declarations.in_order.remove(&(place, owner));
+            }
+            if declarations.by_owner.is_empty() {
+                self.declared.remove(&id);
+                if let Some(at) = self.first.remove(&id) {
+                    self.order.remove(&at);
+                }
+            }
         }
-        self.declared.retain(|_, declarations| !declarations.is_empty());
-        let declared = &self.declared;
-        self.order.retain(|id| declared.contains_key(id));
-        self.shared.retain(|id| declared.get(id).is_some_and(|all| all.len() > 1));
     }
 
     /// Records `owner`'s declaration of `command`.
     pub(crate) fn declare(&mut self, owner: ComponentId, command: Command) {
+        crate::perf::visit(1);
         let id = command.id;
         let declarations = self.declared.entry(id).or_default();
-        declarations.retain(|(declarer, _)| *declarer != owner);
-        declarations.push((owner, command));
-        if declarations.len() == 2 {
-            self.shared.push(id);
+        if let Some((_, declared)) = declarations.by_owner.get_mut(&owner) {
+            // Declared twice in one render: the last declaration counts.
+            *declared = command;
+            return;
         }
-        if !self.order.contains(&id) {
-            self.order.push(id);
+        declarations.by_owner.insert(owner, (UNPLACED, command));
+        declarations.in_order.insert((UNPLACED, owner));
+        self.owned.entry(owner).or_default().push(id);
+        self.unplaced.push(owner);
+        if !self.first.contains_key(&id) {
+            self.first.insert(id, self.next);
+            self.order.insert(self.next, id);
+            self.next += 1;
         }
     }
 
-    /// Puts each shared command's declarations in tree order: by `place`,
-    /// a declarer's child indices from the window's root, compared segment
-    /// by segment, then its depth in the component tree (a component that
-    /// renders a child's output as its own sits where the child does, and
-    /// comes first); a declarer not in the view goes last.
-    pub(crate) fn order_by<'a>(
+    /// Puts the declarations of each component that declared since the
+    /// last call, and of each of `moved` (whose place may have changed),
+    /// in tree order: by `place`, a declarer's child indices from the
+    /// window's root, compared segment by segment, then its depth in the
+    /// component tree (a component that renders a child's output as its
+    /// own sits where the child does, and comes first); a declarer not in
+    /// the view goes last.
+    pub(crate) fn order_by(
         &mut self,
-        place: impl Fn(ComponentId) -> Option<(&'a [usize], usize)>,
+        moved: impl IntoIterator<Item = ComponentId>,
+        place: impl Fn(ComponentId) -> Place,
     ) {
-        for id in &self.shared {
-            if let Some(declarations) = self.declared.get_mut(id) {
-                declarations.sort_by_key(|(owner, _)| {
-                    let place = place(*owner);
-                    (place.is_none(), place)
-                });
+        let mut owners = std::mem::take(&mut self.unplaced);
+        owners.extend(moved.into_iter().filter(|owner| self.owned.contains_key(owner)));
+        owners.sort_unstable();
+        owners.dedup();
+        for owner in owners {
+            let Some(ids) = self.owned.get(&owner) else { continue };
+            let now = place(owner);
+            for id in ids {
+                crate::perf::visit(1);
+                let Some(declarations) = self.declared.get_mut(id) else { continue };
+                let Some((was, _)) = declarations.by_owner.get_mut(&owner) else { continue };
+                if *was != now {
+                    let old = std::mem::replace(was, now.clone());
+                    declarations.in_order.remove(&(old, owner));
+                    declarations.in_order.insert((now.clone(), owner));
+                }
             }
         }
     }
@@ -311,9 +365,13 @@ impl CommandRegistry {
         let declarations = self.declared.get(&id)?;
         focus_chain
             .iter()
-            .find_map(|owner| declarations.iter().find(|(declarer, _)| declarer == owner))
-            .or_else(|| declarations.first())
-            .map(|(owner, command)| (*owner, command))
+            .find_map(|owner| {
+                declarations.by_owner.get(owner).map(|(_, command)| (*owner, command))
+            })
+            .or_else(|| {
+                let (_, owner) = declarations.in_order.first()?;
+                declarations.by_owner.get(owner).map(|(_, command)| (*owner, command))
+            })
     }
 
     /// The command a shortcut invokes, if any is declared and enabled.
@@ -324,7 +382,7 @@ impl CommandRegistry {
         modifiers: KeyModifiers,
         focus_chain: &[ComponentId],
     ) -> Option<(ComponentId, &Command)> {
-        self.order.iter().find_map(|id| {
+        self.order.values().find_map(|id| {
             let (owner, command) = self.resolve(*id, focus_chain)?;
             let matches = command.shortcut.is_some_and(|shortcut| shortcut.matches(key, modifiers));
             (matches && command.enabled).then_some((owner, command))
@@ -341,9 +399,7 @@ impl CommandRegistry {
     /// Every declared command, in first-declaration order — the palette a
     /// command-palette component lists (`C20-3`).
     pub fn commands(&self) -> impl Iterator<Item = &Command> {
-        self.order
-            .iter()
-            .filter_map(|id| self.declared.get(id)?.first().map(|(_, command)| command))
+        self.order.values().filter_map(|id| self.state(*id, &[]))
     }
 }
 
@@ -360,8 +416,11 @@ mod tests {
         registry.declare(second, Command::new(COPY, "Copy selection"));
         registry.declare(first, Command::new(COPY, "Copy"));
         let places: [(ComponentId, &[usize]); 2] = [(first, &[]), (second, &[0])];
-        registry.order_by(|owner| {
-            places.iter().find(|(id, _)| *id == owner).map(|(_, place)| (*place, 0))
+        registry.order_by([], |owner| {
+            places
+                .iter()
+                .find(|(id, _)| *id == owner)
+                .map_or(UNPLACED, |(_, place)| (false, place.to_vec(), 0, String::new()))
         });
         assert_eq!(registry.resolve(COPY, &[second]).map(|(owner, _)| owner), Some(second));
         assert_eq!(registry.resolve(COPY, &[]).map(|(owner, _)| owner), Some(first));

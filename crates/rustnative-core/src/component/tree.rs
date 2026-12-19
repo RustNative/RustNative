@@ -172,6 +172,20 @@ pub struct ComponentTree {
     /// child indices: found once by search, then checked and reused, so
     /// splicing a re-rendered child costs its path, not its parent's tree.
     placements: HashMap<ComponentId, Vec<usize>>,
+    /// Per component, its children whose output it handed to another
+    /// child (content given to a container) rather than placing it among
+    /// its own nodes: where that other child re-renders, the handed output
+    /// is put back as it last rendered. With each, the root it had when
+    /// handed (id, hidden, item index): what the other child's output
+    /// still holds, which a render of its own since may have changed.
+    handed: HashMap<ComponentId, Vec<Handed>>,
+    /// The window widths at which some declaration's condition starts to
+    /// hold (`md:` and the like), from every output rendered so far: a
+    /// resize crossing none of them changes no style.
+    breakpoints: std::collections::BTreeSet<u32>,
+    /// The components whose place the visibility walk recorded again since
+    /// their commands were last put in tree order.
+    placed_again: Vec<ComponentId>,
     generation: u64,
     next_component_id: u64,
     root_view: Option<Node>,
@@ -210,6 +224,10 @@ pub struct ComponentTree {
     /// Ancestors of dirty components in the pass in progress: reused, but
     /// with their dirty descendants' new output spliced in.
     on_path: HashSet<ComponentId>,
+    /// For each of `on_path`, its children that are dirty or on the path:
+    /// the only ones it visits, so a reused parent costs the children that
+    /// changed, not all it has (L3-F30).
+    path_children: HashMap<ComponentId, Vec<ComponentId>>,
     /// Whether the pass in progress renders every component.
     force_pass: bool,
     /// The window's root environment.
@@ -322,6 +340,9 @@ impl ComponentTree {
             above: HashMap::new(),
             binders: HashMap::new(),
             placements: HashMap::new(),
+            handed: HashMap::new(),
+            breakpoints: std::collections::BTreeSet::new(),
+            placed_again: Vec::new(),
             generation: 0,
             next_component_id: 1,
             root_view: None,
@@ -347,6 +368,7 @@ impl ComponentTree {
             parents: HashMap::new(),
             dirty: HashMap::new(),
             on_path: HashSet::new(),
+            path_children: HashMap::new(),
             force_pass: false,
             environment: Environment::new(),
             env_version: 0,
@@ -457,21 +479,27 @@ impl ComponentTree {
                 .expect("framework render generation space exhausted");
             let generation = self.generation;
             self.force_pass = force;
-            self.on_path = self.ancestors_of_dirty();
+            self.mark_path_of_dirty();
             let root = self.render_or_reuse(ComponentId::ROOT, generation);
             self.force_pass = false;
             self.on_path.clear();
+            self.path_children.clear();
             self.dirty.clear();
             self.root_view = Some(root);
             self.rebuild_node_owners();
             let rendered =
                 self.render_log.iter().map(|record| record.component).collect::<Vec<_>>();
             self.update_visibility_of(&rendered);
-            let (above, parents) = (&self.above, &self.parents);
-            self.commands.order_by(|owner| {
+            let (above, parents, paths) = (&self.above, &self.parents, &self.paths);
+            self.commands.order_by(self.placed_again.drain(..), |owner| {
                 let depth =
                     std::iter::successors(Some(owner), |id| parents.get(id).copied()).count();
-                above.get(&owner).map(|place| (place.path.as_slice(), depth))
+                match above.get(&owner) {
+                    Some(place) => (false, place.path.clone(), depth, String::new()),
+                    None => {
+                        (true, Vec::new(), depth, paths.get(&owner).cloned().unwrap_or_default())
+                    }
+                }
             });
             self.resolve_styles();
             self.commit_effects();
@@ -496,18 +524,22 @@ impl ComponentTree {
         self.dirty.entry(id).or_insert(cause);
     }
 
-    fn ancestors_of_dirty(&self) -> HashSet<ComponentId> {
-        let mut path = HashSet::new();
+    /// Marks the ancestors of dirty components on the path, recording for
+    /// each the children it leads to.
+    fn mark_path_of_dirty(&mut self) {
+        self.on_path.clear();
+        self.path_children.clear();
+        let mut seen = HashSet::new();
         for id in self.dirty.keys() {
             let mut current = *id;
-            while let Some(parent) = self.parents.get(&current) {
-                if !path.insert(*parent) {
-                    break;
-                }
-                current = *parent;
+            while seen.insert(current) {
+                crate::perf::visit(1);
+                let Some(parent) = self.parents.get(&current).copied() else { break };
+                self.path_children.entry(parent).or_default().push(current);
+                self.on_path.insert(parent);
+                current = parent;
             }
         }
-        path
     }
 
     /// Marks every component that read an environment value or preference
@@ -558,62 +590,53 @@ impl ComponentTree {
         if self.on_path.contains(&id) {
             // Clean itself, but a descendant is not: keep this component's
             // output and splice in each changed child's new output.
-            let (mut view, children) = {
+            let mut view = {
                 let entry = self
                     .components
                     .get_mut(&id)
                     .expect("component tree entry must exist while rendering");
                 entry.used_generation = generation;
-                (
-                    entry.view.clone().expect("checked above"),
-                    entry.children.values().copied().collect::<Vec<_>>(),
-                )
+                entry.view.clone().expect("checked above")
             };
+            // Only the children that changed: a clean child keeps its place
+            // and needs no mark, since only a rendered parent prunes.
+            let children = self.path_children.remove(&id).unwrap_or_default();
             let mut deepest = 0;
             for child in children {
-                if self.dirty.contains_key(&child) || self.on_path.contains(&child) {
-                    // The child's own previous output: what it set on its
-                    // root itself, as opposed to what this parent added.
-                    let previous_root = self
-                        .components
-                        .get(&child)
-                        .and_then(|entry| entry.view.as_ref())
-                        .map(|own| (own.id(), own.is_hidden(), own.item_index()));
-                    let previous_resolved = self
-                        .components
-                        .get(&child)
-                        .and_then(|entry| entry.resolved.as_ref())
-                        .map(|(_, own, _)| (own.is_hidden(), own.item_index()));
-                    let fresh = self.render_or_reuse(child, generation);
-                    let fresh_depth = fresh.depth();
-                    if let Some((previous_root, hidden, index)) = previous_root {
-                        // Where it was spliced last time, or else where
-                        // the visibility walk last found it below this
-                        // parent's root: a first splice need not search
-                        // the parent's whole output (L3-F30).
-                        let known = self.placements.get(&child).cloned().or_else(|| {
-                            let below = &self.above.get(&child)?.path;
-                            let parent = &self.above.get(&id)?.path;
-                            below.strip_prefix(parent.as_slice()).map(<[usize]>::to_vec)
-                        });
-                        if let Some(path) =
-                            replace_subtree(&mut view, previous_root, fresh, (hidden, index), known)
-                        {
-                            deepest = deepest.max(path.len() + fresh_depth);
-                            self.splice_resolved(
-                                id,
-                                child,
-                                previous_root,
-                                previous_resolved,
-                                &path,
-                            );
-                            self.placements.insert(child, path);
-                        } else {
-                            self.drop_resolved(id);
-                        }
+                // The child's own previous output: what it set on its
+                // root itself, as opposed to what this parent added.
+                let previous_root = self
+                    .components
+                    .get(&child)
+                    .and_then(|entry| entry.view.as_ref())
+                    .map(|own| (own.id(), own.is_hidden(), own.item_index()));
+                let previous_resolved = self
+                    .components
+                    .get(&child)
+                    .and_then(|entry| entry.resolved.as_ref())
+                    .map(|(_, own, _)| (own.is_hidden(), own.item_index()));
+                let fresh = self.render_or_reuse(child, generation);
+                let fresh_depth = fresh.depth();
+                if let Some((previous_root, hidden, index)) = previous_root {
+                    // Where it was spliced last time, or else where
+                    // the visibility walk last found it below this
+                    // parent's root: a first splice need not search
+                    // the parent's whole output (L3-F30).
+                    let known = self.placements.get(&child).cloned().or_else(|| {
+                        let below = &self.above.get(&child)?.path;
+                        let parent = &self.above.get(&id)?.path;
+                        below.strip_prefix(parent.as_slice()).map(<[usize]>::to_vec)
+                    });
+                    if let Some(path) =
+                        replace_subtree(&mut view, previous_root, fresh, (hidden, index), known)
+                    {
+                        deepest = deepest.max(path.len() + fresh_depth);
+                        self.splice_resolved(id, child, previous_root, previous_resolved, &path);
+                        self.place_handed(id, child, &path, &mut view);
+                        self.placements.insert(child, path);
+                    } else {
+                        self.drop_resolved(id);
                     }
-                } else {
-                    self.mark_used(child, generation);
                 }
             }
             // A deeper child spliced into a parent that fit can exceed it;
@@ -680,6 +703,65 @@ impl ComponentTree {
         }
     }
 
+    /// Drops the resolved outputs of `id`'s descendants, while `id`
+    /// renders: what it provides them changed how their styles resolve.
+    fn drop_resolved_below(&mut self, id: ComponentId) {
+        let mut pending = self
+            .pending_children
+            .get(&id)
+            .map(|children| children.values().copied().collect::<Vec<_>>())
+            .unwrap_or_default();
+        while let Some(component) = pending.pop() {
+            crate::perf::visit(1);
+            let Some(entry) = self.components.get_mut(&component) else { continue };
+            entry.resolved = None;
+            pending.extend(entry.children.values().copied());
+        }
+    }
+
+    /// After `child`'s new output was spliced into `id`'s `view` at
+    /// `path`, puts back the output of each child of `id` that `id` handed
+    /// to `child` (content given to a container), as that child last
+    /// rendered it: `child`'s output holds it as it was handed, which a
+    /// child re-rendered since has replaced. Looked for where it was last
+    /// placed, else within `child`'s output only.
+    fn place_handed(
+        &mut self,
+        id: ComponentId,
+        child: ComponentId,
+        path: &[usize],
+        view: &mut Node,
+    ) {
+        let Some(handed) = self.handed.get(&id) else { return };
+        let handed =
+            handed.iter().copied().filter(|(other, ..)| *other != child).collect::<Vec<_>>();
+        for (other, was, as_handed) in handed {
+            crate::perf::visit(1);
+            let known = self.placements.get(&other).cloned().or_else(|| {
+                let below = &self.above.get(&other)?.path;
+                let parent = &self.above.get(&id)?.path;
+                below.strip_prefix(parent.as_slice()).map(<[usize]>::to_vec)
+            });
+            let Some(within) = known.as_deref().and_then(|known| known.strip_prefix(path)) else {
+                continue;
+            };
+            let Some(own) = self.components.get(&other).and_then(|entry| entry.view.clone()) else {
+                continue;
+            };
+            let Some(at) = node_at_mut(view, path) else { continue };
+            // Its root as handed, which a render since may have changed:
+            // what the other child's output still holds.
+            let Some(found) = replace_subtree(at, was, own, as_handed, Some(within.to_vec()))
+            else {
+                continue;
+            };
+            let mut full = path.to_vec();
+            full.extend(found);
+            self.splice_resolved(id, other, was, Some(as_handed), &full);
+            self.placements.insert(other, full);
+        }
+    }
+
     /// Cuts `node`, `id`'s output, at [`Node::MAX_DEPTH`], recording
     /// [`RenderError::TooDeep`] when anything was cut.
     fn cut_too_deep(&mut self, id: ComponentId, node: &mut Node) {
@@ -706,6 +788,7 @@ impl ComponentTree {
     /// Sets `key` in this window's root environment. If the value changed,
     /// the components that read it re-render — and only they.
     pub fn set_environment<T: EnvValue>(&mut self, key: &EnvKey<T>, value: T) {
+        let width = self.env_at(None, &crate::environment::keys::WINDOW_WIDTH);
         self.env_version += 1;
         if self.environment.set(key, value, self.env_version) {
             #[expect(
@@ -713,8 +796,32 @@ impl ComponentTree {
                 reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
             )]
             let _ = self.render_pass(false);
-            self.reresolve_styles();
+            // Only a key a declaration resolves against changes a style,
+            // and a width only past a breakpoint some style uses: anything
+            // else costs the components that read it, not every style
+            // (L3-F30).
+            if self.restyles(key.name(), width) {
+                self.reresolve_styles();
+            }
         }
+    }
+
+    /// Whether the root environment's `name` changing — from window width
+    /// `width`, for the width — can change how a declaration resolves.
+    fn restyles(&self, name: &str, width: u32) -> bool {
+        use std::ops::Bound::{Excluded, Included};
+        if !STYLE_KEYS.contains(&name) {
+            return false;
+        }
+        if name != crate::environment::keys::WINDOW_WIDTH.name() {
+            return true;
+        }
+        let now = self.env_at(None, &crate::environment::keys::WINDOW_WIDTH);
+        // A condition from width `b` on holds at `w` when `w >= b`: it
+        // changes between two widths when the lower is below `b` and the
+        // higher is not.
+        let (low, high) = (width.min(now), width.max(now));
+        self.breakpoints.range((Excluded(low), Included(high))).next().is_some()
     }
 
     /// Folds every node's declarations into its typed properties
@@ -771,6 +878,15 @@ impl ComponentTree {
         let children = entry.children.values().copied().collect::<Vec<_>>();
         let mut below = HashMap::new();
         let mut known = HashMap::new();
+        let handed_as: HashMap<NodeId, (NodeId, (bool, Option<usize>))> = self
+            .handed
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter_map(|(child, was, own)| {
+                Some((self.components.get(child)?.view.as_ref()?.id(), (*was, *own)))
+            })
+            .collect();
         let mut styled = self.declaring.contains(&id);
         for child in children {
             let Some(resolved) = self.resolved_output(child) else { continue };
@@ -799,9 +915,12 @@ impl ComponentTree {
             // so this child's own resolved output replaces it.
             for (root, (fresh, own)) in below {
                 let at = known.remove(&root).flatten();
+                // Looked for by the root it had when handed, which the
+                // other child's output still holds.
+                let (was, own) = handed_as.get(&root).copied().unwrap_or((root, own));
                 // A child whose output this component left out has
                 // nowhere to go: not found is not an error.
-                replace_subtree(&mut node, root, fresh, own, at);
+                replace_subtree(&mut node, was, fresh, own, at);
             }
             node
         } else {
@@ -850,12 +969,14 @@ impl ComponentTree {
     /// application's other windows already have.
     pub(crate) fn inherit_environment(&mut self, environment: &Environment) {
         let mut changed = false;
+        let mut restyles = false;
         for (name, stored) in &environment.values {
             self.env_version += 1;
             let mut stored = stored.clone();
             stored.version = self.env_version;
             self.environment.values.insert(name, stored);
             changed = true;
+            restyles |= STYLE_KEYS.contains(name);
         }
         if changed {
             #[expect(
@@ -863,7 +984,9 @@ impl ComponentTree {
                 reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
             )]
             let _ = self.render_pass(false);
-            self.reresolve_styles();
+            if restyles {
+                self.reresolve_styles();
+            }
         }
     }
 
@@ -1768,23 +1891,19 @@ impl ComponentTree {
         }
         // Before any pass recurses through it (L3-F8).
         self.cut_too_deep(id, &mut node);
-        if let Some(previous) = self.provided_previous.remove(&id) {
-            // What this component provides below it changed a value styles
-            // resolve against: every resolved output may be stale.
-            let now = self.provided.get(&id);
-            if STYLE_KEYS.iter().any(|name| {
-                let before = previous.values.get(name).map(|stored| stored.version);
-                let after = now.and_then(|env| env.values.get(name)).map(|stored| stored.version);
-                before != after
-            }) {
-                self.style_rev += 1;
-            }
-        } else if self
-            .provided
-            .get(&id)
-            .is_some_and(|env| STYLE_KEYS.iter().any(|name| env.values.contains_key(name)))
-        {
-            self.style_rev += 1;
+        // What this component provides below it changed a value styles
+        // resolve against: the resolved outputs below it may be stale, and
+        // only those (its own is resolved again, since it rendered; its
+        // ancestors take it as a spliced child).
+        let previous = self.provided_previous.remove(&id);
+        let now = self.provided.get(&id);
+        if STYLE_KEYS.iter().any(|name| {
+            let version = |env: Option<&Environment>| {
+                env.and_then(|env| env.values.get(name)).map(|stored| stored.version)
+            };
+            version(previous.as_ref()) != version(now)
+        }) {
+            self.drop_resolved_below(id);
         }
         let child_node_ids = self
             .pending_children
@@ -1815,10 +1934,29 @@ impl ComponentTree {
             .flat_map(|children| children.values())
             .filter_map(|child| self.components.get(child)?.view.as_ref().map(Node::id))
             .collect::<HashSet<_>>();
-        if declares_own(&node, &child_roots) {
+        let (declares, reached) = walk_own(&node, &child_roots, &mut self.breakpoints);
+        if declares {
             self.declaring.insert(id);
         } else {
             self.declaring.remove(&id);
+        }
+        // The children whose output is not among this component's own
+        // nodes: handed to another child, or left out.
+        let handed = self
+            .pending_children
+            .get(&id)
+            .into_iter()
+            .flat_map(|children| children.values())
+            .filter_map(|child| {
+                let root = self.components.get(child)?.view.as_ref()?;
+                let placement = (root.is_hidden(), root.item_index());
+                (!reached.contains(&root.id())).then_some((*child, root.id(), placement))
+            })
+            .collect::<Vec<_>>();
+        if handed.is_empty() {
+            self.handed.remove(&id);
+        } else {
+            self.handed.insert(id, handed);
         }
         entry.view = Some(node.clone());
         entry.resolved = None;
@@ -2058,6 +2196,7 @@ impl ComponentTree {
         self.binders.remove(&id);
         self.hidden.remove(&id);
         self.placements.remove(&id);
+        self.handed.remove(&id);
         self.parents.remove(&id);
         self.dirty.remove(&id);
         self.provided.remove(&id);
@@ -2105,6 +2244,10 @@ impl Drop for ComponentTree {
 
 /// The first panic a teardown caught, to resume once it has finished.
 type Failed = Option<Box<dyn Any + Send>>;
+
+/// A child whose output its parent handed to another child, with the root
+/// it had then: id, and hidden and item index as it set them itself.
+type Handed = (ComponentId, NodeId, (bool, Option<usize>));
 
 fn keep_first(failure: &mut Failed, outcome: std::thread::Result<()>) {
     if let Err(payload) = outcome {
@@ -2263,20 +2406,42 @@ const STYLE_KEYS: [&str; 6] = [
     crate::environment::keys::TEXT_SCALE.name(),
 ];
 
-/// Whether any node of `node` that its own component authored — stopping
-/// at `child_roots`, the roots of its children's outputs — declares a
-/// style.
-fn declares_own(node: &Node, child_roots: &HashSet<NodeId>) -> bool {
+/// Walks the nodes of `node` that its own component authored, stopping at
+/// `child_roots`, the roots of its children's outputs: whether any declares
+/// a style, and which of `child_roots` it reaches. Adds the window widths
+/// its declarations' conditions start to hold at to `breakpoints`.
+fn walk_own(
+    node: &Node,
+    child_roots: &HashSet<NodeId>,
+    breakpoints: &mut std::collections::BTreeSet<u32>,
+) -> (bool, HashSet<NodeId>) {
+    let mut declares = false;
+    let mut reached = HashSet::new();
+    // A component rendering a child's output as its own authors nothing.
+    if child_roots.contains(&node.id()) {
+        reached.insert(node.id());
+        return (declares, reached);
+    }
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         crate::perf::visit(1);
-        if !node.declarations().is_empty() {
-            return true;
+        for set in node.declarations() {
+            declares = true;
+            for declaration in set.declarations() {
+                if let Some(width) = declaration.condition.min_width {
+                    breakpoints.insert(width);
+                }
+            }
         }
-        pending
-            .extend(node.child_nodes().iter().filter(|child| !child_roots.contains(&child.id())));
+        for child in node.child_nodes() {
+            if child_roots.contains(&child.id()) {
+                reached.insert(child.id());
+            } else {
+                pending.push(child);
+            }
+        }
     }
-    false
+    (declares, reached)
 }
 
 /// Resolves the nodes of one component's output that it authored, against
@@ -2361,14 +2526,14 @@ fn replace_subtree(
     crate::perf::visit(path.len());
     let mut at = root;
     for index in &path {
-        at = &mut at.child_nodes_mut()[*index];
+        at = at.child_node_mut(*index)?;
     }
     *at = keep_placement(at, fresh, own);
     Some(path)
 }
 
 /// The node at `path` (child indices) below `root`, if there is one.
-fn node_at<'a>(root: &'a Node, path: &[usize]) -> Option<&'a Node> {
+pub(super) fn node_at<'a>(root: &'a Node, path: &[usize]) -> Option<&'a Node> {
     crate::perf::visit(path.len());
     path.iter().try_fold(root, |node, index| node.child_nodes().get(*index))
 }
@@ -2376,7 +2541,7 @@ fn node_at<'a>(root: &'a Node, path: &[usize]) -> Option<&'a Node> {
 /// The node at `path` below `root`, if there is one.
 fn node_at_mut<'a>(root: &'a mut Node, path: &[usize]) -> Option<&'a mut Node> {
     crate::perf::visit(path.len());
-    path.iter().try_fold(root, |node, index| node.child_nodes_mut().get_mut(*index))
+    path.iter().try_fold(root, |node, index| node.child_node_mut(*index))
 }
 
 /// The child indices leading from `root` to the node `target`, found

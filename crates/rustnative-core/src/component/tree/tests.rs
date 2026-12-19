@@ -532,16 +532,18 @@ mod handed {
         }
     }
 
-    /// A container that shows the content its parent hands it.
+    /// A container that shows the content its parent hands it, and a
+    /// button of its own that counts its clicks: it re-renders alone too.
     struct Frame {
         content: Vec<Node>,
+        clicks: u32,
     }
 
     impl Component for Frame {
         type Props = Vec<Node>;
         type Message = ();
         fn new(content: Vec<Node>) -> Self {
-            Self { content }
+            Self { content, clicks: 0 }
         }
         fn props(&self) -> &Vec<Node> {
             &self.content
@@ -550,9 +552,15 @@ mod handed {
             self.content = content;
         }
         fn view(&self) -> Node {
-            Node::column("frame", self.content.clone())
+            let mut children = vec![Node::button("frame-button", format!("frame {}", self.clicks))];
+            children.extend(self.content.iter().cloned());
+            Node::column("frame", children)
         }
-        fn update(&mut self, _event: Event) {}
+        fn update(&mut self, event: Event) {
+            if matches!(event, Event::Click { .. }) {
+                self.clicks += 1;
+            }
+        }
     }
 
     /// Hands its child `counted`'s output to its other child, `frame`.
@@ -593,5 +601,59 @@ mod handed {
         // Nothing reads the scheme, so this re-resolves without a render.
         tree.set_environment(&crate::environment::keys::COLOR_SCHEME, crate::ColorScheme::Dark);
         assert!(shows(&tree, "clicks 1"), "the handed output is current");
+    }
+
+    // A container that re-renders alone keeps showing the content handed
+    // to it as that content last rendered, not as it was handed (U20b
+    // re-review 4, finding 4).
+    #[test]
+    fn a_container_rendering_alone_shows_handed_content_as_it_last_rendered() {
+        let mut tree = ComponentTree::new(Handing);
+        let shows = |tree: &ComponentTree, text: &str| format!("{:?}", tree.view()).contains(text);
+        assert!(tree.dispatch(Event::Click { target: NodeId::from_key("counted") }));
+        assert!(shows(&tree, "clicks 1"));
+        assert!(tree.dispatch(Event::Click { target: NodeId::from_key("frame-button") }));
+        assert!(shows(&tree, "frame 1"));
+        assert!(shows(&tree, "clicks 1"), "the handed content is current: {:?}", tree.view());
+        assert!(tree.dispatch(Event::Click { target: NodeId::from_key("counted") }));
+        assert!(shows(&tree, "clicks 2") && shows(&tree, "frame 1"));
+    }
+
+    /// A label whose class holds from a breakpoint on.
+    struct Wide;
+
+    impl Component for Wide {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("wide", "wide").with_class(crate::classes!("md:font-semibold"))
+        }
+        fn update(&mut self, _event: Event) {}
+    }
+
+    // A resize re-resolves styles when it crosses a breakpoint a style uses,
+    // and only then (U20b re-review 4, finding 1).
+    #[test]
+    fn a_resize_across_a_breakpoint_resolves_again() {
+        use crate::environment::keys::WINDOW_WIDTH;
+        let mut tree = ComponentTree::new(Wide);
+        tree.set_environment(&WINDOW_WIDTH, 600);
+        let narrow = format!("{:?}", tree.view());
+        tree.set_environment(&WINDOW_WIDTH, 700);
+        assert_eq!(format!("{:?}", tree.view()), narrow, "below the breakpoint");
+        tree.set_environment(&WINDOW_WIDTH, 900);
+        let wide = format!("{:?}", tree.view());
+        assert_ne!(wide, narrow, "past it");
+        tree.set_environment(&WINDOW_WIDTH, 1_000);
+        assert_eq!(format!("{:?}", tree.view()), wide);
+        tree.set_environment(&WINDOW_WIDTH, 500);
+        assert_eq!(format!("{:?}", tree.view()), narrow, "below it again");
     }
 }

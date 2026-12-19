@@ -9,7 +9,9 @@
 //! whole-tree pass anywhere shows as visits growing with the window. The
 //! time is printed beside them. A change that resizes its node reflows
 //! whatever shares its space, which is more work and is budgeted
-//! separately.
+//! separately. A flat list ten times longer, with and without every row
+//! declaring one command, shows a parent's width and the command
+//! bookkeeping (U20b re-review 4).
 
 #![allow(
     clippy::unwrap_used,
@@ -433,4 +435,135 @@ fn one_click_on_a_styled_cell_visits_about_as_many_nodes_in_a_window_ten_times_l
 #[test]
 fn one_click_that_inserts_or_removes_a_node_visits_about_as_many_in_a_window_ten_times_larger() {
     visits_ten_times_larger(Mode::Toggle);
+}
+
+const SHARED: rustnative_core::CommandId = rustnative_core::CommandId::new("budget.shared");
+
+/// One row of a flat list (U20b re-review 4): a button whose text counts
+/// its clicks, which may declare the command every row declares.
+struct ListRow {
+    props: (usize, bool),
+    clicks: u32,
+}
+
+impl Component for ListRow {
+    type Props = (usize, bool);
+    type Message = ();
+    fn new(props: (usize, bool)) -> Self {
+        Self { props, clicks: 0 }
+    }
+    fn props(&self) -> &(usize, bool) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (usize, bool)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.clicks += 1;
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (index, declares) = self.props;
+        if declares {
+            context.command(rustnative_core::Command::new(SHARED, "Shared"));
+        }
+        Node::button(format!("row{index}"), format!("row {index}#{}", self.clicks % 10))
+    }
+}
+
+/// A flat list of rows: a parent whose width grows with the window.
+struct List {
+    props: (usize, bool),
+}
+
+impl Component for List {
+    type Props = (usize, bool);
+    type Message = ();
+    fn new(props: (usize, bool)) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &(usize, bool) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (usize, bool)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (rows, declares) = self.props;
+        let rows = (0..rows)
+            .map(|index| {
+                context.child_with_props::<ListRow, _>(
+                    format!("r{index}"),
+                    (index, declares),
+                    ListRow::new,
+                )
+            })
+            .collect::<Vec<_>>();
+        Node::column("list", rows)
+    }
+}
+
+/// The costliest of ten clicks on the fourth row of a list of `rows`: its
+/// visits and its allocations.
+fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize, usize) {
+    let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = HeadlessApp::launch(Window::new("budget", Size::new(4000, 3000)), move || {
+        List::new((rows, declares))
+    });
+    let nodes = app.realized().nodes().count();
+    let target: NodeId = app
+        .realized()
+        .nodes()
+        .find(|node| node.text.as_deref().is_some_and(|text| text.starts_with("row 3#")))
+        .expect("the fourth row")
+        .id;
+    let (mut visits, mut allocations) = (0, 0);
+    for _ in 0..10 {
+        let before = ALLOCATIONS.load(Ordering::Relaxed);
+        let _before_this_click = perf::take_visits();
+        app.dispatch(Event::Click { target });
+        visits = visits.max(perf::take_visits());
+        allocations = allocations.max(ALLOCATIONS.load(Ordering::Relaxed) - before);
+    }
+    let text = app.realized().get(target).and_then(|node| node.text.clone()).unwrap_or_default();
+    assert!(text.ends_with("#0"), "the clicks rendered: {text}");
+    (nodes, visits, allocations)
+}
+
+/// A click in a flat list ten times longer: a parent's width is not the
+/// click's cost (U20b re-review 4), with or without every row declaring
+/// the same command.
+fn list_ten_times_longer(declares: bool) {
+    let (small_nodes, small, small_allocations) = one_click_in_a_list(1_000, declares);
+    let (large_nodes, large, large_allocations) = one_click_in_a_list(10_000, declares);
+    println!(
+        "list (declares: {declares}): {small_nodes} nodes {small} visits {small_allocations} allocations; \
+         {large_nodes} nodes {large} visits {large_allocations} allocations"
+    );
+    assert!(large_nodes > 9 * small_nodes);
+    if cfg!(debug_assertions) {
+        assert!(small > 0, "the click was counted");
+        assert!(
+            ratio(small, large) <= 1.5,
+            "declares {declares}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
+        );
+    }
+}
+
+#[test]
+fn one_click_in_a_list_ten_times_longer_visits_about_as_many_nodes() {
+    list_ten_times_longer(false);
+}
+
+#[test]
+fn one_click_in_a_list_whose_rows_declare_a_command_visits_about_as_many_nodes() {
+    list_ten_times_longer(true);
 }

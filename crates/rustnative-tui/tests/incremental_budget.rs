@@ -5,7 +5,10 @@
 //! component runtime, the snapshot and diff, layout, the realization, the
 //! paint, and the hit test. Work is counted in node visits
 //! (`rustnative_core::perf::visit`), deterministic on any machine; a
-//! whole-tree pass anywhere shows as visits growing with the window.
+//! whole-tree pass anywhere shows as visits growing with the window. A
+//! flat list ten times longer, with and without every row declaring one
+//! command, shows a parent's width and the command bookkeeping (U20b
+//! re-review 4).
 
 #![allow(
     clippy::unwrap_used,
@@ -207,4 +210,130 @@ fn one_click_on_a_styled_cell_visits_about_as_many_nodes_in_a_window_ten_times_l
 #[test]
 fn one_click_that_inserts_or_removes_a_node_visits_about_as_many_in_a_window_ten_times_larger() {
     ten_times_larger(Mode::Toggle);
+}
+
+const SHARED: rustnative_core::CommandId = rustnative_core::CommandId::new("budget.shared");
+
+/// One row of a flat list (U20b re-review 4): a button whose text counts
+/// its clicks, which may declare the command every row declares.
+struct ListRow {
+    props: (usize, bool),
+    clicks: u32,
+}
+
+impl Component for ListRow {
+    type Props = (usize, bool);
+    type Message = ();
+    fn new(props: (usize, bool)) -> Self {
+        Self { props, clicks: 0 }
+    }
+    fn props(&self) -> &(usize, bool) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (usize, bool)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.clicks += 1;
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (index, declares) = self.props;
+        if declares {
+            context.command(rustnative_core::Command::new(SHARED, "Shared"));
+        }
+        Node::button(format!("row{index}"), format!("row {index}#{}", self.clicks % 10))
+    }
+}
+
+/// A flat list of rows: a parent whose width grows with the window.
+struct List {
+    props: (usize, bool),
+}
+
+impl Component for List {
+    type Props = (usize, bool);
+    type Message = ();
+    fn new(props: (usize, bool)) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &(usize, bool) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (usize, bool)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (rows, declares) = self.props;
+        let rows = (0..rows)
+            .map(|index| {
+                context.child_with_props::<ListRow, _>(
+                    format!("r{index}"),
+                    (index, declares),
+                    ListRow::new,
+                )
+            })
+            .collect::<Vec<_>>();
+        Node::column("list", rows)
+    }
+}
+
+/// The visits of the costliest of five clicks on the fourth row of a list
+/// of `rows`.
+fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
+    let mut terminal =
+        TuiHarness::launch(common::window("budget"), 80, 24, move || List::new((rows, declares)));
+    terminal.session_mut().set_motion_preference(MotionPreference::Reduced);
+    terminal.settle();
+    let nodes = terminal.model().nodes().count();
+    let cells = terminal.node("row3").expect("the fourth row is shown").visible_cells;
+    let (column, row) = (u16::try_from(cells.x).unwrap(), u16::try_from(cells.y).unwrap());
+    let mut most = 0;
+    for _ in 0..5 {
+        let _before_this_click = perf::take_visits();
+        terminal.click(column, row);
+        most = most.max(perf::take_visits());
+    }
+    let text = terminal.node("row3").and_then(|node| node.text).unwrap_or_default();
+    assert!(text.ends_with("#5"), "the clicks rendered: {text}");
+    (nodes, most)
+}
+
+/// A click in a flat list ten times longer: a parent's width is not the
+/// click's cost (U20b re-review 4), with or without every row declaring
+/// the same command.
+fn list_ten_times_longer(declares: bool) {
+    let (small_nodes, small) = one_click_in_a_list(1_000, declares);
+    let (large_nodes, large) = one_click_in_a_list(10_000, declares);
+    println!(
+        "list (declares: {declares}): {small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits"
+    );
+    assert!(large_nodes > 9 * small_nodes);
+    if cfg!(debug_assertions) {
+        assert!(small > 0, "the click was counted");
+        #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+        let ratio = large as f64 / small as f64;
+        assert!(
+            ratio <= 1.5,
+            "declares {declares}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
+        );
+    }
+}
+
+#[test]
+fn one_click_in_a_list_ten_times_longer_visits_about_as_many_nodes() {
+    list_ten_times_longer(false);
+}
+
+#[test]
+fn one_click_in_a_list_whose_rows_declare_a_command_visits_about_as_many_nodes() {
+    list_ten_times_longer(true);
 }

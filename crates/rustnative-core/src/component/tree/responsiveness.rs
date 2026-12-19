@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::{Above, Called, ComponentTree, RenderCause};
+use super::{Above, Called, ComponentTree, RenderCause, node_at};
 use crate::identity::ComponentId;
 use crate::node::Node;
 use crate::scheduler::TaskHandle;
@@ -126,15 +126,44 @@ impl ComponentTree {
         };
         let tops = set.iter().copied().filter(|id| top(*id)).collect::<Vec<_>>();
         for id in tops {
-            let Some(view) = self.components.get(&id).and_then(|entry| entry.view.clone()) else {
+            let Some(own) = self.components.get(&id).and_then(|entry| entry.view.clone()) else {
                 continue;
             };
+            // Walked as it sits in the assembled view: its own output holds
+            // content handed to it as it was handed, which the assembled
+            // view has since replaced with the giver's current output.
+            let view = self
+                .above
+                .get(&id)
+                .and_then(|above| {
+                    let root = self.components.get(&ComponentId::ROOT)?.view.as_ref()?;
+                    node_at(root, &above.path)
+                })
+                .filter(|placed| placed.id() == own.id())
+                .cloned()
+                .unwrap_or(own);
             // A component its parent leaves out of the assembled view (a
             // parent rendering another child's output as its own) is placed
             // nowhere: nothing of it is walked, and it shares the visibility
             // of its nearest placed ancestor.
             let above = self.above.get(&id).cloned();
+            // With the children its parent handed it (content given to a
+            // container), whose place is in its output, not their parent's.
             let mut scope = vec![id];
+            // Each one placed inside it last time, or placed nowhere.
+            if let Some(handed) = self.parents.get(&id).and_then(|parent| self.handed.get(parent)) {
+                let inside = |child: &ComponentId| match (self.above.get(child), &above) {
+                    (None, _) => true,
+                    (Some(placed), Some(here)) => placed.path.starts_with(&here.path),
+                    (Some(_), None) => false,
+                };
+                scope.extend(
+                    handed
+                        .iter()
+                        .map(|(child, ..)| *child)
+                        .filter(|child| *child != id && inside(child)),
+                );
+            }
             let mut index = 0;
             while let Some(component) = scope.get(index).copied() {
                 index += 1;
@@ -247,6 +276,8 @@ impl ComponentTree {
         for (owner, place) in placed {
             self.above.insert(owner, place);
         }
+        // Their commands are put in tree order again from where they are.
+        self.placed_again.extend_from_slice(scope);
         // A component that authors no node of its own shares its parent's
         // visibility; one outside the walk keeps what it had.
         let in_scope: HashSet<ComponentId> = scope.iter().copied().collect();

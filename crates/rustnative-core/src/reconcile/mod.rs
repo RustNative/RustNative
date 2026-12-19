@@ -7,6 +7,7 @@ mod snapshot;
 
 #[cfg(test)]
 pub(crate) use diff::WORK;
+pub(crate) use diff::only_text_can_move;
 pub(crate) use diff::tally;
 pub use diff::{TreeDiff, TreeOp};
 pub use snapshot::{TreeNode, TreeSnapshot};

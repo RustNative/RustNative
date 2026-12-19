@@ -46,7 +46,7 @@ use super::geometry::{Alignment, EdgeInsets, Overflow, Rect, Size, SizeMode};
 use super::measure::{DefaultIntrinsicMeasurer, IntrinsicMeasurer};
 use crate::identity::NodeId;
 use crate::node::NodeKind;
-use crate::reconcile::{TreeDiff, TreeNode, TreeOp, TreeSnapshot, tally};
+use crate::reconcile::{TreeDiff, TreeNode, TreeOp, TreeSnapshot, only_text_can_move, tally};
 use crate::virtualization::{Axis, ExtentCache, ItemExtent, VirtualListStyle};
 
 /// Whether the most recent tree diff requires a full relayout.
@@ -442,7 +442,8 @@ impl LayoutEngine {
             size.height.min(i32::MAX as u32) as i32,
         );
 
-        let pass = Pass {
+        let recheck = std::mem::take(&mut cache.recheck);
+        let mut pass = Pass {
             snapshot,
             measurer,
             extents,
@@ -455,6 +456,26 @@ impl LayoutEngine {
             path,
             keep,
         };
+        // A leaf that measures as it did keeps its place, and so does
+        // everything around it: neither it nor its siblings are visited.
+        for id in recheck {
+            let Some(node) = snapshot.get(id) else { continue };
+            if pass.measures_as_before(node) {
+                continue;
+            }
+            let mut current = Some(id);
+            while let Some(at) = current {
+                tally(1);
+                if !pass.path.insert(at) {
+                    break;
+                }
+                if at != id {
+                    pass.widths.borrow_mut().remove(&at);
+                    pass.heights.borrow_mut().remove(&at);
+                }
+                current = snapshot.get(at).and_then(|node| node.parent);
+            }
+        }
         pass.layout_node(root, root_rect, &mut cache.result);
         cache.widths = pass.widths.into_inner();
         cache.heights = pass.heights.into_inner();
@@ -497,6 +518,10 @@ pub struct LayoutCache {
     /// touched nodes and their ancestors, and the nodes removed.
     pending: HashSet<NodeId>,
     removed: HashSet<NodeId>,
+    /// The leaves absorbed diffs changed in nothing but maybe their text:
+    /// measured again first, and laid out with what sits above them only
+    /// if they measure differently.
+    recheck: Vec<NodeId>,
 }
 
 impl LayoutCache {
@@ -556,6 +581,14 @@ impl LayoutCache {
         let mut touched = Vec::new();
         for operation in diff.operations() {
             match operation {
+                TreeOp::Update(node)
+                    if is_leaf(node.kind)
+                        && diff
+                            .previous(node.id)
+                            .is_some_and(|previous| only_text_can_move(previous, node)) =>
+                {
+                    self.recheck.push(node.id);
+                }
                 TreeOp::Insert(node) | TreeOp::Update(node) => {
                     touched.push(node.id);
                     if node.virtualization.is_some() {
@@ -606,6 +639,11 @@ impl LayoutCache {
             }
         }
     }
+}
+
+/// Whether nodes of `kind` have no children to lay out.
+const fn is_leaf(kind: NodeKind) -> bool {
+    !matches!(kind, NodeKind::Column | NodeKind::Row)
 }
 
 /// One layout pass: its inputs, and what it has already measured.
@@ -1196,6 +1234,25 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 natural
             }
         }
+    }
+
+    /// Whether `node` measures again as it last did, at each width it was
+    /// asked about (its cached sizes replaced by the new ones). One never
+    /// measured placed nothing by its size.
+    fn measures_as_before(&self, node: &TreeNode) -> bool {
+        let width = self.widths.borrow_mut().remove(&node.id);
+        let heights = self.heights.borrow_mut().remove(&node.id);
+        let same_width = width.is_none_or(|width| self.natural_width(node) == width);
+        // Each its own question: all are asked, so all are cached again.
+        let same_heights = heights
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|(asked, height)| self.natural_height(node, *asked) == *height)
+            .filter(|same| !same)
+            .count()
+            == 0;
+        same_width && same_heights
     }
 
     /// A node's natural box width: its `Fixed` width if it states one,

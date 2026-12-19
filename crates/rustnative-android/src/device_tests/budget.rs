@@ -6,7 +6,9 @@
 //! counted in node visits (`rustnative_core::perf::visit`, debug builds);
 //! a whole-tree pass anywhere shows as visits growing with the window.
 //! Real views keep the windows at about 10^2 and 10^3 nodes, as on Windows
-//! and GTK.
+//! and GTK. A flat list ten times longer, with and without every row
+//! declaring one command, shows a parent's width and the command
+//! bookkeeping (U20b re-review 4).
 
 use rustnative_core::{
     Application, Component, ComponentContext, Event, LayoutStyle, Node, RowStyle, Size, SizeMode,
@@ -217,4 +219,137 @@ pub(super) fn one_tap_that_inserts_or_removes_a_node_visits_about_as_many_in_a_w
     _: &Instrumentation,
 ) {
     ten_times_larger(Mode::Toggle);
+}
+
+const SHARED: rustnative_core::CommandId = rustnative_core::CommandId::new("budget.shared");
+
+/// One row of a flat list (U20b re-review 4): a button whose text counts
+/// its clicks, which may declare the command every row declares.
+struct ListRow {
+    props: (usize, bool),
+    clicks: u32,
+}
+
+impl Component for ListRow {
+    type Props = (usize, bool);
+    type Message = ();
+    fn new(props: (usize, bool)) -> Self {
+        Self { props, clicks: 0 }
+    }
+    fn props(&self) -> &(usize, bool) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (usize, bool)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.clicks += 1;
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (index, declares) = self.props;
+        if declares {
+            context.command(rustnative_core::Command::new(SHARED, "Shared"));
+        }
+        Node::button(format!("row{index}"), format!("row {index}#{}", self.clicks % 10))
+    }
+}
+
+/// A flat list of rows: a parent whose width grows with the window.
+struct List {
+    props: (usize, bool),
+}
+
+impl Component for List {
+    type Props = (usize, bool);
+    type Message = ();
+    fn new(props: (usize, bool)) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &(usize, bool) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (usize, bool)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (rows, declares) = self.props;
+        let rows = (0..rows)
+            .map(|index| {
+                context.child_with_props::<ListRow, _>(
+                    format!("r{index}"),
+                    (index, declares),
+                    ListRow::new,
+                )
+            })
+            .collect::<Vec<_>>();
+        Node::column("list", rows)
+    }
+}
+
+/// The nodes in the window, and the visits of the costliest of five taps
+/// on the fourth row of a list of `rows`.
+fn one_tap_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
+    let harness = Harness::launch(Application::new(
+        List::new((rows, declares)),
+        Window::new("budget", Size::new(360, 800)),
+    ));
+    let nodes = harness.with_registry(|registry| {
+        registry.windows[&WindowId::PRIMARY]
+            .renderer
+            .as_ref()
+            .map_or(0, |renderer| renderer.snapshot.len())
+    });
+    let view = harness.expect("row3");
+    let mut most = 0;
+    for _ in 0..5 {
+        let _before_this_tap = perf::take_visits();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the test asserts on the effect below, not on what the call returns"
+        )]
+        let _ = call(&view, "performClick", "()Z", &[]);
+        harness.pump();
+        most = most.max(perf::take_visits());
+    }
+    let text = harness.text("row3").unwrap_or_default();
+    assert!(text.ends_with("#5"), "the taps rendered: {text}");
+    (nodes, most)
+}
+
+/// A tap in a flat list ten times longer: a parent's width is not the
+/// tap's cost (U20b re-review 4).
+fn list_ten_times_longer(declares: bool) {
+    on_main(move || {
+        let (small_nodes, small) = one_tap_in_a_list(100, declares);
+        let (large_nodes, large) = one_tap_in_a_list(1_000, declares);
+        assert!(large_nodes > 9 * small_nodes);
+        if cfg!(debug_assertions) {
+            assert!(small > 0, "the tap was counted");
+            #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+            let ratio = large as f64 / small as f64;
+            assert!(
+                ratio <= 1.5,
+                "declares {declares}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
+            );
+        }
+    });
+}
+
+pub(super) fn one_tap_in_a_list_ten_times_longer_visits_about_as_many_nodes(_: &Instrumentation) {
+    list_ten_times_longer(false);
+}
+
+pub(super) fn one_tap_in_a_list_whose_rows_declare_a_command_visits_about_as_many_nodes(
+    _: &Instrumentation,
+) {
+    list_ten_times_longer(true);
 }

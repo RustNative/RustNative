@@ -6,6 +6,12 @@
 //! Work is counted in node visits (`rustnative_core::perf::visit`), which
 //! a whole-tree pass anywhere shows as visits growing with the tree. The
 //! backends' witnesses add layout and realization on top.
+//!
+//! U20b re-review 4 adds the shapes a ten-ary tree cannot show: a click in
+//! a flat list ten times longer (a clean parent's width), the same with
+//! every row declaring one command (the command registry's bookkeeping),
+//! a root environment change that no style reads, a resize that crosses
+//! no breakpoint, and a provider changing a style key for its subtree.
 
 #![allow(
     clippy::unwrap_used,
@@ -13,9 +19,10 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+use rustnative_core::environment::keys;
 use rustnative_core::{
-    Component, ComponentContext, ComponentTree, Event, LayoutStyle, Node, NodeId, RowStyle,
-    SizeMode, TreeSnapshot, classes, perf,
+    ColorScheme, Command, CommandId, Component, ComponentContext, ComponentTree, EnvKey, Event,
+    LayoutStyle, Node, NodeId, RowStyle, SizeMode, TreeSnapshot, classes, perf,
 };
 
 /// What a click on a cell changes besides its text.
@@ -204,4 +211,296 @@ fn one_click_on_a_styled_cell_visits_about_as_many_nodes_in_a_tree_ten_times_lar
 #[test]
 fn one_click_that_inserts_or_removes_a_node_visits_about_as_many_in_a_tree_ten_times_larger() {
     ten_times_larger(Mode::Toggle);
+}
+
+/// Whether `large` visits are about `small`: within half again, with a few
+/// visits of slack for a change so small that its count is a handful.
+fn about(small: usize, large: usize) -> bool {
+    #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+    let (small, large) = (small as f64, large as f64);
+    large <= 1.5 * small + 16.0
+}
+
+const SHARED: CommandId = CommandId::new("budget.shared");
+
+/// One row of a flat list: a button whose text counts its clicks, which
+/// may declare the command every row declares.
+struct Row {
+    props: (usize, bool),
+    clicks: u32,
+}
+
+impl Component for Row {
+    type Props = (usize, bool);
+    type Message = ();
+    fn new(props: (usize, bool)) -> Self {
+        Self { props, clicks: 0 }
+    }
+    fn props(&self) -> &(usize, bool) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (usize, bool)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.clicks += 1;
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (index, declares) = self.props;
+        if declares {
+            context.command(Command::new(SHARED, "Shared"));
+        }
+        Node::button(format!("row{index}"), format!("row {index}#{}", self.clicks % 10))
+    }
+}
+
+/// A flat list of `rows` rows.
+struct List {
+    props: (usize, bool),
+}
+
+impl Component for List {
+    type Props = (usize, bool);
+    type Message = ();
+    fn new(props: (usize, bool)) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &(usize, bool) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (usize, bool)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (rows, declares) = self.props;
+        let rows = (0..rows)
+            .map(|index| {
+                context.child_with_props::<Row, _>(format!("r{index}"), (index, declares), Row::new)
+            })
+            .collect::<Vec<_>>();
+        Node::column("list", rows)
+    }
+}
+
+/// The nodes and the costliest of five clicks on the fourth row of a list
+/// of `rows`, each followed by the snapshot's update.
+fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
+    let mut tree = ComponentTree::new(List::new((rows, declares)));
+    let mut snapshot = TreeSnapshot::default();
+    let _first = snapshot.update(&tree.view(), Some(tree.theme())).unwrap();
+    let target: NodeId = snapshot
+        .nodes()
+        .find(|node| node.text.as_deref().is_some_and(|text| text.starts_with("row 3#")))
+        .expect("the target row")
+        .id;
+    let mut most = 0;
+    for _ in 0..5 {
+        let _before_this_click = perf::take_visits();
+        assert!(tree.dispatch(Event::Click { target }));
+        let view = tree.view();
+        let _diff = snapshot.update(&view, Some(tree.theme())).unwrap();
+        most = most.max(perf::take_visits());
+    }
+    let text = snapshot.get(target).and_then(|node| node.text.clone()).unwrap_or_default();
+    assert!(text.ends_with("#5"), "the clicks rendered: {text}");
+    if declares {
+        assert!(tree.commands().resolve(SHARED, &[]).is_some(), "the rows declare the command");
+    }
+    (snapshot.len(), most)
+}
+
+fn list_ten_times_longer(declares: bool) {
+    let (small_nodes, small) = one_click_in_a_list(1_000, declares);
+    let (large_nodes, large) = one_click_in_a_list(10_000, declares);
+    println!(
+        "list (declares: {declares}): {small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits"
+    );
+    assert!(large_nodes > 9 * small_nodes);
+    if cfg!(debug_assertions) {
+        assert!(small > 0, "the click was counted");
+        #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+        let ratio = large as f64 / small as f64;
+        assert!(
+            ratio <= 1.5,
+            "declares {declares}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
+        );
+    }
+}
+
+#[test]
+fn one_click_in_a_list_ten_times_longer_visits_about_as_many_nodes() {
+    list_ten_times_longer(false);
+}
+
+#[test]
+fn one_click_in_a_list_whose_rows_declare_a_command_visits_about_as_many_nodes() {
+    list_ten_times_longer(true);
+}
+
+/// A key no style reads.
+const APPLICATION: EnvKey<u32> = EnvKey::new("budget.application", || 0);
+
+/// What changes in the root environment.
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    /// A key no style reads.
+    Unread,
+    /// The window's width, crossing no breakpoint any style uses.
+    Width,
+}
+
+/// The visits of five root environment changes to a styled tree of
+/// `depth` levels, each followed by the snapshot's update.
+fn environment_change(depth: u32, change: Change) -> (usize, usize) {
+    let mut tree = ComponentTree::new(Root::new((depth, Mode::Styled)));
+    let mut snapshot = TreeSnapshot::default();
+    let _first = snapshot.update(&tree.view(), Some(tree.theme())).unwrap();
+    let mut most = 0;
+    for step in 1..=5 {
+        let _before_this_change = perf::take_visits();
+        match change {
+            Change::Unread => tree.set_environment(&APPLICATION, step),
+            Change::Width => tree.set_environment(&keys::WINDOW_WIDTH, 1_100 + step),
+        }
+        let view = tree.view();
+        let _diff = snapshot.update(&view, Some(tree.theme())).unwrap();
+        most = most.max(perf::take_visits());
+    }
+    (snapshot.len(), most)
+}
+
+fn environment_ten_times_larger(change: Change) {
+    let (small_nodes, small) = environment_change(3, change);
+    let (large_nodes, large) = environment_change(4, change);
+    println!(
+        "{change:?}: {small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits"
+    );
+    assert!(large_nodes > 9 * small_nodes);
+    if cfg!(debug_assertions) {
+        assert!(
+            about(small, large),
+            "{change:?}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
+        );
+    }
+}
+
+#[test]
+fn a_root_environment_change_no_style_reads_costs_the_same_in_a_tree_ten_times_larger() {
+    environment_ten_times_larger(Change::Unread);
+}
+
+#[test]
+fn a_resize_that_crosses_no_breakpoint_costs_the_same_in_a_tree_ten_times_larger() {
+    environment_ten_times_larger(Change::Width);
+}
+
+/// A panel that provides its own colour scheme to a small styled subtree,
+/// toggled by its button.
+struct Panel {
+    dark: bool,
+}
+
+impl Component for Panel {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { dark: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.dark = !self.dark;
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let scheme = if self.dark { ColorScheme::Dark } else { ColorScheme::Light };
+        context.provide_env(&keys::COLOR_SCHEME, scheme);
+        Node::column(
+            "panel",
+            [
+                Node::button("panel-toggle", "toggle the panel"),
+                Node::label("panel-text", "panel").with_class(classes!("dark:font-semibold")),
+            ],
+        )
+    }
+}
+
+/// A styled tree of `depth` levels beside a panel.
+struct Beside {
+    depth: u32,
+}
+
+impl Component for Beside {
+    type Props = u32;
+    type Message = ();
+    fn new(depth: u32) -> Self {
+        Self { depth }
+    }
+    fn props(&self) -> &u32 {
+        &self.depth
+    }
+    fn set_props(&mut self, depth: u32) {
+        self.depth = depth;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let props = ("n".to_owned(), self.depth, Mode::Styled);
+        let tree = context.child_with_props::<Block, _>("top", props, Block::new);
+        let panel = context.child::<Panel>("panel");
+        Node::column("beside", [tree, panel])
+    }
+}
+
+/// The visits of the costliest of five toggles of the panel's scheme.
+fn one_panel_toggle(depth: u32) -> (usize, usize) {
+    let mut tree = ComponentTree::new(Beside::new(depth));
+    let mut snapshot = TreeSnapshot::default();
+    let _first = snapshot.update(&tree.view(), Some(tree.theme())).unwrap();
+    let target: NodeId = snapshot
+        .nodes()
+        .find(|node| node.text.as_deref() == Some("toggle the panel"))
+        .expect("the panel's button")
+        .id;
+    let mut most = 0;
+    for _ in 0..5 {
+        let _before_this_toggle = perf::take_visits();
+        assert!(tree.dispatch(Event::Click { target }));
+        let view = tree.view();
+        let _diff = snapshot.update(&view, Some(tree.theme())).unwrap();
+        most = most.max(perf::take_visits());
+    }
+    (snapshot.len(), most)
+}
+
+#[test]
+fn a_provider_changing_a_style_key_costs_its_subtree_not_the_tree() {
+    let (small_nodes, small) = one_panel_toggle(3);
+    let (large_nodes, large) = one_panel_toggle(4);
+    println!("panel: {small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits");
+    assert!(large_nodes > 9 * small_nodes);
+    if cfg!(debug_assertions) {
+        assert!(small > 0, "the toggle was counted");
+        assert!(
+            about(small, large),
+            "{small} visits at {small_nodes} nodes, {large} at {large_nodes}"
+        );
+    }
 }

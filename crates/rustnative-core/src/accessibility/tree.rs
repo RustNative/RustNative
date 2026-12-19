@@ -136,7 +136,9 @@ impl AccessibilityTree {
     }
 
     /// Brings this projection up to date with `snapshot`, which `diff`
-    /// just brought to its current state (L3-F30): every node an operation
+    /// just brought to its current state (L3-F30): a node updated in place —
+    /// exposed or not as before, hidden or not as before, under the same
+    /// parent — has its element refreshed; every other node an operation
     /// touched is projected again with its subtree, and the element list of
     /// its nearest exposed ancestor is rebuilt; nothing else is visited.
     /// The result equals [`Self::from_snapshot`] of `snapshot`.
@@ -147,6 +149,23 @@ impl AccessibilityTree {
         for operation in diff.operations() {
             match operation {
                 TreeOp::Remove(node) => self.forget(node.id),
+                // Exposed as before, in the same place: its element alone
+                // changes, and no list does (a container's width is not
+                // the cost of one child's update, U20b re-review 4).
+                TreeOp::Update(node)
+                    if diff.previous(node.id).is_some_and(|previous| {
+                        previous.parent == node.parent
+                            && previous.hidden == node.hidden
+                            && (previous.accessibility.role() == AccessibilityRole::None)
+                                == (node.accessibility.role() == AccessibilityRole::None)
+                    }) =>
+                {
+                    if let Some(element) = self.nodes.get_mut(&node.id) {
+                        element.info = node.accessibility.clone();
+                        element.text.clone_from(&node.text);
+                        element.disabled = node.disabled;
+                    }
+                }
                 TreeOp::Insert(node) | TreeOp::Update(node) => touched.push(node.id),
                 TreeOp::Move { id, .. } => touched.push(*id),
             }

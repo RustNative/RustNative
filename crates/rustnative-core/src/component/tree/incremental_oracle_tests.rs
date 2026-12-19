@@ -46,6 +46,9 @@ struct Spec {
     /// Whether it authors no node of its own: it renders its first child
     /// component's output as its own.
     bare: bool,
+    /// Whether it hands its first child component's output to its second
+    /// child, which shows it inside its own (content given to a container).
+    hands: bool,
 }
 
 /// A style its root declares when `styled`.
@@ -63,28 +66,31 @@ thread_local! {
     static SPECS: RefCell<HashMap<String, Spec>> = RefCell::new(HashMap::new());
 }
 
+/// A component of the generated tree: its path, and the content its
+/// parent handed it.
 struct Part {
-    path: String,
+    props: (String, Vec<Node>),
 }
 
 impl Component for Part {
-    type Props = String;
+    type Props = (String, Vec<Node>);
     type Message = ();
-    fn new(path: String) -> Self {
-        Self { path }
+    fn new(props: (String, Vec<Node>)) -> Self {
+        Self { props }
     }
-    fn props(&self) -> &String {
-        &self.path
+    fn props(&self) -> &(String, Vec<Node>) {
+        &self.props
     }
-    fn set_props(&mut self, path: String) {
-        self.path = path;
+    fn set_props(&mut self, props: (String, Vec<Node>)) {
+        self.props = props;
     }
     fn view(&self) -> Node {
         unreachable!("rendered through `render`")
     }
     fn update(&mut self, _event: Event) {}
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        let spec = SPECS.with(|specs| specs.borrow().get(&self.path).cloned()).unwrap_or_default();
+        let (own_path, handed_in) = &self.props;
+        let spec = SPECS.with(|specs| specs.borrow().get(own_path).cloned()).unwrap_or_default();
         if let Some((command, enabled)) = spec.declares {
             context.command(Command::new(COMMANDS[command], "command").enabled(enabled));
         }
@@ -92,11 +98,19 @@ impl Component for Part {
         let mut children = (0..spec.buttons)
             .map(|index| Node::button(format!("b{index}"), "button"))
             .collect::<Vec<_>>();
-        for slot in &spec.children {
-            let path = format!("{}/{}", self.path, slot.key);
-            let child = context.child_with_props(slot.key.clone(), path, Part::new);
+        children.extend(handed_in.iter().cloned());
+        let hands = spec.hands && !spec.bare && spec.children.len() > 1;
+        let mut handed = Vec::new();
+        for (index, slot) in spec.children.iter().enumerate() {
+            let path = format!("{own_path}/{}", slot.key);
+            let given = if hands && index == 1 { std::mem::take(&mut handed) } else { Vec::new() };
+            let child = context.child_with_props(slot.key.clone(), (path, given), Part::new);
             if spec.bare && bare.is_none() {
                 bare = Some(child);
+                continue;
+            }
+            if hands && index == 0 {
+                handed.push(child);
                 continue;
             }
             let mut wrap = Node::column(format!("w{}", slot.key), [child])
@@ -218,7 +232,7 @@ fn install(specs: HashMap<String, Spec>) {
 /// inertness against the root-view walk.
 fn check(tree: &ComponentTree, backgrounded: bool) -> Result<(), TestCaseError> {
     let incremental = kept(tree);
-    let mut fresh = ComponentTree::new(Part::new("r".to_owned()));
+    let mut fresh = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
     fresh.set_backgrounded(backgrounded);
     prop_assert!(fresh.last_render_error().is_none());
     let full = kept(&fresh);
@@ -263,6 +277,7 @@ fn specs(path: String, depth: u32) -> BoxedStrategy<Vec<(String, Spec)>> {
                 declares: None,
                 styled: hidden && buttons == 0,
                 bare: disabled && buttons == 2,
+                hands: !disabled && buttons == 1,
                 buttons,
                 children: slots
                     .iter()
@@ -299,7 +314,7 @@ fn apply(
     let path = paths[at % paths.len()].clone();
     // A command's enabled state, toggled by the component declaring it
     // (or declared here, when nothing declares it yet).
-    if kind % 11 == 3 {
+    if kind % 13 == 3 {
         let command = value % 3;
         let mut declarers = specs
             .iter()
@@ -324,7 +339,7 @@ fn apply(
         return vec![path];
     }
     let Some(spec) = specs.get_mut(&path) else { return Vec::new() };
-    match kind % 11 {
+    match kind % 13 {
         0 => spec.hidden = !spec.hidden,
         1 => spec.disabled = !spec.disabled,
         2 => spec.command = if flag { Some(value % 3) } else { None },
@@ -362,6 +377,7 @@ fn apply(
             }
         }
         9 => spec.styled = !spec.styled,
+        10 | 11 => spec.hands = !spec.hands,
         _ => spec.bare = !spec.bare,
     }
     vec![path]
@@ -388,7 +404,7 @@ proptest! {
             }
         }
         install(specs.clone());
-        let mut live = ComponentTree::new(Part::new("r".to_owned()));
+        let mut live = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
         prop_assert!(live.last_render_error().is_none());
         check(&live, false)?;
         let mut next = 0;
@@ -435,7 +451,7 @@ fn a_click_under_a_container_whose_command_a_sibling_disabled_is_refused() {
     specs.insert("r/a".to_owned(), Spec { declares: Some((0, true)), ..Spec::default() });
     specs.insert("r/b".to_owned(), Spec { buttons: 1, ..Spec::default() });
     install(specs.clone());
-    let mut tree = ComponentTree::new(Part::new("r".to_owned()));
+    let mut tree = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
     let b = component_of(&tree, "r/b").expect("b is mounted");
     let button = tree
         .node_owners

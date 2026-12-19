@@ -13,7 +13,10 @@
 //! of them changes it.
 //!
 //! What is visited is the path to each change and the siblings along it,
-//! plus the changed subtrees themselves; the result is exactly what
+//! plus the changed subtrees themselves — and where a list was made from
+//! the one seen by changing some children in place (see
+//! `Node::changed_since`), those children alone rather than every sibling;
+//! the result is exactly what
 //! [`TreeSnapshot::from_node`] and [`TreeDiff::between`] would give, which
 //! `tests/property_tests.rs` checks over random edits.
 
@@ -132,6 +135,9 @@ impl TreeSnapshot {
         // Each container whose list was looked at: its list (None for one
         // that is no longer a container) and its children now.
         let mut lists: Vec<Relisted> = Vec::new();
+        // Each container whose list changed only at some children, which
+        // alone were visited: its list now, its children unchanged.
+        let mut resourced: Vec<(NodeId, Arc<Vec<Node>>)> = Vec::new();
         let mut updates = Vec::new();
         let mut replaced = HashMap::new();
         let mut geometry = false;
@@ -158,6 +164,7 @@ impl TreeSnapshot {
             }
             let old = self.nodes.get(&id);
             let mut descend = true;
+            let mut only = None;
             if let Some(old) = old {
                 match classify(old, &next) {
                     Change::None => {}
@@ -174,10 +181,16 @@ impl TreeSnapshot {
                     (None, None) => true,
                     _ => false,
                 };
-                descend = !same_list
-                    || self.depths.get(&id) != Some(&depth)
-                    || old.virtualization.map(|style| style.item_count)
-                        != next.virtualization.map(|style| style.item_count);
+                let same_place = self.depths.get(&id) == Some(&depth)
+                    && old.virtualization.map(|style| style.item_count)
+                        == next.virtualization.map(|style| style.item_count);
+                descend = !same_list || !same_place;
+                // A list made from the one seen by changing some children,
+                // each keeping its id: only those are visited, so a
+                // container costs its changed children, not all it has.
+                if descend && same_place {
+                    only = changed_in_place(node, self.sources.get(&id));
+                }
             }
             if descend {
                 // A container that became a leaf under the same id has no
@@ -187,10 +200,20 @@ impl TreeSnapshot {
                 }
                 if let Some(list) = node.child_list() {
                     let count = next.virtualization.map(|style| style.item_count);
-                    lists.push((id, Some(Arc::clone(list)), list.iter().map(Node::id).collect()));
-                    for (index, child) in list.iter().enumerate().rev() {
+                    let indices = if let Some(changed) = only {
+                        resourced.push((id, Arc::clone(list)));
+                        changed
+                    } else {
+                        lists.push((
+                            id,
+                            Some(Arc::clone(list)),
+                            list.iter().map(Node::id).collect(),
+                        ));
+                        (0..list.len()).collect()
+                    };
+                    for index in indices.into_iter().rev() {
                         pending.push(Visit {
-                            node: child,
+                            node: &list[index],
                             parent: Some(id),
                             index,
                             depth: depth + 1,
@@ -207,24 +230,7 @@ impl TreeSnapshot {
         // met again elsewhere was moved there, and its old place must be in
         // a list that was looked at, or it would be in the tree twice.
         let relisted: HashSet<NodeId> = lists.iter().map(|(id, _, _)| *id).collect();
-        let mut removed: Vec<NodeId> = Vec::new();
-        let mut gone: Vec<NodeId> = lists
-            .iter()
-            .flat_map(|(id, _, _)| self.children.get(&Some(*id)).into_iter().flatten().copied())
-            .filter(|child| !visited.contains(child))
-            .collect();
-        while let Some(id) = gone.pop() {
-            tally(1);
-            removed.push(id);
-            gone.extend(
-                self.children
-                    .get(&Some(id))
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|child| !visited.contains(child)),
-            );
-        }
+        let removed = self.swept(&lists, &visited);
         let removed_set: HashSet<NodeId> = removed.iter().copied().collect();
         for (node, _) in &fresh {
             let Some(old) = self.nodes.get(&node.id) else { continue };
@@ -286,6 +292,9 @@ impl TreeSnapshot {
             fresh.iter().map(|(node, depth)| (node.id, *depth)).collect();
         inserts.sort_by_key(|node| depth_of.get(&node.id).copied().unwrap_or(0));
 
+        for (id, list) in resourced {
+            self.sources.insert(id, list);
+        }
         for (id, list, children) in lists {
             if let Some(list) = list {
                 self.sources.insert(id, list);
@@ -321,6 +330,44 @@ impl TreeSnapshot {
         self.generation = next_generation();
         Ok(TreeDiff::new(operations, layout_dirty, (from, self.generation), replaced))
     }
+}
+
+impl TreeSnapshot {
+    /// The old children of each container in `lists` not met again, and
+    /// whatever under them was not met again either: what is gone.
+    fn swept(&self, lists: &[Relisted], visited: &HashSet<NodeId>) -> Vec<NodeId> {
+        let mut removed: Vec<NodeId> = Vec::new();
+        let mut gone: Vec<NodeId> = lists
+            .iter()
+            .flat_map(|(id, _, _)| self.children.get(&Some(*id)).into_iter().flatten().copied())
+            .filter(|child| !visited.contains(child))
+            .collect();
+        while let Some(id) = gone.pop() {
+            tally(1);
+            removed.push(id);
+            gone.extend(
+                self.children
+                    .get(&Some(id))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|child| !visited.contains(child)),
+            );
+        }
+        removed
+    }
+}
+
+/// The children of `node` changed in place since `seen`, the list the
+/// snapshot holds for it, when each kept its id: only those need a visit.
+fn changed_in_place(node: &Node, seen: Option<&Arc<Vec<Node>>>) -> Option<Vec<usize>> {
+    let (list, seen) = (node.child_list()?, seen?);
+    node.changed_since(seen).filter(|changed| {
+        list.len() == seen.len()
+            && changed
+                .iter()
+                .all(|index| list.get(*index).map(Node::id) == seen.get(*index).map(Node::id))
+    })
 }
 
 #[cfg(test)]
@@ -406,6 +453,47 @@ mod tests {
         #[allow(clippy::cast_precision_loss, reason = "step counts far below 2^52")]
         let ratio = large as f64 / small as f64;
         assert!(ratio <= max, "10^3: {small} steps, 10^4: {large} steps (budget x{max})");
+    }
+
+    /// Steps of snapshot, diff, and layout work for one leaf of a flat
+    /// list of `width` given new text of the same size, changed in place
+    /// as the component runtime splices a re-rendered child.
+    fn wide_update_work(width: usize) -> usize {
+        use crate::layout::{DefaultIntrinsicMeasurer, LayoutCache, LayoutEngine, Size};
+
+        let before =
+            Node::column("list", (0..width).map(|index| Node::label(format!("r{index}"), "same")));
+        let mut after = before.clone();
+        *after.child_node_mut(3).unwrap() = Node::label("r3", "SAME");
+        let mut snapshot = TreeSnapshot::from_node(&before).unwrap();
+        let (engine, size, extents) = (LayoutEngine::new(), Size::new(4000, 3000), HashMap::new());
+        let mut cache = LayoutCache::default();
+        engine.relayout(&mut cache, &snapshot, size, &DefaultIntrinsicMeasurer, &extents, None);
+        WORK.with(|work| work.set(0));
+        let diff = snapshot.update(&after, None).unwrap();
+        engine.relayout(
+            &mut cache,
+            &snapshot,
+            size,
+            &DefaultIntrinsicMeasurer,
+            &extents,
+            Some(&diff),
+        );
+        let work = WORK.with(std::cell::Cell::get);
+        assert_eq!(diff.operations().len(), 1, "{:?}", diff.operations());
+        assert_eq!(snapshot, TreeSnapshot::from_node(&after).unwrap());
+        let full = engine.layout_result_with(&snapshot, size, &DefaultIntrinsicMeasurer, &extents);
+        assert_eq!(cache.result(), &full);
+        work
+    }
+
+    /// One leaf changed in place in a flat list ten times wider costs the
+    /// same snapshot, diff, and layout work: a container's width is not
+    /// the change's cost (U20b re-review 4).
+    #[test]
+    fn one_changed_leaf_costs_the_same_in_a_list_ten_times_wider() {
+        let (small, large) = (wide_update_work(1_000), wide_update_work(10_000));
+        assert!(large <= small + small / 2, "10^3 wide: {small} steps, 10^4 wide: {large} steps");
     }
 
     #[test]

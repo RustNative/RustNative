@@ -75,6 +75,14 @@ const TESTS: &[(&str, Test)] = &[
         budget::one_tap_that_inserts_or_removes_a_node_visits_about_as_many_in_a_window_ten_times_larger,
     ),
     (
+        "budget::one_tap_in_a_list_ten_times_longer_visits_about_as_many_nodes",
+        budget::one_tap_in_a_list_ten_times_longer_visits_about_as_many_nodes,
+    ),
+    (
+        "budget::one_tap_in_a_list_whose_rows_declare_a_command_visits_about_as_many_nodes",
+        budget::one_tap_in_a_list_whose_rows_declare_a_command_visits_about_as_many_nodes,
+    ),
+    (
         "styling::the_android_table_is_what_the_backend_applies",
         styling::the_android_table_is_what_the_backend_applies,
     ),

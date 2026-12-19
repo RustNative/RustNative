@@ -247,6 +247,15 @@ pub(super) enum Change {
 /// The destructuring is exhaustive on purpose: a field added to
 /// [`TreeNode`] does not compile here until it is classified as geometry,
 /// in-place, or not node data at all.
+/// Whether `next` differs from `previous` in nothing that can move it or
+/// change its size but its text: a leaf whose text changed and measures
+/// as it did needs no layout (L3-F30).
+pub(crate) fn only_text_can_move(previous: &TreeNode, next: &TreeNode) -> bool {
+    let mut same_text = next.clone();
+    same_text.text.clone_from(&previous.text);
+    classify(previous, &same_text) != Change::Geometry
+}
+
 pub(super) fn classify(previous: &TreeNode, next: &TreeNode) -> Change {
     let TreeNode {
         // Identity pairs the two nodes; position is a `Move`, not an `Update`.

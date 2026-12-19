@@ -1377,8 +1377,8 @@ impl Node {
     /// A container's children, copied first if another tree shares them.
     fn child_vec_mut(&mut self) -> Option<&mut Vec<Node>> {
         match self {
-            Self::Column(column) => Some(Arc::make_mut(&mut column.children)),
-            Self::Row(row) => Some(Arc::make_mut(&mut row.children)),
+            Self::Column(column) => Some(column.children_vec_mut()),
+            Self::Row(row) => Some(row.children_vec_mut()),
             _ => None,
         }
     }
@@ -1596,6 +1596,27 @@ impl Node {
             Self::Column(node) => node.children_mut(),
             Self::Row(node) => node.children_mut(),
             _ => &mut [],
+        }
+    }
+
+    /// A container's child at `index`, mutably, the others kept as they
+    /// are (see [`Edits`]); `None` for a leaf or past the last child.
+    pub(crate) fn child_node_mut(&mut self, index: usize) -> Option<&mut Node> {
+        match self {
+            Self::Column(node) => node.child_mut(index),
+            Self::Row(node) => node.child_mut(index),
+            _ => None,
+        }
+    }
+
+    /// The indices of the children that may differ from those of `seen`,
+    /// when this container's list was made from `seen` by changing only
+    /// them; `None` when that is not known.
+    pub(crate) fn changed_since(&self, seen: &Arc<Vec<Node>>) -> Option<Vec<usize>> {
+        match self {
+            Self::Column(node) => node.edits.since(seen),
+            Self::Row(node) => node.edits.since(seen),
+            _ => None,
         }
     }
 }
@@ -1893,6 +1914,7 @@ macro_rules! container_node {
             shared_id: Option<NodeId>,
             declarations: Vec<DeclarationSet>,
             state_styles: StateStyles,
+            edits: Edits,
         }
 
         impl $name {
@@ -1917,6 +1939,7 @@ macro_rules! container_node {
                     shared_id: None,
                     declarations: Vec::new(),
                     state_styles: StateStyles::new(),
+                    edits: Edits::default(),
                 }
             }
 
@@ -1949,7 +1972,25 @@ macro_rules! container_node {
             /// than `pub(crate)`: application code never needs to mutate an
             /// already-constructed `Node`.
             pub(crate) fn children_mut(&mut self) -> &mut [Node] {
-                Arc::make_mut(&mut self.children).as_mut_slice()
+                self.children_vec_mut().as_mut_slice()
+            }
+
+            /// The child list, mutably: any child may change, so what it
+            /// was made from is forgotten.
+            fn children_vec_mut(&mut self) -> &mut Vec<Node> {
+                self.edits = Edits::default();
+                Arc::make_mut(&mut self.children)
+            }
+
+            /// The child at `index`, mutably, recording that only it
+            /// changed: a snapshot that saw the list it came from visits
+            /// that child alone (L3-F30).
+            pub(crate) fn child_mut(&mut self, index: usize) -> Option<&mut Node> {
+                if index >= self.children.len() {
+                    return None;
+                }
+                self.edits = self.edits.after(Arc::downgrade(&self.children), index);
+                Arc::make_mut(&mut self.children).get_mut(index)
             }
 
             /// Returns this container's layout-specific style.
@@ -1991,6 +2032,7 @@ macro_rules! container_node {
                     shared_id: self.shared_id,
                     declarations: self.declarations.clone(),
                     state_styles: self.state_styles.clone(),
+                    edits: Edits::default(),
                 }
             }
         }
@@ -2001,6 +2043,7 @@ macro_rules! container_node {
             fn clone(&self) -> Self {
                 let mut copy = self.shallow();
                 copy.children = Arc::clone(&self.children);
+                copy.edits = self.edits.clone();
                 copy
             }
         }
@@ -2022,6 +2065,57 @@ macro_rules! container_node {
             }
         }
     };
+}
+
+/// How a container's child list was made from earlier lists, for a
+/// snapshot that saw one of them: each earlier list (held weakly, so its
+/// address is not reused while it is named here) and the one child index
+/// changed after it, oldest first. Only `child_mut` adds to it; any other
+/// change to the list forgets it, and a list with none is compared whole.
+/// Not part of the node's value: equal nodes may have been made different
+/// ways. One thin pointer, so a node grows by a word.
+#[derive(Clone, Default)]
+struct Edits(Option<Arc<EditLog>>);
+
+/// Each earlier list and the child index changed after it.
+type EditLog = Vec<(std::sync::Weak<Vec<Node>>, usize)>;
+
+impl Edits {
+    /// The edits kept: a snapshot further behind compares the list whole.
+    const KEPT: usize = 32;
+
+    fn after(&self, before: std::sync::Weak<Vec<Node>>, index: usize) -> Self {
+        let mut log = self.0.as_deref().cloned().unwrap_or_default();
+        if log.len() >= Self::KEPT {
+            log.remove(0);
+        }
+        log.push((before, index));
+        Self(Some(Arc::new(log)))
+    }
+
+    fn since(&self, seen: &Arc<Vec<Node>>) -> Option<Vec<usize>> {
+        let log = self.0.as_deref()?;
+        let at =
+            log.iter().rposition(|(list, _)| std::ptr::eq(list.as_ptr(), Arc::as_ptr(seen)))?;
+        let mut indices = log[at..].iter().map(|(_, index)| *index).collect::<Vec<_>>();
+        indices.sort_unstable();
+        indices.dedup();
+        Some(indices)
+    }
+}
+
+impl PartialEq for Edits {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Edits {}
+
+impl std::fmt::Debug for Edits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
 }
 
 /// The children of a list this tree held the last reference to, leaving an
