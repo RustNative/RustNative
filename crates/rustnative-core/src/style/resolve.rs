@@ -50,7 +50,9 @@ fn apply(node: &mut Node, theme: &Theme, env: &ResolveEnv) -> bool {
     let sets = node.declarations().to_vec();
     let mut reads = false;
     for set in sets {
-        for declaration in set.declarations() {
+        // In the order every backend applies them (`L1-F1`): a later one
+        // wins where both hold, whichever order they were written in.
+        for (_, declaration) in set.applied() {
             reads |= declaration.condition.reads_environment();
             if !declaration.condition.holds_in(&env.condition) {
                 continue;

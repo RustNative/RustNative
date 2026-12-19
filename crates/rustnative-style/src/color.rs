@@ -9,6 +9,8 @@
 //! terminal) reduces it further by its own documented rule.
 
 use crate::model::{Color, round_to_i32};
+use crate::sheet::StyleError;
+use crate::value::{Spans, finite};
 
 /// A parsed colour: a literal, or a reference the theme resolves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,46 +29,56 @@ pub enum ParsedColor {
 ///
 /// # Errors
 ///
-/// The text is not a colour in that syntax, with the reason.
-pub fn parse_color(text: &str) -> Result<ParsedColor, String> {
+/// The text is not a colour in that syntax: the reason, and the range of
+/// `text` it concerns.
+pub fn parse_color(text: &str) -> Result<ParsedColor, StyleError> {
+    color(&Spans::of(text), text, 0)
+}
+
+pub(crate) fn color(spans: &Spans, text: &str, depth: usize) -> Result<ParsedColor, StyleError> {
     let text = text.trim();
-    let lower = text.to_ascii_lowercase();
-    match lower.as_str() {
+    spans.nested(text, depth)?;
+    match text.to_ascii_lowercase().as_str() {
         "transparent" => return Ok(ParsedColor::Literal(Color::rgba(0, 0, 0, 0))),
         "black" => return Ok(ParsedColor::Literal(Color::rgb(0, 0, 0))),
         "white" => return Ok(ParsedColor::Literal(Color::rgb(255, 255, 255))),
         "currentcolor" | "inherit" | "initial" | "unset" => {
-            return Err(format!(
-                "`{text}` depends on the cascade, which the style model does not have; name a colour"
+            return Err(spans.error(
+                text,
+                format!(
+                    "`{text}` depends on the cascade, which the style model does not have; name a colour"
+                ),
             ));
         }
         _ => {}
     }
-    if let Some(hex) = lower.strip_prefix('#') {
-        return parse_hex(hex).map(ParsedColor::Literal);
+    if let Some(hex) = text.strip_prefix('#') {
+        return parse_hex(spans, hex).map(ParsedColor::Literal);
     }
     if let Some(name) = crate::value::var_name(text) {
         return Ok(ParsedColor::Token(name.to_owned()));
     }
     let Some((function, arguments)) = crate::value::function(text) else {
-        return Err(format!("`{text}` is not a colour"));
+        return Err(spans.error(text, format!("`{text}` is not a colour")));
     };
     match function.to_ascii_lowercase().as_str() {
-        "rgb" | "rgba" => rgb_function(arguments).map(ParsedColor::Literal),
-        "hsl" | "hsla" => hsl_function(arguments).map(ParsedColor::Literal),
-        "oklch" => oklch_function(arguments).map(ParsedColor::Literal),
-        "color-mix" => color_mix(arguments),
-        other => Err(format!("`{other}()` is not a colour function the vocabulary knows")),
+        "rgb" | "rgba" => rgb_function(spans, arguments).map(ParsedColor::Literal),
+        "hsl" | "hsla" => hsl_function(spans, arguments).map(ParsedColor::Literal),
+        "oklch" => oklch_function(spans, arguments).map(ParsedColor::Literal),
+        "color-mix" => color_mix(spans, arguments, depth),
+        other => Err(spans
+            .error(function, format!("`{other}()` is not a colour function the vocabulary knows"))),
     }
 }
 
-fn parse_hex(hex: &str) -> Result<Color, String> {
+fn parse_hex(spans: &Spans, hex: &str) -> Result<Color, StyleError> {
+    let wrong = || spans.error(hex, format!("`#{hex}` is not a hex colour"));
     let digit = |index: usize| {
         hex.get(index..=index)
             .and_then(|digit| u8::from_str_radix(digit, 16).ok())
-            .ok_or_else(|| format!("`#{hex}` is not a hex colour"))
+            .ok_or_else(wrong)
     };
-    let pair = |index: usize| Ok::<u8, String>(digit(index)? * 16 + digit(index + 1)?);
+    let pair = |index: usize| Ok::<u8, StyleError>(digit(index)? * 16 + digit(index + 1)?);
     match hex.len() {
         3 | 4 => {
             let alpha = if hex.len() == 4 { digit(3)? * 17 } else { 255 };
@@ -76,76 +88,84 @@ fn parse_hex(hex: &str) -> Result<Color, String> {
             let alpha = if hex.len() == 8 { pair(6)? } else { 255 };
             Ok(Color::rgba(pair(0)?, pair(2)?, pair(4)?, alpha))
         }
-        _ => Err(format!("`#{hex}` is not a hex colour (3, 4, 6, or 8 digits)")),
+        _ => Err(spans.error(hex, format!("`#{hex}` is not a hex colour (3, 4, 6, or 8 digits)"))),
     }
 }
 
 /// Splits a colour function's arguments — commas or spaces, with an
 /// optional `/ alpha` — into the channel texts and the alpha text.
-fn channels(arguments: &str) -> (Vec<String>, Option<String>) {
+fn channels(arguments: &str) -> (Vec<&str>, Option<&str>) {
     let (body, alpha) = match arguments.split_once('/') {
-        Some((body, alpha)) => (body, Some(alpha.trim().to_owned())),
+        Some((body, alpha)) => (body, Some(alpha.trim())),
         None => (arguments, None),
     };
-    let mut parts: Vec<String> = body
-        .split([',', ' '])
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let mut parts: Vec<&str> =
+        body.split([',', ' ']).map(str::trim).filter(|part| !part.is_empty()).collect();
     // The legacy comma syntax carries alpha as a fourth argument.
     let alpha = alpha.or_else(|| (parts.len() == 4).then(|| parts.remove(3)));
     (parts, alpha)
 }
 
-fn number(text: &str) -> Result<f64, String> {
-    text.trim().parse::<f64>().map_err(|_| format!("`{text}` is not a number"))
+fn number(spans: &Spans, text: &str) -> Result<f64, StyleError> {
+    let text = text.trim();
+    finite(text).ok_or_else(|| spans.error(text, format!("`{text}` is not a number")))
 }
 
 /// A number or a percentage of `full`.
-fn number_or_percent(text: &str, full: f64) -> Result<f64, String> {
+fn number_or_percent(spans: &Spans, text: &str, full: f64) -> Result<f64, StyleError> {
     match text.strip_suffix('%') {
-        Some(percent) => Ok(number(percent)? / 100.0 * full),
-        None => number(text),
+        Some(percent) => Ok(number(spans, percent)? / 100.0 * full),
+        None => number(spans, text),
     }
 }
 
-fn alpha(text: Option<&str>) -> Result<f64, String> {
-    text.map_or(Ok(1.0), |text| number_or_percent(text, 1.0)).map(|alpha| alpha.clamp(0.0, 1.0))
+/// An alpha, `0`–`1` or `0%`–`100%` (`L1-F11`: out of range is an error,
+/// not a clamp).
+fn alpha(spans: &Spans, text: Option<&str>) -> Result<f64, StyleError> {
+    let Some(text) = text else { return Ok(1.0) };
+    let alpha = number_or_percent(spans, text, 1.0)?;
+    if (0.0..=1.0).contains(&alpha) {
+        Ok(alpha)
+    } else {
+        Err(spans.error(text, format!("`{text}` is not an alpha (0–1, or 0%–100%)")))
+    }
 }
 
 fn to_byte(unit: f64) -> u8 {
     u8::try_from(round_to_i32(unit.clamp(0.0, 1.0) * 255.0).clamp(0, 255)).unwrap_or(u8::MAX)
 }
 
-fn rgb_function(arguments: &str) -> Result<Color, String> {
+fn rgb_function(spans: &Spans, arguments: &str) -> Result<Color, StyleError> {
     let (parts, alpha_text) = channels(arguments);
     let [red, green, blue] = parts.as_slice() else {
-        return Err(format!("`rgb({arguments})` needs three channels"));
+        return Err(spans.error(arguments, format!("`rgb({arguments})` needs three channels")));
     };
-    let channel = |text: &str| number_or_percent(text, 255.0).map(|value| value / 255.0);
+    let channel = |text: &str| number_or_percent(spans, text, 255.0).map(|value| value / 255.0);
     Ok(Color::rgba(
         to_byte(channel(red)?),
         to_byte(channel(green)?),
         to_byte(channel(blue)?),
-        to_byte(alpha(alpha_text.as_deref())?),
+        to_byte(alpha(spans, alpha_text)?),
     ))
 }
 
-fn hue(text: &str) -> Result<f64, String> {
+fn hue(spans: &Spans, text: &str) -> Result<f64, StyleError> {
     let text = text.trim();
-    let degrees = text.strip_suffix("deg").map_or_else(|| number(text), number)?;
+    let degrees = number(spans, text.strip_suffix("deg").unwrap_or(text))?;
     Ok(degrees.rem_euclid(360.0))
 }
 
 #[allow(clippy::many_single_char_names, reason = "the conventional colour-science channel names")]
-fn hsl_function(arguments: &str) -> Result<Color, String> {
+fn hsl_function(spans: &Spans, arguments: &str) -> Result<Color, StyleError> {
     let (parts, alpha_text) = channels(arguments);
     let [h, s, l] = parts.as_slice() else {
-        return Err(format!("`hsl({arguments})` needs three channels"));
+        return Err(spans.error(arguments, format!("`hsl({arguments})` needs three channels")));
     };
-    let (h, s, l) =
-        (hue(h)?, number_or_percent(s, 100.0)? / 100.0, number_or_percent(l, 100.0)? / 100.0);
+    let (h, s, l) = (
+        hue(spans, h)?,
+        number_or_percent(spans, s, 100.0)? / 100.0,
+        number_or_percent(spans, l, 100.0)? / 100.0,
+    );
     let chroma = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let segment = h / 60.0;
     let x = chroma * (1.0 - (segment.rem_euclid(2.0) - 1.0).abs());
@@ -162,20 +182,20 @@ fn hsl_function(arguments: &str) -> Result<Color, String> {
         to_byte(r + m),
         to_byte(g + m),
         to_byte(b + m),
-        to_byte(alpha(alpha_text.as_deref())?),
+        to_byte(alpha(spans, alpha_text)?),
     ))
 }
 
-fn oklch_function(arguments: &str) -> Result<Color, String> {
+fn oklch_function(spans: &Spans, arguments: &str) -> Result<Color, StyleError> {
     let (parts, alpha_text) = channels(arguments);
     let [l, c, h] = parts.as_slice() else {
-        return Err(format!("`oklch({arguments})` needs three channels"));
+        return Err(spans.error(arguments, format!("`oklch({arguments})` needs three channels")));
     };
-    let lightness = number_or_percent(l, 1.0)?;
-    let chroma = number_or_percent(c, 0.4)?;
-    let hue = hue(h)?.to_radians();
+    let lightness = number_or_percent(spans, l, 1.0)?;
+    let chroma = number_or_percent(spans, c, 0.4)?;
+    let hue = hue(spans, h)?.to_radians();
     let lab = [lightness, chroma * hue.cos(), chroma * hue.sin()];
-    Ok(from_linear(oklab_to_linear_srgb(lab), alpha(alpha_text.as_deref())?))
+    Ok(from_linear(oklab_to_linear_srgb(lab), alpha(spans, alpha_text)?))
 }
 
 /// Oklab to linear sRGB (Björn Ottosson's matrices, as CSS Color 4 uses).
@@ -251,24 +271,38 @@ pub(crate) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
 }
 
 /// `color-mix(in <space>, <colour> [<p>%], <colour> [<p>%])`, in `oklab`
-/// or `srgb`, with premultiplied alpha as CSS Color 5 specifies.
-fn color_mix(arguments: &str) -> Result<ParsedColor, String> {
+/// or `srgb`, with premultiplied alpha as CSS Color 5 specifies. A
+/// percentage is `0%`–`100%` (`L1-F11`).
+fn color_mix(spans: &Spans, arguments: &str, depth: usize) -> Result<ParsedColor, StyleError> {
     let parts = split_top_level(arguments, ',');
     let [space, first, second] = parts.as_slice() else {
-        return Err(format!("`color-mix({arguments})` needs a space and two colours"));
+        return Err(spans
+            .error(arguments, format!("`color-mix({arguments})` needs a space and two colours")));
     };
-    let space =
+    let space_name =
         space.trim().strip_prefix("in ").map(str::trim).unwrap_or_default().to_ascii_lowercase();
-    if space != "oklab" && space != "srgb" {
-        return Err(format!("`color-mix` in `{space}`: the vocabulary mixes in `oklab` or `srgb`"));
+    if space_name != "oklab" && space_name != "srgb" {
+        return Err(spans.error(
+            space,
+            format!("`color-mix` in `{space_name}`: the vocabulary mixes in `oklab` or `srgb`"),
+        ));
     }
-    let split = |part: &str| -> Result<(ParsedColor, Option<f64>), String> {
+    let split = |part: &str| -> Result<(ParsedColor, Option<f64>), StyleError> {
         let part = part.trim();
         match part.rsplit_once(' ') {
-            Some((color, percent)) if percent.ends_with('%') && !color.trim().is_empty() => {
-                Ok((parse_color(color)?, Some(number_or_percent(percent, 1.0)?)))
+            Some((color_text, percent))
+                if percent.ends_with('%') && !color_text.trim().is_empty() =>
+            {
+                let value = number_or_percent(spans, percent, 1.0)?;
+                if !(0.0..=1.0).contains(&value) {
+                    return Err(spans.error(
+                        percent,
+                        format!("`{percent}`: a `color-mix` percentage is 0%–100%"),
+                    ));
+                }
+                Ok((color(spans, color_text, depth + 1)?, Some(value)))
             }
-            _ => Ok((parse_color(part)?, None)),
+            _ => Ok((color(spans, part, depth + 1)?, None)),
         }
     };
     let (first, p1) = split(first)?;
@@ -286,11 +320,13 @@ fn color_mix(arguments: &str) -> Result<ParsedColor, String> {
             Ok(ParsedColor::Faded(name, percent))
         }
         (ParsedColor::Literal(a), ParsedColor::Literal(b)) => {
-            Ok(ParsedColor::Literal(mix(a, b, p1, p2, space == "oklab")))
+            Ok(ParsedColor::Literal(mix(a, b, p1, p2, space_name == "oklab")))
         }
-        _ => Err("`color-mix` of a theme token is supported only as `color-mix(in oklab, var(--token) N%, \
-                  transparent)` — the opacity modifier's form"
-            .to_owned()),
+        _ => Err(spans.error(
+            arguments,
+            "`color-mix` of a theme token is supported only as `color-mix(in oklab, var(--token) N%, \
+             transparent)` — the opacity modifier's form",
+        )),
     }
 }
 
@@ -378,6 +414,6 @@ mod tests {
     #[test]
     fn the_cascade_keywords_are_refused_with_a_reason() {
         let error = parse_color("currentColor").unwrap_err();
-        assert!(error.contains("cascade"), "{error}");
+        assert!(error.message.contains("cascade"), "{error}");
     }
 }

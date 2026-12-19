@@ -48,6 +48,33 @@
 //! a container's axis (`flex-row` — it is the element), border widths and
 //! per-side or per-corner values (no typed property), and the cascade's
 //! keywords.
+//!
+//! Which of two declarations wins where both hold is the same on every
+//! backend: [`Condition::precedence`], Tailwind CSS v4's variant order
+//! (`docs/styling.md`, "Which declaration wins").
+//!
+//! ## Migration (layer-solidity unit U31)
+//!
+//! - [`value::parse_value`], [`color::parse_color`], and
+//!   [`value::parse_shadow`] return a [`StyleError`] (its message and the
+//!   range of the text it concerns) instead of a `String`; `.message` is the
+//!   old text, and it implements `std::error::Error`.
+//! - [`Vocabulary::project_theme`] returns a [`ProjectTheme`] (cleared
+//!   namespaces, removed tokens, set tokens) instead of a
+//!   `(cleared, set)` pair, and `tokens::token_table` takes it.
+//! - `web::condition_json` no longer carries `media` and `sel`: the browser
+//!   runtime writes them itself. A direction's selector is
+//!   `:where(:dir(…))`, and a node's sets share one class
+//!   (`web::node_declaration_rules`).
+//! - [`DeclarationSet::from_sources`] panics when `sources` is neither empty
+//!   nor one per declaration.
+//! - Newly refused: an unclosed `/*`, a `@utility` or `@custom-variant`
+//!   defined twice or over a built-in name, a `@custom-variant` name that is
+//!   not a name, a negative minimum width, a fraction or `color-mix()`
+//!   percentage out of range, a non-finite number, a number spelled other
+//!   than plainly in a class (`p-04`, `p-1e2`), `font-[<digits>…]` that is
+//!   not a weight, and a theme token whose reference dangles, cycles, or
+//!   has the wrong kind.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -74,4 +101,4 @@ pub use model::{
 };
 pub use sheet::StyleError;
 pub use token_table::TokenTable;
-pub use vocabulary::{DEFAULT_THEME, TAILWIND_VERSION, Vocabulary};
+pub use vocabulary::{DEFAULT_THEME, ProjectTheme, TAILWIND_VERSION, Vocabulary};

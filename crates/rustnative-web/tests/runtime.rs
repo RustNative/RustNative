@@ -138,6 +138,17 @@ fn corpus() -> Vec<Node> {
             "responsive",
             [Node::label("r1", "r").with_class(classes!("w-16 md:w-auto lg:h-10 xl:self-end"))],
         ),
+        // L1-F1/F2: variants written before the base, conditions that hold
+        // together on different properties, and several sets on one node.
+        Node::label("reversed", "r")
+            .with_class(classes!("md:p-8 p-4 dark:bg-black bg-white rtl:ps-2 ps-4")),
+        Node::row(
+            "mixed",
+            [Node::label("m1", "m").with_class(classes!("dark:w-8 md:h-10 rtl:self-end w-4"))],
+        ),
+        Node::label("sets", "s")
+            .with_class(classes!("rounded-sm md:w-10"))
+            .with_class(classes!("rounded-lg w-20 ltr:md:w-24")),
         Node::column(
             "related",
             [

@@ -740,7 +740,53 @@ function implies(condition, other) {
 }
 
 function conditionKey(condition) {
-  return JSON.stringify([condition.state, condition.scheme, condition.min, condition.dir, condition.motion, condition.pointer]);
+  return JSON.stringify([condition.state ?? null, condition.scheme ?? null, condition.min ?? null, condition.dir ?? null, condition.motion ?? null, condition.pointer ?? null]);
+}
+
+const CONDITION_PARTS = ["state", "scheme", "min", "dir", "motion", "pointer"];
+const STATE_SELECTOR = { hover: ":hover", focus: ":focus", "focus-visible": ":focus-visible", active: ":active", disabled: ":is(:disabled,[aria-disabled=true])" };
+
+/// `web::condition_css`: the media query and the selector suffix.
+function conditionCss(condition) {
+  const media = [];
+  if (condition.scheme) media.push(`(prefers-color-scheme: ${condition.scheme})`);
+  if (condition.min !== null && condition.min !== undefined) media.push(`(min-width: ${condition.min}px)`);
+  if (condition.motion === true) media.push("(prefers-reduced-motion: reduce)");
+  else if (condition.motion === false) media.push("(prefers-reduced-motion: no-preference)");
+  if (condition.pointer) media.push(`(pointer: ${condition.pointer})`);
+  let sel = condition.dir ? `:where(:dir(${condition.dir}))` : "";
+  if (condition.state) sel += STATE_SELECTOR[condition.state];
+  return { media, sel };
+}
+
+/// `Condition::and`: both at once, or null when they contradict.
+function conjoin(a, b) {
+  const out = {};
+  for (const part of CONDITION_PARTS) {
+    const x = a[part] ?? null, y = b[part] ?? null;
+    if (part === "min") out.min = x === null ? y : y === null ? x : Math.max(x, y);
+    else if (x !== null && y !== null && x !== y) return null;
+    else out[part] = x ?? y;
+  }
+  return out;
+}
+
+/// `web::conjunctions`.
+function conjunctions(conditions) {
+  const out = [];
+  const has = (condition) => out.some((other) => conditionKey(other) === conditionKey(condition));
+  for (const condition of conditions) if (!has(condition)) out.push(condition);
+  for (let index = 0; index < out.length; index++) {
+    for (let other = 0; other < index; other++) {
+      const both = conjoin(out[index], out[other]);
+      if (both && !has(both)) out.push(both);
+    }
+  }
+  const parts = (condition) => CONDITION_PARTS.filter((part) => condition[part] !== null && condition[part] !== undefined).length;
+  return out
+    .map((condition, index) => ({ condition, index }))
+    .sort((a, b) => parts(a.condition) - parts(b.condition) || (a.condition.min ?? 0) - (b.condition.min ?? 0) || a.index - b.index)
+    .map(({ condition }) => condition);
 }
 
 function wrap(media, selector, body) {
@@ -785,14 +831,8 @@ export function nodeRules(layout, flow, sets, display) {
   const contextual = [];
   for (const set of sets) for (const entry of set.ctx) contextual.push(entry);
   if (contextual.length === 0) return null;
-  const groups = [];
-  for (const entry of contextual) {
-    const key = conditionKey(entry.c);
-    if (!groups.some((group) => group.key === key)) groups.push({ key, condition: entry.c });
-  }
-  groups.sort((a, b) => (a.condition.min ?? 0) - (b.condition.min ?? 0));
   let rules = "";
-  for (const { condition } of groups) {
+  for (const condition of conjunctions(contextual.map((entry) => entry.c))) {
     let width = sizeValueOf(mode(layout.width));
     let height = sizeValueOf(mode(layout.height));
     let alignSelf = layout.align_self ?? null;
@@ -813,7 +853,8 @@ export function nodeRules(layout, flow, sets, display) {
     let body = contextualBody(flow, width, height, alignSelf);
     if (shown === false) body += "display:none;";
     else if (shown === true) body += `display:${display};`;
-    rules += wrap(condition.media, condition.sel, body);
+    const { media, sel } = conditionCss(condition);
+    rules += wrap(media, sel, body);
   }
   return rules;
 }
@@ -1161,9 +1202,11 @@ export class Realizer {
     if (layout) classes.push(layout);
     const visual = visualRules(node.style, node.states, node.opacity ?? 1, node.cursor);
     if (visual) classes.push(this.sheet.add("v", visual));
-    for (const set of node.sets || []) {
-      if (set.d) classes.push(this.sheet.addNamed("d", set.d, set.rules));
-    }
+    // One class for all the node's sets, in the order they were added
+    // (`web::node_declaration_rules`); one set keeps its build-time name.
+    const declared = (node.sets || []).filter((set) => set.d);
+    if (declared.length === 1) classes.push(this.sheet.addNamed("d", declared[0].d, declared[0].rules));
+    else if (declared.length > 1) classes.push(this.sheet.add("d", declared.map((set) => set.rules).join("")));
     const rules = nodeRules(node.layout, flow, node.sets || [], display);
     if (rules) classes.push(this.sheet.add("n", rules));
     const deduped = classes.filter((name, index) => index === 0 || name !== classes[index - 1]);

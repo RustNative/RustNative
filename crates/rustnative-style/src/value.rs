@@ -1,11 +1,65 @@
 //! Declaration values: the subset of CSS value syntax the vocabulary
 //! admits, parsed per property kind (`PLAN.md` Milestone 58, "The
 //! declaration vocabulary").
+//!
+//! A value that does not parse is a [`StyleError`] whose range is the part
+//! of the text it concerns. Numbers are finite (`L1-F10`), percentages and
+//! fractions in range (`L1-F11`), and nested functions at most
+//! [`MAX_NESTING`] deep (`L1-F12`): these parsers run inside the compiler's
+//! macros and the language server, so deep input is an error, not a stack
+//! overflow.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
-use crate::color::{ParsedColor, parse_color, split_top_level};
+use crate::color::{self, ParsedColor, split_top_level};
 use crate::model::{Fixed, Keyword, Length, ShadowLayer, StyleValue, ValueKind};
+use crate::sheet::StyleError;
+
+/// How deeply `calc()`, its parentheses, and `color-mix()` may nest.
+pub const MAX_NESTING: usize = 32;
+
+/// The text a public parse began with, so that an error about any part of
+/// it carries that part's range ([`StyleError::range`]).
+pub(crate) struct Spans {
+    address: usize,
+    len: usize,
+}
+
+impl Spans {
+    pub(crate) fn of(text: &str) -> Self {
+        Self { address: text.as_ptr().addr(), len: text.len() }
+    }
+
+    /// The range of `part` in the text, when `part` is a slice of it; the
+    /// whole text otherwise (a part rebuilt along the way).
+    fn range(&self, part: &str) -> Range<usize> {
+        let start = part.as_ptr().addr().wrapping_sub(self.address);
+        match start.checked_add(part.len()) {
+            Some(end) if end <= self.len => start..end,
+            _ => 0..self.len,
+        }
+    }
+
+    /// An error about `part`.
+    pub(crate) fn error(&self, part: &str, message: impl Into<String>) -> StyleError {
+        StyleError::new(message, self.range(part))
+    }
+
+    /// An error when `text` sits more than [`MAX_NESTING`] levels deep.
+    pub(crate) fn nested(&self, text: &str, depth: usize) -> Result<(), StyleError> {
+        if depth > MAX_NESTING {
+            return Err(self.error(text, format!("nested more than {MAX_NESTING} levels deep")));
+        }
+        Ok(())
+    }
+}
+
+/// `text` as a finite number (`L1-F10`): `NaN`, `inf`, and an exponent
+/// past `f64`'s range are not numbers here.
+pub(crate) fn finite(text: &str) -> Option<f64> {
+    text.parse::<f64>().ok().filter(|value| value.is_finite())
+}
 
 /// `var(--name)` → `name`.
 #[must_use]
@@ -62,18 +116,19 @@ enum LengthLike {
 
 /// Parses a length: `0`, `12px`, `1.5rem`, `2em`, `var(--x)`, or `calc()`
 /// over those.
-fn length_like(text: &str) -> Result<LengthLike, String> {
+fn length_like(spans: &Spans, text: &str, depth: usize) -> Result<LengthLike, StyleError> {
     let text = text.trim();
     if let Some(name) = var_name(text) {
         return Ok(LengthLike::Token(name.to_owned(), 1.0));
     }
     if let Some(("calc", expression)) = function(text) {
-        return Calc::new(expression).parse();
+        spans.nested(text, depth)?;
+        return Calc::new(spans, expression, depth + 1).parse();
     }
-    literal_length(text)
+    literal_length(spans, text)
 }
 
-fn literal_length(text: &str) -> Result<LengthLike, String> {
+fn literal_length(spans: &Spans, text: &str) -> Result<LengthLike, StyleError> {
     let split = text
         .char_indices()
         .find(|(_, character)| {
@@ -81,24 +136,34 @@ fn literal_length(text: &str) -> Result<LengthLike, String> {
         })
         .map_or(text.len(), |(index, _)| index);
     let (digits, unit) = text.split_at(split);
-    let value: f64 = digits.parse().map_err(|_| format!("`{text}` is not a length"))?;
+    let value =
+        finite(digits).ok_or_else(|| spans.error(text, format!("`{text}` is not a length")))?;
     match unit.to_ascii_lowercase().as_str() {
         "" => Ok(LengthLike::Number(value)),
         "px" => Ok(LengthLike::Length(Length::Px(Fixed::from_f64(value)))),
         "rem" => Ok(LengthLike::Length(Length::Rem(Fixed::from_f64(value)))),
         "em" => Ok(LengthLike::Length(Length::Em(Fixed::from_f64(value)))),
-        "%" => Err(format!(
-            "`{text}`: a percentage has no typed equivalent here (sizes are fixed, `auto`, or `100%`)"
+        "%" => Err(spans.error(
+            text,
+            format!(
+                "`{text}`: a percentage has no typed equivalent here (sizes are fixed, `auto`, or `100%`)"
+            ),
         )),
-        unit => Err(format!("`{unit}` is not a unit the vocabulary admits (px, rem, em)")),
+        other => Err(spans.error(
+            unit,
+            format!("`{other}` is not a unit the vocabulary admits (px, rem, em)"),
+        )),
     }
 }
 
 /// A tiny `calc()` evaluator: `+ - * /` over numbers, lengths, and one
 /// token scaled by a number — the forms the utility layer generates.
-struct Calc<'a> {
+struct Calc<'a, 's> {
+    spans: &'s Spans,
+    expression: &'a str,
     tokens: Vec<CalcToken<'a>>,
     position: usize,
+    depth: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,8 +182,8 @@ enum Term {
     Token(String, f64),
 }
 
-impl<'a> Calc<'a> {
-    fn new(expression: &'a str) -> Self {
+impl<'a, 's> Calc<'a, 's> {
+    fn new(spans: &'s Spans, expression: &'a str, depth: usize) -> Self {
         let mut tokens = Vec::new();
         let bytes = expression.as_bytes();
         let mut index = 0;
@@ -165,13 +230,17 @@ impl<'a> Calc<'a> {
                 }
             }
         }
-        Self { tokens, position: 0 }
+        Self { spans, expression, tokens, position: 0, depth }
     }
 
-    fn parse(mut self) -> Result<LengthLike, String> {
+    fn error(&self, message: &str) -> StyleError {
+        self.spans.error(self.expression, message)
+    }
+
+    fn parse(mut self) -> Result<LengthLike, StyleError> {
         let term = self.sum()?;
         if self.position != self.tokens.len() {
-            return Err("`calc()` has trailing input".to_owned());
+            return Err(self.error("`calc()` has trailing input"));
         }
         Ok(match term {
             Term::Number(value) => LengthLike::Number(value),
@@ -182,14 +251,14 @@ impl<'a> Calc<'a> {
                 (false, false, true) => LengthLike::Length(Length::Em(Fixed::from_f64(em))),
                 _ => {
                     return Err(
-                        "`calc()` mixes units the model cannot hold as one length".to_owned()
+                        self.error("`calc()` mixes units the model cannot hold as one length")
                     );
                 }
             },
         })
     }
 
-    fn sum(&mut self) -> Result<Term, String> {
+    fn sum(&mut self) -> Result<Term, StyleError> {
         let mut left = self.product()?;
         while let Some(CalcToken::Operator(operator @ ('+' | '-'))) =
             self.tokens.get(self.position).copied()
@@ -202,13 +271,15 @@ impl<'a> Calc<'a> {
                 (Term::Length(a), Term::Length(b)) => {
                     Term::Length([a[0] + sign * b[0], a[1] + sign * b[1], a[2] + sign * b[2]])
                 }
-                _ => return Err("`calc()` adds a token or mixes a number with a length".to_owned()),
+                _ => {
+                    return Err(self.error("`calc()` adds a token or mixes a number with a length"));
+                }
             };
         }
         Ok(left)
     }
 
-    fn product(&mut self) -> Result<Term, String> {
+    fn product(&mut self) -> Result<Term, StyleError> {
         let mut left = self.factor()?;
         while let Some(CalcToken::Operator(operator @ ('*' | '/'))) =
             self.tokens.get(self.position).copied()
@@ -224,20 +295,31 @@ impl<'a> Calc<'a> {
                 (Term::Token(name, f), Term::Number(n), '*')
                 | (Term::Number(n), Term::Token(name, f), '*') => Term::Token(name, f * n),
                 (Term::Token(name, f), Term::Number(n), _) => Term::Token(name, f / n),
-                _ => return Err("`calc()` multiplies two dimensions".to_owned()),
+                _ => return Err(self.error("`calc()` multiplies two dimensions")),
             };
+            // A division by zero, or a product past `f64`, is not a value.
+            let finite = match &left {
+                Term::Number(value) | Term::Token(_, value) => value.is_finite(),
+                Term::Length(parts) => parts.iter().all(|part| part.is_finite()),
+            };
+            if !finite {
+                return Err(self.error("`calc()` does not come to a finite value"));
+            }
         }
         Ok(left)
     }
 
-    fn factor(&mut self) -> Result<Term, String> {
+    fn factor(&mut self) -> Result<Term, StyleError> {
         let token = self.tokens.get(self.position).copied();
         self.position += 1;
         match token {
             Some(CalcToken::Open) => {
+                self.spans.nested(self.expression, self.depth)?;
+                self.depth += 1;
                 let inner = self.sum()?;
+                self.depth -= 1;
                 if self.tokens.get(self.position) != Some(&CalcToken::Close) {
-                    return Err("`calc()` has an unclosed parenthesis".to_owned());
+                    return Err(self.error("`calc()` has an unclosed parenthesis"));
                 }
                 self.position += 1;
                 Ok(inner)
@@ -247,7 +329,8 @@ impl<'a> Calc<'a> {
                     return Ok(Term::Token(name.to_owned(), 1.0));
                 }
                 if let Some(("calc", inner)) = function(text) {
-                    return Ok(match Calc::new(inner).parse()? {
+                    self.spans.nested(text, self.depth)?;
+                    return Ok(match Calc::new(self.spans, inner, self.depth + 1).parse()? {
                         LengthLike::Number(n) => Term::Number(n),
                         LengthLike::Token(name, f) => Term::Token(name, f),
                         LengthLike::Length(length) => Term::Length(components(length)),
@@ -256,13 +339,13 @@ impl<'a> Calc<'a> {
                 if text == "infinity" {
                     return Ok(Term::Number(9_999.0));
                 }
-                Ok(match literal_length(text)? {
+                Ok(match literal_length(self.spans, text)? {
                     LengthLike::Number(n) => Term::Number(n),
                     LengthLike::Length(length) => Term::Length(components(length)),
                     LengthLike::Token(name, f) => Term::Token(name, f),
                 })
             }
-            _ => Err("`calc()` is missing a value".to_owned()),
+            _ => Err(self.error("`calc()` is missing a value")),
         }
     }
 }
@@ -275,11 +358,15 @@ fn components(length: Length) -> [f64; 3] {
     }
 }
 
-fn length_value(text: &str) -> Result<StyleValue, String> {
-    Ok(match length_like(text)? {
+fn length_value(spans: &Spans, text: &str) -> Result<StyleValue, StyleError> {
+    Ok(match length_like(spans, text, 0)? {
         LengthLike::Length(length) => StyleValue::Length(length),
         LengthLike::Number(0.0) => StyleValue::Length(Length::ZERO),
-        LengthLike::Number(_) => return Err(format!("`{text}` needs a unit (px, rem, em)")),
+        LengthLike::Number(_) => {
+            return Err(
+                spans.error(text.trim(), format!("`{}` needs a unit (px, rem, em)", text.trim()))
+            );
+        }
         LengthLike::Token(name, factor) if (factor - 1.0).abs() < f64::EPSILON => {
             StyleValue::Token(name.into())
         }
@@ -291,8 +378,13 @@ fn length_value(text: &str) -> Result<StyleValue, String> {
 ///
 /// # Errors
 ///
-/// The value is not one the kind admits, with the reason.
-pub fn parse_value(kind: ValueKind, text: &str) -> Result<StyleValue, String> {
+/// The value is not one the kind admits: the reason, and the range of
+/// `text` it concerns.
+pub fn parse_value(kind: ValueKind, text: &str) -> Result<StyleValue, StyleError> {
+    value(&Spans::of(text), kind, text)
+}
+
+fn value(spans: &Spans, kind: ValueKind, text: &str) -> Result<StyleValue, StyleError> {
     let text = text.trim();
     if let Some(name) = var_name(text) {
         return Ok(StyleValue::Token(name.to_owned().into()));
@@ -305,46 +397,57 @@ pub fn parse_value(kind: ValueKind, text: &str) -> Result<StyleValue, String> {
             .map(|(_, keyword)| StyleValue::Keyword(*keyword))
             .ok_or_else(|| {
                 let names: Vec<&str> = pairs.iter().map(|(name, _)| *name).collect();
-                format!("`{text}` is not one of: {}", names.join(", "))
+                spans.error(text, format!("`{text}` is not one of: {}", names.join(", ")))
             })
     };
     match kind {
-        ValueKind::Color => match parse_color(text)? {
+        ValueKind::Color => match color::color(spans, text, 0)? {
             ParsedColor::Literal(color) => Ok(StyleValue::Color(color)),
             ParsedColor::Token(name) => Ok(StyleValue::Token(name.into())),
             ParsedColor::Faded(name, percent) => Ok(StyleValue::Faded(name.into(), percent)),
         },
-        ValueKind::Length => length_value(text),
+        ValueKind::Length => length_value(spans, text),
         ValueKind::Size => match keyword.as_str() {
             "auto" => Ok(StyleValue::Keyword(Keyword::Auto)),
             "100%" => Ok(StyleValue::Keyword(Keyword::Fill)),
-            _ => length_value(text),
+            _ => length_value(spans, text),
         },
         ValueKind::Weight => match keyword.as_str() {
             "normal" => Ok(StyleValue::Number(Fixed::from_int(400))),
             "bold" => Ok(StyleValue::Number(Fixed::from_int(700))),
-            _ => match text.parse::<f64>() {
-                Ok(weight) if (1.0..=1000.0).contains(&weight) => {
+            _ => match finite(text) {
+                Some(weight) if (1.0..=1000.0).contains(&weight) => {
                     Ok(StyleValue::Number(Fixed::from_f64(weight)))
                 }
-                _ => Err(format!("`{text}` is not a font weight (1–1000, `normal`, `bold`)")),
+                _ => Err(spans.error(
+                    text,
+                    format!("`{text}` is not a font weight (1–1000, `normal`, `bold`)"),
+                )),
             },
         },
         ValueKind::Ratio => {
+            // L1-F11: a fraction out of range is an error, not a clamp.
             let value = match text.strip_suffix('%') {
-                Some(percent) => percent.trim().parse::<f64>().map(|value| value / 100.0),
-                None => text.parse::<f64>(),
+                Some(percent) => finite(percent.trim()).map(|value| value / 100.0),
+                None => finite(text),
+            };
+            match value {
+                Some(value) if (0.0..=1.0).contains(&value) => {
+                    Ok(StyleValue::Number(Fixed::from_f64(value)))
+                }
+                _ => Err(spans.error(
+                    text,
+                    format!("`{text}` is not a fraction 0–1 or a percentage 0%–100%"),
+                )),
             }
-            .map_err(|_| format!("`{text}` is not a number or percentage"))?;
-            Ok(StyleValue::Number(Fixed::from_f64(value.clamp(0.0, 1.0))))
         }
         ValueKind::Family => {
             if text.is_empty() {
-                return Err("an empty font family".to_owned());
+                return Err(spans.error(text, "an empty font family"));
             }
             Ok(StyleValue::Family(text.to_owned().into()))
         }
-        ValueKind::Shadow => parse_shadow(text).map(|layers| StyleValue::Shadow(layers.into())),
+        ValueKind::Shadow => shadow(spans, text).map(|layers| StyleValue::Shadow(layers.into())),
         ValueKind::Alignment => pick(&[
             ("start", Keyword::Start),
             ("flex-start", Keyword::Start),
@@ -381,8 +484,12 @@ pub fn parse_value(kind: ValueKind, text: &str) -> Result<StyleValue, String> {
 /// # Errors
 ///
 /// A layer is malformed, or uses a token (shadow layers are folded at
-/// build time).
-pub fn parse_shadow(text: &str) -> Result<Vec<ShadowLayer>, String> {
+/// build time): the reason, and the range of `text` it concerns.
+pub fn parse_shadow(text: &str) -> Result<Vec<ShadowLayer>, StyleError> {
+    shadow(&Spans::of(text), text)
+}
+
+fn shadow(spans: &Spans, text: &str) -> Result<Vec<ShadowLayer>, StyleError> {
     if text.trim().eq_ignore_ascii_case("none") {
         return Ok(Vec::new());
     }
@@ -397,19 +504,25 @@ pub fn parse_shadow(text: &str) -> Result<Vec<ShadowLayer>, String> {
             {
                 if part.eq_ignore_ascii_case("inset") {
                     inset = true;
-                } else if let Ok(length) = literal_length(part) {
+                } else if let Ok(length) = literal_length(spans, part) {
                     let px = match length {
                         LengthLike::Length(Length::Px(value)) => value,
                         LengthLike::Number(0.0) => Fixed::ZERO,
-                        _ => return Err(format!("shadow offsets are pixel lengths: `{part}`")),
+                        _ => {
+                            return Err(spans.error(
+                                part,
+                                format!("shadow offsets are pixel lengths: `{part}`"),
+                            ));
+                        }
                     };
                     lengths.push(px);
                 } else {
-                    match parse_color(part)? {
+                    match color::color(spans, part, 0)? {
                         ParsedColor::Literal(value) => color = Some(value),
                         _ => {
-                            return Err(format!(
-                                "a shadow's colour is folded at build time: `{part}`"
+                            return Err(spans.error(
+                                part,
+                                format!("a shadow's colour is folded at build time: `{part}`"),
                             ));
                         }
                     }
@@ -419,7 +532,9 @@ pub fn parse_shadow(text: &str) -> Result<Vec<ShadowLayer>, String> {
                 [x, y] => (*x, *y, Fixed::ZERO, Fixed::ZERO),
                 [x, y, blur] => (*x, *y, *blur, Fixed::ZERO),
                 [x, y, blur, spread] => (*x, *y, *blur, *spread),
-                _ => return Err(format!("`{layer}` needs two to four lengths")),
+                _ => {
+                    return Err(spans.error(layer, format!("`{layer}` needs two to four lengths")));
+                }
             };
             Ok(ShadowLayer {
                 x,
@@ -473,10 +588,10 @@ pub fn type_token(name: &str, raw: &str) -> Option<StyleValue> {
         return None;
     }
     let Some(kind) = token_kind(name) else {
-        if let Ok(ParsedColor::Literal(color)) = parse_color(raw) {
+        if let Ok(ParsedColor::Literal(color)) = color::parse_color(raw) {
             return Some(StyleValue::Color(color));
         }
-        return length_value(raw).ok();
+        return length_value(&Spans::of(raw), raw).ok();
     };
     let value = parse_value(kind, raw).ok()?;
     Some(match value {

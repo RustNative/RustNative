@@ -24,6 +24,41 @@ produced them. There is no selector, no specificity, and no cascade at any
 point. Where a style depends on the tree, it does so through a typed
 relationship the core resolves, never through a matcher.
 
+### Which declaration wins
+
+When two declarations set the same property and both hold, every backend
+picks the same one (built; `L1-F1`–`L1-F3`). A node's sets apply in the order
+they were added (`.with_class(a).with_class(b)`: `b` after `a`). Within a set,
+declarations apply in a stable sort by `Condition::precedence`, and the later
+one wins:
+
+1. unconditional declarations;
+2. then by the most significant variant on the class, each later group
+   weighing more than every earlier one: motion (`motion-safe` <
+   `motion-reduce`), breakpoints by width (`sm` < `md` < … and `min-[…]` by
+   its width), `ltr` < `rtl`, the colour scheme (`light` < `dark`), pointer
+   (`pointer-coarse` < `pointer-fine`), states (`hover` < `focus` <
+   `focus-visible` < `active` < `disabled`);
+3. under the same condition, source order.
+
+So `md:p-8 p-4` pads 8 at `md` and wider, `rtl:ps-2 ps-4` pads 2 in
+right-to-left, and `dark:bg-black bg-white` is black in dark mode — as in
+Tailwind CSS v4, whose variant order this is. The Web writes its rules in
+this order, gives a direction no specificity (`:where(:dir(rtl))`), and puts
+all of a node's sets in one class. A state weighs most, as upstream's state
+selectors outweigh its media queries (`hover:bg-blue md:bg-red` is blue when
+hovered at `md`) and a native state style is painted over the node's own, so
+a state declaration also wins over a later set's stateless one.
+`crates/rustnative-web/tests/precedence.rs` checks every pair of variants,
+written both ways round, in a browser against the native resolver.
+
+Where this differs from Tailwind CSS v4: two classes under the same condition
+are ordered by where they are written (upstream sorts them by property and
+name); a `@custom-variant` orders as the built-in condition it names
+(upstream orders custom variants after every built-in one); and which of two
+different states a native backend paints when both hold (hovered and
+focused) is the backend's choice.
+
 ## Three ranges
 
 | Range | What is in it | Guard needed |

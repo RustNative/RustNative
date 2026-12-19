@@ -23,6 +23,12 @@ use crate::sheet::{self, Item, StyleError, UtilityItem};
 use crate::token_table::TokenTable;
 use crate::value::{parse_value, token_kind, type_token};
 
+/// [`parse_value`], with its reason as the message the vocabulary composes
+/// into its own (the class or declaration carries the range).
+fn parse(kind: ValueKind, text: &str) -> Result<StyleValue, String> {
+    parse_value(kind, text).map_err(|error| error.message)
+}
+
 /// The pinned upstream version the utility vocabulary is compatible with.
 pub const TAILWIND_VERSION: &str = "4.1.13";
 
@@ -35,6 +41,32 @@ struct Token {
     inline: bool,
 }
 
+/// What a project's style file changes about the default theme
+/// ([`Vocabulary::project_theme`]): applied to the defaults, in this order,
+/// it gives the table the build checked against.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProjectTheme {
+    /// Namespaces cleared (`--color-*: initial`), as prefixes.
+    pub cleared: Vec<String>,
+    /// Single tokens the defaults have and the project's theme does not
+    /// (`--color-red-500: initial`).
+    pub removed: Vec<String>,
+    /// Tokens set or changed.
+    pub set: Vec<(String, StyleValue)>,
+}
+
+impl ProjectTheme {
+    /// `table` with the changes applied — what the generated theme code
+    /// (`tokens::token_table`) computes.
+    #[must_use]
+    pub fn apply(&self, table: TokenTable) -> TokenTable {
+        let table =
+            self.cleared.iter().fold(table, |table, prefix| table.without_namespace(prefix));
+        let table = self.removed.iter().fold(table, |table, name| table.without(name));
+        self.set.iter().fold(table, |table, (name, value)| table.with(name.clone(), value.clone()))
+    }
+}
+
 /// The vocabulary one project's styles resolve against.
 #[derive(Debug, Clone, Default)]
 pub struct Vocabulary {
@@ -42,7 +74,9 @@ pub struct Vocabulary {
     utilities: BTreeMap<String, Vec<ConditionalDeclaration>>,
     variants: BTreeMap<String, Condition>,
     cleared: Vec<String>,
-    project_tokens: Vec<String>,
+    /// Project tokens whose value is a reference, with where each is, to
+    /// check once every token is known (`L1-F21`).
+    references: Vec<(String, std::ops::Range<usize>)>,
 }
 
 static DEFAULTS: LazyLock<Vocabulary> = LazyLock::new(|| {
@@ -59,6 +93,11 @@ static DEFAULTS: LazyLock<Vocabulary> = LazyLock::new(|| {
     }
     vocabulary
 });
+
+/// The non-state variants the vocabulary defines (breakpoints come from
+/// the theme).
+const BUILTIN_VARIANTS: [&str; 7] =
+    ["dark", "rtl", "ltr", "motion-reduce", "motion-safe", "pointer-coarse", "pointer-fine"];
 
 const STATES: [(&str, State); 5] = [
     ("hover", State::Hover),
@@ -93,6 +132,24 @@ impl Vocabulary {
                     }
                 }
                 Item::CustomVariant { name, condition, range } => {
+                    // L1-F6: a name is defined once, and never over a
+                    // built-in one, rather than one silently winning.
+                    if vocabulary.variants.contains_key(&name) {
+                        errors.push(StyleError::new(
+                            format!("`@custom-variant {name}` is defined twice"),
+                            range,
+                        ));
+                        continue;
+                    }
+                    if vocabulary.is_builtin_variant(&name) {
+                        errors.push(StyleError::new(
+                            format!(
+                                "`{name}:` is a built-in variant; a custom variant needs a name of its own"
+                            ),
+                            range,
+                        ));
+                        continue;
+                    }
                     match custom_condition(&condition) {
                         Ok(condition) => {
                             vocabulary.variants.insert(name, condition);
@@ -100,9 +157,44 @@ impl Vocabulary {
                         Err(message) => errors.push(StyleError::new(message, range)),
                     }
                 }
-                Item::Utility { name, range, items } => pending.push((name, range, items)),
+                Item::Utility { name, range, items } => {
+                    if pending.iter().any(|(pending, _, _)| *pending == name) {
+                        errors.push(StyleError::new(
+                            format!("`@utility {name}` is defined twice"),
+                            range,
+                        ));
+                    } else {
+                        pending.push((name, range, items));
+                    }
+                }
             }
         }
+        // Every token is known now: a token that refers to another is
+        // checked as its value would be (L1-F21), so a reference may point
+        // forward but not nowhere, in a cycle, or at the wrong kind.
+        for (name, range) in std::mem::take(&mut vocabulary.references) {
+            if !vocabulary.tokens.contains_key(&name) {
+                continue;
+            }
+            if let Some(kind) = token_kind(&name) {
+                if let Err(message) = vocabulary.check_reference(&name, kind) {
+                    errors.push(StyleError::new(message, range));
+                }
+            }
+        }
+        // Every token is known now, so a built-in utility is known too.
+        pending.retain(|(name, range, _)| {
+            let builtin = vocabulary.utility(name).is_ok();
+            if builtin {
+                errors.push(StyleError::new(
+                    format!(
+                        "`{name}` is a built-in utility; a project utility needs a name of its own"
+                    ),
+                    range.clone(),
+                ));
+            }
+            !builtin
+        });
         // Utilities resolve after every token and variant is known, and in
         // dependency order: one may `@apply` another defined later.
         let mut remaining = pending;
@@ -148,7 +240,6 @@ impl Vocabulary {
             let prefix = token.name.trim_end_matches('*');
             if token.name.ends_with('*') {
                 self.tokens.retain(|name, _| !name.starts_with(prefix));
-                self.project_tokens.retain(|name| !name.starts_with(prefix));
                 self.cleared.push(prefix.to_owned());
             } else {
                 self.tokens.remove(&token.name);
@@ -158,13 +249,14 @@ impl Vocabulary {
         let value = type_token(&token.name, &token.value);
         if value.is_none() {
             if let Some(kind) = token_kind(&token.name) {
-                let reason = parse_value(kind, &token.value).err().unwrap_or_default();
+                let reason = parse(kind, &token.value).err().unwrap_or_default();
                 errors.push(StyleError::new(format!("`--{}`: {reason}", token.name), token.range));
                 return;
             }
         }
-        self.project_tokens.retain(|name| *name != token.name);
-        self.project_tokens.push(token.name.clone());
+        if value.as_ref().is_some_and(|value| value.token().is_some()) {
+            self.references.push((token.name.clone(), token.range));
+        }
         self.tokens.insert(token.name, Token { value, inline });
     }
 
@@ -208,20 +300,31 @@ impl Vocabulary {
         table
     }
 
-    /// What the project's style file changed about the default theme: the
-    /// namespaces it cleared (as prefixes) and the tokens it set — what
-    /// `rustnative_build::compile_styles` writes over the defaults.
+    /// What the project's style file changed about the default theme —
+    /// what `rustnative_build::compile_styles` writes over the defaults for
+    /// the run-time theme. It is computed as the difference between the
+    /// defaults and [`Self::token_table`], so applying it to the defaults
+    /// gives exactly the table the build checked classes against
+    /// (`L1-F8`): a single token reset with `--x: initial` is removed at
+    /// run time too.
     #[must_use]
-    pub fn project_theme(&self) -> (Vec<String>, Vec<(String, StyleValue)>) {
-        let set = self
-            .project_tokens
+    pub fn project_theme(&self) -> ProjectTheme {
+        let target = self.token_table();
+        let base = self
+            .cleared
             .iter()
-            .filter_map(|name| {
-                let token = self.tokens.get(name)?;
-                Some((name.clone(), token.value.clone()?))
-            })
+            .fold(TokenTable::defaults(), |table, prefix| table.without_namespace(prefix));
+        let removed = base
+            .iter()
+            .filter(|(name, _)| target.get(name).is_none())
+            .map(|(name, _)| name.to_owned())
             .collect();
-        (self.cleared.clone(), set)
+        let set = target
+            .iter()
+            .filter(|(name, value)| base.get(name) != Some(*value))
+            .map(|(name, value)| (name.to_owned(), value.clone()))
+            .collect();
+        ProjectTheme { cleared: self.cleared.clone(), removed, set }
     }
 
     /// Every token name, for completion and diagnostics.
@@ -243,18 +346,7 @@ impl Vocabulary {
     #[must_use]
     pub fn variant_names(&self) -> Vec<String> {
         let mut known: Vec<String> = STATES.iter().map(|(name, _)| (*name).to_owned()).collect();
-        known.extend(
-            [
-                "dark",
-                "rtl",
-                "ltr",
-                "motion-reduce",
-                "motion-safe",
-                "pointer-coarse",
-                "pointer-fine",
-            ]
-            .map(str::to_owned),
-        );
+        known.extend(BUILTIN_VARIANTS.map(str::to_owned));
         known.extend(
             self.tokens
                 .keys()
@@ -262,6 +354,14 @@ impl Vocabulary {
         );
         known.extend(self.variants.keys().cloned());
         known
+    }
+
+    /// Whether `name` is a variant the vocabulary defines itself: a state,
+    /// a scheme, direction, motion, or pointer variant, or a breakpoint.
+    fn is_builtin_variant(&self, name: &str) -> bool {
+        STATES.iter().any(|(state, _)| *state == name)
+            || BUILTIN_VARIANTS.contains(&name)
+            || self.tokens.contains_key(&format!("breakpoint-{name}"))
     }
 
     /// Lowers a class string.
@@ -389,8 +489,8 @@ impl Vocabulary {
         property: StyleProperty,
         value: &str,
     ) -> Result<ConditionalDeclaration, String> {
-        let value = parse_value(property.kind(), value)
-            .map_err(|reason| format!("`{property}`: {reason}"))?;
+        let value =
+            parse(property.kind(), value).map_err(|reason| format!("`{property}`: {reason}"))?;
         self.checked(property, value)
     }
 
@@ -410,6 +510,16 @@ impl Vocabulary {
     }
 
     fn check_token(&self, name: &str, property: StyleProperty) -> Result<(), String> {
+        self.check_reference(name, property.kind())
+            .map_err(|message| format!("{message} for `{property}`"))
+    }
+
+    /// Whether `--name` resolves to a value of `kind`, following every
+    /// reference the way the run-time table does (`L1-F21`): a reference to
+    /// a token that is not defined, a cycle, or a value of the wrong kind
+    /// at the end of the chain is an error, as the same value written
+    /// directly is.
+    fn check_reference(&self, name: &str, kind: ValueKind) -> Result<(), String> {
         let Some(token) = self.tokens.get(name) else {
             return Err(format!(
                 "`--{name}` is not defined in the theme{}",
@@ -421,8 +531,25 @@ impl Vocabulary {
         let Some(value) = &token.value else {
             return Err(format!("`--{name}` has a value the style model cannot type"));
         };
+        let lookup = |name: &str| self.tokens.get(name).and_then(|token| token.value.as_ref());
+        let Some(resolved) = crate::token_table::resolve_with(value, &lookup) else {
+            // Walk the chain again for the reason.
+            let mut seen = vec![name.to_owned()];
+            let mut current = value;
+            while let Some(next) = current.token() {
+                if seen.iter().any(|earlier| earlier == next) {
+                    return Err(format!("`--{name}` refers to itself through `--{next}`"));
+                }
+                let Some(value) = lookup(next) else {
+                    return Err(format!("`--{name}` refers to `--{next}`, which is not defined"));
+                };
+                seen.push(next.to_owned());
+                current = value;
+            }
+            return Err(format!("`--{name}` ({value}) does not resolve to a value"));
+        };
         let fits = matches!(
-            (property.kind(), value),
+            (kind, &resolved),
             (ValueKind::Color, StyleValue::Color(_))
                 | (
                     ValueKind::Length | ValueKind::Size,
@@ -431,11 +558,11 @@ impl Vocabulary {
                 | (ValueKind::Weight | ValueKind::Ratio, StyleValue::Number(_))
                 | (ValueKind::Family, StyleValue::Family(_))
                 | (ValueKind::Shadow, StyleValue::Shadow(_))
-        ) || value.token().is_some();
+        );
         if fits {
             Ok(())
         } else {
-            Err(format!("`--{name}` ({value}) is not a value `{property}` accepts"))
+            Err(format!("`--{name}` ({resolved}) is not a value of the kind needed"))
         }
     }
 
@@ -473,7 +600,7 @@ impl Vocabulary {
         declarations
             .into_iter()
             .map(|declaration| {
-                let merged = merge(condition, declaration.condition)
+                let merged = condition.and(declaration.condition)
                     .ok_or_else(|| format!("`{class}` combines two conditions that cannot both hold"))?;
                 if merged.state.is_some() && !declaration.declaration.property.is_visual() {
                     return Err(format!(
@@ -511,17 +638,16 @@ impl Vocabulary {
                 }
             }
         }
-        *condition = merge(*condition, add)
+        *condition = condition
+            .and(add)
             .ok_or_else(|| format!("`{variant}:` conflicts with another variant on the class"))?;
         Ok(())
     }
 
     /// `sm`, `md`, … (from `--breakpoint-*`) or `min-[640px]`, in px.
     fn breakpoint(&self, variant: &str) -> Result<Option<u32>, String> {
-        let length = if let Some(arbitrary) =
-            variant.strip_prefix("min-[").and_then(|rest| rest.strip_suffix(']'))
-        {
-            match parse_value(ValueKind::Length, &arbitrary.replace('_', " "))? {
+        let length = if let Some(arbitrary) = variant.strip_prefix("min-").and_then(bracketed) {
+            match parse(ValueKind::Length, &arbitrary)? {
                 StyleValue::Length(length) => length,
                 _ => return Err(format!("`{variant}:` needs a length")),
             }
@@ -532,9 +658,7 @@ impl Vocabulary {
         } else {
             return Ok(None);
         };
-        // Breakpoints are fixed at 16px per rem: they key to the window's
-        // logical width, not to the text-size setting.
-        Ok(u32::try_from(length.to_px(16.0, 16.0)).ok())
+        min_width(length).map(Some).map_err(|reason| format!("`{variant}:`: {reason}"))
     }
 
     fn utility(&self, utility: &str) -> Result<Vec<ConditionalDeclaration>, String> {
@@ -663,7 +787,7 @@ impl Vocabulary {
                 return one(P::FontSize, StyleValue::Token(format!("text-{value}").into()));
             }
             if let Some(arbitrary) = bracketed(value) {
-                if let Ok(StyleValue::Length(length)) = parse_value(ValueKind::Length, &arbitrary) {
+                if let Ok(StyleValue::Length(length)) = parse(ValueKind::Length, &arbitrary) {
                     return one(P::FontSize, StyleValue::Length(length));
                 }
             }
@@ -680,10 +804,14 @@ impl Vocabulary {
                 return one(P::FontFamily, StyleValue::Token(format!("font-{value}").into()));
             }
             if let Some(arbitrary) = bracketed(value) {
-                return match parse_value(ValueKind::Weight, &arbitrary) {
-                    Ok(weight) => one(P::FontWeight, weight),
-                    Err(_) => one(P::FontFamily, StyleValue::Family(arbitrary.into())),
-                };
+                // L1-F18: a number is a weight or an error, never a family
+                // named `900x`.
+                if arbitrary.starts_with(|c: char| c.is_ascii_digit()) {
+                    return parse(ValueKind::Weight, &arbitrary)
+                        .map_err(|reason| format!("`{utility}`: {reason}"))
+                        .and_then(|weight| one(P::FontWeight, weight));
+                }
+                return one(P::FontFamily, StyleValue::Family(arbitrary.into()));
             }
             return Err(unknown_class(utility, self));
         }
@@ -724,11 +852,11 @@ impl Vocabulary {
             if let Some(arbitrary) = bracketed(value) {
                 return self.lowered(P::Opacity, &arbitrary).map(|declaration| vec![declaration]);
             }
-            return match value.parse::<u16>() {
-                Ok(percent) if percent <= 100 => {
+            return match whole_percent(value) {
+                Some(percent) => {
                     one(P::Opacity, StyleValue::Number(Fixed::from_milli(i32::from(percent) * 10)))
                 }
-                _ => Err(unknown_class(utility, self)),
+                None => Err(unknown_class(utility, self)),
             };
         }
         Err(unknown_class(utility, self))
@@ -746,7 +874,7 @@ impl Vocabulary {
     ) -> Result<StyleValue, String> {
         let sign = if negative { -1 } else { 1 };
         if let Some(arbitrary) = bracketed(value) {
-            let parsed = parse_value(property.kind(), &arbitrary)?;
+            let parsed = parse(property.kind(), &arbitrary)?;
             return Ok(match (negative, parsed) {
                 (true, StyleValue::Length(length)) => {
                     StyleValue::Length(length.scaled(Fixed::from_int(-1)))
@@ -765,6 +893,22 @@ impl Vocabulary {
         match value {
             "px" => return Ok(StyleValue::Length(Length::Px(Fixed::from_int(sign)))),
             "auto" if sized => return Ok(StyleValue::Keyword(Keyword::Auto)),
+            // L1-F18: common upstream, so say why rather than "unknown".
+            "auto"
+                if matches!(
+                    property,
+                    StyleProperty::MarginTop
+                        | StyleProperty::MarginEnd
+                        | StyleProperty::MarginBottom
+                        | StyleProperty::MarginStart
+                ) =>
+            {
+                return Err(
+                    "an automatic margin has no typed equivalent; centre a node with its parent's \
+                     alignment (`items-center`) or its own (`self-center`)"
+                        .to_owned(),
+                );
+            }
             "full" if sized => return Ok(StyleValue::Keyword(Keyword::Fill)),
             "full" | "screen" | "svh" | "dvh" | "min" | "max" | "fit" => {
                 return Err(format!(
@@ -782,7 +926,8 @@ impl Vocabulary {
         if prefix == "max-w" && self.tokens.contains_key(&format!("container-{value}")) {
             return Ok(StyleValue::Token(format!("container-{value}").into()));
         }
-        let Ok(number) = value.parse::<f64>() else { return Err(String::new()) };
+        // L1-F10: one spelling per class — no `p-1e2`, `p-+4`, or `p-04`.
+        let Some(number) = plain_number(value) else { return Err(String::new()) };
         // v4 accepts the spacing scale in quarter steps: `p-13` and `p-1.5`,
         // not `p-1.3`.
         if (number * 4.0).fract() != 0.0 || number < 0.0 {
@@ -804,7 +949,7 @@ impl Vocabulary {
             _ => return Err(unknown_class(utility, self)),
         };
         let base = if let Some(arbitrary) = bracketed(color) {
-            parse_value(ValueKind::Color, &arbitrary)
+            parse(ValueKind::Color, &arbitrary)
                 .map_err(|reason| format!("`{utility}`: {reason}"))?
         } else if let Some(name) = color.strip_prefix("(--").and_then(|rest| rest.strip_suffix(')'))
         {
@@ -824,15 +969,13 @@ impl Vocabulary {
             None => base,
             Some(modifier) => {
                 let percent = match bracketed(modifier) {
-                    Some(arbitrary) => match parse_value(ValueKind::Ratio, &arbitrary) {
+                    Some(arbitrary) => match parse(ValueKind::Ratio, &arbitrary) {
                         Ok(StyleValue::Number(ratio)) => ratio.milli() / 10,
                         _ => return Err(format!("`{utility}`: `{modifier}` is not an opacity")),
                     },
-                    None => {
-                        modifier.parse::<i32>().ok().filter(|p| (0..=100).contains(p)).ok_or_else(
-                            || format!("`{utility}`: `/{modifier}` is not an opacity (0–100)"),
-                        )?
-                    }
+                    None => whole_percent(modifier).map(i32::from).ok_or_else(|| {
+                        format!("`{utility}`: `/{modifier}` is not an opacity (0–100)")
+                    })?,
                 };
                 let percent = u8::try_from(percent.clamp(0, 100)).unwrap_or(100);
                 match base {
@@ -860,36 +1003,51 @@ fn border_width(utility: &str) -> String {
     )
 }
 
+/// An arbitrary value's text: `_` is a space, and `\_` an underscore
+/// (`L1-F18`, as upstream).
 fn bracketed(value: &str) -> Option<String> {
-    value
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .map(|inner| inner.replace('_', " "))
-}
-
-/// Both conditions at once, or `None` when they contradict.
-fn merge(a: Condition, b: Condition) -> Option<Condition> {
-    #[allow(
-        clippy::option_option,
-        reason = "outer: whether they agree; inner: the agreed value, if any"
-    )]
-    fn one<T: PartialEq + Copy>(a: Option<T>, b: Option<T>) -> Option<Option<T>> {
-        match (a, b) {
-            (Some(x), Some(y)) if x != y => None,
-            (x, y) => Some(x.or(y)),
+    let inner = value.strip_prefix('[')?.strip_suffix(']')?;
+    let mut out = String::with_capacity(inner.len());
+    let mut characters = inner.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' if characters.clone().next() == Some('_') => {
+                out.push('_');
+                characters.next();
+            }
+            '_' => out.push(' '),
+            other => out.push(other),
         }
     }
-    Some(Condition {
-        state: one(a.state, b.state)?,
-        scheme: one(a.scheme, b.scheme)?,
-        min_width: match (a.min_width, b.min_width) {
-            (Some(x), Some(y)) => Some(x.max(y)),
-            (x, y) => x.or(y),
-        },
-        direction: one(a.direction, b.direction)?,
-        reduced_motion: one(a.reduced_motion, b.reduced_motion)?,
-        pointer: one(a.pointer, b.pointer)?,
-    })
+    Some(out)
+}
+
+/// A number written the one way a class writes it (`L1-F10`): digits, with
+/// no sign, exponent, or leading zero, and an optional fraction (`0.5`,
+/// `13`, `2.5`).
+fn plain_number(text: &str) -> Option<f64> {
+    let (whole, fraction) =
+        text.split_once('.').map_or((text, None), |(whole, fraction)| (whole, Some(fraction)));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let plain =
+        digits(whole) && (whole == "0" || !whole.starts_with('0')) && fraction.is_none_or(digits);
+    if plain { text.parse().ok() } else { None }
+}
+
+/// A whole percentage 0–100, written plainly.
+fn whole_percent(text: &str) -> Option<u8> {
+    plain_number(text)?;
+    text.parse::<u8>().ok().filter(|percent| *percent <= 100)
+}
+
+/// A minimum window width in logical pixels, for a breakpoint or a
+/// `min-width` condition (`L1-F9`): a negative one is an error, never a
+/// condition that silently always holds. Breakpoints are fixed at 16px per
+/// rem: they key to the window's logical width, not to the text-size
+/// setting.
+fn min_width(length: Length) -> Result<u32, String> {
+    u32::try_from(length.to_px(16.0, 16.0))
+        .map_err(|_| format!("a minimum width cannot be negative (`{length}`)"))
 }
 
 /// A `@custom-variant` condition the framework can evaluate.
@@ -908,9 +1066,10 @@ fn custom_condition(text: &str) -> Result<Condition, String> {
             ("prefers-reduced-motion", "no-preference") => condition.reduced_motion = Some(false),
             ("pointer", "coarse") => condition.pointer = Some(Pointer::Coarse),
             ("pointer", "fine") => condition.pointer = Some(Pointer::Fine),
-            ("min-width", width) => match parse_value(ValueKind::Length, width)? {
+            ("min-width", width) => match parse(ValueKind::Length, width)? {
                 StyleValue::Length(length) => {
-                    condition.min_width = u32::try_from(length.to_px(16.0, 16.0)).ok();
+                    condition.min_width =
+                        Some(min_width(length).map_err(|reason| format!("`{text}`: {reason}"))?);
                 }
                 _ => return Err(format!("`{text}`: a min-width needs a length")),
             },
@@ -969,10 +1128,7 @@ fn unknown_variant(variant: &str, vocabulary: &Vocabulary) -> String {
         );
     }
     let mut known: Vec<String> = STATES.iter().map(|(name, _)| (*name).to_owned()).collect();
-    known.extend(
-        ["dark", "rtl", "ltr", "motion-reduce", "motion-safe", "pointer-coarse", "pointer-fine"]
-            .map(str::to_owned),
-    );
+    known.extend(BUILTIN_VARIANTS.map(str::to_owned));
     known.extend(
         vocabulary
             .tokens
@@ -1219,9 +1375,10 @@ mod tests {
             vocabulary.resolve_classes("bg-blue-500").is_err(),
             "the colour namespace was cleared"
         );
-        let (cleared, set) = vocabulary.project_theme();
-        assert_eq!(cleared, ["color-"]);
-        assert_eq!(set.len(), 2);
+        let theme = vocabulary.project_theme();
+        assert_eq!(theme.cleared, ["color-"]);
+        assert_eq!(theme.set.len(), 2);
+        assert_eq!(theme.apply(TokenTable::defaults()), vocabulary.token_table());
     }
 
     #[test]

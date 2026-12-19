@@ -10,6 +10,7 @@ use crate::model::{
     Color, Condition, ConditionalDeclaration, Direction, Fixed, Keyword, Length, Pointer, Scheme,
     ShadowLayer, State, StyleProperty, StyleValue,
 };
+use crate::vocabulary::ProjectTheme;
 
 fn ident(name: &str) -> proc_macro2::Ident {
     proc_macro2::Ident::new(name, proc_macro2::Span::call_site())
@@ -195,18 +196,18 @@ pub fn declaration_set(
     })
 }
 
-/// A `TokenTable` expression: the defaults, with `cleared` namespaces
-/// removed and `set` tokens written over them.
+/// A `TokenTable` expression: the defaults with a project's changes
+/// applied, in [`ProjectTheme::apply`]'s order (cleared namespaces, removed
+/// tokens, then set ones), so the run-time theme is the table the build
+/// checked against (`L1-F8`).
 #[must_use]
-pub fn token_table(
-    cleared: &[String],
-    set: &[(String, StyleValue)],
-    krate: &TokenStream,
-) -> TokenStream {
+pub fn token_table(theme: &ProjectTheme, krate: &TokenStream) -> TokenStream {
     let path = quote!(#krate::style::decl);
-    let set = set.iter().map(|(name, token)| {
+    let cleared = &theme.cleared;
+    let removed = &theme.removed;
+    let set = theme.set.iter().map(|(name, token)| {
         let token = value(token, krate);
         quote!(.with(#name, #token))
     });
-    quote!(#path::TokenTable::defaults() #(.without_namespace(#cleared))* #(#set)*)
+    quote!(#path::TokenTable::defaults() #(.without_namespace(#cleared))* #(.without(#removed))* #(#set)*)
 }

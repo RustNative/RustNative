@@ -179,10 +179,14 @@ pub fn condition_css(condition: &Condition) -> (Vec<String>, String) {
         Some(Pointer::Fine) => media.push("(pointer: fine)".to_owned()),
         None => {}
     }
+    // A direction adds no specificity (`:where`), so it orders like a
+    // media query: by `Condition::precedence`, not over it (`L1-F2`). A
+    // state keeps its specificity, as a state style replaces the node's own
+    // on every backend.
     let mut selector = String::new();
     match condition.direction {
-        Some(Direction::Rtl) => selector.push_str(":dir(rtl)"),
-        Some(Direction::Ltr) => selector.push_str(":dir(ltr)"),
+        Some(Direction::Rtl) => selector.push_str(":where(:dir(rtl))"),
+        Some(Direction::Ltr) => selector.push_str(":where(:dir(ltr))"),
         None => {}
     }
     match condition.state {
@@ -210,8 +214,10 @@ pub const fn is_contextual(property: StyleProperty) -> bool {
     )
 }
 
-/// Groups declarations by condition, in first-appearance order, keeping
-/// source order within each group (a later one of a property wins).
+/// Groups declarations by condition, in the order they apply
+/// ([`Condition::precedence`], the order every backend applies them in),
+/// keeping source order within each group (a later one of a property
+/// wins).
 pub fn grouped<'a>(
     declarations: impl Iterator<Item = &'a ConditionalDeclaration>,
 ) -> Vec<(Condition, Vec<&'a ConditionalDeclaration>)> {
@@ -222,11 +228,59 @@ pub fn grouped<'a>(
             None => groups.push((declaration.condition, vec![declaration])),
         }
     }
-    // A larger breakpoint's rule comes later, so it wins where both hold —
-    // whichever order the classes were written in (as Tailwind orders
-    // them).
-    groups.sort_by_key(|(condition, _)| condition.min_width.unwrap_or(0));
+    // Distinct conditions have distinct keys, so this is the stable sort
+    // `DeclarationSet::applied` does (`L1-F1`).
+    groups.sort_by_key(|(condition, _)| condition.precedence());
     groups
+}
+
+/// Every condition that holds when some of `conditions` hold together: the
+/// given ones (first appearance first) and each consistent conjunction of
+/// them, ordered so that a condition comes after every condition it
+/// strictly implies (by how many parts it sets, then its minimum width).
+///
+/// Whatever the environment, the last of these that holds is the
+/// conjunction of every one of `conditions` that holds — so a rule per
+/// condition, stating everything that holds under it, gives the browser
+/// the same answer the native resolver computes from the declarations
+/// directly (`L1-F1`). The browser runtime's `conjunctions` is the same
+/// function.
+#[must_use]
+pub fn conjunctions(conditions: impl IntoIterator<Item = Condition>) -> Vec<Condition> {
+    let mut out: Vec<Condition> = Vec::new();
+    for condition in conditions {
+        if !out.contains(&condition) {
+            out.push(condition);
+        }
+    }
+    let mut index = 0;
+    while index < out.len() {
+        for other in 0..index {
+            if let Some(both) = out[index].and(out[other]) {
+                if !out.contains(&both) {
+                    out.push(both);
+                }
+            }
+        }
+        index += 1;
+    }
+    out.sort_by_key(|condition| (parts(condition), condition.min_width.unwrap_or(0)));
+    out
+}
+
+/// How many parts of `condition` are set.
+fn parts(condition: &Condition) -> usize {
+    [
+        condition.state.is_some(),
+        condition.scheme.is_some(),
+        condition.min_width.is_some(),
+        condition.direction.is_some(),
+        condition.reduced_motion.is_some(),
+        condition.pointer.is_some(),
+    ]
+    .into_iter()
+    .filter(|set| *set)
+    .count()
 }
 
 /// Appends one condition's rule: & (the class) with selector, inside
@@ -250,6 +304,11 @@ pub fn wrap(rules: &mut String, media: &[String], selector: &str, body: &str) {
 /// A declaration set's context-free declarations as rule text (`&` for the
 /// class), or `None` when it has none. The `classes!` macro computes the
 /// same text at build time for the client modules it writes.
+///
+/// A node with several sets gets one class whose text is each set's, in
+/// the order the sets were added ([`node_declaration_rules`]), so a later
+/// set wins as it does natively — never the order of class names in the
+/// style sheet.
 #[must_use]
 pub fn declaration_rules(set: DeclarationSet) -> Option<String> {
     let mut rules = String::new();
@@ -271,6 +330,16 @@ pub fn declaration_rules(set: DeclarationSet) -> Option<String> {
         }
         wrap(&mut rules, &media, &selector, &body);
     }
+    (!rules.is_empty()).then_some(rules)
+}
+
+/// A node's sets' context-free rules as one class's text: each set's
+/// [`declaration_rules`], in the order the sets were added, or `None` when
+/// none has any. For one set it is that set's text, so its class name is
+/// the one the set's descriptor carries.
+#[must_use]
+pub fn node_declaration_rules(sets: &[DeclarationSet]) -> Option<String> {
+    let rules: String = sets.iter().filter_map(|set| declaration_rules(*set)).collect();
     (!rules.is_empty()).then_some(rules)
 }
 
@@ -318,11 +387,11 @@ pub enum SizeValue {
     Length(String),
 }
 
-/// A condition as the runtime reads it: its parts, and its media query and
-/// selector.
+/// A condition as the runtime reads it: its parts (the runtime's
+/// `conditionCss` writes its media query and selector, as
+/// [`condition_css`] does).
 #[must_use]
 pub fn condition_json(condition: &Condition) -> serde_json::Value {
-    let (media, selector) = condition_css(condition);
     serde_json::json!({
         "state": condition.state.map(State::variant),
         "scheme": condition.scheme.map(|scheme| match scheme { Scheme::Dark => "dark", Scheme::Light => "light" }),
@@ -330,8 +399,6 @@ pub fn condition_json(condition: &Condition) -> serde_json::Value {
         "dir": condition.direction.map(|direction| match direction { Direction::Rtl => "rtl", Direction::Ltr => "ltr" }),
         "motion": condition.reduced_motion,
         "pointer": condition.pointer.map(|pointer| match pointer { Pointer::Fine => "fine", Pointer::Coarse => "coarse" }),
-        "media": media,
-        "sel": selector,
     })
 }
 
@@ -350,9 +417,11 @@ pub fn set_descriptor(set: DeclarationSet) -> serde_json::Value {
         .iter()
         .filter_map(|declaration| declaration.declaration.value.token())
         .collect();
+    // In the order they apply: the runtime folds them in this order.
     let contextual: Vec<serde_json::Value> = set
-        .declarations()
-        .iter()
+        .applied()
+        .into_iter()
+        .map(|(_, declaration)| declaration)
         .filter(|declaration| is_contextual(declaration.declaration.property))
         .map(|declaration| {
             let value = &declaration.declaration.value;

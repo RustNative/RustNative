@@ -653,7 +653,9 @@ fn explain_style(tree: &ComponentTree, theme: &crate::style::Theme, name: &str) 
     let mut sources = Vec::new();
     let mut declared = std::collections::HashSet::new();
     for set in node.declarations() {
-        for (index, declaration) in set.declarations().iter().enumerate() {
+        // In the order they apply, so the last that applies is the one in
+        // effect.
+        for (index, declaration) in set.applied() {
             let value = &declaration.declaration.value;
             let written = set.source(index).map_or_else(|| declaration.to_string(), str::to_owned);
             let resolved = theme

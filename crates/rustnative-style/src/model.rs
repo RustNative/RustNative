@@ -510,6 +510,95 @@ impl Condition {
             && self.pointer.is_none_or(|pointer| pointer == env.pointer)
     }
 
+    /// Where a declaration under this condition falls in the order a
+    /// declaration set applies (`L1-F1`, `L1-F2`): every backend applies a
+    /// set's declarations in a stable sort by this key — the native
+    /// resolver directly, the Web by writing its rules in that order with
+    /// no selector part that adds specificity except a state's — so a later
+    /// one wins wherever both hold, whichever order the classes were
+    /// written in.
+    ///
+    /// The order is Tailwind CSS v4's variant order: unconditional
+    /// declarations first, then by the most significant variant present —
+    /// motion (`motion-safe` < `motion-reduce`), then breakpoints by width,
+    /// then `ltr` < `rtl`, then the colour scheme (`light` < `dark`), then
+    /// pointer (`pointer-coarse` < `pointer-fine`), then state (`hover` <
+    /// `focus` < `focus-visible` < `active` < `disabled`), each slot
+    /// weighing more than every slot before it. A state weighs most because
+    /// upstream's state selectors carry more specificity than its media
+    /// queries, and a native state style is painted over the node's own.
+    /// Declarations under the same condition keep their source order.
+    ///
+    /// ```
+    /// use rustnative_style::{Condition, Scheme};
+    ///
+    /// let dark = Condition { scheme: Some(Scheme::Dark), ..Condition::ALWAYS };
+    /// let md = Condition { min_width: Some(768), ..Condition::ALWAYS };
+    /// assert!(Condition::ALWAYS.precedence() < md.precedence());
+    /// assert!(md.precedence() < dark.precedence());
+    /// ```
+    #[must_use]
+    pub fn precedence(&self) -> [u64; 6] {
+        let pointer = match self.pointer {
+            None => 0,
+            Some(Pointer::Coarse) => 1,
+            Some(Pointer::Fine) => 2,
+        };
+        let scheme = match self.scheme {
+            None => 0,
+            Some(Scheme::Light) => 1,
+            Some(Scheme::Dark) => 2,
+        };
+        let direction = match self.direction {
+            None => 0,
+            Some(Direction::Ltr) => 1,
+            Some(Direction::Rtl) => 2,
+        };
+        let width = self.min_width.map_or(0, |width| u64::from(width) + 1);
+        let motion = match self.reduced_motion {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        };
+        let state = match self.state {
+            None => 0,
+            Some(State::Hover) => 1,
+            Some(State::Focus) => 2,
+            Some(State::FocusVisible) => 3,
+            Some(State::Active) => 4,
+            Some(State::Disabled) => 5,
+        };
+        [state, pointer, scheme, direction, width, motion]
+    }
+
+    /// Both conditions at once, or `None` when they contradict (two
+    /// different values of one part). Two minimum widths hold together at
+    /// the larger.
+    #[must_use]
+    pub fn and(self, other: Self) -> Option<Self> {
+        #[allow(
+            clippy::option_option,
+            reason = "outer: whether they agree; inner: the agreed value, if any"
+        )]
+        fn one<T: PartialEq + Copy>(a: Option<T>, b: Option<T>) -> Option<Option<T>> {
+            match (a, b) {
+                (Some(x), Some(y)) if x != y => None,
+                (x, y) => Some(x.or(y)),
+            }
+        }
+        Some(Self {
+            state: one(self.state, other.state)?,
+            scheme: one(self.scheme, other.scheme)?,
+            min_width: match (self.min_width, other.min_width) {
+                (Some(x), Some(y)) => Some(x.max(y)),
+                (x, y) => x.or(y),
+            },
+            direction: one(self.direction, other.direction)?,
+            reduced_motion: one(self.reduced_motion, other.reduced_motion)?,
+            pointer: one(self.pointer, other.pointer)?,
+        })
+    }
+
     /// Whether the condition reads anything but the node's own state —
     /// i.e. whether a change to the environment can change its outcome.
     #[must_use]
@@ -612,10 +701,11 @@ pub enum SetKind {
 }
 
 /// The declarations one `classes!`/`styles!` call lowered to, in source
-/// order (a later declaration of the same property, under the same
-/// condition, wins), with the class or declaration each came from — what
-/// the inspector reports as its provenance. Built at compile time; copying
-/// one copies two pointers.
+/// order, with the class or declaration each came from — what the
+/// inspector reports as its provenance. They apply in the order
+/// [`DeclarationSet::applied`] gives ([`Condition::precedence`]): where two
+/// set the same property and both hold, the later in that order wins. Built
+/// at compile time; copying one copies two pointers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct DeclarationSet {
     declarations: &'static [ConditionalDeclaration],
@@ -635,20 +725,41 @@ impl DeclarationSet {
     }
 
     /// Wraps declarations with, for each, the class or declaration it came
-    /// from (`sources` has one entry per declaration).
+    /// from (`sources` has one entry per declaration, or none when they are
+    /// unknown).
+    ///
+    /// # Panics
+    ///
+    /// `sources` is neither empty nor one per declaration (`L1-F15`): every
+    /// source after the first missing or extra one would name the wrong
+    /// declaration.
     #[must_use]
     pub const fn from_sources(
         declarations: &'static [ConditionalDeclaration],
         sources: &'static [&'static str],
         kind: SetKind,
     ) -> Self {
+        assert!(
+            sources.is_empty() || sources.len() == declarations.len(),
+            "a declaration set's sources are one per declaration, or none"
+        );
         Self { declarations, sources, kind }
     }
 
-    /// The declarations, in order.
+    /// The declarations, in source order.
     #[must_use]
     pub const fn declarations(self) -> &'static [ConditionalDeclaration] {
         self.declarations
+    }
+
+    /// The declarations in the order they apply, each with its index in
+    /// [`Self::declarations`]: a stable sort by [`Condition::precedence`].
+    /// Every backend applies a set in this order (`L1-F1`).
+    #[must_use]
+    pub fn applied(self) -> Vec<(usize, &'static ConditionalDeclaration)> {
+        let mut applied: Vec<_> = self.declarations.iter().enumerate().collect();
+        applied.sort_by_key(|(_, declaration)| declaration.condition.precedence());
+        applied
     }
 
     /// The class or declaration declaration `index` came from, when
@@ -712,6 +823,71 @@ mod tests {
         assert!(!dark_md.holds_in(&ConditionEnv { width: 700, ..env }));
         assert!(!dark_md.holds_in(&ConditionEnv { scheme: Scheme::Light, ..env }));
         assert_eq!(dark_md.to_string(), "dark:min-[768px]:");
+    }
+
+    // L1-F1/F2/F3: the documented order, slot by slot, and a stacked
+    // variant after each of its parts.
+    #[test]
+    fn conditions_apply_in_the_documented_variant_order() {
+        let order = [
+            Condition::ALWAYS,
+            Condition { reduced_motion: Some(false), ..Condition::ALWAYS },
+            Condition { reduced_motion: Some(true), ..Condition::ALWAYS },
+            Condition { min_width: Some(0), ..Condition::ALWAYS },
+            Condition { min_width: Some(640), ..Condition::ALWAYS },
+            Condition { min_width: Some(768), ..Condition::ALWAYS },
+            Condition { direction: Some(Direction::Ltr), ..Condition::ALWAYS },
+            Condition { direction: Some(Direction::Rtl), ..Condition::ALWAYS },
+            Condition { scheme: Some(Scheme::Light), ..Condition::ALWAYS },
+            Condition { scheme: Some(Scheme::Dark), ..Condition::ALWAYS },
+            Condition { pointer: Some(Pointer::Coarse), ..Condition::ALWAYS },
+            Condition { pointer: Some(Pointer::Fine), ..Condition::ALWAYS },
+            Condition { state: Some(State::Hover), ..Condition::ALWAYS },
+            Condition { state: Some(State::Focus), ..Condition::ALWAYS },
+            Condition { state: Some(State::FocusVisible), ..Condition::ALWAYS },
+            Condition { state: Some(State::Active), ..Condition::ALWAYS },
+            Condition { state: Some(State::Disabled), ..Condition::ALWAYS },
+        ];
+        for pair in order.windows(2) {
+            assert!(pair[0].precedence() < pair[1].precedence(), "{} before {}", pair[0], pair[1]);
+        }
+        for (index, a) in order.iter().enumerate() {
+            for b in &order[index + 1..] {
+                if let Some(both) = a.and(*b) {
+                    assert!(both.precedence() >= b.precedence(), "{both} after {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_set_applies_in_precedence_order_keeping_source_order_within_a_condition() {
+        static DECLARATIONS: [ConditionalDeclaration; 3] = [
+            ConditionalDeclaration {
+                condition: Condition { min_width: Some(768), ..Condition::ALWAYS },
+                declaration: Declaration {
+                    property: StyleProperty::Opacity,
+                    value: StyleValue::Number(Fixed::ONE),
+                },
+            },
+            ConditionalDeclaration {
+                condition: Condition::ALWAYS,
+                declaration: Declaration {
+                    property: StyleProperty::Opacity,
+                    value: StyleValue::Number(Fixed::ZERO),
+                },
+            },
+            ConditionalDeclaration {
+                condition: Condition::ALWAYS,
+                declaration: Declaration {
+                    property: StyleProperty::Opacity,
+                    value: StyleValue::Number(Fixed::from_milli(500)),
+                },
+            },
+        ];
+        let order: Vec<usize> =
+            DeclarationSet::from_static(&DECLARATIONS).applied().iter().map(|(i, _)| *i).collect();
+        assert_eq!(order, [1, 2, 0]);
     }
 
     #[test]

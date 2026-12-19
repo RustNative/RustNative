@@ -60,6 +60,13 @@ impl TokenTable {
         self
     }
 
+    /// `self` without the token `name` — what `--name: initial` does.
+    #[must_use]
+    pub fn without(mut self, name: &str) -> Self {
+        Arc::make_mut(&mut self.tokens).remove(name);
+        self
+    }
+
     /// A token's value as written (it may itself reference a token).
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&StyleValue> {
@@ -88,29 +95,7 @@ impl TokenTable {
     /// refers in a cycle.
     #[must_use]
     pub fn resolve(&self, value: &StyleValue) -> Option<StyleValue> {
-        self.resolve_depth(value, 0)
-    }
-
-    fn resolve_depth(&self, value: &StyleValue, depth: usize) -> Option<StyleValue> {
-        if depth > 16 {
-            return None;
-        }
-        let lookup = |name: &str| self.resolve_depth(self.tokens.get(name)?, depth + 1);
-        match value {
-            StyleValue::Token(name) => lookup(name),
-            StyleValue::Scaled(name, factor) => match lookup(name)? {
-                StyleValue::Length(length) => Some(StyleValue::Length(length.scaled(*factor))),
-                StyleValue::Number(number) => {
-                    Some(StyleValue::Number(Fixed::from_f64(number.to_f64() * factor.to_f64())))
-                }
-                _ => None,
-            },
-            StyleValue::Faded(name, percent) => match lookup(name)? {
-                StyleValue::Color(color) => Some(StyleValue::Color(faded(color, *percent))),
-                _ => None,
-            },
-            literal => Some(literal.clone()),
-        }
+        resolve_with(value, &|name| self.tokens.get(name))
     }
 
     /// A resolved length, if `value` resolves to one (`0` counts).
@@ -122,6 +107,42 @@ impl TokenTable {
             _ => None,
         }
     }
+}
+
+/// `value` with every token reference followed to a literal through
+/// `lookup`: the one resolution both the run-time table and the build's
+/// check of a reference use (`L1-F21`). `None` when a token is missing,
+/// has the wrong kind for the operation, or refers in a cycle.
+pub(crate) fn resolve_with<'a>(
+    value: &StyleValue,
+    lookup: &dyn Fn(&str) -> Option<&'a StyleValue>,
+) -> Option<StyleValue> {
+    fn depth<'a>(
+        value: &StyleValue,
+        lookup: &dyn Fn(&str) -> Option<&'a StyleValue>,
+        level: usize,
+    ) -> Option<StyleValue> {
+        if level > 16 {
+            return None;
+        }
+        let follow = |name: &str| depth(lookup(name)?, lookup, level + 1);
+        match value {
+            StyleValue::Token(name) => follow(name),
+            StyleValue::Scaled(name, factor) => match follow(name)? {
+                StyleValue::Length(length) => Some(StyleValue::Length(length.scaled(*factor))),
+                StyleValue::Number(number) => {
+                    Some(StyleValue::Number(Fixed::from_f64(number.to_f64() * factor.to_f64())))
+                }
+                _ => None,
+            },
+            StyleValue::Faded(name, percent) => match follow(name)? {
+                StyleValue::Color(color) => Some(StyleValue::Color(faded(color, *percent))),
+                _ => None,
+            },
+            literal => Some(literal.clone()),
+        }
+    }
+    depth(value, lookup, 0)
 }
 
 #[cfg(test)]

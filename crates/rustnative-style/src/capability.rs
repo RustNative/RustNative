@@ -162,10 +162,13 @@ table!(ANDROID, "Android", [
     FontSize => StyleSupport::Realized,
     FontWeight => StyleSupport::Realized,
     FontFamily => StyleSupport::Approximated(
-        "the first family in the list is used, through `Typeface.create`; the generic families map to the          system's `sans-serif`, `serif`, and `monospace` families, and `system-ui` to the device's default"
+        "the first family in the list is used, through `Typeface.create`; the generic families map to the \
+         system's `sans-serif`, `serif`, and `monospace` families, and `system-ui` to the device's default"
     ),
     Shadow => StyleSupport::Approximated(
-        "realized as elevation (`View.setElevation`) over an outline that follows the corner radius: the host          draws its own ambient and key-light shadow, so the declared blur sets the elevation and the declared          offset and colour are not used"
+        "realized as elevation (`View.setElevation`) over an outline that follows the corner radius: the host \
+         draws its own ambient and key-light shadow, so the declared blur sets the elevation and the declared \
+         offset and colour are not used"
     ),
     Overflow => StyleSupport::Realized,
     Opacity => StyleSupport::Realized,
@@ -285,8 +288,12 @@ pub const LINUX_UNITS: UnitMapping = UnitMapping {
 pub const ANDROID_UNITS: UnitMapping = UnitMapping {
     backend: "Android",
     host_unit: "density-independent pixels (dp)",
-    pixel: "one logical pixel is one dp; the backend places views in device pixels at dp ×             `DisplayMetrics.density` (2.75 on a typical phone), and a native surface reports that density as its             `scale_factor`",
-    rem: "16 dp × the system font scale (`Configuration.fontScale`, fed into `keys::TEXT_SCALE`) for lengths;           fonts are realized at their specified size × the font scale (as `sp` are), and `StaticLayout` measures           them at that size",
+    pixel: "one logical pixel is one dp; the backend places views in device pixels at dp × \
+            `DisplayMetrics.density` (2.75 on a typical phone), and a native surface reports that density as its \
+            `scale_factor`",
+    rem: "16 dp × the system font scale (`Configuration.fontScale`, fed into `keys::TEXT_SCALE`) for lengths; \
+          fonts are realized at their specified size × the font scale (as `sp` are), and `StaticLayout` measures \
+          them at that size",
     rounding: "half away from zero, once, where a length becomes whole device pixels",
 };
 
@@ -315,6 +322,29 @@ pub const TUI_UNITS: UnitMapping = UnitMapping {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // L1-F13 (indicator L1.16): every diagnostic text reads as one
+    // sentence, with no run of spaces from a line joined without `\`.
+    #[test]
+    fn no_capability_text_has_a_run_of_spaces() {
+        let mut texts = Vec::new();
+        for table in [WINDOWS, LINUX, ANDROID, HEADLESS, WEB, TUI] {
+            for (_, support) in table.rows() {
+                if let StyleSupport::Approximated(text) | StyleSupport::Unavailable(text) = support
+                {
+                    texts.push(text);
+                }
+            }
+        }
+        for units in
+            [WEB_UNITS, WINDOWS_UNITS, LINUX_UNITS, ANDROID_UNITS, HEADLESS_UNITS, TUI_UNITS]
+        {
+            texts.extend([units.host_unit, units.pixel, units.rem, units.rounding]);
+        }
+        for text in texts {
+            assert!(!text.contains("  "), "a run of spaces: {text:?}");
+        }
+    }
 
     #[test]
     fn every_shipped_table_answers_every_property() {

@@ -48,9 +48,10 @@ use rustnative_core::{
 };
 
 use crate::hash::class_name;
-use rustnative_style::web::{SizeValue, condition_css, grouped, size_value, wrap};
+use rustnative_style::web::{SizeValue, condition_css, conjunctions, size_value, wrap};
 pub use rustnative_style::web::{
-    condition_json, declaration_rules, implies, is_contextual, set_descriptor,
+    condition_json, declaration_rules, implies, is_contextual, node_declaration_rules,
+    set_descriptor,
 };
 
 /// How a node's parent lays it out: which axis is the main one, and the
@@ -591,9 +592,12 @@ fn contextual_body(
 ///
 /// Each condition's rule states the node's full contextual layout under
 /// that condition (with every declaration that also holds there applied in
-/// order), because in flexbox a size means something different on the
-/// main and the cross axis and a self-alignment changes what a cross size
-/// does.
+/// the order the sets apply them), because in flexbox a size means
+/// something different on the main and the cross axis and a self-alignment
+/// changes what a cross size does. There is a rule for every combination
+/// of the declarations' conditions that can hold at once
+/// ([`conjunctions`]), so where several hold the last rule is the one
+/// stating all of them — what the native resolver computes (`L1-F1`).
 #[must_use]
 pub fn node_rules(
     layout: &LayoutStyle,
@@ -603,21 +607,21 @@ pub fn node_rules(
 ) -> Option<String> {
     let contextual: Vec<&ConditionalDeclaration> = sets
         .iter()
-        .flat_map(|set| set.declarations().iter())
+        .flat_map(|set| set.applied().into_iter().map(|(_, declaration)| declaration))
         .filter(|declaration| is_contextual(declaration.declaration.property))
         .collect();
     if contextual.is_empty() {
         return None;
     }
     let mut rules = String::new();
-    for (condition, _) in grouped(contextual.iter().copied()) {
+    for condition in conjunctions(contextual.iter().map(|declaration| declaration.condition)) {
         let mut width = size_mode_value(layout.width);
         let mut height = size_mode_value(layout.height);
         let mut align_self = layout.align_self;
         let mut display = None;
         // Every declaration that holds whenever this condition does — the
         // unconditional ones, a smaller breakpoint's, this condition's own
-        // — in source order.
+        // — in the order they apply.
         for declaration in &contextual {
             if !implies(&condition, &declaration.condition) {
                 continue;

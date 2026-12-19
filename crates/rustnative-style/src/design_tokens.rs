@@ -200,14 +200,39 @@ pub fn import(json: &str) -> Result<Imported, String> {
     collect(&document, &mut Vec::new(), None, &mut tokens);
     let mut imported = Imported::default();
     let mut names = BTreeMap::new();
-    let mut declared = Vec::new();
+    let mut declared: Vec<(String, Token)> = Vec::new();
     for token in tokens {
+        let written = token.path.join(".");
+        // L1-F22: a name that loses everything to the slug (`日本`), or two
+        // that slug alike (`Primary`/`primary`, `blue 500`/`blue-500`),
+        // would write an empty or a duplicate theme variable, the later
+        // silently winning.
+        if token.path.iter().any(|part| slug(part).is_empty()) {
+            imported.warnings.push(format!(
+                "`{written}`: a part of its name has no ASCII letters or digits to name a theme variable; skipped"
+            ));
+            continue;
+        }
         match variable(&token) {
             Ok(variable) => {
-                names.insert(
-                    token.path.iter().map(|part| slug(part)).collect::<Vec<_>>().join("-"),
-                    variable.clone(),
-                );
+                if let Some((_, earlier)) = declared.iter().find(|(name, _)| *name == variable) {
+                    imported.warnings.push(format!(
+                        "`{written}` and `{}` both become `--{variable}`; `{written}` skipped",
+                        earlier.path.join(".")
+                    ));
+                    continue;
+                }
+                let key = token.path.iter().map(|part| slug(part)).collect::<Vec<_>>().join("-");
+                match names.get(&key) {
+                    Some(existing) if *existing != variable => {
+                        imported.warnings.push(format!(
+                            "`{written}`: an alias to it names `--{existing}`, an earlier token of the same name"
+                        ));
+                    }
+                    _ => {
+                        names.insert(key, variable.clone());
+                    }
+                }
                 declared.push((variable, token));
             }
             Err(warning) => imported.warnings.push(warning),

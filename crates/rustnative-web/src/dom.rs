@@ -1034,9 +1034,11 @@ impl<'a> Realizer<'a> {
         }
         for set in node.declarations() {
             self.sheet.note_tokens(*set);
-            if let Some(rules) = css::declaration_rules(*set) {
-                classes.push(self.sheet.add(Layer::Declarations, &rules));
-            }
+        }
+        // One class for all the node's sets, in the order they were added
+        // (`L1-F1`): separate classes would order by their names.
+        if let Some(rules) = css::node_declaration_rules(node.declarations()) {
+            classes.push(self.sheet.add(Layer::Declarations, &rules));
         }
         if let Some(rules) = css::node_rules(&layout, flow, node.declarations(), display) {
             classes.push(self.sheet.add(Layer::Node, &rules));

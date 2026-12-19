@@ -74,8 +74,10 @@ pub fn theme_source(path: &Path, source: &str) -> Result<String, String> {
             .collect::<Vec<_>>()
             .join("\n")
     })?;
-    let (cleared, set) = vocabulary.project_theme();
-    let tokens = rustnative_style::tokens::token_table(&cleared, &set, &quote!(::rustnative_core));
+    let tokens = rustnative_style::tokens::token_table(
+        &vocabulary.project_theme(),
+        &quote!(::rustnative_core),
+    );
     // Tokens noted `/* host: <role> */` follow the host's color for that
     // role (`docs/tokens.md`).
     let roles =
@@ -142,6 +144,15 @@ mod tests {
         let theme = theme_source(Path::new("app.css"), source).unwrap();
         assert!(theme.contains("without_namespace (\"color-\")"), "{theme}");
         assert!(theme.contains("\"color-primary\""), "{theme}");
+    }
+
+    // L1-F8: a single token reset with `initial` is gone at run time too,
+    // as it is from the table the build checked classes against.
+    #[test]
+    fn a_single_token_reset_is_removed_from_the_run_time_theme() {
+        let source = "@theme {\n  --color-red-500: initial;\n}\n";
+        let theme = theme_source(Path::new("app.css"), source).unwrap();
+        assert!(theme.contains("without (\"color-red-500\")"), "{theme}");
     }
 
     #[test]

@@ -17,7 +17,9 @@
 
 use std::ops::Range;
 
-/// A diagnostic in a style source, with the byte range it points at.
+/// A diagnostic in a style source, with the byte range it points at: a
+/// style file's, a class string's, or a value's (`value::parse_value`,
+/// `color::parse_color`, `value::parse_shadow`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyleError {
     /// What is wrong, and — where there is one — what to write instead.
@@ -52,6 +54,8 @@ impl std::fmt::Display for StyleError {
         f.write_str(&self.message)
     }
 }
+
+impl std::error::Error for StyleError {}
 
 /// One `--name: value` in a `@theme` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,8 +133,8 @@ pub struct Sheet {
 ///
 /// Every refused or malformed construct, each with its range.
 pub fn parse(source: &str) -> Result<Sheet, Vec<StyleError>> {
-    let text = blank_comments(source);
-    let mut parser = Parser { text: &text, position: 0, errors: Vec::new() };
+    let (text, unclosed) = blank_comments(source);
+    let mut parser = Parser { text: &text, position: 0, errors: unclosed.into_iter().collect() };
     let mut sheet = Sheet::default();
     loop {
         parser.skip_space();
@@ -144,29 +148,64 @@ pub fn parse(source: &str) -> Result<Sheet, Vec<StyleError>> {
     if parser.errors.is_empty() { Ok(sheet) } else { Err(parser.errors) }
 }
 
-/// Replaces `/* … */` with spaces, keeping every byte offset.
+/// Replaces `/* … */` with spaces, keeping every byte offset, and says
+/// where a comment that is never closed starts (`L1-F4`): the rest of the
+/// file is that comment, and the error covers it, rather than everything
+/// after it vanishing without a word. A `/*` inside a quoted string is
+/// text, not a comment; a string ends at its closing quote (a backslash
+/// escapes the next character) or at the end of its line.
 #[allow(
     clippy::string_slice,
-    reason = "every index is a `find` of an ASCII `/*` or `*/`, or a length"
+    reason = "every index is a `char_indices` index, or one past an ASCII `/*` or `*/`"
 )]
-fn blank_comments(source: &str) -> String {
+fn blank_comments(source: &str) -> (String, Option<StyleError>) {
     let mut out = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start..];
-        let end = after.find("*/").map_or(after.len(), |end| end + 2);
-        out.extend(
-            after[..end].chars().map(|character| if character == '\n' { '\n' } else { ' ' }),
-        );
-        // Keep byte offsets exact for multi-byte characters in comments.
-        let replaced: usize =
-            after[..end].chars().map(char::len_utf8).sum::<usize>() - after[..end].chars().count();
-        out.extend(std::iter::repeat_n(' ', replaced));
-        rest = &after[end..];
+    let mut unclosed = None;
+    let mut quote: Option<char> = None;
+    let mut characters = source.char_indices();
+    while let Some((index, character)) = characters.next() {
+        if let Some(open) = quote {
+            out.push(character);
+            if character == '\\' {
+                if let Some((_, escaped)) = characters.next() {
+                    out.push(escaped);
+                }
+            } else if character == open || character == '\n' {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(character, '"' | '\'') {
+            quote = Some(character);
+            out.push(character);
+            continue;
+        }
+        if character != '/' || !source[index + 1..].starts_with('*') {
+            out.push(character);
+            continue;
+        }
+        let end = source[index + 2..].find("*/").map(|end| index + 2 + end + 2);
+        if end.is_none() {
+            unclosed = Some(StyleError::new(
+                "this comment is never closed (`*/`): everything after it would be ignored",
+                index..source.len(),
+            ));
+        }
+        let end = end.unwrap_or(source.len());
+        for blanked in source[index..end].chars() {
+            if blanked == '\n' {
+                out.push('\n');
+            } else {
+                // One space per byte keeps every later offset exact.
+                out.extend(std::iter::repeat_n(' ', blanked.len_utf8()));
+            }
+        }
+        // Skip what was blanked: the comment's characters after its `/`.
+        while characters.clone().next().is_some_and(|(next, _)| next < end) {
+            characters.next();
+        }
     }
-    out.push_str(rest);
-    out
+    (out, unclosed)
 }
 
 struct Parser<'a> {
@@ -188,7 +227,10 @@ impl Parser<'_> {
 
     /// The end of the statement or block starting here: the index just past
     /// a top-level `;`, or past the `}` matching the first top-level `{`.
-    /// Quotes and parentheses are respected.
+    /// Quotes and parentheses are respected (`L1-F5`): a string ends at its
+    /// closing quote (a backslash escapes the next character) or at the end
+    /// of its line, and a `)` with nothing open is text, so neither can make
+    /// the rest of the file one statement.
     fn statement_end(&self) -> (usize, Option<usize>) {
         let bytes = self.text.as_bytes();
         let mut depth = 0_i32;
@@ -199,14 +241,18 @@ impl Parser<'_> {
         while index < bytes.len() {
             let byte = bytes[index];
             if let Some(open) = quote {
-                if byte == open {
+                if byte == b'\\' {
+                    // A continuation byte is never ASCII, so stepping over
+                    // one byte of a multi-byte character misreads nothing.
+                    index += 1;
+                } else if byte == open || byte == b'\n' {
                     quote = None;
                 }
             } else {
                 match byte {
                     b'"' | b'\'' => quote = Some(byte),
                     b'(' => depth += 1,
-                    b')' => depth -= 1,
+                    b')' => depth = (depth - 1).max(0),
                     b';' if depth == 0 && braces == 0 => return (index + 1, None),
                     b'{' if depth == 0 => {
                         if braces == 0 {
@@ -375,11 +421,7 @@ impl Parser<'_> {
             ));
             return None;
         }
-        let valid = !name.is_empty()
-            && name.chars().all(|character| {
-                character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
-            });
-        if !valid {
+        if !is_name(&name) {
             self.errors
                 .push(StyleError::new(format!("`{name}` is not a utility name"), name_range));
             return None;
@@ -437,12 +479,31 @@ impl Parser<'_> {
         let condition = condition.trim().strip_suffix(')').unwrap_or(condition).trim().to_owned();
         #[allow(clippy::string_slice, reason = "`start` is the statement's start, a boundary")]
         let offset = self.text[start..].find(&condition).map_or(start, |found| start + found);
+        // L1-F7: a variant name is written before a `:` in a class, so it
+        // is held to the same spelling as a utility name.
+        let name = name.trim();
+        if !is_name(name) {
+            self.errors.push(StyleError::new(
+                format!("`{name}` is not a variant name (letters, digits, `-`, and `_`)"),
+                range,
+            ));
+            return None;
+        }
         Some(Item::CustomVariant {
-            name: name.trim().to_owned(),
+            name: name.to_owned(),
             range: offset..offset + condition.len(),
             condition,
         })
     }
+}
+
+/// Whether `name` can name a utility or a variant: ASCII letters, digits,
+/// `-`, and `_`, and not empty.
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
 /// The `;`-terminated statements (and nested blocks) between `open` and

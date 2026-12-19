@@ -1,0 +1,124 @@
+//! The style file's parse and definitions: nothing is silently swallowed
+//! (indicator L1.11), nothing silently shadowed (L1.12), and no condition
+//! silently always holds (L1.14).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::string_slice,
+    reason = "a failed expectation in an integration test is the test failing; slices are at ranges the parser reported"
+)]
+
+use rustnative_style::sheet::{self, Item};
+use rustnative_style::{
+    Condition, ConditionalDeclaration, Declaration, DeclarationSet, Fixed, SetKind, StyleError,
+    StyleProperty, StyleValue, Vocabulary,
+};
+
+fn errors(source: &str) -> Vec<StyleError> {
+    match Vocabulary::with_style_file(source) {
+        Ok(_) => Vec::new(),
+        Err(errors) => errors,
+    }
+}
+
+fn utilities(source: &str) -> Vec<String> {
+    sheet::parse(source)
+        .unwrap()
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Utility { name, .. } => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+// L1-F4
+#[test]
+fn an_unclosed_comment_is_an_error_covering_what_it_swallows() {
+    let source = "@utility a {\n  padding: 1px;\n}\n/* a note\n@utility b {\n  padding: 2px;\n}\n";
+    let errors = sheet::parse(source).unwrap_err();
+    let error = errors.iter().find(|error| error.message.contains("never closed")).unwrap();
+    assert_eq!(&source[error.range.clone()], &source[source.find("/*").unwrap()..]);
+}
+
+// L1-F4
+#[test]
+fn a_comment_opener_inside_a_string_is_text() {
+    let source = "@theme {\n  --font-x: \"a/*b\";\n}\n@utility card {\n  padding: 1rem;\n}\n";
+    let sheet = sheet::parse(source).unwrap();
+    let Item::Theme { tokens, .. } = &sheet.items[0] else { panic!("a theme") };
+    assert_eq!(tokens[0].value, "\"a/*b\"");
+    assert_eq!(utilities(source), ["card"]);
+}
+
+// L1-F5
+#[test]
+fn a_stray_parenthesis_or_quote_stays_in_its_own_statement() {
+    for source in [
+        "@theme {\n  --x: 4px);\n}\n@utility card {\n  padding: 1rem;\n}\n",
+        "@theme {\n  --font-x: \"Inter;\n}\n@utility card {\n  padding: 1rem;\n}\n",
+        "@theme {\n  --font-x: \"a\\\"b; c\";\n}\n@utility card {\n  padding: 1rem;\n}\n",
+    ] {
+        assert_eq!(utilities(source), ["card"], "{source}");
+    }
+}
+
+// L1-F6
+#[test]
+fn a_definition_never_silently_shadows_another() {
+    for (source, expected) in [
+        ("@utility hidden {\n  padding: 1px;\n}\n", "built-in utility"),
+        ("@utility card {\n  padding: 1px;\n}\n@utility card {\n  padding: 2px;\n}\n", "twice"),
+        ("@custom-variant dark (@media (prefers-color-scheme: light));\n", "built-in variant"),
+        ("@custom-variant hover (&:focus);\n", "built-in variant"),
+        ("@custom-variant md (@media (pointer: coarse));\n", "built-in variant"),
+        (
+            "@custom-variant touch (@media (pointer: coarse));\n\
+             @custom-variant touch (@media (pointer: fine));\n",
+            "twice",
+        ),
+    ] {
+        let errors = errors(source);
+        assert!(
+            errors.iter().any(|error| error.message.contains(expected)),
+            "{source}: {errors:?}"
+        );
+    }
+}
+
+// L1-F7
+#[test]
+fn a_custom_variant_name_is_checked_like_a_utility_name() {
+    for source in [
+        "@custom-variant (@media (pointer: coarse));\n",
+        "@custom-variant a b (@media (pointer: coarse));\n",
+        "@custom-variant a:b (@media (pointer: coarse));\n",
+    ] {
+        assert!(!errors(source).is_empty(), "{source}");
+    }
+}
+
+// L1-F9
+#[test]
+fn a_negative_minimum_width_is_an_error_not_always_true() {
+    let errors = errors("@custom-variant wide (@media (min-width: -1px));\n");
+    assert!(errors.iter().any(|error| error.message.contains("negative")), "{errors:?}");
+    let class = Vocabulary::defaults().resolve_classes("min-[-1px]:p-4").unwrap_err();
+    assert!(class[0].message.contains("negative"), "{class:?}");
+}
+
+static ONE: [ConditionalDeclaration; 1] = [ConditionalDeclaration {
+    condition: Condition::ALWAYS,
+    declaration: Declaration {
+        property: StyleProperty::Opacity,
+        value: StyleValue::Number(Fixed::ONE),
+    },
+}];
+
+// L1-F15
+#[test]
+#[should_panic(expected = "one per declaration")]
+fn sources_that_are_not_one_per_declaration_are_refused() {
+    let _set = DeclarationSet::from_sources(&ONE, &["a", "b"], SetKind::Classes);
+}
