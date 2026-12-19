@@ -9,7 +9,7 @@
 //! `#[cfg(test)]` items are skipped.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
@@ -137,7 +137,14 @@ impl Walker {
 fn test_only(attributes: &[syn::Attribute]) -> bool {
     attributes.iter().any(|attribute| {
         attribute.path().is_ident("cfg")
-            && attribute.parse_args::<syn::Path>().is_ok_and(|path| path.is_ident("test"))
+            && attribute.parse_args::<syn::Meta>().is_ok_and(|meta| match meta {
+                syn::Meta::Path(path) => path.is_ident("test"),
+                // `cfg(all(test, unix))` is test-only too.
+                syn::Meta::List(list) if list.path.is_ident("all") => {
+                    list.tokens.to_string().split(',').any(|part| part.trim() == "test")
+                }
+                _ => false,
+            })
     })
 }
 
@@ -195,10 +202,24 @@ impl<'ast> Visit<'ast> for Walker {
         visit::visit_expr_method_call(self, call);
     }
 
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        if !self.collecting && mac.tokens.to_string().contains("cargo:") {
-            self.found.push(format!("`cargo:` in {}!", segments(&mac.path)));
+    // Documentation is not code.
+    fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
+
+    // A Cargo directive however it is printed: a `println!` argument, a
+    // constant, a byte string written to stdout.
+    fn visit_lit_str(&mut self, literal: &'ast syn::LitStr) {
+        if !self.collecting && literal.value().contains("cargo:") {
+            self.found.push(format!("`cargo:` in {:?}", literal.value()));
         }
+    }
+
+    fn visit_lit_byte_str(&mut self, literal: &'ast syn::LitByteStr) {
+        if !self.collecting && literal.value().windows(6).any(|window| window == b"cargo:") {
+            self.found.push("`cargo:` in a byte string".to_owned());
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         // `println!("{:?}", std::fs::read(p))`: the arguments are code too.
         if let Ok(arguments) =
             mac.parse_body_with(Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated)
@@ -211,41 +232,86 @@ impl<'ast> Visit<'ast> for Walker {
     }
 }
 
-fn segments(path: &syn::Path) -> String {
-    path.segments.iter().map(|segment| segment.ident.to_string()).collect::<Vec<_>>().join("::")
+/// Every bypass in the crate rooted at `src`, by file: `lib.rs` and every
+/// module file it reaches through `mod x;`, at any depth, except
+/// `#[cfg(test)]` modules, `script.rs`, and [`FILES_ALLOWED`]. A `.rs` file
+/// under `src` that no module reaches is reported too, so a layout this
+/// does not understand (`#[path]`) fails rather than goes unscanned.
+fn scan(src: &Path) -> Vec<String> {
+    let relative =
+        |file: &Path| file.strip_prefix(src).unwrap_or(file).to_string_lossy().replace('\\', "/");
+    let mut found = Vec::new();
+    let mut reached = Vec::new();
+    let mut test_only_directories = Vec::new();
+    let mut queue = vec![(src.join("lib.rs"), src.to_path_buf())];
+    while let Some((file, children)) = queue.pop() {
+        let text = std::fs::read_to_string(&file)
+            .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+        let parsed =
+            syn::parse_file(&text).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+        let name = relative(&file);
+        if name != "script.rs" && !FILES_ALLOWED.iter().any(|(allowed, _)| *allowed == name) {
+            found.extend(bypasses(&text).into_iter().map(|bypass| format!("{name}: {bypass}")));
+        }
+        let mut modules = Vec::new();
+        declared(&parsed.items, &children, &mut modules);
+        for (module, directory, scanned) in modules {
+            if scanned {
+                queue.push((module.clone(), directory));
+            } else {
+                test_only_directories.push(directory);
+            }
+            reached.push(module);
+        }
+        reached.push(file);
+    }
+    for file in crate::script::files(src).expect("src") {
+        let unreached = file.extension().is_some_and(|extension| extension == "rs")
+            && !reached.contains(&file)
+            && !test_only_directories.iter().any(|directory| file.starts_with(directory));
+        if unreached {
+            found.push(format!("{}: no `mod` reaches it, so it is not scanned", relative(&file)));
+        }
+    }
+    found
+}
+
+/// The files the `mod x;` items in `items` load, with the directory their
+/// own modules live in and whether they are scanned (not `#[cfg(test)]`).
+fn declared(items: &[syn::Item], directory: &Path, out: &mut Vec<(PathBuf, PathBuf, bool)>) {
+    for item in items {
+        let syn::Item::Mod(module) = item else { continue };
+        let name = module.ident.to_string();
+        let child = directory.join(&name);
+        let scanned = !test_only(&module.attrs);
+        match &module.content {
+            Some((_, items)) if scanned => declared(items, &child, out),
+            Some(_) => {}
+            None => {
+                let file = directory.join(format!("{name}.rs"));
+                let file = if file.is_file() { file } else { child.join("mod.rs") };
+                out.push((file, child, scanned));
+            }
+        }
+    }
 }
 
 #[test]
 fn inputs_triggers_and_outputs_go_through_the_script_module() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    // Modules declared `#[cfg(test)]` in lib.rs (this one, `determinism`)
-    // are test code throughout, and `script.rs` is the module itself.
-    let lib = syn::parse_file(&std::fs::read_to_string(src.join("lib.rs")).expect("lib.rs"))
-        .expect("lib.rs parses");
-    let mut skipped: Vec<String> = lib
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            syn::Item::Mod(module) if test_only(&module.attrs) => {
-                Some(format!("{}.rs", module.ident))
-            }
-            _ => None,
-        })
-        .collect();
-    skipped.push("script.rs".to_owned());
-    skipped.extend(FILES_ALLOWED.iter().map(|(file, _)| (*file).to_owned()));
-
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(&src).expect("src") {
-        let path = entry.expect("entry").path();
-        let name = path.file_name().expect("name").to_string_lossy().into_owned();
-        if path.extension().is_none_or(|extension| extension != "rs") || skipped.contains(&name) {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path).expect("read");
-        found.extend(bypasses(&text).into_iter().map(|bypass| format!("{name}: {bypass}")));
-    }
+    let found = scan(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
     assert!(found.is_empty(), "outside script.rs:\n{}", found.join("\n"));
+}
+
+#[test]
+fn a_module_in_a_nested_file_is_scanned() {
+    let src = crate::script::tests::scratch("bypass-nested");
+    std::fs::create_dir_all(src.join("a")).expect("dir");
+    std::fs::write(src.join("lib.rs"), "mod a;\n").expect("write");
+    std::fs::write(src.join("a.rs"), "mod b;\n").expect("write");
+    std::fs::write(src.join("a").join("b.rs"), "fn f() { let _ = std::fs::read(\"x\"); }\n")
+        .expect("write");
+    let found = scan(&src);
+    assert!(found.iter().any(|bypass| bypass.starts_with("a/b.rs")), "{found:?}");
 }
 
 #[test]
@@ -268,6 +334,14 @@ fn every_spelling_of_a_bypass_is_found() {
         ("a macro argument", "fn f() { println!(\"{:?}\", std::fs::read(\"x\")); }"),
         ("a Cargo message", "fn f() { println!(\"cargo:rerun-if-changed=x\"); }"),
         (
+            "a Cargo directive in a constant",
+            "const RERUN: &str = \"cargo:rerun-if-changed=\"; fn f() { println!(\"{RERUN}x\"); }",
+        ),
+        (
+            "a Cargo directive as bytes",
+            "use std::io::Write; fn f() { let _ = std::io::stdout().write_all(b\"cargo:warning=x\"); }",
+        ),
+        (
             "code below the tests module",
             "#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n\nfn late() { let _ = std::fs::read_to_string(\"x\"); }",
         ),
@@ -282,6 +356,7 @@ fn every_spelling_of_a_bypass_is_found() {
         "use std::path::{Path, PathBuf}; fn f(p: &Path) -> PathBuf { p.join(\"x\") }",
         "fn f(p: &Path) { let _ = crate::script::read(p); }",
         "#[cfg(test)]\nmod tests {\n    fn t() { let _ = std::fs::read(\"x\"); }\n}",
+        "#[cfg(all(test, unix))]\nmod unix {\n    fn t() { let _ = std::fs::read(\"x\"); }\n}",
     ];
     for source in clean {
         assert_eq!(bypasses(source), Vec::<String>::new(), "{source}");
