@@ -107,6 +107,28 @@ pub enum SizeMode {
     Fill,
 }
 
+impl SizeMode {
+    /// A fixed size as the `i32` pixels layout works in, saturating at
+    /// `i32::MAX`. Every reader of a [`SizeMode::Fixed`] (the layout
+    /// engine, the web backend's CSS, the inspector) converts through this,
+    /// so all of them agree on a size past `i32::MAX`.
+    ///
+    /// ```
+    /// use rustnative_types::SizeMode;
+    /// assert_eq!(SizeMode::px(120), 120);
+    /// assert_eq!(SizeMode::px(u32::MAX), i32::MAX);
+    /// ```
+    #[must_use]
+    pub const fn px(fixed: u32) -> i32 {
+        // Up to `i32::MAX` the two types share their bits.
+        if fixed > i32::MAX.unsigned_abs() {
+            i32::MAX
+        } else {
+            i32::from_ne_bytes(fixed.to_ne_bytes())
+        }
+    }
+}
+
 /// Cross-axis (or `align_self`) alignment within the space a node is given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

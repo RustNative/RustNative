@@ -122,3 +122,41 @@ fn a_module_without_view_and_update_is_explained() {
     let errors = rustnative_webgen::translate(&mut module).expect_err("refused");
     assert!(errors[0].to_string().contains("fn view(&self) -> Node"), "{}", errors[0]);
 }
+
+/// Translates a view that sizes a label from `field`, a field of type `ty`.
+fn fixed_from(ty: proc_macro2::TokenStream) -> Result<String, Vec<String>> {
+    let module = quote! {
+        mod sample {
+            use rustnative_core::{Event, LayoutStyle, Node, SizeMode};
+            use rustnative_web::Effects;
+            #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+            pub struct State { pub field: #ty }
+            impl State {
+                pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) {}
+                pub fn view(&self) -> Node {
+                    Node::label_with_layout(
+                        "x",
+                        "x",
+                        LayoutStyle::new().width(SizeMode::Fixed(self.field - 50)),
+                    )
+                }
+            }
+        }
+    };
+    let mut module: syn::ItemMod = syn::parse2(module).unwrap();
+    rustnative_webgen::translate(&mut module)
+        .map(|translation| translation.js)
+        .map_err(|errors| errors.iter().map(ToString::to_string).collect())
+}
+
+#[test]
+fn a_fixed_size_takes_a_u32_and_refuses_any_other_integer() {
+    // L0-F4 (U30): `SizeMode::Fixed` holds a `u32`, so `field - 50` is
+    // checked as u32 arithmetic and a negative size throws where it is made.
+    let js = fixed_from(quote!(u32)).unwrap();
+    assert!(js.contains("rn.sub(self.field, 50, \"u32\")"), "{js}");
+    for ty in [quote!(i32), quote!(i64), quote!(u16)] {
+        let errors = fixed_from(ty.clone()).expect_err("a mismatched argument is refused");
+        assert!(errors[0].contains("u32"), "`{ty}`: {}", errors[0]);
+    }
+}

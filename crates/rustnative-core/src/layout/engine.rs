@@ -977,7 +977,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         let size = match (alignment, mode) {
             (Alignment::Stretch, SizeMode::Auto) | (_, SizeMode::Fill) => available,
             (_, SizeMode::Auto) => natural(),
-            (_, SizeMode::Fixed(value)) => to_i32(value),
+            (_, SizeMode::Fixed(value)) => SizeMode::px(value),
         };
         clamp(child.layout.constraints, size.max(0).min(available.max(0)))
     }
@@ -1206,7 +1206,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         }
         tally(1);
         let width = match node.layout.width {
-            SizeMode::Fixed(value) => to_i32(value),
+            SizeMode::Fixed(value) => SizeMode::px(value),
             SizeMode::Auto | SizeMode::Fill => self.content_width(node),
         };
         let width = node.layout.constraints.clamp_width(width);
@@ -1226,7 +1226,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         }
         tally(1);
         let height = match node.layout.height {
-            SizeMode::Fixed(value) => to_i32(value),
+            SizeMode::Fixed(value) => SizeMode::px(value),
             SizeMode::Auto | SizeMode::Fill => self.content_height(node, width),
         };
         let height = node.layout.constraints.clamp_height(height);
@@ -1407,7 +1407,7 @@ fn track_span(sizes: &[i32], gap: i32, start: usize, count: usize) -> i32 {
 /// before its constraints: its fixed size capped at the cell, or the cell.
 fn grid_box(mode: SizeMode, available: i32) -> i32 {
     match mode {
-        SizeMode::Fixed(value) => to_i32(value).min(available),
+        SizeMode::Fixed(value) => SizeMode::px(value).min(available),
         SizeMode::Auto | SizeMode::Fill => available,
     }
 }
@@ -1453,7 +1453,7 @@ fn aligned_start(
 /// [`ExtentCache`] uses into this module's `i32` working type, saturating
 /// rather than wrapping (see the module's note on casts).
 fn to_i32(value: u32) -> i32 {
-    value.min(i32::MAX as u32) as i32
+    SizeMode::px(value)
 }
 
 #[cfg(test)]

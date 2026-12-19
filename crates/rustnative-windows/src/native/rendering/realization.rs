@@ -127,9 +127,7 @@ pub(crate) struct Renderer {
 impl Renderer {
     /// A node's laid-out size, if it has been laid out.
     pub(crate) fn layout_size(&self, id: NodeId) -> Option<Size> {
-        self.layout
-            .get(&id)
-            .map(|rect| Size::new(dimension_to_u32(rect.width), dimension_to_u32(rect.height)))
+        self.layout.get(&id).copied().map(Rect::size)
     }
 
     /// Every laid-out node's rectangle, in its parent's coordinates.
@@ -359,7 +357,7 @@ impl Renderer {
             let Some(rect) = self.layout.get(&id) else {
                 continue;
             };
-            let size = Size::new(dimension_to_u32(rect.width), dimension_to_u32(rect.height));
+            let size = rect.size();
             // SAFETY: `hwnd` is a live window owned by this renderer's
             // registry; the call takes no pointers.
             let dpi = self.dpi.unwrap_or_else(|| unsafe { GetDpiForWindow(*hwnd) });
@@ -936,7 +934,7 @@ impl Renderer {
             }
             AnimatedProperty::Size => {
                 let rect = self.layout.get(&node).copied()?;
-                AnimatedValue::Size(overrides.size.unwrap_or(size_of(rect)))
+                AnimatedValue::Size(overrides.size.unwrap_or(rect.size()))
             }
             AnimatedProperty::Translation => {
                 AnimatedValue::Offset(overrides.translation.unwrap_or(Point::new(0, 0)))
@@ -1094,8 +1092,8 @@ impl Renderer {
                         AnimatedValue::Offset(Point::new(new.x, new.y)),
                     ),
                     AnimatedProperty::Size => (
-                        AnimatedValue::Size(overrides.size.unwrap_or(size_of(previous))),
-                        AnimatedValue::Size(size_of(new)),
+                        AnimatedValue::Size(overrides.size.unwrap_or(previous.size())),
+                        AnimatedValue::Size(new.size()),
                     ),
                     _ => continue,
                 };
@@ -1124,8 +1122,8 @@ impl Renderer {
             geometry.push(TransitionRequest {
                 node: matched.node,
                 property: AnimatedProperty::Size,
-                from: AnimatedValue::Size(size_of(from)),
-                to: AnimatedValue::Size(size_of(new)),
+                from: AnimatedValue::Size(from.size()),
+                to: AnimatedValue::Size(new.size()),
                 transition: matched.transition,
             });
         }
@@ -1230,9 +1228,4 @@ pub(crate) struct TransitionRequest {
     pub(crate) to: AnimatedValue,
     /// How the node asked it to move.
     pub(crate) transition: Transition,
-}
-
-/// A rectangle's size as the animatable value.
-fn size_of(rect: Rect) -> Size {
-    Size::new(dimension_to_u32(rect.width), dimension_to_u32(rect.height))
 }

@@ -158,7 +158,11 @@ jobs:
       # Task 2.1: every f32 through Scalar::new, about twenty seconds.
       - name: rustnative-types exhaustive scalar (every f32)
         if: always()
-        run: cargo test -p rustnative-types --release --test laws -- --ignored
+        run: |
+          # As above: the one ignored test must have run, not been filtered away.
+          set -o pipefail
+          cargo test -p rustnative-types --release --test laws -- --ignored | tee scalar.log
+          grep -q "test result: ok. 1 passed" scalar.log
 
   miri:
     # Plan task 1.14: the pure-Rust crates' tests under Miri, which reports

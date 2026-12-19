@@ -614,17 +614,23 @@ function mode(value) {
   return { Fixed: value.Fixed };
 }
 
+// A fixed size in CSS pixels, saturating at i32::MAX as `SizeMode::px`
+// does, so a size past it reads as css.rs writes it.
+function px(fixed) {
+  return Math.min(fixed, 2147483647);
+}
+
 function mainAxis(property, size) {
   if (size === "Auto") return "flex:0 0 auto;";
   if (size === "Fill") return "flex:1 0 auto;";
-  return `flex:0 0 auto;${property}:${Math.max(0, size.Fixed)}px;`;
+  return `flex:0 0 auto;${property}:${px(size.Fixed)}px;`;
 }
 
 function crossAxis(property, size, alignment) {
   if ((alignment === "Stretch" && size === "Auto") || size === "Fill") return "align-self:stretch;";
   if (size === "Auto") return `align-self:${ALIGN[alignment]};`;
   const effective = alignment === "Stretch" ? "Start" : alignment;
-  return `${property}:${Math.max(0, size.Fixed)}px;max-${property}:100%;align-self:${ALIGN[effective]};`;
+  return `${property}:${px(size.Fixed)}px;max-${property}:100%;align-self:${ALIGN[effective]};`;
 }
 
 /// `css::layout_css`: `flow` is `{t: "column"|"row", a}`, `{t: "grid"}`, or
@@ -641,15 +647,15 @@ export function layoutCss(layout, flow, container) {
     out += crossAxis("height", height, layout.align_self ?? flow.a);
   } else if (flow.t === "grid") {
     for (const [property, size, self] of [["width", width, "justify-self"], ["height", height, "align-self"]]) {
-      if (size.Fixed !== undefined) out += `${property}:${Math.max(0, size.Fixed)}px;max-${property}:100%;${self}:start;`;
+      if (size.Fixed !== undefined) out += `${property}:${px(size.Fixed)}px;max-${property}:100%;${self}:start;`;
     }
     const placement = layout.grid;
     if (placement) {
       out += `grid-area:${placement.row + 1} / ${placement.column + 1} / span ${Math.max(1, placement.row_span)} / span ${Math.max(1, placement.column_span)};`;
     }
   } else {
-    out += height.Fixed !== undefined ? `flex:0 0 auto;height:${Math.max(0, height.Fixed)}px;` : "flex:1 0 auto;";
-    out += width.Fixed !== undefined ? `width:${Math.max(0, width.Fixed)}px;align-self:flex-start;` : "align-self:stretch;";
+    out += height.Fixed !== undefined ? `flex:0 0 auto;height:${px(height.Fixed)}px;` : "flex:1 0 auto;";
+    out += width.Fixed !== undefined ? `width:${px(width.Fixed)}px;align-self:flex-start;` : "align-self:stretch;";
   }
   out += insetCss("margin", layout.margin);
   const constraints = layout.constraints || {};
@@ -744,7 +750,7 @@ function wrap(media, selector, body) {
 function sizeValueOf(size) {
   if (size === "Auto") return { t: "auto" };
   if (size === "Fill") return { t: "fill" };
-  return { t: "len", css: `${Math.max(0, size.Fixed)}px` };
+  return { t: "len", css: `${px(size.Fixed)}px` };
 }
 
 function contextualBody(flow, width, height, alignSelf) {

@@ -82,6 +82,12 @@ fn corpus() -> Vec<Node> {
                         .margin(EdgeInsets::logical(1, 2, 3, 4))
                         .constraints(Constraints::new().with_min_width(10).with_max_height(90)),
                 ),
+                // Past i32::MAX both sides saturate (`SizeMode::px`).
+                Node::label_with_layout(
+                    "huge",
+                    "Huge",
+                    LayoutStyle::new().width(SizeMode::Fixed(u32::MAX)).height(SizeMode::Fixed(u32::MAX)),
+                ),
                 Node::label_with_layout(
                     "centered",
                     "Centered",

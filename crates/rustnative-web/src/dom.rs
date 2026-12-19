@@ -807,7 +807,9 @@ impl<'a> Realizer<'a> {
                 if let Some(store) = store {
                     let (src, srcset) = store.add(image);
                     let sizes = match node.layout().width {
-                        rustnative_core::SizeMode::Fixed(width) => format!("{width}px"),
+                        rustnative_core::SizeMode::Fixed(width) => {
+                            format!("{}px", rustnative_core::SizeMode::px(width))
+                        }
                         _ => "100vw".to_owned(),
                     };
                     element = element.attr("src", src).attr("srcset", srcset).attr("sizes", sizes);

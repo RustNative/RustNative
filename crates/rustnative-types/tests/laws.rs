@@ -34,7 +34,16 @@ fn every_f32_becomes_a_finite_scalar() {
             "Scalar::new({value:?}) = {:?} is not finite",
             scalar.get()
         );
-        assert_ne!(scalar.get().to_bits(), (-0.0f32).to_bits(), "Scalar::new({value:?}) is -0.0");
+        if value.is_finite() && value != 0.0 {
+            assert_eq!(scalar.get().to_bits(), bits, "Scalar::new({value:?}) changed it");
+        }
+        if value == 0.0 {
+            assert_eq!(
+                scalar.get().to_bits(),
+                0.0f32.to_bits(),
+                "Scalar::new({value:?}) is not +0.0"
+            );
+        }
     }
 }
 

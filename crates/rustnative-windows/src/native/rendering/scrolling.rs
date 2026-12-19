@@ -174,8 +174,7 @@ impl ScrollState {
     /// recorded keeps a container that has not been measured yet from
     /// collapsing its children to nothing.
     fn content_extent(&self, id: NodeId, viewport: Rect) -> (i32, i32) {
-        let viewport_size =
-            Size::new(dimension_to_u32(viewport.width), dimension_to_u32(viewport.height));
+        let viewport_size = viewport.size();
         let content = self.content_sizes.get(&id).copied().unwrap_or(viewport_size);
         (
             dimension_to_i32(content.width.max(viewport_size.width)),

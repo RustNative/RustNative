@@ -255,7 +255,17 @@ fn arguments(
         };
         let value = cx.copy_if_place(arg, value);
         if let (Some(expect), false) = (expect, matches!(value.ty, Ty::Fn(_))) {
-            cx.unify(expect, &value.ty);
+            if !cx.fits(expect, &value.ty) {
+                let found = match value.ty {
+                    Ty::Int(kind) => Ty::Int(cx.resolve(kind)),
+                    ref other => other.clone(),
+                };
+                cx.error(syn::Error::new(
+                    arg.span(),
+                    format!("this argument is a `{found}` where a `{expect}` is expected"),
+                ));
+                return Err(());
+            }
         }
         pre.extend(value.pre);
         js.push(value.js);
@@ -915,7 +925,7 @@ impl Cx<'_> {
             ("SizeMode", "Fixed") => simple(
                 self,
                 call,
-                &[int(IntK::I32)],
+                &[int(IntK::U32)],
                 &|a| format!("{{ Fixed: {} }}", a[0]),
                 Ty::SizeMode,
             ),

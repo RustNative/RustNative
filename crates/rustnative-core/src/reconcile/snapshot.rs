@@ -517,9 +517,9 @@ pub(super) fn map_node(
     };
     let size = |mode: SizeMode, axis: &dyn Fn(i32) -> i32| match mode {
         // A mapping that sends a fixed size below zero leaves it empty.
-        SizeMode::Fixed(value) => SizeMode::Fixed(
-            u32::try_from(axis(i32::try_from(value).unwrap_or(i32::MAX))).unwrap_or(0),
-        ),
+        SizeMode::Fixed(value) => {
+            SizeMode::Fixed(u32::try_from(axis(SizeMode::px(value))).unwrap_or(0))
+        }
         other => other,
     };
     let layout = &mut node.layout;

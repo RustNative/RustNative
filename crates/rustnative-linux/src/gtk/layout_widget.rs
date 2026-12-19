@@ -149,14 +149,12 @@ mod imp {
                         // result is not used, because the framework's layout has
                         // already decided the size.
                         let _ = widget.measure(gtk::Orientation::Horizontal, -1);
-                        let _ = widget.measure(gtk::Orientation::Vertical, rect.width.max(0));
+                        let size = rect.size();
+                        let child_width = i32::try_from(size.width).unwrap_or(i32::MAX);
+                        let child_height = i32::try_from(size.height).unwrap_or(i32::MAX);
+                        let _ = widget.measure(gtk::Orientation::Vertical, child_width);
                         widget.size_allocate(
-                            &gtk::Allocation::new(
-                                rect.x,
-                                rect.y,
-                                rect.width.max(0),
-                                rect.height.max(0),
-                            ),
+                            &gtk::Allocation::new(rect.x, rect.y, child_width, child_height),
                             -1,
                         );
                     }

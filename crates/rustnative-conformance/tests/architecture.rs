@@ -1022,3 +1022,50 @@ fn every_check_rejects_the_canary() {
     );
     expect("examples", &example_violations(&root).1, &["main.rs:3", "main.rs:8"]);
 }
+
+// ---- L0-F4: one reading of a rectangle's extent -----------------------------
+
+/// The lines of `text` that turn a `Rect`'s signed extent into a size by
+/// hand, each as `(line number, line)`. `Rect::size` is the one place that
+/// reads a negative extent (as empty); a backend that clamps on its own is
+/// the copy L0-F4 removed.
+fn hand_clamped_extents(text: &str) -> Vec<(usize, String)> {
+    const SHAPES: [&str; 4] =
+        [".width.max(0)", ".height.max(0)", ".width).max(0)", ".height).max(0)"];
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| {
+            SHAPES.iter().any(|shape| line.contains(shape))
+                || line.split("dimension_to_u32(").skip(1).any(|argument| {
+                    let argument = argument.split(')').next().unwrap_or_default();
+                    argument
+                        .rsplit_once('.')
+                        .is_some_and(|(_, field)| matches!(field, "width" | "height"))
+                })
+        })
+        .map(|(index, line)| (index + 1, line.trim().to_owned()))
+        .collect()
+}
+
+#[test]
+fn hand_clamped_extents_are_found() {
+    let found = hand_clamped_extents(
+        "let a = rect.width.max(0);\nlet b = Size::new(dimension_to_u32(rect.height), 0);\nlet c = rect.size();\nlet d = dimension_to_u32(client.right - client.left);",
+    );
+    assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), [1, 2]);
+}
+
+#[test]
+fn no_backend_clamps_a_rectangles_extent_by_hand() {
+    let root = repository();
+    let mut bad = Vec::new();
+    for krate in BACKENDS.iter().chain(&["rustnative-headless"]) {
+        for file in rust_files(&root.join("crates").join(krate).join("src")) {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for (line, source) in hand_clamped_extents(&text) {
+                bad.push(format!("{}: {source}", located(&root, &file, line)));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "read the extent through `Rect::size` instead:\n{}", bad.join("\n"));
+}

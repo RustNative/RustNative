@@ -260,6 +260,19 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Whether a value of type `got` can stand where `want` is expected,
+    /// making literal kinds one as [`Cx::unify`] does: integer kinds must
+    /// agree, and an integer never stands for another scalar or the reverse.
+    pub fn fits(&mut self, want: &Ty, got: &Ty) -> bool {
+        let scalar = |ty: &Ty| matches!(ty, Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str);
+        match (want, got) {
+            (Ty::Int(x), Ty::Int(y)) => self.unify_int(*x, *y),
+            (Ty::Vec(x), Ty::Vec(y)) | (Ty::Opt(x), Ty::Opt(y)) => self.fits(x, y),
+            (Ty::Int(_), other) | (other, Ty::Int(_)) => !scalar(other),
+            _ => true,
+        }
+    }
+
     /// Makes two types one where they hold integer literals; returns the
     /// (resolved) type.
     pub fn unify(&mut self, a: &Ty, b: &Ty) -> Ty {

@@ -507,9 +507,18 @@ fn size_reason(axis: &str, mode: SizeMode, value: i32, available: Option<i32>) -
         SizeMode::Fixed(fixed) if i32::try_from(fixed) == Ok(value) => {
             format!("{axis} Fixed({fixed}): exactly {fixed}")
         }
-        SizeMode::Fixed(fixed) => {
+        SizeMode::Fixed(fixed) if i32::try_from(fixed).is_ok() => {
             format!("{axis} Fixed({fixed}), then held to {value} by its constraints")
         }
+        // Layout works in `i32` (`SizeMode::px`), so a larger fixed size
+        // saturates.
+        SizeMode::Fixed(fixed) if value == i32::MAX => {
+            format!("{axis} Fixed({fixed}): saturated to {value}, the largest size layout holds")
+        }
+        SizeMode::Fixed(fixed) => format!(
+            "{axis} Fixed({fixed}): saturated to {}, the largest size layout holds, then held to {value} by its constraints",
+            i32::MAX
+        ),
         SizeMode::Auto => format!("{axis} Auto: sized to its content, which measured {value}"),
     }
 }
@@ -707,4 +716,32 @@ fn explain_style(tree: &ComponentTree, theme: &crate::style::Theme, name: &str) 
         kind: format!("{:?}", node.kind()),
         sources,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fixed_size_past_i32_max_is_reported_as_saturated() {
+        let big = u32::MAX;
+        let saturated = size_reason("width", SizeMode::Fixed(big), i32::MAX, Some(100));
+        assert_eq!(
+            saturated,
+            format!("width Fixed({big}): saturated to {}, the largest size layout holds", i32::MAX)
+        );
+        let held = size_reason("width", SizeMode::Fixed(big), 90, Some(100));
+        assert!(
+            held.contains("saturated to") && held.ends_with("held to 90 by its constraints"),
+            "{held}"
+        );
+        assert_eq!(
+            size_reason("width", SizeMode::Fixed(120), 120, None),
+            "width Fixed(120): exactly 120"
+        );
+        assert_eq!(
+            size_reason("width", SizeMode::Fixed(120), 90, None),
+            "width Fixed(120), then held to 90 by its constraints"
+        );
+    }
 }
