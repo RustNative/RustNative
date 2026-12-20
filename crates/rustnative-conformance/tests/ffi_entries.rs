@@ -695,28 +695,37 @@ fn every_allowed_callback_still_exists() {
     }
 }
 
-/// The interop generator writes its shims as text: each one's body is a
-/// `runtime::guard` call.
+/// Every C entry point the interop generator writes is one `runtime::guard`
+/// call. Checked on the generated code for the kitchen-sink description
+/// (every type, both thread affinities, events), not on the generator's
+/// template text, which a placeholder can hide from a text match.
 #[test]
 fn every_generated_interop_shim_enters_through_the_guard() {
-    let path = workspace().join("crates/rustnative-interop/src/generate.rs");
-    let Ok(text) = std::fs::read_to_string(path) else { return };
-    let shims: Vec<&str> = text.split("extern \\\"C\\\" fn ").skip(1).collect();
-    assert!(shims.len() > 1, "the generator's shims were found");
-    for shim in shims {
-        let head = shim.split("extern \\\"C\\\"").next().unwrap_or(shim);
-        let body = head.split_once("{{").map_or("", |(_, body)| body).trim_start();
-        let body = body.strip_prefix("\\n").unwrap_or(body).trim_start();
-        // `last_error` only reads a thread-local and `string_free` only
-        // drops a `CString`: neither can panic.
-        let infallible = head.contains("_last_error() ->")
-            || head.contains("_string_free(value: *mut ::core::ffi::c_char)");
-        assert!(
-            body.starts_with("::rustnative_interop::runtime::guard(") || infallible,
-            "a generated shim does not start with the guard: {}",
-            shim.chars().take(120).collect::<String>()
-        );
+    let path = workspace().join("crates/rustnative-interop/tests/kitchen_sink.ril");
+    let source = std::fs::read_to_string(path).expect("the kitchen-sink description");
+    let idl = rustnative_interop::parse_idl(&source).expect("it parses");
+    let shims = rustnative_interop::generate::rust(&idl);
+    let prefix = format!("{}_", idl.library);
+    let mut entries = 0;
+    let mut offenders = Vec::new();
+    for export in shims.split("extern \"C\" fn ").skip(1) {
+        let name: String =
+            export.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        if !name.starts_with(&prefix) {
+            continue; // a callback type, not an entry point
+        }
+        entries += 1;
+        let body = export.split_once("{\n").map_or("", |(_, body)| body).trim_start();
+        // `last_error` only reads a thread-local (`try_with`) and
+        // `string_free` only drops a `CString`: neither can panic.
+        let infallible =
+            name == format!("{prefix}last_error") || name == format!("{prefix}string_free");
+        if !infallible && !body.starts_with("::rustnative_interop::runtime::guard(") {
+            offenders.push(name);
+        }
     }
+    assert!(entries > 20, "the kitchen sink's entry points were found: {entries}");
+    assert!(offenders.is_empty(), "generated entry points not under the guard: {offenders:?}");
 }
 
 #[test]

@@ -1,0 +1,104 @@
+/// Names that mean something else in a language a binding is generated in:
+/// C macros (the library's own status codes and header guard, and those of
+/// `<stdint.h>`, `<stddef.h>`, `<stdio.h>`, `<errno.h>`, and `<windows.h>`),
+/// Rust's prelude and primitive types and the generated code's old static
+/// names, and the types the C# binding uses. Every binding compiles them as
+/// plain names (L5-F19).
+library lib;
+
+/// Named as Rust's `Send`, and callable from any thread, so its trait is
+/// bound by the real one.
+service Send [thread = any] {
+    new(LIB_OK: u32, INT32_MAX: i32, UINT64_C: u64, LIB_H: bool, NULL: string, EOF: i64, LIB_SEND_INSTANCES: f64);
+    fn ok(&self, Ok: u32, Err: i32, Some: u64, None: bool) -> u32;
+    fn check(&mut self, Native: string, IntPtr: bool, GC: f64, Action: i64) -> string;
+    fn native(&self, events: u32, value: u32, handle: u32, result: u32, callback: u32, context: u32) -> bool;
+    fn keep_alive(&mut self, min: i32, max: i32, near: i32, far: i32, IN: i32, OUT: i32, errno: i32, stdin: i32, assert: i32);
+    fn drop(&self) -> f64 [thread = owner];
+    event value(Ok: u32, None: string, events: bool, context: i64, callback: f64, LIB_OK: u64);
+    event raised();
+}
+
+service Sized {
+    new(Sized: u32);
+    fn clone(&mut self) -> string;
+    event take_raised(Some: bool);
+}
+
+service u8 {
+    new(u8: u32);
+    fn into(&self, u8: bool) -> bool;
+}
+
+service str {
+    new(str: string);
+}
+
+service i32 {
+    new();
+}
+
+service usize {
+    new();
+}
+
+service Ok {
+    new(Ok: u32);
+}
+
+service None {
+    new();
+}
+
+service Some {
+    new();
+}
+
+service Err {
+    new();
+}
+
+service Option {
+    new();
+}
+
+service Clone {
+    new();
+    fn fire(&mut self);
+    event changed(value: string);
+}
+
+service From {
+    new();
+    fn to(&self, flag: bool) -> bool;
+}
+
+service Action {
+    new(Action: u32);
+    fn fire(&mut self);
+    event act(Action: bool);
+}
+
+service IntPtr {
+    new(IntPtr: u32);
+}
+
+service GC {
+    new();
+}
+
+service Encoding {
+    new();
+}
+
+service System {
+    new();
+}
+
+service Interop {
+    new();
+}
+
+service Lib {
+    new();
+}

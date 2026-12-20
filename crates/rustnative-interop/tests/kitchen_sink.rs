@@ -14,10 +14,11 @@
 )]
 
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use rustnative_interop::runtime::status;
+
+mod support;
 
 mod sink {
     use std::cell::RefCell;
@@ -94,22 +95,13 @@ mod sink {
 
 use sink::*;
 
-fn snapshots() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("snapshots")
-}
-
-fn kitchen_sink() -> rustnative_interop::Idl {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("kitchen_sink.ril");
-    rustnative_interop::parse_idl(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
 /// L5d.3: every exported function contains a panic (`runtime::guard`, which
 /// is `catch_unwind`), except the two that cannot panic: `last_error` reads
 /// its slot with `try_with`, and `string_free` only frees a string the library
 /// returned.
 #[test]
 fn every_export_but_two_runs_under_the_unwind_guard() {
-    let shims = rustnative_interop::generate::rust(&kitchen_sink());
+    let shims = rustnative_interop::generate::rust(&support::description("kitchen_sink"));
     let mut unguarded = Vec::new();
     let mut exports = 0;
     for export in shims.split("extern \"C\" fn ").skip(1) {
@@ -130,20 +122,7 @@ fn every_export_but_two_runs_under_the_unwind_guard() {
 /// L5d.6: the ABI is snapshotted, so a change to it is a reviewed diff.
 #[test]
 fn the_generated_bindings_match_their_snapshots() {
-    let idl = kitchen_sink();
-    let bless = std::env::var("RUSTNATIVE_BLESS").is_ok_and(|value| value == "1");
-    for (file, text) in [
-        ("kitchen_sink.h", rustnative_interop::generate::c(&idl)),
-        ("kitchen_sink.cs", rustnative_interop::generate::csharp(&idl)),
-        ("kitchen_sink.rs", rustnative_interop::generate::rust(&idl)),
-    ] {
-        let path = snapshots().join(file);
-        if bless {
-            std::fs::write(&path, &text).unwrap();
-        }
-        let committed = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
-        assert!(committed == text, "{file} changed: rerun with RUSTNATIVE_BLESS=1 and review");
-    }
+    support::check_snapshots("kitchen_sink");
 }
 
 fn new_mixed() -> u64 {
@@ -290,6 +269,98 @@ fn events_run_after_the_call_and_can_be_removed_and_a_panic_poisons() {
     assert_eq!(sink_Mixed_free(handle), status::OK);
 }
 
+/// What the first of two handlers does to the second, and what it saw.
+struct Order {
+    handle: u64,
+    free: bool,
+    status: AtomicI32,
+    second_ran: AtomicU32,
+}
+
+impl Order {
+    fn new(handle: u64, free: bool) -> Self {
+        Self { handle, free, status: AtomicI32::new(-1), second_ran: AtomicU32::new(0) }
+    }
+
+    fn context(&self) -> *mut c_void {
+        std::ptr::from_ref(self).cast_mut().cast()
+    }
+
+    /// # Safety
+    ///
+    /// `context` came from [`Order::context`] on an `Order` still alive.
+    unsafe fn from<'a>(context: *mut c_void) -> &'a Self {
+        // SAFETY: per this function's contract.
+        unsafe { &*context.cast::<Self>() }
+    }
+}
+
+unsafe extern "C" fn first_empty(context: *mut c_void) {
+    // SAFETY: registered with an `Order` the test keeps alive.
+    let order = unsafe { Order::from(context) };
+    let code = if order.free {
+        sink_Mixed_free(order.handle)
+    } else {
+        sink_Mixed_off_empty(order.handle, Some(second_empty), context)
+    };
+    order.status.store(code, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn second_empty(context: *mut c_void) {
+    // SAFETY: registered with an `Order` the test keeps alive.
+    unsafe { Order::from(context) }.second_ran.fetch_add(1, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn first_renamed(context: *mut c_void, _name: *const c_char) {
+    // SAFETY: registered with an `Order` the test keeps alive.
+    let order = unsafe { Order::from(context) };
+    let code = if order.free {
+        sink_Local_free(order.handle)
+    } else {
+        sink_Local_off_renamed(order.handle, Some(second_renamed), context)
+    };
+    order.status.store(code, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn second_renamed(context: *mut c_void, _name: *const c_char) {
+    // SAFETY: registered with an `Order` the test keeps alive.
+    unsafe { Order::from(context) }.second_ran.fetch_add(1, Ordering::SeqCst);
+}
+
+/// L5-F20 (R3): events wait until their call returns, so an earlier handler
+/// may remove a later one, or free the instance, before the later one's
+/// turn: it then does not run — for either kind of table.
+#[test]
+fn a_handler_removed_or_freed_by_an_earlier_one_does_not_run() {
+    let label = CString::new("x").unwrap();
+    for free in [false, true] {
+        let handle = new_mixed();
+        let order = Order::new(handle, free);
+        assert_eq!(sink_Mixed_on_empty(handle, Some(first_empty), order.context()), status::OK);
+        assert_eq!(sink_Mixed_on_empty(handle, Some(second_empty), order.context()), status::OK);
+        // SAFETY: a valid string.
+        assert_eq!(unsafe { sink_Mixed_fire(handle, label.as_ptr(), 0) }, status::OK);
+        let seen = (order.status.load(Ordering::SeqCst), order.second_ran.load(Ordering::SeqCst));
+        assert_eq!(seen, (status::OK, 0), "mixed, free: {free}");
+        assert_eq!(sink_Mixed_free(handle) == status::OK, !free);
+
+        let mut handle = 0;
+        // SAFETY: a valid out-pointer.
+        assert_eq!(unsafe { sink_Local_new(&raw mut handle) }, status::OK);
+        let order = Order::new(handle, free);
+        assert_eq!(sink_Local_on_renamed(handle, Some(first_renamed), order.context()), status::OK);
+        assert_eq!(
+            sink_Local_on_renamed(handle, Some(second_renamed), order.context()),
+            status::OK
+        );
+        // SAFETY: a valid string.
+        assert_eq!(unsafe { sink_Local_rename(handle, label.as_ptr()) }, status::OK);
+        let seen = (order.status.load(Ordering::SeqCst), order.second_ran.load(Ordering::SeqCst));
+        assert_eq!(seen, (status::OK, 0), "local, free: {free}");
+        assert_eq!(sink_Local_free(handle) == status::OK, !free);
+    }
+}
+
 /// An owner-only instance: other threads get `WRONG_THREAD` for calls, and
 /// a free from another thread (a .NET finalizer) ends the handle at once.
 #[test]
@@ -311,49 +382,11 @@ fn an_owner_only_service_stays_on_its_thread() {
     assert_eq!(sink_Local_free(handle), status::INVALID_HANDLE);
 }
 
-fn scratch(name: &str) -> PathBuf {
-    // Cargo's own scratch folder for integration tests (`target/tmp`).
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("interop-kitchen-sink").join(name);
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "best-effort cleanup: the path may already be gone"
-    )]
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::copy(snapshots().join("kitchen_sink.h"), directory.join("kitchen_sink.h")).unwrap();
-    std::fs::copy(snapshots().join("kitchen_sink.cs"), directory.join("kitchen_sink.cs")).unwrap();
-    std::fs::write(
-        directory.join("unit.c"),
-        "#include \"kitchen_sink.h\"\nint main(void) { return SINK_OK; }\n",
-    )
-    .unwrap();
-    directory
-}
-
 /// L5d.2: the header compiles warning-free as C11 and as C++ with MSVC.
 #[cfg(windows)]
 #[test]
 fn the_generated_header_compiles_strictly_with_msvc() {
-    let Some(compiler) = cc::windows_registry::find_tool("x86_64-pc-windows-msvc", "cl.exe") else {
-        eprintln!("skipped: MSVC (cl.exe) is not installed");
-        return;
-    };
-    let directory = scratch("msvc");
-    for language in [["/std:c11", "/TC"], ["/std:c++17", "/TP"]] {
-        let output = compiler
-            .to_command()
-            .current_dir(&directory)
-            .args(["/nologo", "/W4", "/WX", "/c", "/I."])
-            .args(language)
-            .arg("unit.c")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{language:?}:\n{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-    }
+    support::compile_header_with_msvc(&support::scratch("sink-msvc", "kitchen_sink", ""));
 }
 
 /// L5d.2: the header compiles warning-free with the system C compiler, as
@@ -361,46 +394,12 @@ fn the_generated_header_compiles_strictly_with_msvc() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_generated_header_compiles_strictly_with_cc() {
-    let directory = scratch("cc");
-    for (compiler, language) in [("cc", "-std=c11"), ("c++", "-std=c++17")] {
-        let output = std::process::Command::new(compiler)
-            .current_dir(&directory)
-            .args(["-Wall", "-Wextra", "-Werror", "-pedantic", "-fsyntax-only", "-I."])
-            .arg(language)
-            .args(if compiler == "c++" { &["-x", "c++"][..] } else { &[][..] })
-            .arg("unit.c")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{compiler}:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    support::compile_header_with_cc(&support::scratch("sink-cc", "kitchen_sink", ""));
 }
 
-/// L5d.2: the C# binding compiles with warnings as errors — with the .NET
-/// Framework compiler every Windows machine has, and `dotnet` when present.
+/// L5d.2: the C# binding compiles with warnings as errors.
 #[cfg(windows)]
 #[test]
 fn the_generated_csharp_compiles_with_warnings_as_errors() {
-    let csc = Path::new(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe");
-    if !csc.is_file() {
-        eprintln!("skipped: the .NET Framework compiler is not installed");
-        return;
-    }
-    let directory = scratch("csharp");
-    let output = std::process::Command::new(csc)
-        .current_dir(&directory)
-        .args([
-            "/nologo",
-            "/target:library",
-            "/warnaserror",
-            "/nowarn:1591",
-            "/doc:sink.xml",
-            "kitchen_sink.cs",
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    support::compile_csharp(&support::scratch("sink-csharp", "kitchen_sink", ""), "kitchen_sink");
 }

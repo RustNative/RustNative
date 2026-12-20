@@ -1,7 +1,9 @@
 /* A C host that misuses the ABI on purpose (Task 4.4, L5d.4 and L5d.7):
    double destroy, use after destroy, a stale or made-up handle, a null
    out-pointer, a call and a free from a thread that does not own the
-   instance, and an event handler that reads the instance that raised it.
+   instance, an event handler that reads the instance that raised it, and
+   one that removes a later handler or frees the instance before the later
+   handler's turn.
    Every misuse must be a status code, never a crash; on Linux it runs
    under AddressSanitizer and UndefinedBehaviorSanitizer. Exits 0 when
    every expectation holds. */
@@ -18,6 +20,9 @@ static counter_Counter shared = 0;
 static int32_t handler_read = -1;
 static int32_t other_increment = -1;
 static int32_t other_free = -1;
+static int first_frees = 0;
+static int32_t first_status = -1;
+static int second_ran = 0;
 
 static void on_changed(void* context, uint32_t count) {
     char* label = NULL;
@@ -25,6 +30,19 @@ static void on_changed(void* context, uint32_t count) {
     (void)count;
     handler_read = counter_Counter_label(shared, &label);
     counter_string_free(label);
+}
+
+static void second_changed(void* context, uint32_t count) {
+    (void)context;
+    (void)count;
+    second_ran++;
+}
+
+/* Removes the second handler, or frees the instance, before its turn. */
+static void first_changed(void* context, uint32_t count) {
+    (void)count;
+    first_status = first_frees ? counter_Counter_free(shared)
+                               : counter_Counter_off_changed(shared, second_changed, context);
 }
 
 #ifdef _WIN32
@@ -90,6 +108,19 @@ int main(void) {
     EXPECT(other_increment == COUNTER_WRONG_THREAD);
     EXPECT(other_free == COUNTER_OK);
     EXPECT(counter_Counter_increment(shared, &count) == COUNTER_INVALID_HANDLE);
+
+    /* A handler removed, or whose instance is freed, by an earlier handler
+       of the same event does not run. */
+    for (first_frees = 0; first_frees < 2; first_frees++) {
+        first_status = -1;
+        second_ran = 0;
+        EXPECT(counter_Counter_new(1, &shared) == COUNTER_OK);
+        EXPECT(counter_Counter_on_changed(shared, first_changed, NULL) == COUNTER_OK);
+        EXPECT(counter_Counter_on_changed(shared, second_changed, NULL) == COUNTER_OK);
+        EXPECT(counter_Counter_increment(shared, &count) == COUNTER_OK);
+        EXPECT(first_status == COUNTER_OK && second_ran == 0);
+        EXPECT(counter_Counter_free(shared) == (first_frees ? COUNTER_INVALID_HANDLE : COUNTER_OK));
+    }
     printf("ok\n");
     return 0;
 }

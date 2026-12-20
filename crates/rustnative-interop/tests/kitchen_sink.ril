@@ -1,6 +1,7 @@
 /// Every feature of the description language, for the generated bindings'
 /// strict compiles and the ABI misuse tests (Task 4.4). Docs hold */, &,
-/// <tags>, [links], `code`, and a trailing backslash \
+/// <tags>, [links], `code`, non-ASCII text (café, ✓, ß), and a trailing
+/// backslash \
 library sink;
 
 /// A service with methods any thread may call: a `HandleTable`. Its docs

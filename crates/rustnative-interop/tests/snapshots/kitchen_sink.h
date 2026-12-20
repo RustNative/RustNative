@@ -15,35 +15,36 @@ extern "C" {
 #define SINK_INVALID_ARGUMENT 4
 #define SINK_BUSY 5
 #define SINK_POISONED 6
+#define SINK_TIMED_OUT 7
 
 /* This thread's last failure message; valid until its next failing call. */
 const char* sink_last_error(void);
 /* Frees a string the library returned. */
-void sink_string_free(char* value);
+void sink_string_free(char* rn_value);
 
 /* A service with methods any thread may call: a `HandleTable`. Its docs */
 /* hold * / / * & <tags> [links] `code` and a trailing backslash  */
 typedef uint64_t sink_Mixed;
 
-int32_t sink_Mixed_new(uint8_t flag, int32_t small, uint32_t count, int64_t big, uint64_t huge, double ratio, const char* label, sink_Mixed* rn_out);
-/* [any thread] */
+int32_t sink_Mixed_new(uint8_t rn_arg_flag, int32_t rn_arg_small, uint32_t rn_arg_count, int64_t rn_arg_big, uint64_t rn_arg_huge, double rn_arg_ratio, const char* rn_arg_label, sink_Mixed* rn_out);
+/* [any thread] Waits its turn behind other threads' calls into the instance. */
 int32_t sink_Mixed_free(sink_Mixed rn_self);
 /* Echoes a bool. */
 /* [owner thread] */
-int32_t sink_Mixed_echo_bool(sink_Mixed rn_self, uint8_t value, uint8_t* rn_out);
+int32_t sink_Mixed_echo_bool(sink_Mixed rn_self, uint8_t rn_arg_value, uint8_t* rn_out);
 /* [owner thread] */
-int32_t sink_Mixed_echo_i32(sink_Mixed rn_self, int32_t value, int32_t* rn_out);
+int32_t sink_Mixed_echo_i32(sink_Mixed rn_self, int32_t rn_arg_value, int32_t* rn_out);
 /* [owner thread] */
-int32_t sink_Mixed_echo_u32(sink_Mixed rn_self, uint32_t value, uint32_t* rn_out);
+int32_t sink_Mixed_echo_u32(sink_Mixed rn_self, uint32_t rn_arg_value, uint32_t* rn_out);
 /* [owner thread] */
-int32_t sink_Mixed_echo_i64(sink_Mixed rn_self, int64_t value, int64_t* rn_out);
+int32_t sink_Mixed_echo_i64(sink_Mixed rn_self, int64_t rn_arg_value, int64_t* rn_out);
 /* [owner thread] */
-int32_t sink_Mixed_echo_u64(sink_Mixed rn_self, uint64_t value, uint64_t* rn_out);
+int32_t sink_Mixed_echo_u64(sink_Mixed rn_self, uint64_t rn_arg_value, uint64_t* rn_out);
 /* [owner thread] */
-int32_t sink_Mixed_echo_f64(sink_Mixed rn_self, double value, double* rn_out);
+int32_t sink_Mixed_echo_f64(sink_Mixed rn_self, double rn_arg_value, double* rn_out);
 /* Echoes a string: src/ ** / *.rs. */
 /* [owner thread] */
-int32_t sink_Mixed_echo_string(sink_Mixed rn_self, const char* value, char** rn_out);
+int32_t sink_Mixed_echo_string(sink_Mixed rn_self, const char* rn_arg_value, char** rn_out);
 /* Adds one, from any thread. */
 /* [any thread] */
 int32_t sink_Mixed_bump(sink_Mixed rn_self, uint64_t* rn_out);
@@ -51,17 +52,21 @@ int32_t sink_Mixed_bump(sink_Mixed rn_self, uint64_t* rn_out);
 int32_t sink_Mixed_total(sink_Mixed rn_self, uint64_t* rn_out);
 /* Raises `fired` and `empty`. */
 /* [owner thread] */
-int32_t sink_Mixed_fire(sink_Mixed rn_self, const char* label, uint8_t flag);
+int32_t sink_Mixed_fire(sink_Mixed rn_self, const char* rn_arg_label, uint8_t rn_arg_flag);
 /* Panics, which poisons the instance. */
 /* [owner thread] */
 int32_t sink_Mixed_explode(sink_Mixed rn_self);
 /* Raised by `fire`. */
-typedef void (*sink_Mixed_fired_fn)(void* rn_context, const char* label, uint8_t flag, uint32_t count);
-/* [owner thread] Runs after the call that raised it returns. */
+typedef void (*sink_Mixed_fired_fn)(void* rn_context, const char* rn_arg_label, uint8_t rn_arg_flag, uint32_t rn_arg_count);
+/* [owner thread] Adds or removes a callback. It runs on the thread whose call
+   raised the event, once that call returns, unless it is removed or the
+   instance freed before its turn. */
 int32_t sink_Mixed_on_fired(sink_Mixed rn_self, sink_Mixed_fired_fn rn_callback, void* rn_context);
 int32_t sink_Mixed_off_fired(sink_Mixed rn_self, sink_Mixed_fired_fn rn_callback, void* rn_context);
 typedef void (*sink_Mixed_empty_fn)(void* rn_context);
-/* [owner thread] Runs after the call that raised it returns. */
+/* [owner thread] Adds or removes a callback. It runs on the thread whose call
+   raised the event, once that call returns, unless it is removed or the
+   instance freed before its turn. */
 int32_t sink_Mixed_on_empty(sink_Mixed rn_self, sink_Mixed_empty_fn rn_callback, void* rn_context);
 int32_t sink_Mixed_off_empty(sink_Mixed rn_self, sink_Mixed_empty_fn rn_callback, void* rn_context);
 
@@ -69,14 +74,17 @@ int32_t sink_Mixed_off_empty(sink_Mixed rn_self, sink_Mixed_empty_fn rn_callback
 typedef uint64_t sink_Local;
 
 int32_t sink_Local_new(sink_Local* rn_out);
-/* [any thread] */
+/* [any thread] From another thread it ends the handle at once, and the owner
+   thread drops the instance at its next call into this service. */
 int32_t sink_Local_free(sink_Local rn_self);
 /* [owner thread] */
 int32_t sink_Local_label(sink_Local rn_self, char** rn_out);
 /* [owner thread] */
-int32_t sink_Local_rename(sink_Local rn_self, const char* name);
-typedef void (*sink_Local_renamed_fn)(void* rn_context, const char* name);
-/* [owner thread] Runs after the call that raised it returns. */
+int32_t sink_Local_rename(sink_Local rn_self, const char* rn_arg_name);
+typedef void (*sink_Local_renamed_fn)(void* rn_context, const char* rn_arg_name);
+/* [owner thread] Adds or removes a callback. It runs on the thread whose call
+   raised the event, once that call returns, unless it is removed or the
+   instance freed before its turn. */
 int32_t sink_Local_on_renamed(sink_Local rn_self, sink_Local_renamed_fn rn_callback, void* rn_context);
 int32_t sink_Local_off_renamed(sink_Local rn_self, sink_Local_renamed_fn rn_callback, void* rn_context);
 

@@ -30,10 +30,19 @@
 //! - **events**: callbacks the host registers (and unregisters), invoked
 //!   on the thread that raised them as soon as the call that raised them
 //!   returns, so a handler may call back into the instance;
-//! - **names**: every name must compile in every generated language, so
-//!   the keywords of C, C++, C#, and Rust are refused, as is the `rn_`
-//!   prefix (the generated code's own), and two names that the bindings
-//!   would spell alike ([`check_names`]).
+//! - **names**: every name must compile in every generated language. The
+//!   generators keep a name from meaning anything else — a parameter is
+//!   spelled `rn_arg_<name>` in C and Rust and `@<name>` in C#, and the
+//!   generated code names every type it uses by its full path — so what is
+//!   refused is only what no spelling can save: the keywords of C, C++, C#,
+//!   and Rust, the `rn_` prefix (the generated code's own), the types the
+//!   C# binding declares beside each service, and two names the bindings
+//!   would spell alike ([`check_names`]);
+//! - **documentation**: `///` text is escaped for each language's
+//!   comments; a control character, a line or paragraph separator, or a
+//!   bidirectional-text control in it is refused (C# ends a comment at
+//!   U+0085, U+2028, or U+2029, and Rust refuses a bare CR or a bidi
+//!   control in one), so no documentation can become code (L5-F24).
 
 use std::fmt;
 
@@ -201,6 +210,8 @@ enum Token {
     Punct(char),
     Arrow,
     Doc(String),
+    /// Documentation holding a character no generated comment can: why.
+    Refused(String),
 }
 
 struct Parser {
@@ -226,28 +237,18 @@ fn is_keyword(name: &str) -> bool {
     KEYWORDS.lines().any(|line| !line.starts_with('#') && line.trim() == name)
 }
 
-/// The types the generated C# names unqualified: a service or parameter
-/// of the same name would shadow one.
-const CSHARP_TYPES: &[&str] = &[
-    "Action",
-    "ArgumentNullException",
-    "Array",
-    "CallingConvention",
-    "Delegate",
-    "DllImport",
-    "Encoding",
-    "Exception",
-    "GC",
-    "IDisposable",
-    "IntPtr",
-    "InteropException",
-    "List",
-    "Marshal",
-    "Native",
-    "Subscription",
-    "System",
-    "UnmanagedFunctionPointer",
-];
+/// The types the C# binding declares in each service's namespace (it
+/// names every other type by its full `global::` path).
+const CSHARP_TYPES: &[&str] = &["InteropException", "Native", "Subscription"];
+
+/// Whether `c` may not appear in documentation: a control character (C#
+/// ends a comment at U+0085, Rust refuses a bare CR), a line or paragraph
+/// separator (C# ends a comment at either), or a bidirectional-text control
+/// (Rust's `text_direction_codepoint_in_comment` refuses one) — L5-F24.
+fn refused_in_documentation(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
 
 /// What a declared name is, for [`reserved`].
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -265,13 +266,8 @@ fn reserved(name: &str, kind: Declared) -> Option<String> {
     if keyword(name) || (kind == Declared::Service && keyword(&name.to_ascii_lowercase())) {
         return Some(format!("`{name}` is a keyword in a language a binding is generated in"));
     }
-    if matches!(kind, Declared::Service | Declared::Param) && CSHARP_TYPES.contains(&name) {
-        return Some(format!("`{name}` would hide a type the C# binding uses"));
-    }
-    // A C# method is called by name beside `Native.…`, `IntPtr.Zero`, and
-    // `GC.…` in its class.
-    if kind == Declared::Method && ["Native", "IntPtr", "GC"].contains(&pascal(name).as_str()) {
-        return Some(format!("`{name}` would hide a type the C# binding uses"));
+    if kind == Declared::Service && CSHARP_TYPES.contains(&name) {
+        return Some(format!("`{name}` is a type the C# binding declares"));
     }
     if name.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("rn_")) {
         return Some(format!("`{name}`: the `rn_` prefix is the generated code's own"));
@@ -318,6 +314,7 @@ pub fn check_names(idl: &Idl) -> Option<String> {
         "INVALID_ARGUMENT",
         "BUSY",
         "POISONED",
+        "TIMED_OUT",
         "H",
     ]
     .iter()
@@ -379,7 +376,20 @@ impl Parser {
                     continue;
                 }
                 if text[index..].starts_with("///") {
-                    tokens.push((Token::Doc(text[index + 3..].trim().to_owned()), line, column));
+                    let doc = &text[index + 3..];
+                    let token = match doc.char_indices().find(|(_, c)| refused_in_documentation(*c))
+                    {
+                        Some((at, c)) => {
+                            let column = text[..index + 3 + at].chars().count() + 1;
+                            tokens.push((Token::Refused(format!(
+                                "documentation may not hold U+{:04X}: a control character, a line or paragraph separator, or a bidirectional-text control could turn it into code in a binding",
+                                u32::from(c)
+                            )), line, column));
+                            break;
+                        }
+                        None => Token::Doc(doc.trim().to_owned()),
+                    };
+                    tokens.push((token, line, column));
                     break;
                 }
                 if text[index..].starts_with("//") {
@@ -423,13 +433,16 @@ impl Parser {
         self.tokens.get(self.position).map(|(token, _, _)| token)
     }
 
-    fn docs(&mut self) -> Vec<String> {
+    fn docs(&mut self) -> Result<Vec<String>, IdlError> {
         let mut docs = Vec::new();
-        while let Some(Token::Doc(text)) = self.peek() {
-            docs.push(text.clone());
+        loop {
+            match self.peek() {
+                Some(Token::Doc(text)) => docs.push(text.clone()),
+                Some(Token::Refused(problem)) => return self.error(problem.clone()),
+                _ => return Ok(docs),
+            }
             self.position += 1;
         }
-        docs
     }
 
     fn ident(&mut self, what: &str) -> Result<String, IdlError> {
@@ -482,7 +495,7 @@ impl Parser {
     }
 
     fn idl(mut self) -> Result<Idl, IdlError> {
-        self.docs();
+        self.docs()?;
         if !self.keyword("library") {
             return self.error("a description starts with `library <name>;`");
         }
@@ -490,7 +503,7 @@ impl Parser {
         self.punct(';')?;
         let mut idl = Idl { library, services: Vec::new() };
         loop {
-            let doc = self.docs();
+            let doc = self.docs()?;
             if self.peek().is_none() {
                 break;
             }
@@ -566,7 +579,7 @@ impl Parser {
         };
         let mut has_constructor = false;
         loop {
-            let doc = self.docs();
+            let doc = self.docs()?;
             if self.eat('}') {
                 break;
             }
@@ -676,8 +689,7 @@ mod tests {
             ("fn f(&self, object: u32);", "keyword"),
             ("fn lock(&self);", "keyword"),
             ("fn f(&self, rn_this: u32);", "`rn_`"),
-            ("fn f(&self, IntPtr: u32);", "C# binding"),
-            ("fn native(&self);", "C# binding"),
+            ("fn f(&self, RN_X: u32);", "`rn_`"),
             ("fn dispose(&self);", "Dispose"),
             ("fn s(&self);", "`S`"),
             ("fn foo_bar(&self);\n    fn fooBar(&self);", "FooBar"),
@@ -698,7 +710,8 @@ mod tests {
                 "x_Foo_bar_baz",
             ),
             ("service Crate { new(); }", "keyword"),
-            ("service Array { new(); }", "C# binding"),
+            ("service Native { new(); }", "C# binding declares"),
+            ("service Subscription { new(); }", "C# binding declares"),
         ] {
             let message = refusal(&format!("library x;\n{services}\n"));
             assert!(message.contains(wanted), "{services}: {message:?}");
@@ -707,6 +720,50 @@ mod tests {
             refusal("library ok;\nservice Counter { new(); fn value(&self, value: u32); }"),
             ""
         );
+        // R2: names that collide with something in a language but which the
+        // generated spelling keeps apart are accepted (`hostile_names.rs`
+        // compiles them in every binding).
+        assert_eq!(
+            refusal(
+                "library lib;\nservice Send { new(LIB_OK: u32, INT32_MAX: u32, Ok: u32, None: u32, IntPtr: u32); fn native(&self); fn check(&self); }\nservice u8 { new(); }"
+            ),
+            ""
+        );
+    }
+
+    // L5-F24: no character that can end a comment, or that a language
+    // refuses in one, reaches a binding.
+    #[test]
+    fn documentation_that_could_become_code_is_refused() {
+        for c in [
+            '\r', '\0', '\t', '\u{1b}', '\u{7f}', '\u{85}', '\u{2028}', '\u{2029}', '\u{202e}',
+            '\u{2066}',
+        ] {
+            for source in [
+                format!(
+                    "library x;\nservice S {{\n    new();\n    /// a{c}public static int Injected = 1; //\n    fn m(&self);\n}}\n"
+                ),
+                format!("/// a{c}b\nlibrary x;\n"),
+                format!("library x;\n/// a{c}b\nservice S {{ new(); }}\n"),
+            ] {
+                let error = parse_idl(&source).unwrap_err();
+                assert!(error.message.contains("documentation may not hold"), "{c:?}: {error}");
+                assert_eq!(
+                    error.column,
+                    source.lines().find(|line| line.contains("///")).map_or(0, |line| line
+                        .chars()
+                        .position(|d| d == c)
+                        .unwrap_or(0)
+                        + 1),
+                    "{c:?}"
+                );
+            }
+        }
+        // A CRLF line ending is a line ending, not a CR in the text.
+        assert!(parse_idl("/// a\r\nlibrary x;\r\n").is_ok());
+        let idl = parse_idl("library x;\n/// caf\u{e9} \u{2713} & <T> */\nservice S { new(); }\n")
+            .unwrap();
+        assert_eq!(idl.services[0].doc, vec!["caf\u{e9} \u{2713} & <T> */"]);
     }
 
     // Task 2.3 (IDL): the parser is not recursive, so it has no depth to

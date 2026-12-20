@@ -8,12 +8,13 @@
 //! library's `last_error`.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::ThreadId;
+use std::time::{Duration, Instant};
 
 /// The codes every generated function returns.
 pub mod status {
@@ -33,6 +34,9 @@ pub mod status {
     /// An earlier call into the instance panicked, so its state may be
     /// half-changed: every call but `free` is refused.
     pub const POISONED: i32 = 6;
+    /// Other threads' calls into the instance held it longer than
+    /// [`WAIT_LIMIT`](super::WAIT_LIMIT) while this call waited its turn.
+    pub const TIMED_OUT: i32 = 7;
 }
 
 /// Which threads may call a method.
@@ -151,6 +155,64 @@ pub unsafe fn write<T>(out: *mut T, value: T) -> Result<(), (i32, String)> {
     Ok(())
 }
 
+/// A host's registration of an event callback. Ended when the host
+/// unregisters the callback, so an event raised before that is not
+/// delivered after it (an earlier handler of the same event may be the one
+/// that unregisters it).
+#[derive(Clone, Debug)]
+pub struct Registration(Arc<AtomicBool>);
+
+impl Registration {
+    /// A live registration.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(true)))
+    }
+
+    /// Ends the registration: nothing raised under it runs from now on.
+    pub fn end(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+
+    fn is_live(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl Default for Registration {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// An event raised during a call, delivered once the call has returned.
+pub struct Raised {
+    registration: Registration,
+    deliver: Box<dyn FnOnce() + Send>,
+}
+
+impl Raised {
+    /// The delivery of one event to the callback `registration` names.
+    pub fn new(registration: &Registration, deliver: impl FnOnce() + Send + 'static) -> Self {
+        Self { registration: registration.clone(), deliver: Box::new(deliver) }
+    }
+
+    /// Runs the callback — unless its registration has ended or
+    /// `instance_live` says the instance has been freed since the event was
+    /// raised, both of which an earlier handler may have done (L5-F20).
+    pub fn deliver(self, instance_live: impl FnOnce() -> bool) {
+        if self.registration.is_live() && instance_live() {
+            (self.deliver)();
+        }
+    }
+}
+
+/// How long a `[thread = any]` call (or a `free`) waits for calls from
+/// other threads to finish before it gives up with [`status::TIMED_OUT`]:
+/// waiting is bounded, so a host's cross-thread deadlock is a status code
+/// rather than a hang.
+pub const WAIT_LIMIT: Duration = Duration::from_secs(10);
+
 /// Where an instance is: free to call, in a call on one thread, or kept
 /// but unusable because a call into it panicked (L5-F20).
 enum State<T> {
@@ -164,15 +226,9 @@ struct Slot<T> {
     owner: ThreadId,
 }
 
-/// A table entry that holds a [`Slot`].
-trait Entry<T> {
-    fn slot(&mut self) -> &mut Slot<T>;
-}
-
-impl<T> Entry<T> for Slot<T> {
-    fn slot(&mut self) -> &mut Slot<T> {
-        self
-    }
+/// A table's contents, as the guard that ends a call sees them.
+trait Slots<T> {
+    fn slot(&mut self, handle: u64) -> Option<&mut Slot<T>>;
 }
 
 fn poisoned() -> (i32, String) {
@@ -189,6 +245,13 @@ fn stale(handle: u64) -> (i32, String) {
 
 fn wrong_thread() -> (i32, String) {
     fail(status::WRONG_THREAD, "called from a thread that does not own the instance")
+}
+
+fn timed_out() -> (i32, String) {
+    fail(
+        status::TIMED_OUT,
+        format!("another thread's call into the instance did not end within {WAIT_LIMIT:?}"),
+    )
 }
 
 /// Takes the instance out of `slot` for a call on this thread, or says why
@@ -210,50 +273,88 @@ fn begin<T>(slot: &mut Slot<T>) -> Result<Option<Box<T>>, (i32, String)> {
 
 /// Puts an instance back when its call ends — poisoned when the call
 /// panicked, so its possibly half-changed state is never used again — and
-/// wakes the threads waiting for it.
-struct Restore<'a, E: Entry<T>, T> {
-    slots: &'a Mutex<BTreeMap<u64, E>>,
+/// wakes the threads waiting for it. An instance freed during the call (an
+/// owner-only one freed from another thread) is dropped here instead, on
+/// the thread that was in the call.
+struct Restore<'a, S: Slots<T>, T> {
+    table: &'a Mutex<S>,
     idle: Option<&'a Condvar>,
     handle: u64,
     value: Option<Box<T>>,
 }
 
-impl<E: Entry<T>, T> Drop for Restore<'_, E, T> {
+impl<S: Slots<T>, T> Drop for Restore<'_, S, T> {
     fn drop(&mut self) {
-        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        if let (Some(entry), Some(value)) = (slots.get_mut(&self.handle), self.value.take()) {
-            entry.slot().state =
-                if std::thread::panicking() { State::Poisoned(value) } else { State::Idle(value) };
-        }
-        drop(slots);
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        let freed = match (table.slot(self.handle), self.value.take()) {
+            (Some(slot), Some(value)) => {
+                slot.state = if std::thread::panicking() {
+                    State::Poisoned(value)
+                } else {
+                    State::Idle(value)
+                };
+                None
+            }
+            (None, value) => value,
+            (Some(_), None) => None,
+        };
+        drop(table);
+        // Dropped outside the lock: its `Drop` may call into the table.
+        drop(freed);
         if let Some(idle) = self.idle {
             idle.notify_all();
         }
     }
 }
 
-impl<E: Entry<T>, T> Restore<'_, E, T> {
+impl<S: Slots<T>, T> Restore<'_, S, T> {
     fn call<R>(mut self, f: impl FnOnce(&mut T) -> R) -> Result<R, (i32, String)> {
         self.value.as_deref_mut().map(f).ok_or_else(reentrant)
     }
 }
 
+/// A [`HandleTable`] entry: the instance, and the tickets of the calls
+/// waiting for it, first come first served.
+struct Queued<T> {
+    slot: Slot<T>,
+    waiting: VecDeque<u64>,
+}
+
+impl<T> Slots<T> for BTreeMap<u64, Queued<T>> {
+    fn slot(&mut self, handle: u64) -> Option<&mut Slot<T>> {
+        self.get_mut(&handle).map(|entry| &mut entry.slot)
+    }
+}
+
 /// Instances the host holds by handle, for a service with a method any
 /// thread may call. A call has the instance to itself: a call from another
-/// thread waits until it is free (`[thread = any]` is serialized, L5-F18);
-/// a call from the thread already in a call gets [`status::BUSY`] rather
-/// than a deadlock or an aliased `&mut`.
+/// thread waits its turn — in the order the calls arrived, for at most
+/// [`WAIT_LIMIT`] (`[thread = any]` is serialized, L5-F18, and the wait is
+/// bounded and fair, L5.8) — and a call from the thread already in a call
+/// gets [`status::BUSY`] rather than a deadlock or an aliased `&mut`.
 pub struct HandleTable<T> {
-    slots: Mutex<BTreeMap<u64, Slot<T>>>,
+    slots: Mutex<BTreeMap<u64, Queued<T>>>,
     idle: Condvar,
     next: AtomicU64,
+    tickets: AtomicU64,
+    wait_limit: Duration,
 }
 
 impl<T: Send> HandleTable<T> {
     /// An empty table (usable in a `static`).
     #[must_use]
     pub const fn new() -> Self {
-        Self { slots: Mutex::new(BTreeMap::new()), idle: Condvar::new(), next: AtomicU64::new(1) }
+        Self::waiting_at_most(WAIT_LIMIT)
+    }
+
+    const fn waiting_at_most(wait_limit: Duration) -> Self {
+        Self {
+            slots: Mutex::new(BTreeMap::new()),
+            idle: Condvar::new(),
+            next: AtomicU64::new(1),
+            tickets: AtomicU64::new(0),
+            wait_limit,
+        }
     }
 
     /// Adds an instance owned by the calling thread; returns its handle
@@ -261,29 +362,74 @@ impl<T: Send> HandleTable<T> {
     pub fn insert(&self, value: T) -> u64 {
         let handle = self.next.fetch_add(1, Ordering::Relaxed);
         let slot = Slot { state: State::Idle(Box::new(value)), owner: std::thread::current().id() };
-        self.slots.lock().unwrap_or_else(PoisonError::into_inner).insert(handle, slot);
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(handle, Queued { slot, waiting: VecDeque::new() });
         handle
     }
 
-    /// Waits until no other thread is in a call on `handle`, then runs
-    /// `then` on its slot under the table's lock.
+    /// Whether `handle` is an instance.
+    pub fn contains(&self, handle: u64) -> bool {
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&handle)
+    }
+
+    /// Waits for this call's turn on `handle` — every call that arrived
+    /// before it has had the instance, and no other thread is in a call —
+    /// then runs `then` on the table under its lock. `then` answers
+    /// `Ok(None)` when the instance is still busy.
     fn when_free<R>(
         &self,
         handle: u64,
         affinity: Affinity,
-        then: impl Fn(&mut BTreeMap<u64, Slot<T>>) -> Result<Option<R>, (i32, String)>,
+        mut then: impl FnMut(&mut BTreeMap<u64, Queued<T>>) -> Result<Option<R>, (i32, String)>,
     ) -> Result<R, (i32, String)> {
+        let here = std::thread::current().id();
+        let deadline = Instant::now() + self.wait_limit;
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
-            let slot = slots.get(&handle).ok_or_else(|| stale(handle))?;
-            if affinity == Affinity::Owner && slot.owner != std::thread::current().id() {
-                return Err(wrong_thread());
+        let mut ticket = None;
+        let outcome = loop {
+            let Some(entry) = slots.get_mut(&handle) else { break Err(stale(handle)) };
+            if affinity == Affinity::Owner && entry.slot.owner != here {
+                break Err(wrong_thread());
             }
-            if let Some(result) = then(&mut slots)? {
-                return Ok(result);
+            // This thread is in a call on it: waiting would wait for itself.
+            if matches!(entry.slot.state, State::InCall(thread) if thread == here) {
+                break Err(reentrant());
             }
-            slots = self.idle.wait(slots).unwrap_or_else(PoisonError::into_inner);
+            let first = ticket
+                .map_or(entry.waiting.is_empty(), |mine| entry.waiting.front() == Some(&mine));
+            if first {
+                match then(&mut slots) {
+                    Ok(Some(result)) => break Ok(result),
+                    Ok(None) => {}
+                    Err(failure) => break Err(failure),
+                }
+            }
+            let Some(entry) = slots.get_mut(&handle) else { break Err(stale(handle)) };
+            if ticket.is_none() {
+                let mine = self.tickets.fetch_add(1, Ordering::Relaxed);
+                entry.waiting.push_back(mine);
+                ticket = Some(mine);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break Err(timed_out());
+            }
+            slots = self
+                .idle
+                .wait_timeout(slots, deadline - now)
+                .map_or_else(|poison| poison.into_inner().0, |(slots, _)| slots);
+        };
+        if let Some(mine) = ticket {
+            if let Some(entry) = slots.get_mut(&handle) {
+                entry.waiting.retain(|waiting| *waiting != mine);
+            }
+            drop(slots);
+            // The next in line may be waiting for this one to leave.
+            self.idle.notify_all();
         }
+        outcome
     }
 
     /// Calls `f` with the instance.
@@ -291,7 +437,8 @@ impl<T: Send> HandleTable<T> {
     /// # Errors
     ///
     /// A stale handle, the wrong thread, a call already in progress on
-    /// this thread, or an instance an earlier call panicked in.
+    /// this thread, an instance an earlier call panicked in, or a wait for
+    /// other threads' calls longer than [`WAIT_LIMIT`].
     pub fn with<R>(
         &self,
         handle: u64,
@@ -299,22 +446,23 @@ impl<T: Send> HandleTable<T> {
         f: impl FnOnce(&mut T) -> R,
     ) -> Result<R, (i32, String)> {
         let value = self.when_free(handle, affinity, |slots| {
-            slots.get_mut(&handle).map_or_else(|| Err(stale(handle)), begin)
+            slots
+                .get_mut(&handle)
+                .map_or_else(|| Err(stale(handle)), |entry| begin(&mut entry.slot))
         })?;
-        Restore { slots: &self.slots, idle: Some(&self.idle), handle, value: Some(value) }.call(f)
+        Restore { table: &self.slots, idle: Some(&self.idle), handle, value: Some(value) }.call(f)
     }
 
     /// Removes and drops an instance — from any thread, its value being
-    /// `Send` — once no other thread is in a call on it.
+    /// `Send` — once the calls that arrived before have had it.
     ///
     /// # Errors
     ///
-    /// A stale handle, or a call in progress on this thread.
+    /// A stale handle, a call in progress on this thread, or a wait longer
+    /// than [`WAIT_LIMIT`].
     pub fn remove(&self, handle: u64) -> Result<(), (i32, String)> {
         let removed = self.when_free(handle, Affinity::Any, |slots| {
-            let here = std::thread::current().id();
-            match slots.get(&handle).map(|slot| &slot.state) {
-                Some(State::InCall(thread)) if *thread == here => Err(reentrant()),
+            match slots.get(&handle).map(|entry| &entry.slot.state) {
                 Some(State::InCall(_)) => Ok(None),
                 _ => Ok(slots.remove(&handle)),
             }
@@ -338,18 +486,20 @@ struct OwnerSlot<T> {
     released: bool,
 }
 
-impl<T> Entry<T> for OwnerSlot<T> {
-    fn slot(&mut self) -> &mut Slot<T> {
-        &mut self.slot
-    }
+/// An [`OwnerTable`]'s contents.
+struct Owned<T> {
+    slots: BTreeMap<u64, OwnerSlot<T>>,
+    /// The handles of the released slots, so a sweep looks at those alone.
+    released: Vec<u64>,
 }
 
-// SAFETY: an `OwnerSlot`'s value is read, written, and dropped only on its
-// `owner` thread: `OwnerTable::take` checks the thread before handing the
-// value out, and `sweep` drops only released slots this thread owns. Other
-// threads only move the `Box` pointer within the map or set `released`,
-// never touching the value it points at.
-unsafe impl<T> Send for OwnerSlot<T> {}
+impl<T> Slots<T> for Owned<T> {
+    /// A released slot is not one to put a value back in: the call that
+    /// ends drops it, and a sweep removes the slot.
+    fn slot(&mut self, handle: u64) -> Option<&mut Slot<T>> {
+        self.slots.get_mut(&handle).filter(|entry| !entry.released).map(|entry| &mut entry.slot)
+    }
+}
 
 /// Instances of a service whose every method is `[thread = owner]`: the
 /// implementation need not be `Send` (it may hold a component tree, which
@@ -357,32 +507,65 @@ unsafe impl<T> Send for OwnerSlot<T> {}
 ///
 /// Freeing one from another thread (a .NET finalizer does) ends its handle
 /// at once; the value is dropped on its owner thread, at that thread's next
-/// call into this service — never, if that thread makes none.
+/// call into this service — never, if that thread makes none. A table that
+/// is itself dropped leaks the values other threads own rather than drop
+/// them on the wrong thread.
+///
+/// The table is shared between threads (it lives in a `static`), but it
+/// moves to another thread only when its values may:
+///
+/// ```compile_fail
+/// fn send<T: Send>(_: T) {}
+/// send(rustnative_interop::runtime::OwnerTable::<std::rc::Rc<u32>>::new());
+/// ```
 pub struct OwnerTable<T> {
-    slots: Mutex<BTreeMap<u64, OwnerSlot<T>>>,
+    owned: Mutex<Owned<T>>,
     next: AtomicU64,
 }
+
+// SAFETY: a value in the table is created by `insert` on its owner thread
+// and is read, written, and dropped only there: `with` checks the thread
+// before handing it out; `remove` drops it only on its owner and otherwise
+// marks it released; `sweep` drops only released values this thread owns;
+// a call's `Restore` drops a value freed during the call on the thread in
+// the call, its owner; and `Drop` leaks the values other threads own.
+// Another thread holding `&OwnerTable` only moves the `Box` pointers within
+// the map under its lock, never touching what they point at. So sharing
+// the table needs nothing of `T`; sending it (an auto trait, through the
+// `Box<T>`s) still needs `T: Send`.
+unsafe impl<T> Sync for OwnerTable<T> {}
 
 impl<T> OwnerTable<T> {
     /// An empty table (usable in a `static`).
     #[must_use]
     pub const fn new() -> Self {
-        Self { slots: Mutex::new(BTreeMap::new()), next: AtomicU64::new(1) }
+        Self {
+            owned: Mutex::new(Owned { slots: BTreeMap::new(), released: Vec::new() }),
+            next: AtomicU64::new(1),
+        }
     }
 
     /// Drops the instances this thread owns that were freed from another.
     fn sweep(&self) {
         let here = std::thread::current().id();
-        let released: Vec<OwnerSlot<T>> = {
-            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-            let handles: Vec<u64> = slots
-                .iter()
-                .filter(|(_, entry)| entry.released && entry.slot.owner == here)
-                .map(|(handle, _)| *handle)
-                .collect();
-            handles.iter().filter_map(|handle| slots.remove(handle)).collect()
+        let dropped: Vec<OwnerSlot<T>> = {
+            let mut owned = self.owned.lock().unwrap_or_else(PoisonError::into_inner);
+            if owned.released.is_empty() {
+                return;
+            }
+            let Owned { slots, released } = &mut *owned;
+            let mut dropped = Vec::new();
+            released.retain(|handle| match slots.get(handle) {
+                Some(entry) if entry.slot.owner == here => {
+                    dropped.extend(slots.remove(handle));
+                    false
+                }
+                Some(_) => true,
+                None => false,
+            });
+            dropped
         };
-        drop(released);
+        drop(dropped);
     }
 
     /// Adds an instance owned by the calling thread; returns its handle
@@ -391,11 +574,22 @@ impl<T> OwnerTable<T> {
         self.sweep();
         let handle = self.next.fetch_add(1, Ordering::Relaxed);
         let slot = Slot { state: State::Idle(Box::new(value)), owner: std::thread::current().id() };
-        self.slots
+        self.owned
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .slots
             .insert(handle, OwnerSlot { slot, released: false });
         handle
+    }
+
+    /// Whether `handle` is an instance (and not freed).
+    pub fn contains(&self, handle: u64) -> bool {
+        self.owned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .slots
+            .get(&handle)
+            .is_some_and(|entry| !entry.released)
     }
 
     /// Calls `f` with the instance, on its owner thread only.
@@ -412,8 +606,9 @@ impl<T> OwnerTable<T> {
     ) -> Result<R, (i32, String)> {
         self.sweep();
         let value = {
-            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-            let entry = slots
+            let mut owned = self.owned.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = owned
+                .slots
                 .get_mut(&handle)
                 .filter(|entry| !entry.released)
                 .ok_or_else(|| stale(handle))?;
@@ -423,31 +618,35 @@ impl<T> OwnerTable<T> {
             // Only the owner thread calls, so another thread is never in one.
             begin(&mut entry.slot)?.ok_or_else(reentrant)?
         };
-        Restore { slots: &self.slots, idle: None, handle, value: Some(value) }.call(f)
+        Restore { table: &self.owned, idle: None, handle, value: Some(value) }.call(f)
     }
 
-    /// Removes an instance: dropped here on its owner thread, released for
-    /// its owner to drop when freed from another.
+    /// Removes an instance: dropped here on its owner thread; released for
+    /// its owner to drop when freed from another — even while the owner is
+    /// in a call on it, which then drops it when the call ends (L5-F20: a
+    /// finalizer's free is never refused).
     ///
     /// # Errors
     ///
-    /// A stale handle, or a call in progress.
+    /// A stale handle, or a free from inside a call on the instance.
     pub fn remove(&self, handle: u64) -> Result<(), (i32, String)> {
         self.sweep();
         let removed = {
-            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-            let entry = slots
+            let mut owned = self.owned.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = owned
+                .slots
                 .get_mut(&handle)
                 .filter(|entry| !entry.released)
                 .ok_or_else(|| stale(handle))?;
-            if matches!(entry.slot.state, State::InCall(_)) {
-                return Err(fail(status::BUSY, "the instance is in a call"));
-            }
             if entry.slot.owner != std::thread::current().id() {
                 entry.released = true;
+                owned.released.push(handle);
                 return Ok(());
             }
-            slots.remove(&handle)
+            if matches!(entry.slot.state, State::InCall(_)) {
+                return Err(reentrant());
+            }
+            owned.slots.remove(&handle)
         };
         drop(removed);
         Ok(())
@@ -460,8 +659,24 @@ impl<T> Default for OwnerTable<T> {
     }
 }
 
+impl<T> Drop for OwnerTable<T> {
+    fn drop(&mut self) {
+        let here = std::thread::current().id();
+        let owned = self.owned.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for (_, entry) in std::mem::take(&mut owned.slots) {
+            if entry.slot.owner != here {
+                // Never dropped off its owner thread: leaked instead.
+                std::mem::forget(entry);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::mpsc::channel;
+
     use super::*;
 
     #[test]
@@ -470,9 +685,12 @@ mod tests {
         let handle = table.insert(5_u32);
         let inner = table.with(handle, Affinity::Owner, |value| {
             *value += 1;
-            table.with(handle, Affinity::Owner, |_| ()).unwrap_err().0
+            (
+                table.with(handle, Affinity::Owner, |_| ()).unwrap_err().0,
+                table.remove(handle).unwrap_err().0,
+            )
         });
-        assert_eq!(inner, Ok(status::BUSY));
+        assert_eq!(inner, Ok((status::BUSY, status::BUSY)));
         assert_eq!(table.with(handle, Affinity::Any, |value| *value), Ok(6));
         let code = guard(|| table.with(handle, Affinity::Owner, |_| -> () { panic!("boom") }));
         assert_eq!(code, status::PANICKED);
@@ -486,6 +704,7 @@ mod tests {
             status::POISONED
         );
         table.remove(handle).unwrap();
+        assert!(!table.contains(handle));
         assert_eq!(
             table.with(handle, Affinity::Owner, |_| ()).unwrap_err().0,
             status::INVALID_HANDLE
@@ -494,9 +713,9 @@ mod tests {
 
     #[test]
     fn owner_affinity_is_checked() {
-        let table = std::sync::Arc::new(HandleTable::new());
+        let table = Arc::new(HandleTable::new());
         let handle = table.insert(1_u32);
-        let other = std::sync::Arc::clone(&table);
+        let other = Arc::clone(&table);
         let codes = std::thread::spawn(move || {
             (
                 other.with(handle, Affinity::Owner, |_| ()).unwrap_err().0,
@@ -512,11 +731,11 @@ mod tests {
     // is refused.
     #[test]
     fn any_thread_calls_under_contention_are_serialized_never_busy() {
-        let table = std::sync::Arc::new(HandleTable::new());
+        let table = Arc::new(HandleTable::new());
         let handle = table.insert(0_u64);
         let threads: Vec<_> = (0..8)
             .map(|_| {
-                let table = std::sync::Arc::clone(&table);
+                let table = Arc::clone(&table);
                 std::thread::spawn(move || {
                     (0..10_000)
                         .filter(|_| table.with(handle, Affinity::Any, |count| *count += 1).is_err())
@@ -528,8 +747,8 @@ mod tests {
         assert_eq!(refused, 0);
         assert_eq!(table.with(handle, Affinity::Any, |count| *count), Ok(80_000));
         // Freeing waits for a call in progress on another thread, too.
-        let (entered, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
-        let busy = std::sync::Arc::clone(&table);
+        let (entered, release) = (channel(), channel::<()>());
+        let busy = Arc::clone(&table);
         let caller = std::thread::spawn(move || {
             busy.with(handle, Affinity::Any, |_| {
                 entered.0.send(()).unwrap();
@@ -537,7 +756,7 @@ mod tests {
             })
         });
         entered.1.recv().unwrap();
-        let freer = std::sync::Arc::clone(&table);
+        let freer = Arc::clone(&table);
         let free = std::thread::spawn(move || freer.remove(handle));
         release.0.send(()).unwrap();
         assert_eq!(caller.join().unwrap(), Ok(()));
@@ -545,33 +764,210 @@ mod tests {
         assert_eq!(table.remove(handle).unwrap_err().0, status::INVALID_HANDLE);
     }
 
+    fn waiting(table: &HandleTable<u64>, handle: u64) -> usize {
+        table.slots.lock().unwrap().get(&handle).map_or(0, |entry| entry.waiting.len())
+    }
+
+    /// Holds `handle`'s instance in a call on another thread until the
+    /// returned sender is dropped.
+    fn hold(
+        table: &Arc<HandleTable<u64>>,
+        handle: u64,
+    ) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let (entered, release) = (channel(), channel::<()>());
+        let holder = Arc::clone(table);
+        let thread = std::thread::spawn(move || {
+            holder
+                .with(handle, Affinity::Any, |_| {
+                    entered.0.send(()).unwrap();
+                    assert!(release.1.recv().is_err(), "released by dropping the sender");
+                })
+                .unwrap();
+        });
+        entered.1.recv().unwrap();
+        (release.0, thread)
+    }
+
+    // L5.8: waiting is first come, first served.
+    #[test]
+    fn waiting_calls_take_the_instance_in_the_order_they_arrived() {
+        let table = Arc::new(HandleTable::new());
+        let handle = table.insert(0_u64);
+        let (release, holder) = hold(&table, handle);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let waiters: Vec<_> = (0..6)
+            .map(|index| {
+                let (shared, order) = (Arc::clone(&table), Arc::clone(&order));
+                let waiter = std::thread::spawn(move || {
+                    shared.with(handle, Affinity::Any, |_| order.lock().unwrap().push(index))
+                });
+                while waiting(&table, handle) < index + 1 {
+                    std::thread::yield_now();
+                }
+                waiter
+            })
+            .collect();
+        drop(release);
+        holder.join().unwrap();
+        for waiter in waiters {
+            assert_eq!(waiter.join().unwrap(), Ok(()));
+        }
+        assert_eq!(*order.lock().unwrap(), vec![0, 1, 2, 3, 4, 5]);
+    }
+
+    // L5.8: waiting is bounded; one that gives up leaves the line.
+    #[test]
+    fn a_wait_longer_than_the_limit_times_out_and_leaves_the_line() {
+        let table = Arc::new(HandleTable::waiting_at_most(Duration::from_millis(50)));
+        let handle = table.insert(0_u64);
+        let (release, holder) = hold(&table, handle);
+        let other = Arc::clone(&table);
+        let codes = std::thread::spawn(move || {
+            (
+                other.with(handle, Affinity::Any, |_| ()).unwrap_err().0,
+                other.remove(handle).unwrap_err().0,
+            )
+        })
+        .join()
+        .unwrap();
+        assert_eq!(codes, (status::TIMED_OUT, status::TIMED_OUT));
+        assert_eq!(waiting(&table, handle), 0);
+        drop(release);
+        holder.join().unwrap();
+        assert_eq!(table.with(handle, Affinity::Any, |value| *value), Ok(0));
+    }
+
+    /// Sets its flag when dropped; `!Send`, like a component tree.
+    struct Tracked(Arc<AtomicBool>, std::marker::PhantomData<*const ()>);
+
+    impl Tracked {
+        fn new() -> (Self, Arc<AtomicBool>) {
+            let dropped = Arc::new(AtomicBool::new(false));
+            (Self(Arc::clone(&dropped), std::marker::PhantomData), dropped)
+        }
+    }
+
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
     // L5-F20: an owner-only instance freed from another thread (a .NET
     // finalizer) loses its handle at once and is dropped on its owner.
     #[test]
     fn an_owner_instance_freed_elsewhere_is_dropped_on_its_owner() {
-        struct Tracked(std::rc::Rc<std::cell::Cell<bool>>);
-        impl Drop for Tracked {
-            fn drop(&mut self) {
-                self.0.set(true);
-            }
-        }
-        let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
-        let table = std::sync::Arc::new(OwnerTable::new());
-        let handle = table.insert(Tracked(std::rc::Rc::clone(&dropped)));
-        let other = std::sync::Arc::clone(&table);
-        let codes = std::thread::spawn(move || {
-            (other.with(handle, Affinity::Owner, |_| ()).unwrap_err().0, other.remove(handle))
-        })
-        .join()
-        .unwrap();
+        let (tracked, dropped) = Tracked::new();
+        let table = OwnerTable::new();
+        let handle = table.insert(tracked);
+        let codes = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    (
+                        table.with(handle, Affinity::Owner, |_| ()).unwrap_err().0,
+                        table.remove(handle),
+                    )
+                })
+                .join()
+                .unwrap()
+        });
         assert_eq!(codes, (status::WRONG_THREAD, Ok(())));
-        assert!(!dropped.get(), "not dropped on the finalizer's thread");
+        assert!(!dropped.load(Ordering::SeqCst), "not dropped on the finalizer's thread");
+        assert!(!table.contains(handle));
         assert_eq!(
             table.with(handle, Affinity::Owner, |_| ()).unwrap_err().0,
             status::INVALID_HANDLE
         );
-        assert!(dropped.get(), "dropped at the owner's next call");
+        assert!(dropped.load(Ordering::SeqCst), "dropped at the owner's next call");
         assert_eq!(table.remove(handle).unwrap_err().0, status::INVALID_HANDLE);
+    }
+
+    // L5-F20: a finalizer's free is not refused while the owner is in a
+    // call on the instance; the call ends, then the instance is dropped.
+    #[test]
+    fn an_owner_instance_freed_elsewhere_during_a_call_is_dropped_when_it_ends() {
+        let (tracked, dropped) = Tracked::new();
+        let table = OwnerTable::new();
+        let handle = table.insert(tracked);
+        let freed = table.with(handle, Affinity::Owner, |_| {
+            let freed =
+                std::thread::scope(|scope| scope.spawn(|| table.remove(handle)).join().unwrap());
+            assert!(!dropped.load(Ordering::SeqCst), "not dropped during the call");
+            freed
+        });
+        assert_eq!(freed, Ok(Ok(())));
+        assert!(!table.contains(handle));
+        assert!(dropped.load(Ordering::SeqCst), "dropped when the call ended");
+        table.sweep();
+        assert!(table.owned.lock().unwrap().slots.is_empty(), "and its slot swept");
+    }
+
+    // R4: a table shared by threads is `Sync` whatever it holds, and one
+    // dropped on a thread never drops another thread's value.
+    #[test]
+    fn a_dropped_table_leaks_the_values_other_threads_own() {
+        static SHARED: OwnerTable<std::rc::Rc<u32>> = OwnerTable::new();
+        let handle = SHARED.insert(std::rc::Rc::new(1));
+        assert_eq!(SHARED.with(handle, Affinity::Owner, |value| **value), Ok(1));
+        let table = OwnerTable::new();
+        let (mine, mine_dropped) = Tracked::new();
+        table.insert(mine);
+        let theirs_dropped = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let (theirs, dropped) = Tracked::new();
+                    table.insert(theirs);
+                    dropped
+                })
+                .join()
+                .unwrap()
+        });
+        drop(table);
+        assert!(mine_dropped.load(Ordering::SeqCst), "this thread's value is dropped");
+        assert!(!theirs_dropped.load(Ordering::SeqCst), "another thread's value is leaked");
+    }
+
+    // R10: a sweep looks at the released slots alone.
+    #[test]
+    fn a_sweep_drops_only_this_threads_released_instances() {
+        let table = OwnerTable::new();
+        let handles: Vec<u64> = (0..4).map(|_| table.insert(Tracked::new().0)).collect();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    for handle in &handles {
+                        table.remove(*handle).unwrap();
+                    }
+                    table.insert(Tracked::new().0)
+                })
+                .join()
+                .unwrap()
+        });
+        assert_eq!(table.owned.lock().unwrap().released.len(), 4);
+        table.sweep();
+        let owned = table.owned.lock().unwrap();
+        assert_eq!(owned.released, Vec::<u64>::new());
+        assert_eq!(owned.slots.len(), 1, "the other thread's instance stays");
+    }
+
+    // L5-F20: a registration that ended, or a freed instance, stops the
+    // events raised before.
+    #[test]
+    fn a_raised_event_is_delivered_only_while_both_are_live() {
+        let delivered = Arc::new(AtomicU64::new(0));
+        let raise = |registration: &Registration| {
+            let delivered = Arc::clone(&delivered);
+            Raised::new(registration, move || {
+                delivered.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let registration = Registration::new();
+        raise(&registration).deliver(|| true);
+        raise(&registration).deliver(|| false);
+        let ended = raise(&registration);
+        registration.end();
+        ended.deliver(|| true);
+        assert_eq!(delivered.load(Ordering::SeqCst), 1);
     }
 
     // L5d.3: the one export outside `guard` cannot panic.

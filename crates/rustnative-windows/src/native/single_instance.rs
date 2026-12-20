@@ -243,6 +243,34 @@ pub(crate) fn launch_url(arguments: impl IntoIterator<Item = String>) -> Option<
 mod tests {
     use super::*;
 
+    // L5-F1 (R8): the longest application id still makes a window class
+    // name Windows registers; one byte longer would not.
+    #[test]
+    fn the_longest_app_id_names_a_registrable_listener_class() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::UnregisterClassW;
+
+        let longest = format!("a.{}", "b".repeat(rustnative_core::app_id::MAX_LEN - 2));
+        assert_eq!(rustnative_core::app_id::check(&longest), Ok(()));
+        let register = |app_id: &str| {
+            let class = listener_class(app_id);
+            let definition = WNDCLASSW {
+                lpfnWndProc: Some(listener_proc),
+                hInstance: module_instance(),
+                lpszClassName: class.as_ptr(),
+                ..WNDCLASSW::default()
+            };
+            // SAFETY: `definition` and its class name live for the call.
+            let atom = unsafe { RegisterClassW(&raw const definition) };
+            if atom != 0 {
+                // SAFETY: the class this closure just registered.
+                ignored_by_contract(unsafe { UnregisterClassW(class.as_ptr(), module_instance()) });
+            }
+            atom != 0
+        };
+        assert!(register(&longest), "a {}-byte id", longest.len());
+        assert!(!register(&format!("{longest}b")), "the bound is the atom's");
+    }
+
     #[test]
     fn the_launch_url_is_the_first_argument_that_is_a_url() {
         let args =

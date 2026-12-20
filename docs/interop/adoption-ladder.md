@@ -29,10 +29,16 @@ a stale or freed handle, invalid UTF-8 — as a status code with a message,
 never a crash. An event's handlers run once the call that raised it returns,
 so a handler may call back into the instance; `off_<event>` (in C#, disposing
 what `On<Event>` returned) removes one. `[thread = any]` calls from several
-threads wait their turn. A call that panics leaves its instance `POISONED`:
-every later call is refused until it is freed. Names any target language
-could not compile (its keywords, two names its binding would spell alike) are
-refused by the description's parser. A service whose every method is
+threads wait their turn, first come first served, for at most
+`runtime::WAIT_LIMIT` (then `TIMED_OUT`). A handler removed, or whose instance
+is freed, by an earlier handler of the same call does not run. A call that
+panics leaves its instance `POISONED`: every later call is refused until it
+is freed. A name in the description stays a plain name in every binding (a
+parameter is `rn_arg_<name>` in C and Rust and `@<name>` in C#, and the
+generated code names every type by its full path); what no spelling can save
+— a keyword, the `rn_` prefix, two names a binding would spell alike — is
+refused by the parser, as is documentation holding a character that could
+end a comment. A service whose every method is
 owner-affine may hold a `!Send` model (a component tree), and freeing it from
 another thread (a .NET finalizer) leaves the drop to its owner thread; one
 with an `[thread = any]` method must be `Send`.

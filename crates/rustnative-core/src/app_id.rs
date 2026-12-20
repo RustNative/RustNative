@@ -5,8 +5,11 @@
 //! plain folder name — it names the state, crash, and secure-storage folders
 //! and the single-instance key (L5-F1).
 
-/// The longest id: a folder name on every file system the backends use.
-pub const MAX_LEN: usize = 255;
+/// The longest id: a folder name on every file system the backends use,
+/// and short enough for the longest name built from it — the Windows
+/// single-instance listener's window class, `RustNative.DeepLink.<id>`, an
+/// atom of at most 255 characters (`GlobalAddAtomW` refuses 256), so 235.
+pub const MAX_LEN: usize = 235;
 
 /// Whether `id` is a reverse domain name an application can be keyed by:
 /// at most [`MAX_LEN`] bytes, two or more `.`-separated parts, each a
@@ -18,7 +21,7 @@ pub const MAX_LEN: usize = 255;
 /// What is wrong with `id`, for a message that names it.
 pub fn check(id: &str) -> Result<(), &'static str> {
     if id.len() > MAX_LEN {
-        return Err("is longer than 255 bytes");
+        return Err("is longer than 235 bytes");
     }
     let parts: Vec<&str> = id.split('.').collect();
     if parts.len() < 2 || parts.iter().any(|part| part.is_empty()) {
@@ -64,7 +67,8 @@ mod tests {
         ] {
             assert!(check(id).is_err(), "{id:?}");
         }
-        assert!(check(&format!("a.{}", "b".repeat(MAX_LEN))).is_err());
+        assert!(check(&format!("a.{}", "b".repeat(MAX_LEN - 1))).is_err());
+        assert_eq!(check(&format!("a.{}", "b".repeat(MAX_LEN - 2))), Ok(()));
         for id in ["com.example.notes", "RustNative.DataDemo", "dev.rustnative.i18n-demo", "a.b_c"]
         {
             assert_eq!(check(id), Ok(()), "{id:?}");

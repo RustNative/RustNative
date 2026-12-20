@@ -2418,6 +2418,7 @@ dependencies = [
  "rustnative-build",
  "rustnative-core",
  "rustnative-headless",
+ "rustnative-interop",
  "rustnative-markup",
  "serde_json",
  "syn 2.0.119",

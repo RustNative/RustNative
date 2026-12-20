@@ -34,6 +34,28 @@
 //!   and each class has a finalizer.
 //! - The parser refuses names a target language cannot compile, and the
 //!   `rn_` prefix: rename such a name in the `.ril` file.
+//!
+//! # Migration (U39 fix round 1)
+//!
+//! - Parameters are spelled `rn_arg_<name>` in the C header and the Rust
+//!   trait (implementations may name theirs as they like), `@<name>` in C#;
+//!   an `&mut self` method's events parameter is `rn_events`; the
+//!   instances static is `RN_<LIBRARY>_<SERVICE>_INSTANCES`; the C#
+//!   binding names every type by its `global::` path and has no `using`.
+//!   Names a binding used to break on (`Ok`, `None`, `LIB_OK`,
+//!   `INT32_MAX`, a service `u8` or `Send`, a parameter `IntPtr`) now
+//!   compile; only C#'s own `Native`, `Subscription`, and
+//!   `InteropException` stay refused as service names.
+//! - Documentation holding a control character, U+2028, U+2029, or a
+//!   bidi control is refused: remove the character from the `.ril` file.
+//! - The status `TIMED_OUT` (7): a `[thread = any]` call or a `free` that
+//!   waited longer than [`runtime::WAIT_LIMIT`] for other threads' calls.
+//!   Waiting calls take the instance in the order they arrived.
+//! - An event removed, or whose instance is freed, by an earlier handler of
+//!   the same call is not delivered.
+//! - `runtime::OwnerTable` moves between threads only when its values may
+//!   (it stays `Sync`, for its `static`); `free` from another thread during
+//!   a call on the owner thread releases the instance instead of `BUSY`.
 #![deny(missing_docs)]
 
 pub mod generate;
