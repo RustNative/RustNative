@@ -24,14 +24,15 @@
 //! [`NodeId::from_key`] therefore uses a true interning table keyed by exact
 //! string equality instead. Distinct strings are *always* assigned distinct
 //! integers — there is no hash, so there is no collision to worry about,
-//! full stop. The cost is that the table must be retained for the life of
-//! the process (an id, once assigned, can never be reused for a different
-//! key, which is what gives the "never collides" guarantee its teeth) and
-//! that interning is a call into shared, thread-local state rather than a
-//! pure function of the bytes. Both costs are well worth paying: keys are
-//! expected to be a small, stable, developer-authored vocabulary (the same
-//! assumption React, `SwiftUI`, and similar frameworks make about `key`/`id`),
-//! not a per-render-unique value, so the table stays small in practice.
+//! full stop. The costs are that an id, once assigned, is never given to
+//! another key (the counter only moves forward, which is what gives the
+//! "never collides" guarantee its teeth, even for an id that outlived its
+//! key), and that interning is a call into thread-local state rather than
+//! a pure function of the bytes. The table itself is bounded by the keys
+//! that are live: mounted component trees hold theirs, and a sweep drops
+//! the rest (see `KeyInterner`), so an application whose keys come from
+//! data (`row-{id}`) or change every frame costs what is on screen, not
+//! everything it ever showed (U32).
 //!
 //! # Why component-scoped, not globally unique
 //!
@@ -47,6 +48,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Stable, opaque identity for a UI node as seen by a platform backend.
 ///
@@ -73,30 +75,59 @@ thread_local! {
 /// `Rc`-based and therefore confined to a single thread; a lock would only
 /// add contention with no corresponding safety benefit.
 ///
-/// Two consequences, stated rather than discovered:
+/// Consequences, stated rather than discovered:
 ///
 /// - **A `NodeId` means something only on the thread that made it.** The
 ///   same key interned on two threads can get two numbers, so ids never
 ///   cross threads; what crosses (the wire, a Live session, the inspector)
 ///   carries the *key* ([`crate::wire::key_of`]) and re-interns it.
-/// - **The table only grows.** A long-lived server that renders on a pool
-///   of threads interns every distinct key each thread sees, so keys made
-///   from data (`row-{id}`) accumulate per thread for the life of the
-///   process. [`NodeId::interned_keys`] reports the size for a metric.
-///   ponytail: an append-only table; a generation-swept or per-render
-///   scoped interner if a server's key vocabulary is unbounded in practice.
+/// - **An id is never given to a second key.** The counter only moves
+///   forward, so an id that outlived its key refers to nothing rather than
+///   to someone else's node.
+/// - **The table is bounded by the live keys (U32).** A key a mounted
+///   component tree holds ([`KeyHolds`]) stays, as does every key interned
+///   since the last sweep; any other is dropped by the next sweep, which
+///   runs after a commit once the table has doubled since the last one. So
+///   keys made from data (`row-{id}`, a frame counter) cost what is on
+///   screen, not everything that ever was. A key that comes back after it
+///   was dropped gets a new id: its node is new to every backend, as a node
+///   that left the tree and came back is anyway. A `NodeId` kept in
+///   application state for a key that is not mounted can go stale the same
+///   way — keep the key and call `NodeId::from_key` when it is needed.
 struct KeyInterner {
-    ids: HashMap<Box<str>, u64>,
-    /// The reverse of `ids`, indexed by interned id — what lets a
-    /// diagnostic (a golden file, the inspector, a failed test query) name
-    /// a node by the key its author wrote rather than by a number.
-    keys: Vec<Box<str>>,
+    ids: HashMap<Rc<str>, u64>,
+    /// Every interned key by id — what lets a diagnostic (a golden file,
+    /// the inspector, a failed test query) name a node by the key its
+    /// author wrote rather than by a number.
+    entries: HashMap<u64, KeyEntry>,
     next: u64,
+    /// Commits so far; an entry carries the one it was last interned in.
+    epoch: u64,
+    /// The size at which the next commit sweeps.
+    sweep_at: usize,
 }
+
+struct KeyEntry {
+    key: Rc<str>,
+    /// How many component trees hold the key live.
+    holds: u32,
+    /// The epoch it was last interned in.
+    seen: u64,
+}
+
+/// The table never sweeps below this many keys: a sweep costs the table,
+/// and a small table costs nothing to keep.
+const SWEEP_FLOOR: usize = 4096;
 
 impl KeyInterner {
     fn new() -> Self {
-        Self { ids: HashMap::new(), keys: Vec::new(), next: 0 }
+        Self {
+            ids: HashMap::new(),
+            entries: HashMap::new(),
+            next: 0,
+            epoch: 0,
+            sweep_at: SWEEP_FLOOR,
+        }
     }
 
     #[allow(
@@ -107,6 +138,9 @@ impl KeyInterner {
     )]
     fn intern(&mut self, key: &str) -> u64 {
         if let Some(&id) = self.ids.get(key) {
+            if let Some(entry) = self.entries.get_mut(&id) {
+                entry.seen = self.epoch;
+            }
             return id;
         }
         let id = self.next;
@@ -117,13 +151,95 @@ impl KeyInterner {
              instead of a stable, small, developer-authored key vocabulary — see \
              `NodeId::from_key` for the identity model this interner backs.",
         );
-        self.ids.insert(key.into(), id);
-        self.keys.push(key.into());
+        let key: Rc<str> = key.into();
+        self.ids.insert(Rc::clone(&key), id);
+        self.entries.insert(id, KeyEntry { key, holds: 0, seen: self.epoch });
         id
     }
 
     fn key(&self, id: u64) -> Option<&str> {
-        usize::try_from(id).ok().and_then(|index| self.keys.get(index)).map(AsRef::as_ref)
+        self.entries.get(&id).map(|entry| entry.key.as_ref())
+    }
+
+    fn hold(&mut self, id: u64) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.holds += 1;
+        }
+    }
+
+    fn release(&mut self, id: u64) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.holds = entry.holds.saturating_sub(1);
+        }
+    }
+
+    /// Ends a commit. Once the table has doubled since the last sweep,
+    /// drops every key no tree holds and nobody interned during this commit
+    /// or the one before (a key made for a node about to mount): amortized,
+    /// a key costs O(1) here however many come and go, and the table stays
+    /// within twice the live keys or [`SWEEP_FLOOR`], plus one commit's.
+    fn commit(&mut self) {
+        let epoch = self.epoch;
+        self.epoch += 1;
+        if self.entries.len() < self.sweep_at {
+            return;
+        }
+        let ids = &mut self.ids;
+        self.entries.retain(|_, entry| {
+            let keep = entry.holds > 0 || entry.seen + 1 >= epoch;
+            if !keep {
+                ids.remove(&entry.key);
+            }
+            keep
+        });
+        self.sweep_at = (self.entries.len() * 2).max(SWEEP_FLOOR);
+    }
+}
+
+/// The keys one component tree has mounted, held live in this thread's
+/// interner so a sweep keeps them (U32). Each key is held once however many
+/// of the tree's components use it; dropping the holds releases them all.
+#[derive(Debug, Default)]
+pub(crate) struct KeyHolds {
+    held: std::collections::HashSet<u64>,
+}
+
+impl KeyHolds {
+    /// Holds `local`'s key (a component-local id from [`NodeId::from_key`]).
+    pub(crate) fn hold(&mut self, local: NodeId) {
+        let id = local.local_part();
+        if self.held.insert(id) {
+            KEY_INTERNER.with(|interner| interner.borrow_mut().hold(id));
+        }
+    }
+
+    /// Releases `local`'s key.
+    pub(crate) fn release(&mut self, local: NodeId) {
+        let id = local.local_part();
+        if self.held.remove(&id) {
+            KEY_INTERNER.with(|interner| interner.borrow_mut().release(id));
+        }
+    }
+
+    /// Ends a commit in this thread's interner, sweeping it if it has grown
+    /// enough: the tree calls it after a commit, when its holds are current.
+    pub(crate) fn sweep() {
+        KEY_INTERNER.with(|interner| interner.borrow_mut().commit());
+    }
+}
+
+impl Drop for KeyHolds {
+    fn drop(&mut self) {
+        // `try_with`: a tree dropped while the thread's locals are being
+        // destroyed has nothing left to release into.
+        KEY_INTERNER
+            .try_with(|interner| {
+                let mut interner = interner.borrow_mut();
+                for id in self.held.drain() {
+                    interner.release(id);
+                }
+            })
+            .unwrap_or_default();
     }
 }
 
@@ -142,11 +258,18 @@ impl NodeId {
         Self(u128::from(interned))
     }
 
-    /// How many distinct keys this thread has interned — the size of a
-    /// table that only grows, for a long-lived server to watch.
+    /// How many keys this thread's interner holds now — bounded by the
+    /// keys mounted trees use plus those interned since the last sweep, for
+    /// a long-lived server to watch.
     #[must_use]
     pub fn interned_keys() -> usize {
-        KEY_INTERNER.with(|interner| interner.borrow().keys.len())
+        KEY_INTERNER.with(|interner| interner.borrow().entries.len())
+    }
+
+    /// The interned, component-local half of the id.
+    #[allow(clippy::cast_possible_truncation, reason = "masked to the low 64 bits first")]
+    const fn local_part(self) -> u64 {
+        (self.0 & (u64::MAX as u128)) as u64
     }
 
     /// Combines a component-local identity with its owning component,
@@ -177,8 +300,7 @@ impl NodeId {
     /// ```
     #[must_use]
     pub fn local_key(self) -> Option<String> {
-        #[allow(clippy::cast_possible_truncation, reason = "masked to the low 64 bits first")]
-        let local = (self.0 & u128::from(u64::MAX)) as u64;
+        let local = self.local_part();
         KEY_INTERNER.with(|interner| interner.borrow().key(local).map(str::to_owned))
     }
 
@@ -336,6 +458,88 @@ mod tests {
             "two different components must be able to reuse the same local key \
              without their scoped identities colliding"
         );
+    }
+
+    /// A screen whose every frame has new keys: the soak app's churn
+    /// scenarios in miniature.
+    struct Churn {
+        frame: u32,
+    }
+
+    impl crate::Component for Churn {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self { frame: 0 }
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> crate::Node {
+            let rows = (0..16)
+                .map(|row| crate::Node::label(format!("item-{}-{row}", self.frame), "row"))
+                .collect::<Vec<_>>();
+            crate::Node::column(
+                "root",
+                std::iter::once(crate::Node::label("title", "Churn"))
+                    .chain(rows)
+                    .collect::<Vec<_>>(),
+            )
+        }
+        fn update(&mut self, event: crate::Event) {
+            if matches!(event, crate::Event::Click { .. }) {
+                self.frame += 1;
+            }
+        }
+    }
+
+    // U32: the interner was append-only, so a key made from data cost its
+    // bytes for the life of the thread.
+    #[test]
+    fn the_key_table_stays_bounded_while_every_frame_has_new_keys() {
+        let mut tree = crate::ComponentTree::new(<Churn as crate::component::Component>::new(()));
+        let title = NodeId::from_key("title");
+        let first = NodeId::from_key("item-0-0");
+        for _ in 0..20_000 {
+            tree.dispatch(crate::Event::Click { target: title });
+        }
+        // 17 keys a frame for 20 000 frames would be 340 000.
+        assert!(
+            NodeId::interned_keys() <= 2 * SWEEP_FLOOR,
+            "{} keys interned",
+            NodeId::interned_keys()
+        );
+        // A mounted key keeps its id and its name through every sweep.
+        assert_eq!(NodeId::from_key("title"), title);
+        assert_eq!(title.local_key().as_deref(), Some("title"));
+        // A key long gone was dropped, and coming back it gets a new id:
+        // an id is never given to a second key.
+        assert_eq!(first.local_key(), None);
+        assert_ne!(NodeId::from_key("item-0-0"), first);
+        drop(tree);
+    }
+
+    #[test]
+    fn a_held_key_survives_sweeps_and_a_released_one_goes() {
+        let mut holds = KeyHolds::default();
+        let held = NodeId::from_key("held");
+        holds.hold(held);
+        let released = NodeId::from_key("released");
+        holds.hold(released);
+        holds.release(released);
+        for round in 0..(4 * SWEEP_FLOOR) {
+            let _interned = NodeId::from_key(&format!("passing-{round}"));
+            KeyHolds::sweep();
+        }
+        assert_eq!(held.local_key().as_deref(), Some("held"));
+        assert_eq!(released.local_key(), None);
+        drop(holds);
+        for round in 0..(4 * SWEEP_FLOOR) {
+            let _interned = NodeId::from_key(&format!("later-{round}"));
+            KeyHolds::sweep();
+        }
+        assert_eq!(held.local_key(), None, "dropping the holds releases them");
     }
 
     #[test]

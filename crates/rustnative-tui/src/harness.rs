@@ -74,6 +74,10 @@ struct State {
     name: String,
 }
 
+/// The most output [`SyntheticTerminal::take_written`] keeps between two
+/// calls.
+pub const WRITTEN_LIMIT: usize = 1 << 20;
+
 /// A terminal that exists only in memory: a VT emulator for output, a queue
 /// for input.
 #[derive(Debug, Clone)]
@@ -120,10 +124,16 @@ impl SyntheticTerminal {
         f(&mut self.state.lock().emulator)
     }
 
-    /// Takes the bytes written since the last call.
+    /// Takes the bytes written since the last call — at most the last
+    /// [`WRITTEN_LIMIT`] of them: a session that runs for hours without
+    /// asking keeps a window of its output, not all of it (U32).
     #[must_use]
     pub fn take_written(&self) -> Vec<u8> {
-        std::mem::take(&mut self.state.lock().written)
+        let mut written = std::mem::take(&mut self.state.lock().written);
+        if let Some(excess) = written.len().checked_sub(WRITTEN_LIMIT) {
+            written.drain(..excess);
+        }
+        written
     }
 }
 
@@ -137,6 +147,11 @@ impl Terminal for SyntheticTerminal {
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         let mut state = self.state.lock();
         state.written.extend_from_slice(bytes);
+        // Trimmed in halves, so a write moves O(1) bytes amortized.
+        if state.written.len() > 2 * WRITTEN_LIMIT {
+            let excess = state.written.len() - WRITTEN_LIMIT;
+            state.written.drain(..excess);
+        }
         state.emulator.feed(bytes);
         let replies = state.emulator.take_replies();
         state.input.extend(replies);
@@ -590,5 +605,26 @@ impl TuiHarness {
         )]
         let _ = writeln!(out, "cursor {x},{y}{}", if shown { " shown" } else { "" });
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // U32: every byte the session wrote stayed in memory until a test took
+    // it, so a harness driven for hours (the soak app's `tui-churn`) grew
+    // by a frame's output every frame.
+    #[test]
+    fn the_output_kept_between_takes_is_bounded() {
+        let mut terminal = SyntheticTerminal::new(10, 2, Answers::modern());
+        let chunk = [b'x'; 4096];
+        for _ in 0..(3 * WRITTEN_LIMIT / chunk.len()) {
+            terminal.write(&chunk).expect("an in-memory write succeeds");
+        }
+        assert!(terminal.state.lock().written.len() <= 2 * WRITTEN_LIMIT);
+        assert_eq!(terminal.take_written().len(), WRITTEN_LIMIT);
+        terminal.write(b"after").expect("an in-memory write succeeds");
+        assert_eq!(terminal.take_written(), b"after", "a take starts the window again");
     }
 }

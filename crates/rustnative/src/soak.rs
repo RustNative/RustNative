@@ -11,8 +11,10 @@
 //!
 //! The verdict is a slope per measure: the least-squares fit over the last
 //! 80 % of the samples (the first 20 % are warm-up), as a percentage of the
-//! measure's mean per hour. A slope over `--max-slope-pct-per-hour`, a
-//! scenario that exits, never finishes a first round, or stops finishing
+//! measure's mean per hour. A slope over `--max-slope-pct-per-hour`
+//! (for threads, only when the fit also rises by more than
+//! [`THREAD_JITTER`] over the judged samples: the system's pool workers
+//! come and go), a scenario that exits, never finishes a first round, or stops finishing
 //! rounds, or a process that cannot be read [`MISSES`] times in a row,
 //! fails the run (exit 1). A sample that cannot be read is skipped.
 
@@ -132,6 +134,25 @@ fn slope_pct_per_hour(points: &[(f64, f64)]) -> Option<f64> {
     Some(covariance / spread / mean_value * 100.0)
 }
 
+/// How far the thread count's fit may rise over the judged samples
+/// whatever its slope: a count of 2 or 3 that alternates as the system's
+/// pool workers come and go is not a leak, though its slope can be steep.
+const THREAD_JITTER: f64 = 1.0;
+
+/// How far the least-squares fit of `points` rises (in their own unit)
+/// from the first to the last judged point; zero when it has no slope.
+fn fitted_rise(points: &[(f64, f64)]) -> f64 {
+    let tail = &points[points.len() / 5..];
+    let (Some(first), Some(last)) = (tail.first(), tail.last()) else { return 0.0 };
+    let count = f64::from(u32::try_from(tail.len()).unwrap_or(u32::MAX));
+    let mean_time = tail.iter().map(|point| point.0).sum::<f64>() / count;
+    let mean_value = tail.iter().map(|point| point.1).sum::<f64>() / count;
+    let spread: f64 = tail.iter().map(|point| (point.0 - mean_time).powi(2)).sum();
+    let covariance: f64 =
+        tail.iter().map(|point| (point.0 - mean_time) * (point.1 - mean_value)).sum();
+    if spread == 0.0 { 0.0 } else { covariance / spread * (last.0 - first.0) }
+}
+
 /// Each measure's slope, and whether it is within `max`.
 fn judge(samples: &[Sample], max: f64) -> Vec<(&'static str, Option<f64>, bool)> {
     MEASURES
@@ -140,7 +161,9 @@ fn judge(samples: &[Sample], max: f64) -> Vec<(&'static str, Option<f64>, bool)>
             let points: Vec<(f64, f64)> =
                 samples.iter().map(|sample| (sample.seconds / 3600.0, read(sample))).collect();
             let slope = slope_pct_per_hour(&points);
-            (*name, slope, slope.is_none_or(|slope| slope <= max))
+            let within = slope.is_none_or(|slope| slope <= max)
+                || (*name == "threads" && fitted_rise(&points) <= THREAD_JITTER);
+            (*name, slope, within)
         })
         .collect()
 }
@@ -418,6 +441,36 @@ mod tests {
             .collect();
         let error = verdict(Scenario::Server, &leaking, 5.0).unwrap_err();
         assert!(error.to_string().ends_with(": handles grew faster than 5 %/h"), "{error}");
+    }
+
+    #[test]
+    fn threads_that_come_and_go_pass_and_threads_that_pile_up_fail() {
+        // The churn soaks' pattern: 5 at start, then 2 with runs of 3,
+        // ending on 3 (+66 %/h by slope alone), sampled every 10 s.
+        let pattern = |step: u32| match step {
+            0..3 => 5.0,
+            30..40 | 58..60 => 3.0,
+            _ => 2.0,
+        };
+        let with_threads = |threads: fn(u32) -> f64| -> Vec<Sample> {
+            (0..60)
+                .map(|step| {
+                    let mut sample = sample(f64::from(step) * 10.0, 100.0);
+                    sample.usage.threads = threads(step);
+                    sample
+                })
+                .collect()
+        };
+        let wobbling = with_threads(pattern);
+        let judged = judge(&wobbling, 5.0);
+        let threads = judged.iter().find(|(name, ..)| *name == "threads").unwrap();
+        assert!(threads.1.unwrap() > 5.0, "steep by slope: {threads:?}");
+        verdict(Scenario::TuiChurn, &wobbling, 5.0).unwrap();
+
+        // One more thread every 50 s: 2 to 13 over the run.
+        let piling = with_threads(|step| 2.0 + f64::from(step / 5));
+        let error = verdict(Scenario::TuiChurn, &piling, 5.0).unwrap_err();
+        assert!(error.to_string().ends_with(": threads grew faster than 5 %/h"), "{error}");
     }
 
     /// A process that prints a finished round every 50 ms, as soak-app does.

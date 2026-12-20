@@ -196,7 +196,16 @@ impl<T: 'static> Store<T> {
             snapshot: Some(|value| serde_json::to_value(value).unwrap_or_default()),
         });
         let weak: Weak<dyn Inspectable> = Rc::downgrade(&inner) as Weak<dyn Inspectable>;
-        REGISTRY.with(|registry| registry.borrow_mut().push(weak));
+        REGISTRY.with(|registry| {
+            let mut registry = registry.borrow_mut();
+            // Before the list would grow, drop the stores that are gone (a
+            // dead `Weak` still holds its store's allocation): the list
+            // stays within twice the live stores, at amortized O(1) a push.
+            if registry.len() == registry.capacity() {
+                registry.retain(|store| store.strong_count() > 0);
+            }
+            registry.push(weak);
+        });
         Self { inner }
     }
 
@@ -398,5 +407,18 @@ mod tests {
         assert!(inspect_stores().iter().any(|s| s.name == "counter" && s.value == 3));
         drop(store);
         assert!(!inspect_stores().iter().any(|s| s.name == "counter"));
+    }
+
+    // U32: the registry kept a `Weak` per store ever made (and, through
+    // it, the store's allocation) until the inspector next listed them.
+    #[test]
+    fn the_inspector_registry_keeps_only_live_stores() {
+        for round in 0..10_000_u32 {
+            drop(Store::inspectable("passing", round));
+        }
+        let kept = Store::inspectable("kept", 1_u32);
+        let registered = REGISTRY.with(|registry| registry.borrow().len());
+        assert!(registered <= 64, "{registered} entries for one live store");
+        drop(kept);
     }
 }

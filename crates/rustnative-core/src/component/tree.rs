@@ -151,6 +151,9 @@ pub struct ComponentTree {
     node_owners: HashMap<NodeId, (ComponentId, NodeId)>,
     /// Each local key's owners, with the global id each gave it.
     local_node_owners: HashMap<NodeId, Vec<(ComponentId, NodeId)>>,
+    /// The keys of `local_node_owners`, held live in the thread's key
+    /// interner so its sweep keeps what this tree has mounted (U32).
+    key_holds: crate::identity::KeyHolds,
     /// The node ids each component has registered in `node_owners`, and
     /// the components whose registration is out of date: the owner maps
     /// are brought up to date for those alone after a render (L3-F30).
@@ -333,6 +336,7 @@ impl ComponentTree {
             pending_children: HashMap::new(),
             node_owners: HashMap::new(),
             local_node_owners: HashMap::new(),
+            key_holds: crate::identity::KeyHolds::default(),
             owned: HashMap::new(),
             owners_changed: HashSet::new(),
             declaring: HashSet::new(),
@@ -2102,6 +2106,7 @@ impl ComponentTree {
                     owners.retain(|(owner, _)| *owner != component);
                     if owners.is_empty() {
                         self.local_node_owners.remove(&local);
+                        self.key_holds.release(local);
                     }
                 }
             }
@@ -2124,9 +2129,11 @@ impl ComponentTree {
                     "duplicate node identity after component composition: {global:?}"
                 );
                 self.local_node_owners.entry(*local).or_default().push((component, *global));
+                self.key_holds.hold(*local);
             }
             self.owned.insert(component, pairs);
         }
+        crate::identity::KeyHolds::sweep();
     }
     fn prune_unused_children(&mut self, parent: ComponentId, generation: u64) {
         let stale = self

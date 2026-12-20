@@ -57,7 +57,7 @@ pub mod term;
 pub mod width;
 
 pub use color::ColorDepth;
-pub use harness::{SyntheticTerminal, TuiHarness};
+pub use harness::{SyntheticTerminal, TuiHarness, WRITTEN_LIMIT};
 pub use inspect::TuiInspect;
 pub use measure::TuiMeasurer;
 pub use platform::{TuiError, TuiPlatform};
