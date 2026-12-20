@@ -138,4 +138,32 @@ cat > "$bus_dir/session.conf" <<CONF
   </policy>
 </busconfig>
 CONF
-dbus-run-session --config-file="$bus_dir/session.conf" -- "$@"
+# GTK 4.14 looks the accessibility bus up the first time a window is
+# created, and when that lookup fails (the bus launcher still starting, or
+# slow under load) it prints `Unrecognized accessibility backend "atspi"`
+# and leaves every window off the bus for the rest of the run. So the bus is
+# started here, before the command, and its address handed to GTK in
+# `AT_SPI_BUS_ADDRESS`, which GTK reads before asking the session bus. If it
+# cannot be started the reason is printed, and only the tests that read the
+# accessible tree fail.
+# shellcheck disable=SC2016 # expanded by the inner shell
+dbus-run-session --config-file="$bus_dir/session.conf" -- bash -c '
+    reply=""
+    if ! command -v gdbus >/dev/null; then
+        echo "linux-session: gdbus is missing (libglib2.0-bin); the accessibility bus is left to GTK" >&2
+    else
+        for _ in $(seq 1 100); do
+            reply="$(gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+                --method org.a11y.Bus.GetAddress 2>/dev/null)" && break
+            reply=""
+            sleep 0.1
+        done
+        address="$(printf "%s" "$reply" | sed -nE "s/^\(\x27(.+)\x27,\)\$/\1/p")"
+        if [[ -n "$address" ]]; then
+            export AT_SPI_BUS_ADDRESS="$address"
+        else
+            echo "linux-session: org.a11y.Bus gave no address within 10 s (is at-spi2-core installed?); accessibility tests will not find their windows" >&2
+        fi
+    fi
+    exec "$@"
+' linux-session "$@"

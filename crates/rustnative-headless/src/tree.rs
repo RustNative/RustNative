@@ -139,6 +139,10 @@ pub struct HeadlessTree {
     /// large tree.
     #[cfg(debug_assertions)]
     shadow_sample: std::cell::RefCell<Vec<NodeId>>,
+    /// The sampled object whose children the debug shadow is part way
+    /// through comparing, and the index it compares from next.
+    #[cfg(debug_assertions)]
+    shadow_list: std::cell::RefCell<Option<(NodeId, usize)>>,
 }
 
 impl HeadlessTree {
@@ -519,19 +523,42 @@ impl HeadlessTree {
                 ));
             }
             // A cycle samples the objects there were when it began, SAMPLE
-            // a pass, so each one still there is checked within
-            // len / SAMPLE + 1 passes however the tree churns meanwhile
-            // (what a cycle meets inserted, the operations check; what it
-            // meets removed, it skips). Taking the list is the cycle's one
-            // pass over the map, in a debug build only.
+            // entries a pass — an object's fields, or one of its children
+            // in order — so each one still there is checked within
+            // (objects + children) / SAMPLE + 1 passes however the tree
+            // churns meanwhile (what a cycle meets inserted, the operations
+            // check; what it meets removed, it skips). A wide list's
+            // children are compared a slice a pass, not all in the pass
+            // that sampled it, so no pass costs a list's width (U20b
+            // re-review 5). Taking the list is the cycle's one pass over the
+            // map, in a debug build only.
             let mut cycle = self.shadow_sample.borrow_mut();
-            if cycle.is_empty() {
+            let mut list = self.shadow_list.borrow_mut();
+            if cycle.is_empty() && list.is_none() {
                 cycle.extend(self.objects.keys().copied());
             }
-            let at = cycle.len().saturating_sub(SAMPLE);
-            let sample: Vec<NodeId> = cycle.drain(at..).collect();
-            drop(cycle);
-            for id in sample {
+            let mut budget = SAMPLE;
+            while budget > 0 {
+                if let Some((id, from)) = list.take() {
+                    let applied = self.children.get(&Some(id)).map_or(&[][..], Vec::as_slice);
+                    if !snapshot.contains(id) {
+                        continue;
+                    }
+                    let wanted = snapshot.child_ids(id);
+                    // The list may have shrunk since the last slice.
+                    let from = from.min(applied.len());
+                    let to = applied.len().min(from + budget);
+                    rustnative_core::perf::visit(to - from);
+                    if applied.len() != wanted.len() || applied[from..to] != wanted[from..to] {
+                        problems.push(format!("#{} has its children out of order", name(id)));
+                    } else if to < applied.len() {
+                        *list = Some((id, to));
+                    }
+                    budget = budget.saturating_sub((to - from).max(1));
+                    continue;
+                }
+                let Some(id) = cycle.pop() else { break };
+                budget -= 1;
                 let Some(applied) = self.objects.get(&id) else { continue };
                 match snapshot.get(id) {
                     None => problems.push(format!("#{} was never destroyed", name(id))),
@@ -540,9 +567,11 @@ impl HeadlessTree {
                         if !stale.is_empty() {
                             problems.push(format!("#{} is stale in {stale:?}", name(id)));
                         }
+                        let parent = self.children.get(&Some(id)).is_some_and(|c| !c.is_empty())
+                            || !snapshot.child_ids(id).is_empty();
+                        *list = parent.then_some((id, 0));
                     }
                 }
-                lists.insert(id);
             }
         }
         for op in diff.operations() {
@@ -902,8 +931,9 @@ mod shadow_tests {
         if let Some(object) = tree.objects.get_mut(&stale) {
             object.text = Some("not what the snapshot says".to_owned());
         }
-        // The cycle running when it went stale, then a whole one.
-        let caught = (0..2 * (2_001 / 256 + 1)).any(|_| {
+        // The cycle running when it went stale, then a whole one: each
+        // object and each child of the root is an entry.
+        let caught = (0..2 * ((2_001 + 2_000) / 256 + 1)).any(|_| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| realize(&mut tree))).is_err()
         });
         assert!(caught, "a stale object no operation touched went unnoticed");
@@ -944,7 +974,7 @@ mod shadow_tests {
             object.text = Some("not what the snapshot says".to_owned());
         }
         // The cycle running when it went stale, then a whole one.
-        let caught = (1..=2 * (2_064 / 256 + 1)).any(|pass| {
+        let caught = (1..=2 * ((2_065 + 2_064) / 256 + 1)).any(|pass| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| realize(&mut tree, pass)))
                 .is_err()
         });

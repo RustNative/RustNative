@@ -511,9 +511,10 @@ impl Component for List {
     }
 }
 
-/// The costliest of ten clicks on the fourth row of a list of `rows`: its
-/// visits and its allocations.
-fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize, usize) {
+/// The costliest of ten clicks on the fourth row of a list of `rows`, one
+/// for each last digit of its count (a digit can change the row's width):
+/// its visits and its allocations, and each click's visits.
+fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize, usize, Vec<usize>) {
     let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut app = HeadlessApp::launch(Window::new("budget", Size::new(4000, 3000)), move || {
         List::new((rows, declares))
@@ -525,37 +526,46 @@ fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize, usize) {
         .find(|node| node.text.as_deref().is_some_and(|text| text.starts_with("row 3#")))
         .expect("the fourth row")
         .id;
-    let (mut visits, mut allocations) = (0, 0);
+    let (mut each, mut allocations) = (Vec::new(), 0);
     for _ in 0..10 {
         let before = ALLOCATIONS.load(Ordering::Relaxed);
         let _before_this_click = perf::take_visits();
         app.dispatch(Event::Click { target });
-        visits = visits.max(perf::take_visits());
+        each.push(perf::take_visits());
         allocations = allocations.max(ALLOCATIONS.load(Ordering::Relaxed) - before);
     }
     let text = app.realized().get(target).and_then(|node| node.text.clone()).unwrap_or_default();
     assert!(text.ends_with("#0"), "the clicks rendered: {text}");
-    (nodes, visits, allocations)
+    let visits = each.iter().copied().max().unwrap_or(0);
+    (nodes, visits, allocations, each)
 }
 
 /// A click in a flat list ten times longer: a parent's width is not the
 /// click's cost (U20b re-review 4), with or without every row declaring
-/// the same command.
+/// the same command. Both ways: the smaller list costing more is a cost
+/// that does not follow the click either (U20b re-review 5), and so is an
+/// allocation per row, from copying the list (L3-F30).
 fn list_ten_times_longer(declares: bool) {
-    let (small_nodes, small, small_allocations) = one_click_in_a_list(1_000, declares);
-    let (large_nodes, large, large_allocations) = one_click_in_a_list(10_000, declares);
+    let (small_nodes, small, small_allocations, small_each) = one_click_in_a_list(1_000, declares);
+    let (large_nodes, large, large_allocations, large_each) = one_click_in_a_list(10_000, declares);
     println!(
-        "list (declares: {declares}): {small_nodes} nodes {small} visits {small_allocations} allocations; \
-         {large_nodes} nodes {large} visits {large_allocations} allocations"
+        "list (declares: {declares}): {small_nodes} nodes {small} visits {small_allocations} allocations \
+         {small_each:?}; {large_nodes} nodes {large} visits {large_allocations} allocations {large_each:?}"
     );
     assert!(large_nodes > 9 * small_nodes);
     if cfg!(debug_assertions) {
         assert!(small > 0, "the click was counted");
         assert!(
-            ratio(small, large) <= 1.5,
+            ratio(small, large) <= 1.5 && ratio(large, small) <= 1.5,
             "declares {declares}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
         );
     }
+    assert!(
+        ratio(small_allocations, large_allocations) <= 1.5
+            && ratio(large_allocations, small_allocations) <= 1.5,
+        "declares {declares}: {small_allocations} allocations at {small_nodes} nodes, \
+         {large_allocations} at {large_nodes}"
+    );
 }
 
 #[test]

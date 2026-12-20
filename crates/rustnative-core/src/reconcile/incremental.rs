@@ -2,26 +2,25 @@
 //! changed (L3-F30).
 //!
 //! A container's children are shared between the trees a component runtime
-//! assembles (see [`crate::node::Column`]): a component that did not render
+//! assembles (see [`crate::Children`]): a component that did not render
 //! again hands back the very child list it handed back last time. A
 //! snapshot keeps each container's child list as it last saw it, so when
-//! the next tree's list is the same allocation, nothing below that
-//! container can have changed, and the whole subtree is skipped. Holding
-//! the list is also what makes the comparison sound: an allocation the
-//! snapshot still holds cannot be freed and reused for a different list,
-//! and a list two holders share is copied, never changed in place, when one
-//! of them changes it.
+//! the next tree's list is the same one, nothing below that container can
+//! have changed, and the whole subtree is skipped. Holding the list is also
+//! what makes the comparison sound: a list the snapshot still holds cannot
+//! be freed and its address reused for a different one, and a list two
+//! holders share is copied, never changed in place, when one of them
+//! changes it.
 //!
 //! What is visited is the path to each change and the siblings along it,
 //! plus the changed subtrees themselves — and where a list was made from
-//! the one seen by changing some children in place (see
-//! `Node::changed_since`), those children alone rather than every sibling;
-//! the result is exactly what
+//! the one seen by replacing some children (see `Children::changed_from`),
+//! only the children in the chunks it does not share with that one, rather
+//! than every sibling; the result is exactly what
 //! [`TreeSnapshot::from_node`] and [`TreeDiff::between`] would give, which
 //! `tests/property_tests.rs` checks over random edits.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use super::diff::{Change, TreeDiff, TreeOp, classify, longest_in_order, tally};
 use super::snapshot::{TreeNode, TreeSnapshot, map_node, next_generation, place_in_list};
@@ -29,12 +28,12 @@ use super::snapshot::{TreeNode, TreeSnapshot, map_node, next_generation, place_i
 /// A length mapping: its key, then how horizontal and vertical lengths map.
 type Mapping<'a> = (u64, &'a dyn Fn(i32) -> i32, &'a dyn Fn(i32) -> i32);
 use crate::identity::NodeId;
-use crate::node::{Node, TreeError};
+use crate::node::{Children, Node, TreeError};
 use crate::style::Theme;
 
 /// A container whose list an update looked at: its list (`None` for one
 /// that is no longer a container) and its children now.
-type Relisted = (NodeId, Option<Arc<Vec<Node>>>, Vec<NodeId>);
+type Relisted = (NodeId, Option<Children>, Vec<NodeId>);
 
 /// What one visited node contributes to an update.
 struct Visit<'a> {
@@ -137,7 +136,7 @@ impl TreeSnapshot {
         let mut lists: Vec<Relisted> = Vec::new();
         // Each container whose list changed only at some children, which
         // alone were visited: its list now, its children unchanged.
-        let mut resourced: Vec<(NodeId, Arc<Vec<Node>>)> = Vec::new();
+        let mut resourced: Vec<(NodeId, Children)> = Vec::new();
         let mut updates = Vec::new();
         let mut replaced = HashMap::new();
         let mut geometry = false;
@@ -177,7 +176,7 @@ impl TreeSnapshot {
                 // Same list, same place in the tree, and the same item
                 // count for its items to announce: nothing below changed.
                 let same_list = match (node.child_list(), self.sources.get(&id)) {
-                    (Some(list), Some(seen)) => Arc::ptr_eq(list, seen),
+                    (Some(list), Some(seen)) => list.same(seen),
                     (None, None) => true,
                     _ => false,
                 };
@@ -185,9 +184,10 @@ impl TreeSnapshot {
                     && old.virtualization.map(|style| style.item_count)
                         == next.virtualization.map(|style| style.item_count);
                 descend = !same_list || !same_place;
-                // A list made from the one seen by changing some children,
-                // each keeping its id: only those are visited, so a
-                // container costs its changed children, not all it has.
+                // A list made from the one seen by replacing some children,
+                // each keeping its id: only the chunks it does not share
+                // with that one are visited, so a container costs its
+                // changed children, not all it has.
                 if descend && same_place {
                     only = changed_in_place(node, self.sources.get(&id));
                 }
@@ -201,14 +201,10 @@ impl TreeSnapshot {
                 if let Some(list) = node.child_list() {
                     let count = next.virtualization.map(|style| style.item_count);
                     let indices = if let Some(changed) = only {
-                        resourced.push((id, Arc::clone(list)));
+                        resourced.push((id, list.clone()));
                         changed
                     } else {
-                        lists.push((
-                            id,
-                            Some(Arc::clone(list)),
-                            list.iter().map(Node::id).collect(),
-                        ));
+                        lists.push((id, Some(list.clone()), list.iter().map(Node::id).collect()));
                         (0..list.len()).collect()
                     };
                     for index in indices.into_iter().rev() {
@@ -358,15 +354,12 @@ impl TreeSnapshot {
     }
 }
 
-/// The children of `node` changed in place since `seen`, the list the
+/// The children of `node` that may differ from `seen`, the list the
 /// snapshot holds for it, when each kept its id: only those need a visit.
-fn changed_in_place(node: &Node, seen: Option<&Arc<Vec<Node>>>) -> Option<Vec<usize>> {
+fn changed_in_place(node: &Node, seen: Option<&Children>) -> Option<Vec<usize>> {
     let (list, seen) = (node.child_list()?, seen?);
-    node.changed_since(seen).filter(|changed| {
-        list.len() == seen.len()
-            && changed
-                .iter()
-                .all(|index| list.get(*index).map(Node::id) == seen.get(*index).map(Node::id))
+    list.changed_from(seen, crate::reconcile::tally).filter(|changed| {
+        changed.iter().all(|index| list.get(*index).map(Node::id) == seen.get(*index).map(Node::id))
     })
 }
 
@@ -397,7 +390,7 @@ mod tests {
             return Node::label(key, "SAME");
         };
         let mut copy = node.clone();
-        let child = &mut copy.child_nodes_mut()[*first];
+        let child = copy.child_node_mut(*first).unwrap();
         *child = with_leaf_changed(child, rest, &format!("{key}.{first}"));
         copy
     }

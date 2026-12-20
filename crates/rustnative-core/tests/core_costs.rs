@@ -113,7 +113,7 @@ fn balanced(depth: u32, path: &str) -> Node {
 /// the same length, sharing every other subtree, as a component runtime
 /// hands it over after one leaf's component rendered again.
 fn with_leaf_changed(node: &Node, path: &str) -> Node {
-    let rebuild = |children: &[Node]| {
+    let rebuild = |children: &rustnative_core::Children| {
         children
             .iter()
             .enumerate()

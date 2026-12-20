@@ -925,10 +925,11 @@ mod incremental_reconcile {
             if key != old_key || kind != old_kind || *kind == Kind::List {
                 return self.build();
             }
+            let empty = rustnative_core::Children::default();
             let old_nodes = match old {
                 Node::Column(column) => column.children(),
                 Node::Row(row) => row.children(),
-                _ => &[],
+                _ => &empty,
             };
             let children = children
                 .iter()

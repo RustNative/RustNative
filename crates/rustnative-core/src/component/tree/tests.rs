@@ -656,4 +656,57 @@ mod handed {
         tree.set_environment(&WINDOW_WIDTH, 500);
         assert_eq!(format!("{:?}", tree.view()), narrow, "below it again");
     }
+
+    /// A button styled from a breakpoint on until it is clicked, beside a
+    /// child styled from the same breakpoint until the second click.
+    struct Narrowing {
+        clicks: u32,
+    }
+
+    impl Component for Narrowing {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self { clicks: 0 }
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            unreachable!()
+        }
+        fn update(&mut self, event: Event) {
+            if matches!(event, Event::Click { .. }) {
+                self.clicks += 1;
+            }
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let mut button = Node::button("narrowing", "narrowing");
+            if self.clicks == 0 {
+                button = button.with_class(crate::classes!("md:font-semibold"));
+            }
+            let mut children = vec![button];
+            if self.clicks < 2 {
+                children.push(context.child::<Wide>("wide"));
+            }
+            Node::column("root", children)
+        }
+    }
+
+    // A breakpoint is forgotten once no style declares it: when the last
+    // component declaring it renders without it, or goes (U20b re-review
+    // 5, finding 3).
+    #[test]
+    fn a_breakpoint_no_style_declares_any_more_is_forgotten() {
+        let mut tree = ComponentTree::new(Narrowing { clicks: 0 });
+        let _view = tree.view();
+        assert_eq!(tree.breakpoints.values().copied().collect::<Vec<_>>(), [2], "two declare it");
+        assert!(tree.dispatch(Event::Click { target: NodeId::from_key("narrowing") }));
+        let _view = tree.view();
+        assert_eq!(tree.breakpoints.values().copied().collect::<Vec<_>>(), [1], "one still does");
+        assert!(tree.dispatch(Event::Click { target: NodeId::from_key("narrowing") }));
+        let _view = tree.view();
+        assert!(tree.breakpoints.is_empty(), "none does: {:?}", tree.breakpoints);
+    }
 }

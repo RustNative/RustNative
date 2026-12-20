@@ -291,8 +291,9 @@ impl Component for List {
     }
 }
 
-/// The nodes and the costliest of five clicks on the fourth row of a list
-/// of `rows`, each followed by the snapshot's update.
+/// The nodes and the costliest of ten clicks (every last digit of the
+/// row's count) on the fourth row of a list of `rows`, each followed by
+/// the snapshot's update.
 fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
     let mut tree = ComponentTree::new(List::new((rows, declares)));
     let mut snapshot = TreeSnapshot::default();
@@ -303,7 +304,7 @@ fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
         .expect("the target row")
         .id;
     let mut most = 0;
-    for _ in 0..5 {
+    for _ in 0..10 {
         let _before_this_click = perf::take_visits();
         assert!(tree.dispatch(Event::Click { target }));
         let view = tree.view();
@@ -311,13 +312,16 @@ fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
         most = most.max(perf::take_visits());
     }
     let text = snapshot.get(target).and_then(|node| node.text.clone()).unwrap_or_default();
-    assert!(text.ends_with("#5"), "the clicks rendered: {text}");
+    assert!(text.ends_with("#0"), "the clicks rendered: {text}");
     if declares {
         assert!(tree.commands().resolve(SHARED, &[]).is_some(), "the rows declare the command");
     }
     (snapshot.len(), most)
 }
 
+/// A click in a flat list ten times longer costs about the same, both
+/// ways: neither a parent's width (U20b re-review 4) nor copying its list
+/// (re-review 5) is the click's cost.
 fn list_ten_times_longer(declares: bool) {
     let (small_nodes, small) = one_click_in_a_list(1_000, declares);
     let (large_nodes, large) = one_click_in_a_list(10_000, declares);
@@ -330,7 +334,7 @@ fn list_ten_times_longer(declares: bool) {
         #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
         let ratio = large as f64 / small as f64;
         assert!(
-            ratio <= 1.5,
+            (1.0 / 1.5..=1.5).contains(&ratio),
             "declares {declares}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
         );
     }

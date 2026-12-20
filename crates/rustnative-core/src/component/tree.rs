@@ -183,9 +183,14 @@ pub struct ComponentTree {
     /// still holds, which a render of its own since may have changed.
     handed: HashMap<ComponentId, Vec<Handed>>,
     /// The window widths at which some declaration's condition starts to
-    /// hold (`md:` and the like), from every output rendered so far: a
-    /// resize crossing none of them changes no style.
-    breakpoints: std::collections::BTreeSet<u32>,
+    /// hold (`md:` and the like), each with how many components' own
+    /// nodes declare one there now: a resize crossing none of them changes
+    /// no style. A width is forgotten when the last component declaring it
+    /// renders without it or goes.
+    breakpoints: std::collections::BTreeMap<u32, usize>,
+    /// Per component, the breakpoints its own nodes declared when it last
+    /// rendered.
+    own_breakpoints: HashMap<ComponentId, Vec<u32>>,
     /// The components whose place the visibility walk recorded again since
     /// their commands were last put in tree order.
     placed_again: Vec<ComponentId>,
@@ -345,7 +350,8 @@ impl ComponentTree {
             binders: HashMap::new(),
             placements: HashMap::new(),
             handed: HashMap::new(),
-            breakpoints: std::collections::BTreeSet::new(),
+            breakpoints: std::collections::BTreeMap::new(),
+            own_breakpoints: HashMap::new(),
             placed_again: Vec::new(),
             generation: 0,
             next_component_id: 1,
@@ -826,6 +832,29 @@ impl ComponentTree {
         // higher is not.
         let (low, high) = (width.min(now), width.max(now));
         self.breakpoints.range((Excluded(low), Included(high))).next().is_some()
+    }
+
+    /// Records `widths` as the breakpoints component `id`'s own nodes
+    /// declare now, in place of those they declared before.
+    fn set_breakpoints(&mut self, id: ComponentId, widths: Vec<u32>) {
+        let before = if widths.is_empty() {
+            self.own_breakpoints.remove(&id)
+        } else {
+            for width in &widths {
+                *self.breakpoints.entry(*width).or_default() += 1;
+            }
+            self.own_breakpoints.insert(id, widths)
+        };
+        for width in before.into_iter().flatten() {
+            if let std::collections::btree_map::Entry::Occupied(mut count) =
+                self.breakpoints.entry(width)
+            {
+                *count.get_mut() -= 1;
+                if *count.get() == 0 {
+                    count.remove();
+                }
+            }
+        }
     }
 
     /// Folds every node's declarations into its typed properties
@@ -1942,7 +1971,8 @@ impl ComponentTree {
             .flat_map(|children| children.values())
             .filter_map(|child| self.components.get(child)?.view.as_ref().map(Node::id))
             .collect::<HashSet<_>>();
-        let (declares, reached) = walk_own(&node, &child_roots, &mut self.breakpoints);
+        let (declares, reached, widths) = walk_own(&node, &child_roots);
+        self.set_breakpoints(id, widths);
         if declares {
             self.declaring.insert(id);
         } else {
@@ -2203,6 +2233,7 @@ impl ComponentTree {
     fn forget(&mut self, id: ComponentId) {
         self.owners_changed.insert(id);
         self.declaring.remove(&id);
+        self.set_breakpoints(id, Vec::new());
         self.above.remove(&id);
         self.binders.remove(&id);
         self.hidden.remove(&id);
@@ -2419,19 +2450,16 @@ const STYLE_KEYS: [&str; 6] = [
 
 /// Walks the nodes of `node` that its own component authored, stopping at
 /// `child_roots`, the roots of its children's outputs: whether any declares
-/// a style, and which of `child_roots` it reaches. Adds the window widths
-/// its declarations' conditions start to hold at to `breakpoints`.
-fn walk_own(
-    node: &Node,
-    child_roots: &HashSet<NodeId>,
-    breakpoints: &mut std::collections::BTreeSet<u32>,
-) -> (bool, HashSet<NodeId>) {
+/// a style, which of `child_roots` it reaches, and the window widths its
+/// declarations' conditions start to hold at (each once).
+fn walk_own(node: &Node, child_roots: &HashSet<NodeId>) -> (bool, HashSet<NodeId>, Vec<u32>) {
     let mut declares = false;
     let mut reached = HashSet::new();
+    let mut breakpoints = Vec::new();
     // A component rendering a child's output as its own authors nothing.
     if child_roots.contains(&node.id()) {
         reached.insert(node.id());
-        return (declares, reached);
+        return (declares, reached, breakpoints);
     }
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
@@ -2440,7 +2468,7 @@ fn walk_own(
             declares = true;
             for declaration in set.declarations() {
                 if let Some(width) = declaration.condition.min_width {
-                    breakpoints.insert(width);
+                    breakpoints.push(width);
                 }
             }
         }
@@ -2452,7 +2480,9 @@ fn walk_own(
             }
         }
     }
-    (declares, reached)
+    breakpoints.sort_unstable();
+    breakpoints.dedup();
+    (declares, reached, breakpoints)
 }
 
 /// Resolves the nodes of one component's output that it authored, against

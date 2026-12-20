@@ -295,8 +295,9 @@ impl Component for List {
     }
 }
 
-/// The nodes in the window, and the visits of the costliest of five taps
-/// on the fourth row of a list of `rows`.
+/// The nodes in the window, and the visits of the costliest of ten taps
+/// on the fourth row of a list of `rows`, one for each last digit of its
+/// count.
 fn one_tap_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
     let harness = Harness::launch(Application::new(
         List::new((rows, declares)),
@@ -310,7 +311,7 @@ fn one_tap_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
     });
     let view = harness.expect("row3");
     let mut most = 0;
-    for _ in 0..5 {
+    for _ in 0..10 {
         let _before_this_tap = perf::take_visits();
         #[expect(
             clippy::let_underscore_must_use,
@@ -321,12 +322,13 @@ fn one_tap_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
         most = most.max(perf::take_visits());
     }
     let text = harness.text("row3").unwrap_or_default();
-    assert!(text.ends_with("#5"), "the taps rendered: {text}");
+    assert!(text.ends_with("#0"), "the taps rendered: {text}");
     (nodes, most)
 }
 
 /// A tap in a flat list ten times longer: a parent's width is not the
-/// tap's cost (U20b re-review 4).
+/// tap's cost (U20b re-review 4), and neither is the smaller list costing
+/// more (U20b re-review 5).
 fn list_ten_times_longer(declares: bool) {
     on_main(move || {
         let (small_nodes, small) = one_tap_in_a_list(100, declares);
@@ -337,7 +339,7 @@ fn list_ten_times_longer(declares: bool) {
             #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
             let ratio = large as f64 / small as f64;
             assert!(
-                ratio <= 1.5,
+                (1.0 / 1.5..=1.5).contains(&ratio),
                 "declares {declares}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
             );
         }

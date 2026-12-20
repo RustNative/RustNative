@@ -31,8 +31,8 @@ use std::collections::HashMap;
 use rustnative_core::accessibility::{CheckedState, LiveRegion};
 use rustnative_core::wire::key_of;
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, AccessibleValue, Alignment, ComponentId, Control, Node,
-    NodeId, SurfaceContent, VirtualElement,
+    AccessibilityInfo, AccessibilityRole, AccessibleValue, Alignment, Children, ComponentId,
+    Control, Node, NodeId, SurfaceContent, VirtualElement,
 };
 use serde::{Deserialize, Serialize};
 
@@ -563,7 +563,7 @@ impl<'a> Realizer<'a> {
     fn linear(
         &mut self,
         node: &Node,
-        children: &[Node],
+        children: &Children,
         flow: Flow,
         inner: Flow,
         container: Container<'_>,

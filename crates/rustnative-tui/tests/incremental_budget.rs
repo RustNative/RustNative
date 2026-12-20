@@ -286,8 +286,8 @@ impl Component for List {
     }
 }
 
-/// The visits of the costliest of five clicks on the fourth row of a list
-/// of `rows`.
+/// The visits of the costliest of ten clicks on the fourth row of a list
+/// of `rows`, one for each last digit of its count.
 fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
     let mut terminal =
         TuiHarness::launch(common::window("budget"), 80, 24, move || List::new((rows, declares)));
@@ -297,19 +297,20 @@ fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
     let cells = terminal.node("row3").expect("the fourth row is shown").visible_cells;
     let (column, row) = (u16::try_from(cells.x).unwrap(), u16::try_from(cells.y).unwrap());
     let mut most = 0;
-    for _ in 0..5 {
+    for _ in 0..10 {
         let _before_this_click = perf::take_visits();
         terminal.click(column, row);
         most = most.max(perf::take_visits());
     }
     let text = terminal.node("row3").and_then(|node| node.text).unwrap_or_default();
-    assert!(text.ends_with("#5"), "the clicks rendered: {text}");
+    assert!(text.ends_with("#0"), "the clicks rendered: {text}");
     (nodes, most)
 }
 
 /// A click in a flat list ten times longer: a parent's width is not the
 /// click's cost (U20b re-review 4), with or without every row declaring
-/// the same command.
+/// the same command. Both ways: the smaller list costing more is a cost
+/// that does not follow the click either (U20b re-review 5).
 fn list_ten_times_longer(declares: bool) {
     let (small_nodes, small) = one_click_in_a_list(1_000, declares);
     let (large_nodes, large) = one_click_in_a_list(10_000, declares);
@@ -322,7 +323,7 @@ fn list_ten_times_longer(declares: bool) {
         #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
         let ratio = large as f64 / small as f64;
         assert!(
-            ratio <= 1.5,
+            (1.0 / 1.5..=1.5).contains(&ratio),
             "declares {declares}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
         );
     }

@@ -89,8 +89,7 @@ fn the_node_and_event_types_are_the_size_they_were_chosen_to_be() {
 
 /// Every variant is held inline, the largest setting the size; boxing the
 /// big ones is the lever if the copies show up in a profile. A container
-/// holds its children behind one shared pointer (L3-F30), not a `Vec`,
-/// and how that list was edited behind another (a word, padded to the
-/// node's alignment).
-const NODE_SIZE: usize = 1152;
+/// holds its children behind one shared pointer (L3-F30), not a `Vec`: a
+/// tree of chunks, so changing a child copies a path, not the list.
+const NODE_SIZE: usize = 1136;
 const EVENT_SIZE: usize = 160;

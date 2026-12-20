@@ -7,7 +7,6 @@
 //! `crate::reconcile` for the next stage of the pipeline).
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::animation::{AnimatedProperty, Transition};
 use crate::command::CommandId;
@@ -20,6 +19,9 @@ use crate::input::{Cursor, InputInterest};
 use crate::layout::{ColumnStyle, EdgeInsets, LayoutStyle, Overflow, RowStyle, SizeMode};
 use crate::style::{ControlState, DeclarationSet, StateStyles, VisualStyle};
 use crate::virtualization::{Axis, VirtualListStyle};
+
+mod children;
+pub use children::{Children, ChildrenIter};
 
 /// The same field of whichever node kind `$node` is.
 macro_rules! node_field {
@@ -1363,29 +1365,29 @@ impl Node {
         let mut cut = false;
         let mut pending = vec![(self, 1_usize)];
         while let Some((node, depth)) = pending.pop() {
-            let Some(children) = node.child_vec_mut() else { continue };
+            let Some(children) = node.child_list_mut() else { continue };
             if depth >= limit {
                 cut |= !children.is_empty();
                 children.clear();
             } else {
-                pending.extend(children.iter_mut().map(|child| (child, depth + 1)));
+                pending.extend(children.each_mut().map(|child| (child, depth + 1)));
             }
         }
         cut
     }
 
-    /// A container's children, copied first if another tree shares them.
-    fn child_vec_mut(&mut self) -> Option<&mut Vec<Node>> {
+    /// A container's children, to change (see [`Children`]).
+    fn child_list_mut(&mut self) -> Option<&mut Children> {
         match self {
-            Self::Column(column) => Some(column.children_vec_mut()),
-            Self::Row(row) => Some(row.children_vec_mut()),
+            Self::Column(column) => Some(&mut column.children),
+            Self::Row(row) => Some(&mut row.children),
             _ => None,
         }
     }
 
-    /// A container's shared child list, which a snapshot compares by
-    /// address to skip a subtree that did not change.
-    pub(crate) fn child_list(&self) -> Option<&Arc<Vec<Node>>> {
+    /// A container's shared child list, which a snapshot compares with
+    /// the one it saw, chunk by chunk, to skip what did not change.
+    pub(crate) fn child_list(&self) -> Option<&Children> {
         match self {
             Self::Column(column) => Some(&column.children),
             Self::Row(row) => Some(&row.children),
@@ -1582,42 +1584,20 @@ impl Node {
     }
 
     /// A container's children; empty for a leaf.
-    pub(crate) fn child_nodes(&self) -> &[Node] {
-        match self {
-            Self::Column(node) => node.children(),
-            Self::Row(node) => node.children(),
-            _ => &[],
-        }
+    pub(crate) fn child_nodes(&self) -> &Children {
+        self.child_list().unwrap_or(&children::EMPTY)
     }
 
-    /// A container's children, mutably; empty for a leaf.
-    pub(crate) fn child_nodes_mut(&mut self) -> &mut [Node] {
-        match self {
-            Self::Column(node) => node.children_mut(),
-            Self::Row(node) => node.children_mut(),
-            _ => &mut [],
-        }
+    /// A container's children, mutably; none for a leaf.
+    pub(crate) fn child_nodes_mut(&mut self) -> std::vec::IntoIter<&mut Node> {
+        self.child_list_mut().map(Children::each_mut).unwrap_or_default()
     }
 
     /// A container's child at `index`, mutably, the others kept as they
-    /// are (see [`Edits`]); `None` for a leaf or past the last child.
+    /// are and shared where they were (see [`Children`]); `None` for a
+    /// leaf or past the last child.
     pub(crate) fn child_node_mut(&mut self, index: usize) -> Option<&mut Node> {
-        match self {
-            Self::Column(node) => node.child_mut(index),
-            Self::Row(node) => node.child_mut(index),
-            _ => None,
-        }
-    }
-
-    /// The indices of the children that may differ from those of `seen`,
-    /// when this container's list was made from `seen` by changing only
-    /// them; `None` when that is not known.
-    pub(crate) fn changed_since(&self, seen: &Arc<Vec<Node>>) -> Option<Vec<usize>> {
-        match self {
-            Self::Column(node) => node.edits.since(seen),
-            Self::Row(node) => node.edits.since(seen),
-            _ => None,
-        }
+        self.child_list_mut()?.get_mut(index)
     }
 }
 
@@ -1890,13 +1870,14 @@ macro_rules! container_node {
         ///
         /// Its children are shared, not owned: cloning a container is
         /// constant-time, and a clone keeps pointing at the same child list
-        /// until one of them is changed, when only that container's list is
-        /// copied. So the trees a component runtime assembles from cached
-        /// outputs share every subtree that did not change (L3-F30).
+        /// until one of them is changed, when only the part of that list on
+        /// the path to the changed child is copied (see [`Children`]). So
+        /// the trees a component runtime assembles from cached outputs
+        /// share every subtree that did not change (L3-F30).
         #[derive(Debug, PartialEq, Eq)]
         pub struct $name {
             id: NodeId,
-            children: Arc<Vec<Node>>,
+            children: Children,
             style: $style,
             layout: LayoutStyle,
             accessibility: AccessibilityInfo,
@@ -1914,14 +1895,13 @@ macro_rules! container_node {
             shared_id: Option<NodeId>,
             declarations: Vec<DeclarationSet>,
             state_styles: StateStyles,
-            edits: Edits,
         }
 
         impl $name {
             fn new(id: NodeId, children: Vec<Node>, style: $style, layout: LayoutStyle) -> Self {
                 Self {
                     id,
-                    children: Arc::new(children),
+                    children: Children::from(children),
                     style,
                     layout,
                     accessibility: AccessibilityInfo::new(crate::event::AccessibilityRole::Group),
@@ -1939,7 +1919,6 @@ macro_rules! container_node {
                     shared_id: None,
                     declarations: Vec::new(),
                     state_styles: StateStyles::new(),
-                    edits: Edits::default(),
                 }
             }
 
@@ -1961,7 +1940,7 @@ macro_rules! container_node {
             }
 
             /// Returns this container's children.
-            pub fn children(&self) -> &[Node] {
+            pub fn children(&self) -> &Children {
                 &self.children
             }
 
@@ -1971,26 +1950,8 @@ macro_rules! container_node {
             /// component's `view`/`render` returns it. Not exposed further
             /// than `pub(crate)`: application code never needs to mutate an
             /// already-constructed `Node`.
-            pub(crate) fn children_mut(&mut self) -> &mut [Node] {
-                self.children_vec_mut().as_mut_slice()
-            }
-
-            /// The child list, mutably: any child may change, so what it
-            /// was made from is forgotten.
-            fn children_vec_mut(&mut self) -> &mut Vec<Node> {
-                self.edits = Edits::default();
-                Arc::make_mut(&mut self.children)
-            }
-
-            /// The child at `index`, mutably, recording that only it
-            /// changed: a snapshot that saw the list it came from visits
-            /// that child alone (L3-F30).
-            pub(crate) fn child_mut(&mut self, index: usize) -> Option<&mut Node> {
-                if index >= self.children.len() {
-                    return None;
-                }
-                self.edits = self.edits.after(Arc::downgrade(&self.children), index);
-                Arc::make_mut(&mut self.children).get_mut(index)
+            pub(crate) fn children_mut(&mut self) -> std::vec::IntoIter<&mut Node> {
+                self.children.each_mut()
             }
 
             /// Returns this container's layout-specific style.
@@ -2014,7 +1975,7 @@ macro_rules! container_node {
             fn shallow(&self) -> Self {
                 Self {
                     id: self.id,
-                    children: Arc::default(),
+                    children: Children::default(),
                     style: self.style.clone(),
                     layout: self.layout.clone(),
                     accessibility: self.accessibility.clone(),
@@ -2032,7 +1993,6 @@ macro_rules! container_node {
                     shared_id: self.shared_id,
                     declarations: self.declarations.clone(),
                     state_styles: self.state_styles.clone(),
-                    edits: Edits::default(),
                 }
             }
         }
@@ -2042,8 +2002,7 @@ macro_rules! container_node {
         impl Clone for $name {
             fn clone(&self) -> Self {
                 let mut copy = self.shallow();
-                copy.children = Arc::clone(&self.children);
-                copy.edits = self.edits.clone();
+                copy.children = self.children.clone();
                 copy
             }
         }
@@ -2053,79 +2012,20 @@ macro_rules! container_node {
         /// list another tree still shares is only released, not walked.
         impl Drop for $name {
             fn drop(&mut self) {
-                let mut pending = take_unshared(&mut self.children);
+                let mut pending = self.children.take_unshared();
                 while let Some(mut node) = pending.pop() {
                     let list = match &mut node {
                         Node::Column(column) => &mut column.children,
                         Node::Row(row) => &mut row.children,
                         _ => continue,
                     };
-                    pending.append(&mut take_unshared(list));
+                    pending.append(&mut list.take_unshared());
                 }
             }
         }
     };
 }
 
-/// How a container's child list was made from earlier lists, for a
-/// snapshot that saw one of them: each earlier list (held weakly, so its
-/// address is not reused while it is named here) and the one child index
-/// changed after it, oldest first. Only `child_mut` adds to it; any other
-/// change to the list forgets it, and a list with none is compared whole.
-/// Not part of the node's value: equal nodes may have been made different
-/// ways. One thin pointer, so a node grows by a word.
-#[derive(Clone, Default)]
-struct Edits(Option<Arc<EditLog>>);
-
-/// Each earlier list and the child index changed after it.
-type EditLog = Vec<(std::sync::Weak<Vec<Node>>, usize)>;
-
-impl Edits {
-    /// The edits kept: a snapshot further behind compares the list whole.
-    const KEPT: usize = 32;
-
-    fn after(&self, before: std::sync::Weak<Vec<Node>>, index: usize) -> Self {
-        let mut log = self.0.as_deref().cloned().unwrap_or_default();
-        if log.len() >= Self::KEPT {
-            log.remove(0);
-        }
-        log.push((before, index));
-        Self(Some(Arc::new(log)))
-    }
-
-    fn since(&self, seen: &Arc<Vec<Node>>) -> Option<Vec<usize>> {
-        let log = self.0.as_deref()?;
-        let at =
-            log.iter().rposition(|(list, _)| std::ptr::eq(list.as_ptr(), Arc::as_ptr(seen)))?;
-        let mut indices = log[at..].iter().map(|(_, index)| *index).collect::<Vec<_>>();
-        indices.sort_unstable();
-        indices.dedup();
-        Some(indices)
-    }
-}
-
-impl PartialEq for Edits {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for Edits {}
-
-impl std::fmt::Debug for Edits {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("..")
-    }
-}
-
-/// The children of a list this tree held the last reference to, leaving an
-/// empty list in its place; nothing for a list another tree still shares.
-fn take_unshared(list: &mut Arc<Vec<Node>>) -> Vec<Node> {
-    if Arc::strong_count(list) != 1 {
-        return Vec::new();
-    }
-    Arc::get_mut(list).map(std::mem::take).unwrap_or_default()
-}
 container_node!(Column, ColumnStyle);
 container_node!(Row, RowStyle);
 

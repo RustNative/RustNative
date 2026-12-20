@@ -9,7 +9,6 @@
 //! the standards audit's P1.11 finding ("avoidable O(n²) work") flags.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::event::AccessibilityInfo;
 use crate::graphics::DrawList;
@@ -17,7 +16,7 @@ use crate::identity::NodeId;
 use crate::input::{InputInterest, Scalar};
 use crate::layout::{ColumnStyle, LayoutStyle, RowStyle};
 use crate::node::NodeTransition;
-use crate::node::{Node, Tabs, TreeError};
+use crate::node::{Children, Node, Tabs, TreeError};
 #[cfg(test)]
 use crate::style::VisualStyle;
 use crate::style::{ControlState, ResolvedStyle, StyleOverride, Theme};
@@ -236,9 +235,9 @@ pub struct TreeSnapshot {
     pub(super) depths: HashMap<NodeId, usize>,
     /// Each container's child list as this snapshot last saw it: what
     /// [`Self::update`] compares the next tree's lists with, by address, to
-    /// skip what did not change (see `incremental`). Held, so the
-    /// allocation cannot be freed and reused for another list meanwhile.
-    pub(super) sources: HashMap<NodeId, Arc<Vec<Node>>>,
+    /// skip what did not change (see `incremental`). Held, so no part of it
+    /// can be freed and its address reused for another list meanwhile.
+    pub(super) sources: HashMap<NodeId, Children>,
     /// The theme styles were resolved against, if any; an update with
     /// another one starts over.
     pub(super) theme: Option<Theme>,
@@ -307,7 +306,7 @@ impl TreeSnapshot {
                 *shared.entry(identity).or_default() += 1;
             }
             if let Some(list) = node.child_list() {
-                sources.insert(id, Arc::clone(list));
+                sources.insert(id, list.clone());
                 // A container without children still has a (empty) list.
                 children.entry(Some(id)).or_default();
             }
@@ -482,6 +481,13 @@ impl TreeSnapshot {
             .flatten()
             .filter_map(|id| self.nodes.get(id))
             .inspect(|_| crate::perf::visit(1))
+    }
+
+    /// The ids of `parent`'s children, in order, without reading the
+    /// nodes: for a host comparing a list with its own a slice at a time.
+    #[must_use]
+    pub fn child_ids(&self, parent: NodeId) -> &[NodeId] {
+        self.children.get(&Some(parent)).map_or(&[], Vec::as_slice)
     }
 
     /// Returns nodes in declarative preorder, preserving sibling indices.

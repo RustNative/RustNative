@@ -78,3 +78,4 @@ Work that could not be completed or verified on the implementation machine, with
 - L7-F12 (U40) — lazy iterators — adapters still build arrays eagerly; the consumers that would show the difference (a short-circuiting consumer after a closure adapter) are refused instead
 - L7-F22 (U40) — `f64::max`/`f64::min` on `0.0` and `-0.0` — the runtime returns the second operand, matching x86-64 Rust; Rust leaves the sign unspecified and other targets may differ
 - L7-F17 (U40) — a `rustnative.toml` created after a client module was built does not rebuild it (`include_bytes!` cannot name a file that does not exist; proc-macro path tracking is unstable) — needs `proc_macro::tracked_path` to stabilise
+- L3-F30 (U20b fix round 6) — the Android list witnesses (`device_tests/budget.rs`, now ten taps and a two-way ratio) still have not run on the Redmi Note 14; checked by aarch64 clippy only
