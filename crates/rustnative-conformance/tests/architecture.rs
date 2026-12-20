@@ -1025,47 +1025,203 @@ fn every_check_rejects_the_canary() {
 
 // ---- L0-F4: one reading of a rectangle's extent -----------------------------
 
-/// The lines of `text` that turn a `Rect`'s signed extent into a size by
-/// hand, each as `(line number, line)`. `Rect::size` is the one place that
-/// reads a negative extent (as empty); a backend that clamps on its own is
-/// the copy L0-F4 removed.
-fn hand_clamped_extents(text: &str) -> Vec<(usize, String)> {
-    const SHAPES: [&str; 4] =
-        [".width.max(0)", ".height.max(0)", ".width).max(0)", ".height).max(0)"];
-    text.lines()
-        .enumerate()
-        .filter(|(_, line)| {
-            SHAPES.iter().any(|shape| line.contains(shape))
-                || line.split("dimension_to_u32(").skip(1).any(|argument| {
-                    let argument = argument.split(')').next().unwrap_or_default();
-                    argument
-                        .rsplit_once('.')
-                        .is_some_and(|(_, field)| matches!(field, "width" | "height"))
-                })
-        })
-        .map(|(index, line)| (index + 1, line.trim().to_owned()))
-        .collect()
+/// Whether `expr` reads a `width` or `height` field, through parentheses,
+/// references, and casts: a rectangle's extent as the source spells it.
+fn is_extent(expr: &syn::Expr) -> bool {
+    use syn::Expr as E;
+    match expr {
+        E::Field(field) => {
+            matches!(&field.member, syn::Member::Named(name) if name == "width" || name == "height")
+        }
+        E::Paren(inner) => is_extent(&inner.expr),
+        E::Group(inner) => is_extent(&inner.expr),
+        E::Reference(inner) => is_extent(&inner.expr),
+        E::Cast(inner) => is_extent(&inner.expr),
+        _ => false,
+    }
 }
 
-#[test]
-fn hand_clamped_extents_are_found() {
-    let found = hand_clamped_extents(
-        "let a = rect.width.max(0);\nlet b = Size::new(dimension_to_u32(rect.height), 0);\nlet c = rect.size();\nlet d = dimension_to_u32(client.right - client.left);",
-    );
-    assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), [1, 2]);
+fn is_zero(expr: &syn::Expr) -> bool {
+    use syn::Expr as E;
+    match expr {
+        E::Lit(syn::ExprLit { lit: syn::Lit::Int(int), .. }) => int.base10_digits() == "0",
+        E::Paren(inner) => is_zero(&inner.expr),
+        E::Group(inner) => is_zero(&inner.expr),
+        _ => false,
+    }
 }
 
-#[test]
-fn no_backend_clamps_a_rectangles_extent_by_hand() {
-    let root = repository();
-    let mut bad = Vec::new();
-    for krate in BACKENDS.iter().chain(&["rustnative-headless"]) {
-        for file in rust_files(&root.join("crates").join(krate).join("src")) {
-            let text = std::fs::read_to_string(&file).unwrap();
-            for (line, source) in hand_clamped_extents(&text) {
-                bad.push(format!("{}: {source}", located(&root, &file, line)));
+/// The last segment of a called path: `max` in `std::cmp::max(..)`.
+fn called_name(func: &syn::Expr) -> Option<String> {
+    match func {
+        syn::Expr::Path(path) => path.path.segments.last().map(|segment| segment.ident.to_string()),
+        _ => None,
+    }
+}
+
+/// Whether `max`/`clamp` over `operands` (a method's receiver first) bounds
+/// an extent below at zero: `x.width.max(0)`, `0.max(x.width)`,
+/// `max(x.width, 0)`, `x.width.clamp(0, ..)`.
+fn clamps_at_zero(name: &str, operands: &[&syn::Expr]) -> bool {
+    match (name, operands) {
+        ("max", [a, b]) => is_extent(a) && is_zero(b) || is_zero(a) && is_extent(b),
+        ("clamp", [value, low, _]) => is_extent(value) && is_zero(low),
+        _ => false,
+    }
+}
+
+/// Whether `expr` converts an extent fallibly to an unsigned size:
+/// `u32::try_from(x.width)` (any unsigned target), or `x.width.try_into()`,
+/// whose target the source does not name. `i32::try_from(size.width)` reads
+/// an unsigned `Size` into layout's `i32`, which is not this clamp.
+fn converts_extent(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Call(call) => {
+            let syn::Expr::Path(func) = &*call.func else { return false };
+            let mut segments = func.path.segments.iter().rev().map(|s| s.ident.to_string());
+            segments.next().as_deref() == Some("try_from")
+                && matches!(
+                    segments.next().as_deref(),
+                    Some("u8" | "u16" | "u32" | "u64" | "u128" | "usize")
+                )
+                && call.args.len() == 1
+                && is_extent(&call.args[0])
+        }
+        syn::Expr::MethodCall(call) => {
+            call.method == "try_into" && call.args.is_empty() && is_extent(&call.receiver)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `expr` is one of the hand clamps L0-F4 removed.
+fn clamps_extent_by_hand(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::MethodCall(call) => {
+            let method = call.method.to_string();
+            let operands: Vec<&syn::Expr> =
+                std::iter::once(&*call.receiver).chain(&call.args).collect();
+            clamps_at_zero(&method, &operands)
+                // A failed conversion read as zero is the same clamp.
+                || (method == "unwrap_or" && call.args.len() == 1 && is_zero(&call.args[0])
+                    || method == "unwrap_or_default" && call.args.is_empty())
+                    && converts_extent(&call.receiver)
+        }
+        syn::Expr::Call(call) => match called_name(&call.func).as_deref() {
+            Some("dimension_to_u32") => call.args.len() == 1 && is_extent(&call.args[0]),
+            Some(name) => clamps_at_zero(name, &call.args.iter().collect::<Vec<_>>()),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Collects the line of every hand clamp, in macro arguments too.
+#[derive(Default)]
+struct HandClamps {
+    lines: Vec<usize>,
+}
+
+impl VisitMut for HandClamps {
+    fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
+        if clamps_extent_by_hand(expr) {
+            self.lines.push(syn::spanned::Spanned::span(expr).start().line);
+        }
+        visit_mut::visit_expr_mut(self, expr);
+    }
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        // `format!`, `assert!`, `vec!` and the like take expressions; a
+        // macro whose arguments are not expressions is skipped.
+        if let Ok(arguments) =
+            mac.parse_body_with(Punctuated::<syn::Expr, Token![,]>::parse_terminated)
+        {
+            for mut argument in arguments {
+                self.visit_expr_mut(&mut argument);
             }
         }
     }
+}
+
+/// The places in `source` that turn a `Rect`'s signed extent into a size by
+/// hand, each as `(line number, line)`. `Rect::size` is the one place that
+/// reads a negative extent (as empty); code that clamps on its own is the
+/// copy L0-F4 removed. The source is read as parsed Rust with its test-only
+/// items dropped, so a clamp split across lines or spelled as `max(x, 0)`,
+/// `clamp(0, ..)` or `try_from(..).unwrap_or(0)` is found.
+fn hand_clamped_extents(source: &Source) -> Vec<(usize, String)> {
+    // Parsed again from the text: a file's printed tokens do not always
+    // parse back (`sources` keeps tokens, which the other checks scan).
+    let mut file = syn::parse_file(&source.text).unwrap();
+    StripTests::default().visit_file_mut(&mut file);
+    let mut clamps = HandClamps::default();
+    clamps.visit_file_mut(&mut file);
+    clamps.lines.sort_unstable();
+    clamps.lines.dedup();
+    clamps.lines.into_iter().map(|line| (line, source.line(line).to_owned())).collect()
+}
+
+/// `text` as `sources` reads a file: parsed, with its test-only items dropped.
+fn source_of(text: &str) -> Source {
+    let mut file = syn::parse_file(text).unwrap();
+    StripTests::default().visit_file_mut(&mut file);
+    Source { path: PathBuf::new(), tokens: file.into_token_stream(), text: text.to_owned() }
+}
+
+/// Every spelling of the clamp the U30 re-review found the text match
+/// missing, beside the ones it found, and reads that are not a clamp of an
+/// extent (lines 18 to 24) or are test-only (28).
+const CLAMP_SPELLINGS: &str = r#"fn f(rect: Rect, client: RECT, total: i32) {
+    let a = rect.width.max(0);
+    let b = Size::new(dimension_to_u32(rect.height), 0);
+    let c = max(rect.width, 0);
+    let d = rect.width.clamp(0, i32::MAX);
+    let e = u32::try_from(rect.width).unwrap_or(0);
+    let f = rect
+        .height
+        .max(0);
+    let g = rect.width .max(0);
+    let h = std::cmp::max(0, rect.height);
+    let i = i32::max(rect.width, 0);
+    let j = (rect.height as i64).max(0);
+    let k = 0.max(rect.width);
+    let l = rect.width.try_into().unwrap_or(0);
+    let m = u32::try_from(rect.height).unwrap_or_default();
+    let u = vec![format!("{}", rect.width.max(0))];
+    let n = rect.size();
+    let o = dimension_to_u32(client.right - client.left);
+    let p = rect.width.saturating_sub(4).max(0);
+    let q = total.max(rect.width);
+    let r = rect.width.max(1);
+    let s = u32::try_from(width).unwrap_or(0);
+    let t = i32::try_from(size.height).unwrap_or(0);
+}
+#[cfg(test)]
+mod tests {
+    fn t(rect: Rect) -> i32 { rect.width.max(0) }
+}"#;
+
+#[test]
+fn hand_clamped_extents_are_found() {
+    let found = hand_clamped_extents(&source_of(CLAMP_SPELLINGS));
+    assert_eq!(
+        found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+        [2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17]
+    );
+}
+
+#[test]
+fn nothing_clamps_a_rectangles_extent_by_hand() {
+    let root = repository();
+    let mut bad = Vec::new();
+    let mut scanned = 0;
+    for krate in BACKENDS.iter().chain(&["rustnative-headless", "rustnative-core"]) {
+        for source in sources(&root.join("crates").join(krate).join("src")) {
+            scanned += 1;
+            for (line, text) in hand_clamped_extents(&source) {
+                bad.push(format!("{}: {text}", located(&root, &source.path, line)));
+            }
+        }
+    }
+    assert!(scanned > 200, "only {scanned} files scanned: the walk is looking in the wrong place");
     assert!(bad.is_empty(), "read the extent through `Rect::size` instead:\n{}", bad.join("\n"));
 }
