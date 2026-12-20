@@ -13,6 +13,30 @@ use super::{HistoryEntry, HttpTape};
 /// How many trace entries, and history entries, are kept.
 const KEPT: usize = 512;
 
+/// `event`'s kind (`Click`, `Clipboard`, …), never its payload.
+pub(crate) fn event_name(event: &crate::event::Event) -> String {
+    // Every variant's debug text starts with its name; the payload after it
+    // is discarded here, before anything keeps it.
+    let debug = format!("{event:?}");
+    debug.chars().take_while(char::is_ascii_alphanumeric).collect()
+}
+
+/// What the trace keeps of `event` (`L3-F41`): its kind and its target's
+/// wire key (the first node it names), as `Click 12~save`, and that key.
+pub(crate) fn describe(event: &crate::event::Event) -> (String, Option<String>) {
+    let name = event_name(event);
+    let debug = format!("{event:?}");
+    let target = debug
+        .split_once("NodeId(")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .and_then(|(digits, _)| digits.parse::<u128>().ok())
+        .map(|raw| crate::wire::key_of(crate::identity::NodeId::from_raw_value(raw)));
+    match target {
+        Some(key) => (format!("{name} {key}"), Some(key)),
+        None => (name, None),
+    }
+}
+
 /// One component that rendered, and why (`C04-2`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenderInfo {
@@ -39,10 +63,17 @@ pub struct PassInfo {
 pub enum TraceKind {
     /// An event dispatched to a window.
     Event {
-        /// The event.
+        /// The event: its kind and its target's wire key
+        /// ([`crate::wire::key_of`]) — never its payload, so no typed text,
+        /// pasted text, dropped path, or opened URL reaches the trace
+        /// (`L3-F41`).
         event: String,
         /// Whether a component handled it.
         handled: bool,
+        /// The target's wire key, if the event has one: what the overlay
+        /// highlights.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
         /// The render pass it caused, if any.
         pass: Option<PassInfo>,
     },

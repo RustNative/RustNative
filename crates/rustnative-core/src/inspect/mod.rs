@@ -68,14 +68,14 @@ use crate::layout::Rect;
 pub use answer::INSPECT_VARIABLE;
 pub use overlay::OverlayMode;
 pub use record::{
-    HttpTape, NodeRef, RecordedEvent, RecordedHttp, RecordedInput, Recording, RecordingHttp,
-    ReplayError,
+    HttpTape, MAX_RECORDED_EXCHANGES, MAX_RECORDED_INPUTS, NodeRef, RecordedEvent, RecordedHttp,
+    RecordedInput, Recording, RecordingHttp, RecordingPolicy, ReplayError,
 };
 pub use server::{
     AUTH_TIMEOUT, Endpoint, InspectServer, MAX_CONNECTIONS, MAX_LINE, endpoint_directory,
     new_token, published_endpoint, published_endpoints, request as send_request,
 };
-pub(crate) use trace::Inspection;
+pub(crate) use trace::{Inspection, describe as describe_event};
 pub use trace::{PassInfo, RenderInfo, TraceEntry, TraceKind};
 
 /// The protocol's version. A client sends it with every request; a server
@@ -179,12 +179,18 @@ pub enum Request {
         #[serde(default)]
         mode: Option<OverlayMode>,
     },
-    /// Starts recording input and service responses.
+    /// Starts recording input and service responses. Text entered into a
+    /// field is withheld unless its key contains one of `reveal` and none
+    /// of `redact` (`L3-F41`; [`RecordingPolicy`]).
     StartRecording {
-        /// Node keys whose text is recorded as `[redacted]`; any key
+        /// Node keys whose text is withheld even when revealed; any key
         /// containing one of these matches.
         #[serde(default)]
         redact: Vec<String>,
+        /// Node keys whose text is recorded; any key containing one of
+        /// these matches.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reveal: Vec<String>,
     },
     /// Stops recording, answering the [`Recording`].
     StopRecording,

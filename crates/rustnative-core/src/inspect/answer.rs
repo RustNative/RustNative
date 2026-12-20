@@ -13,8 +13,8 @@ use super::server::InspectServer;
 use super::trace::{PassInfo, TraceKind};
 use super::{
     CapabilityReport, Endpoint, Hello, HttpTape, InspectBackend, LayoutExplanation, NodeInfo,
-    Origin, OverlayMode, Recording, Refusal, Reply, Request, StyleExplanation, StyleSource,
-    TaskInfo, TraceEntry, node_name,
+    Origin, OverlayMode, Recording, RecordingPolicy, Refusal, Reply, Request, StyleExplanation,
+    StyleSource, TaskInfo, TraceEntry, node_name,
 };
 use crate::application::Application;
 use crate::component::ComponentTree;
@@ -27,8 +27,42 @@ use crate::reconcile::{TreeNode, TreeSnapshot};
 use crate::scheduler::Scheduler;
 use crate::style::{ControlState, StyleOverride, VisualStyle};
 
-/// The environment variable that turns inspection on for a backend's run.
-pub const INSPECT_VARIABLE: &str = "RUSTNATIVE_INSPECT";
+/// The environment variable that turns inspection on for a backend's run
+/// — in a debug build; a release build ignores it unless the application
+/// enables the core's `inspect-in-release` feature, and then binds
+/// loopback only (`L3-F20`; `docs/env-vars.md`).
+pub const INSPECT_VARIABLE: &str = crate::env::INSPECT.name();
+
+/// Whether `value` (of [`INSPECT_VARIABLE`]) leaves inspection off.
+fn inspect_off(value: &str) -> bool {
+    matches!(value.trim(), "" | "0")
+}
+
+/// Where `value` (of [`INSPECT_VARIABLE`], not off) asks the server to
+/// listen: `None` for loopback on a port the system picks, or an address.
+/// A `release` build binds loopback addresses only.
+fn inspect_bind(value: &str, release: bool) -> Result<Option<SocketAddr>, String> {
+    match value.trim() {
+        "1" => Ok(None),
+        address => {
+            let Ok(address) = address.parse::<SocketAddr>() else {
+                return Err(format!("{INSPECT_VARIABLE}={address} is not `1` or an address"));
+            };
+            if release && !address.ip().is_loopback() {
+                return Err(format!(
+                    "{INSPECT_VARIABLE}={address}: a release build inspects on loopback only"
+                ));
+            }
+            if !address.ip().is_loopback() {
+                eprintln!(
+                    "rustnative: inspection on {address} is reachable from other machines; \
+                     the token is all that guards it"
+                );
+            }
+            Ok(Some(address))
+        }
+    }
+}
 
 impl Application {
     /// Starts an inspection server on `bind` (loopback when `None`, on a
@@ -60,17 +94,17 @@ impl Application {
     /// to bind that address — then publishes the endpoint for
     /// `rustnative inspect` and says where on standard error. What every
     /// backend calls as it starts running.
+    ///
+    /// A release build ignores the variable unless the application enables
+    /// the core's `inspect-in-release` feature, and then accepts loopback
+    /// addresses only (`L3-F20`).
     pub fn enable_inspection_from_env(&mut self) -> Option<Endpoint> {
-        let value = std::env::var(INSPECT_VARIABLE).ok()?;
-        let bind = match value.trim() {
-            "" | "0" => return None,
-            "1" => None,
-            address => {
-                let Ok(address) = address.parse() else {
-                    eprintln!("rustnative: {INSPECT_VARIABLE}={address} is not `1` or an address");
-                    return None;
-                };
-                Some(address)
+        let value = crate::env::INSPECT.get().filter(|value| !inspect_off(value))?;
+        let bind = match inspect_bind(&value, !cfg!(debug_assertions)) {
+            Ok(bind) => bind,
+            Err(message) => {
+                eprintln!("rustnative: {message}");
+                return None;
             }
         };
         match self.enable_inspection(bind) {
@@ -170,11 +204,13 @@ impl Application {
         self.inspection.trace.iter().cloned().collect()
     }
 
-    /// Starts recording input; text entered into a node whose key contains
-    /// one of `redact` is recorded as `[redacted]`.
-    pub fn start_recording(&mut self, redact: Vec<String>) {
+    /// Starts recording input. Text typed, character keystrokes, and
+    /// pastes are withheld except in the fields `policy` reveals
+    /// (`L3-F41`; see [`RecordingPolicy`] for the migration from the
+    /// redaction list this took before).
+    pub fn start_recording(&mut self, policy: RecordingPolicy) {
         let now = self.services().clock().now();
-        self.inspection.recorder = Some(Recorder::new(now, redact));
+        self.inspection.recorder = Some(Recorder::new(now, policy));
     }
 
     /// Stops recording, returning what was recorded, or `None` when
@@ -344,8 +380,13 @@ impl Application {
                 self.set_overlay(*mode);
                 Reply::of(mode)
             }
-            Request::StartRecording { redact } => {
-                self.start_recording(redact.clone());
+            Request::StartRecording { redact, reveal } => {
+                let policy = reveal
+                    .iter()
+                    .fold(RecordingPolicy::default(), |policy, key| policy.reveal(key.clone()));
+                self.start_recording(
+                    redact.iter().fold(policy, |policy, key| policy.redact(key.clone())),
+                );
                 Reply::of(&true)
             }
             Request::StopRecording => match self.stop_recording() {
@@ -744,6 +785,25 @@ mod tests {
         assert_eq!(
             size_reason("width", SizeMode::Fixed(120), 90, None),
             "width Fixed(120), then held to 90 by its constraints"
+        );
+    }
+
+    // L3-F20
+    #[test]
+    fn a_release_build_inspects_on_loopback_only() {
+        assert!(inspect_off("0") && inspect_off("") && !inspect_off("1"));
+        assert_eq!(inspect_bind("1", true), Ok(None));
+        assert_eq!(
+            inspect_bind("127.0.0.1:9000", true),
+            Ok(Some(SocketAddr::from(([127, 0, 0, 1], 9000))))
+        );
+        assert!(inspect_bind("0.0.0.0:9000", true).is_err(), "every interface");
+        assert!(inspect_bind("0.0.0.0:9000", false).is_ok(), "a debug build may, with a warning");
+        assert!(inspect_bind("yes", false).is_err());
+        assert_eq!(
+            crate::env::INSPECT.name(),
+            INSPECT_VARIABLE,
+            "one name, read through the release rule"
         );
     }
 }

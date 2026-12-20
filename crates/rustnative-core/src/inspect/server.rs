@@ -309,6 +309,16 @@ fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
+/// Writes the one answer a refused client gets, before the connection
+/// ends.
+fn refuse(writer: &mut impl Write, reply: &Reply) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the client may already be gone; the connection ends either way"
+    )]
+    let _ = writeln!(writer, "{}", encode(reply));
+}
+
 fn serve(
     stream: TcpStream,
     sender: &Sender<Pending>,
@@ -316,8 +326,11 @@ fn serve(
     token: &str,
 ) {
     let Ok(mut writer) = stream.try_clone() else { return };
-    // Until the token arrives, every line has a deadline.
-    if stream.set_read_timeout(Some(AUTH_TIMEOUT)).is_err() {
+    // Until the token arrives, every line has a deadline; and a client that
+    // stops reading cannot hold the thread on a reply.
+    if stream.set_read_timeout(Some(AUTH_TIMEOUT)).is_err()
+        || stream.set_write_timeout(Some(AUTH_TIMEOUT)).is_err()
+    {
         return;
     }
     let mut authenticated = false;
@@ -328,12 +341,7 @@ fn serve(
             Ok(None) => return,
             Err(error) => {
                 if error.kind() == io::ErrorKind::InvalidData {
-                    let refused = Reply::Error(format!("not a request: {error}"));
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "the client may already be gone; the connection ends either way"
-                    )]
-                    let _ = writeln!(writer, "{}", encode(&refused));
+                    refuse(&mut writer, &Reply::Error(format!("not a request: {error}")));
                 }
                 return;
             }
@@ -342,22 +350,27 @@ fn serve(
             continue;
         }
         let reply = match serde_json::from_str::<Envelope>(&line) {
+            // Before the token, a line that is not a request ends the
+            // connection as a wrong token does: an unauthenticated client
+            // gets one answer, not a parser to probe (`L3-F20`).
+            Err(error) if !authenticated => {
+                refuse(&mut writer, &Reply::Error(format!("not a request: {error}")));
+                return;
+            }
             Err(error) => Reply::Error(format!("not a request: {error}")),
             Ok(envelope)
                 if !secret::constant_time_eq(envelope.token.as_bytes(), token.as_bytes()) =>
             {
                 // Nothing further is read from a client without the token.
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "the client may already be gone; the connection ends either way"
-                )]
-                let _ = writeln!(writer, "{}", encode(&Reply::Error("wrong token".into())));
+                refuse(&mut writer, &Reply::Error("wrong token".into()));
                 return;
             }
             Ok(envelope) => {
                 // With the token, a client may stay quiet as long as it likes.
                 if !authenticated {
-                    if reader.get_ref().set_read_timeout(None).is_err() {
+                    if reader.get_ref().set_read_timeout(None).is_err()
+                        || reader.get_ref().set_write_timeout(Some(ANSWER_TIMEOUT)).is_err()
+                    {
                         return;
                     }
                     authenticated = true;
@@ -433,5 +446,24 @@ mod tests {
         }
         drop(server);
         assert!(!path.exists(), "removed when the server stops");
+    }
+
+    // L3-F20 (and L9-F45's remainder)
+    #[test]
+    fn a_client_without_the_token_is_closed_after_its_first_bad_line() {
+        let server = InspectServer::start(([127, 0, 0, 1], 0).into(), Arc::new(|| {})).unwrap();
+        let mut stream = TcpStream::connect(server.endpoint().addr).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        writeln!(stream, "not json at all").unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut reply = String::new();
+        reader.read_line(&mut reply).unwrap();
+        assert!(reply.contains("not a request"), "{reply}");
+        // Whatever it sends next, nothing more is read or answered.
+        #[expect(clippy::let_underscore_must_use, reason = "the server may already have closed it")]
+        let _ = writeln!(stream, "still not json");
+        let mut more = String::new();
+        let read = reader.read_line(&mut more);
+        assert!(matches!(read, Ok(0)) || read.is_err(), "the connection stayed open: {more:?}");
     }
 }

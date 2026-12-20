@@ -294,7 +294,7 @@ pub fn layout_css(layout: &LayoutStyle, flow: Flow, container: &Container<'_>) -
                 tracks
                     .iter()
                     .map(|track| match track {
-                        Track::Fixed(value) => format!("{}px", value.max(&0)),
+                        Track::Fixed(value) => format!("{value}px"),
                         Track::Auto => "auto".to_owned(),
                         Track::Fraction(share) => format!("{share}fr"),
                     })

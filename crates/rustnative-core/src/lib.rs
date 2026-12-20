@@ -103,6 +103,7 @@
 //!
 //! | Module | Owns |
 //! |---|---|
+//! | `env` | The environment variables the core reads, and the one release rule for them |
 //! | [`identity`] | [`NodeId`]/[`ComponentId`]/[`WindowId`] allocation and the collision-free key interner |
 //! | [`perf`] | The startup phases and costs the budgets measure |
 //! | [`capability`] | What a host advertises it supports |
@@ -371,6 +372,7 @@ pub mod component;
 pub mod control;
 pub mod crash;
 pub mod dev;
+mod env;
 pub mod environment;
 pub mod event;
 pub mod fs;

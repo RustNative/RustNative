@@ -1,0 +1,246 @@
+//! Service contract suites (`L3.9`, plan task 3.10): what every
+//! implementation of a service in `rustnative_core::services` must do, written
+//! once over a [`ServiceHost`] and run against the core's fakes here
+//! (`tests/services_fake.rs`) and, in wave 6, against each backend's real
+//! services.
+//!
+//! A suite either finds the service absent and answers
+//! [`Outcome::Unsupported`], or exercises it and panics on the first
+//! broken promise: the same inputs give the same observable result on
+//! every host.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use rustnative_core::services::{DocumentService, ServiceError, WorkConstraints};
+use rustnative_core::{Services, StateStore};
+
+/// What a host offers the suites.
+pub trait ServiceHost {
+    /// The services under test.
+    fn services(&self) -> Services;
+
+    /// Runs `future` to completion — the host's own executor, or
+    /// [`block_on`] for services that answer at once.
+    fn block_on<F: Future>(&self, future: F) -> F::Output {
+        block_on(future)
+    }
+
+    /// A document location the host may write and read back, if it has a
+    /// document service.
+    fn document_location(&self) -> Option<String> {
+        None
+    }
+}
+
+/// What a suite found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Every promise held.
+    Passed,
+    /// The host does not offer the service.
+    Unsupported,
+}
+
+/// Runs `future`, which must not wait on anything outside itself, to
+/// completion.
+///
+/// # Panics
+///
+/// The future waited on something else (it was polled a million times
+/// without finishing).
+pub fn block_on<F: Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    let mut future = std::pin::pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+    let mut polls = 0_u32;
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        polls += 1;
+        assert!(
+            polls < 1_000_000,
+            "the service's future never finished: it waits on something outside itself"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn ok<T>(result: Result<T, ServiceError>, what: &str) -> T {
+    result.unwrap_or_else(|error| panic!("{what} failed: {error}"))
+}
+
+/// Key-value storage: a value written is read back; a value replaced reads
+/// as the new one; a removed key reads as absent, and removing it again is
+/// not an error; keys are distinct; an empty value is a value.
+///
+/// # Panics
+///
+/// A promise is broken.
+pub fn storage<H: ServiceHost>(host: &H) -> Outcome {
+    let services = host.services();
+    let Some(storage) = services.storage() else { return Outcome::Unsupported };
+    let key = |name: &str| format!("rustnative.conformance.{name}");
+    assert_eq!(ok(host.block_on(storage.get(key("absent"))), "get"), None, "never written");
+    ok(host.block_on(storage.set(key("a"), b"one".to_vec())), "set");
+    ok(host.block_on(storage.set(key("b"), Vec::new())), "set");
+    assert_eq!(ok(host.block_on(storage.get(key("a"))), "get"), Some(b"one".to_vec()));
+    assert_eq!(
+        ok(host.block_on(storage.get(key("b"))), "get"),
+        Some(Vec::new()),
+        "empty is a value"
+    );
+    ok(host.block_on(storage.set(key("a"), b"two".to_vec())), "set");
+    assert_eq!(ok(host.block_on(storage.get(key("a"))), "get"), Some(b"two".to_vec()), "replaced");
+    ok(host.block_on(storage.remove(key("a"))), "remove");
+    ok(host.block_on(storage.remove(key("a"))), "removing an absent key");
+    assert_eq!(ok(host.block_on(storage.get(key("a"))), "get"), None, "removed");
+    assert_eq!(ok(host.block_on(storage.get(key("b"))), "get"), Some(Vec::new()), "untouched");
+    ok(host.block_on(storage.remove(key("b"))), "remove");
+    Outcome::Passed
+}
+
+/// The clipboard: text written is read back exactly, including text that
+/// is not ASCII and text with line breaks.
+///
+/// # Panics
+///
+/// A promise is broken.
+pub fn clipboard<H: ServiceHost>(host: &H) -> Outcome {
+    let services = host.services();
+    let Some(clipboard) = services.clipboard() else { return Outcome::Unsupported };
+    for text in ["plain", "ünïcødé — ✓", "two\nlines"] {
+        ok(host.block_on(clipboard.write_text(text.to_owned())), "write_text");
+        assert_eq!(ok(host.block_on(clipboard.read_text()), "read_text").as_deref(), Some(text));
+    }
+    Outcome::Passed
+}
+
+/// Secure storage: a secret put is got back; a replaced secret reads as
+/// the new one; a deleted or never-stored name is absent; deleting it again
+/// is not an error.
+///
+/// # Panics
+///
+/// A promise is broken.
+pub fn secure_storage<H: ServiceHost>(host: &H) -> Outcome {
+    let services = host.services();
+    let Some(secrets) = services.secure_storage() else { return Outcome::Unsupported };
+    let name = "rustnative.conformance.token";
+    assert_eq!(ok(secrets.get("rustnative.conformance.absent"), "get"), None);
+    ok(secrets.put(name, b"first"), "put");
+    assert_eq!(ok(secrets.get(name), "get"), Some(b"first".to_vec()));
+    ok(secrets.put(name, &[0, 255, 1]), "put");
+    assert_eq!(ok(secrets.get(name), "get"), Some(vec![0, 255, 1]), "replaced, bytes kept");
+    ok(secrets.delete(name), "delete");
+    ok(secrets.delete(name), "deleting an absent secret");
+    assert_eq!(ok(secrets.get(name), "get"), None, "deleted");
+    Outcome::Passed
+}
+
+/// Persisted state: as storage, through [`StateStore`].
+///
+/// # Panics
+///
+/// A promise is broken.
+pub fn state_store<H: ServiceHost>(host: &H) -> Outcome {
+    let services = host.services();
+    let Some(store) = services.state_store() else { return Outcome::Unsupported };
+    state_store_round_trip(store.as_ref());
+    Outcome::Passed
+}
+
+fn state_store_round_trip(store: &dyn StateStore) {
+    let key = "rustnative.conformance.state";
+    assert_eq!(ok(store.load("rustnative.conformance.absent"), "load"), None);
+    ok(store.save(key, b"{\"count\":1}"), "save");
+    assert_eq!(ok(store.load(key), "load"), Some(b"{\"count\":1}".to_vec()));
+    ok(store.save(key, b"{\"count\":2}"), "save");
+    assert_eq!(ok(store.load(key), "load"), Some(b"{\"count\":2}".to_vec()), "replaced");
+    ok(store.remove(key), "remove");
+    ok(store.remove(key), "removing an absent key");
+    assert_eq!(ok(store.load(key), "load"), None, "removed");
+}
+
+/// Documents: bytes written to a location are read back; a rewrite
+/// replaces them.
+///
+/// # Panics
+///
+/// A promise is broken.
+pub fn documents<H: ServiceHost>(host: &H) -> Outcome {
+    let services = host.services();
+    let (Some(documents), Some(location)) = (services.documents(), host.document_location()) else {
+        return Outcome::Unsupported;
+    };
+    let documents: &Arc<dyn DocumentService> = documents;
+    ok(host.block_on(documents.write(location.clone(), b"draft".to_vec())), "write");
+    assert_eq!(ok(host.block_on(documents.read(location.clone())), "read"), b"draft");
+    ok(host.block_on(documents.write(location.clone(), b"final".to_vec())), "write");
+    assert_eq!(ok(host.block_on(documents.read(location)), "read"), b"final", "replaced");
+    Outcome::Passed
+}
+
+/// Background work: scheduled work is pending until cancelled; cancelling
+/// work that is not pending is not an error.
+///
+/// # Panics
+///
+/// A promise is broken.
+pub fn work<H: ServiceHost>(host: &H) -> Outcome {
+    let services = host.services();
+    let Some(work) = services.work() else { return Outcome::Unsupported };
+    let name = "rustnative.conformance.sync";
+    ok(work.schedule(name, WorkConstraints::default()), "schedule");
+    assert!(work.is_pending(name), "scheduled work is pending");
+    ok(work.cancel(name), "cancel");
+    assert!(!work.is_pending(name), "cancelled work is not");
+    ok(work.cancel(name), "cancelling work that is not pending");
+    Outcome::Passed
+}
+
+/// A suite run against the core's fakes.
+pub type Suite = fn(&FakeServices) -> Outcome;
+
+/// Every suite, by name.
+pub const SUITES: [(&str, Suite); 6] = [
+    ("storage", storage::<FakeServices>),
+    ("clipboard", clipboard::<FakeServices>),
+    ("secure_storage", secure_storage::<FakeServices>),
+    ("state_store", state_store::<FakeServices>),
+    ("documents", documents::<FakeServices>),
+    ("work", work::<FakeServices>),
+];
+
+/// The core's in-memory fakes as a host: storage, clipboard, secure
+/// storage, persisted state, and documents in a scratch directory.
+#[derive(Debug, Clone)]
+pub struct FakeServices {
+    services: Services,
+    directory: std::path::PathBuf,
+}
+
+impl FakeServices {
+    /// The fakes, with documents under `directory`.
+    #[must_use]
+    pub fn new(directory: std::path::PathBuf) -> Self {
+        let services = Services::default()
+            .with_storage(Arc::new(rustnative_core::MemoryStorage::default()))
+            .with_clipboard(Arc::new(rustnative_core::MemoryClipboard::default()))
+            .with_secure_storage(Arc::new(rustnative_core::product::MemorySecureStorage::default()))
+            .with_state_store(Arc::new(rustnative_core::MemoryStateStore::new()))
+            .with_documents(Arc::new(rustnative_core::services::FileDocuments));
+        Self { services, directory }
+    }
+}
+
+impl ServiceHost for FakeServices {
+    fn services(&self) -> Services {
+        self.services.clone()
+    }
+
+    fn document_location(&self) -> Option<String> {
+        Some(self.directory.join("conformance.txt").display().to_string())
+    }
+}

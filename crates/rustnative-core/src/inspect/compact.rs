@@ -36,14 +36,54 @@ impl FormatTable {
 }
 
 /// The trace's table: what [`encode_trace`] emits and [`format_trace`]
-/// produces directly.
-pub const TRACE: FormatTable = FormatTable::new(&[
-    "event {} handled={} cost={}us",
-    "render {} cause={}",
-    "skip {}",
-    "tasks delivered cost={}us",
-    "edit {} field={} cost={}us",
-]);
+/// produces directly. Entry `n` is `TraceFrame` `n`'s format, so the two
+/// cannot drift apart (`L3-F32`: a failure was framed with an id the table
+/// did not have, and vanished).
+pub const TRACE: FormatTable = FormatTable::new(&TraceFrame::FORMATS);
+
+/// The frames a trace entry is made of; each one's discriminant is its
+/// message id in [`TRACE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
+enum TraceFrame {
+    Event,
+    Render,
+    Skip,
+    Tasks,
+    Edit,
+    Failure,
+}
+
+impl TraceFrame {
+    /// Every frame, in id order.
+    const ALL: [Self; 6] =
+        [Self::Event, Self::Render, Self::Skip, Self::Tasks, Self::Edit, Self::Failure];
+
+    /// Every frame's format, in id order.
+    const FORMATS: [&'static str; 6] = [
+        Self::ALL[0].format(),
+        Self::ALL[1].format(),
+        Self::ALL[2].format(),
+        Self::ALL[3].format(),
+        Self::ALL[4].format(),
+        Self::ALL[5].format(),
+    ];
+
+    const fn format(self) -> &'static str {
+        match self {
+            Self::Event => "event {} handled={} cost={}us",
+            Self::Render => "render {} cause={}",
+            Self::Skip => "skip {}",
+            Self::Tasks => "tasks delivered cost={}us",
+            Self::Edit => "edit {} field={} cost={}us",
+            Self::Failure => "failure {} attempt={} message={}",
+        }
+    }
+
+    const fn id(self) -> u16 {
+        self as u16
+    }
+}
 
 /// One argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,28 +225,34 @@ fn fill(format: &str, args: &[Arg]) -> String {
 }
 
 /// A trace entry's frames and their arguments, in order.
-fn frames(entry: &TraceEntry) -> Vec<(u16, Vec<Arg>)> {
+fn frames(entry: &TraceEntry) -> Vec<(TraceFrame, Vec<Arg>)> {
     let cost = Arg::Int(entry.micros);
     let text = |value: &str| Arg::Text(value.to_owned());
     let pass_frames = |pass: &PassInfo| {
         let rendered = pass
             .rendered
             .iter()
-            .map(|render| (1, vec![text(&render.component), text(&render.cause)]));
-        let skipped = pass.skipped.iter().map(|component| (2, vec![text(component)]));
+            .map(|render| (TraceFrame::Render, vec![text(&render.component), text(&render.cause)]));
+        let skipped =
+            pass.skipped.iter().map(|component| (TraceFrame::Skip, vec![text(component)]));
         rendered.chain(skipped).collect::<Vec<_>>()
     };
     let (head, pass) = match &entry.kind {
-        TraceKind::Event { event, handled, pass } => {
-            ((0, vec![text(event), text(if *handled { "yes" } else { "no" }), cost]), pass.as_ref())
-        }
-        TraceKind::Tasks { pass } => ((3, vec![cost]), Some(pass)),
+        TraceKind::Event { event, handled, pass, .. } => (
+            (TraceFrame::Event, vec![text(event), text(if *handled { "yes" } else { "no" }), cost]),
+            pass.as_ref(),
+        ),
+        TraceKind::Tasks { pass } => ((TraceFrame::Tasks, vec![cost]), Some(pass)),
         TraceKind::Edit { component, field, pass } => {
-            ((4, vec![text(component), text(field), cost]), Some(pass))
+            ((TraceFrame::Edit, vec![text(component), text(field), cost]), Some(pass))
         }
-        TraceKind::Failure { component, message, attempt } => {
-            ((5, vec![text(component), text(message), Arg::Int(u64::from(*attempt))]), None)
-        }
+        TraceKind::Failure { component, message, attempt } => (
+            (
+                TraceFrame::Failure,
+                vec![text(component), Arg::Int(u64::from(*attempt)), text(message)],
+            ),
+            None,
+        ),
     };
     std::iter::once(head).chain(pass.map(pass_frames).unwrap_or_default()).collect()
 }
@@ -215,8 +261,8 @@ fn frames(entry: &TraceEntry) -> Vec<(u16, Vec<Arg>)> {
 #[must_use]
 pub fn encode_trace(entry: &TraceEntry) -> Vec<u8> {
     let mut out = Vec::new();
-    for (id, args) in frames(entry) {
-        encode(&mut out, id, &args);
+    for (frame, args) in frames(entry) {
+        encode(&mut out, frame.id(), &args);
     }
     out
 }
@@ -224,10 +270,7 @@ pub fn encode_trace(entry: &TraceEntry) -> Vec<u8> {
 /// `entry` formatted directly — what the host shows after decoding.
 #[must_use]
 pub fn format_trace(entry: &TraceEntry) -> Vec<String> {
-    frames(entry)
-        .into_iter()
-        .map(|(id, args)| fill(TRACE.0.get(usize::from(id)).copied().unwrap_or_default(), &args))
-        .collect()
+    frames(entry).into_iter().map(|(frame, args)| fill(frame.format(), &args)).collect()
 }
 
 #[cfg(test)]
@@ -244,6 +287,7 @@ mod tests {
             kind: TraceKind::Event {
                 event: "Click { target: NodeId(5) }".into(),
                 handled: true,
+                target: None,
                 pass: Some(PassInfo {
                     rendered: vec![RenderInfo { component: "Root".into(), cause: "event".into() }],
                     skipped: vec!["Root/list".into(), "Root/ünïcode".into()],
@@ -269,5 +313,34 @@ mod tests {
         }
         assert_eq!(decode(&[9, 0], &TRACE), Err(CompactError::UnknownMessage(9)));
         assert_eq!(decode(&[0, 1, 7], &TRACE), Err(CompactError::BadTag(7)));
+    }
+
+    // L3-F32
+    #[test]
+    fn every_trace_kind_round_trips_through_the_compact_form() {
+        let pass = PassInfo {
+            rendered: vec![RenderInfo { component: "Root".into(), cause: "event".into() }],
+            skipped: vec!["Root/list".into()],
+        };
+        let kinds = [
+            TraceKind::Event { event: "Click".into(), handled: false, pass: None, target: None },
+            TraceKind::Tasks { pass: pass.clone() },
+            TraceKind::Edit { component: "Root".into(), field: "count".into(), pass },
+            TraceKind::Failure {
+                component: "Root/chart".into(),
+                message: "boom".into(),
+                attempt: 2,
+            },
+        ];
+        for kind in kinds {
+            let entry = TraceEntry { seq: 1, window: 0, micros: 7, kind };
+            let formatted = format_trace(&entry);
+            assert!(formatted.iter().all(|line| !line.is_empty()), "{formatted:?}");
+            assert_eq!(decode(&encode_trace(&entry), &TRACE), Ok(formatted), "{entry:?}");
+        }
+        for (id, frame) in TraceFrame::ALL.iter().enumerate() {
+            assert_eq!(usize::from(frame.id()), id);
+            assert_eq!(TRACE.0[id], frame.format());
+        }
     }
 }

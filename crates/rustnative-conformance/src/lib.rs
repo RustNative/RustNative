@@ -13,7 +13,10 @@
 //!   once over a [`host::ConformanceHost`] and run on every backend: the
 //!   headless backend in `tests/guarantees.rs`, Windows in its own test
 //!   module over its native harness;
-//! - **layout conformance** (`tests/layout_conformance.rs`).
+//! - **layout conformance** (`tests/layout_conformance.rs`);
+//! - **service contracts** ([`services`]) — what every implementation of a
+//!   core service promises, run against the core's fakes in
+//!   `tests/services_fake.rs`.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -21,6 +24,7 @@ pub mod builder_cases;
 pub mod host;
 pub mod macro_cases;
 pub mod reference;
+pub mod services;
 pub mod suites;
 pub mod syntax;
 

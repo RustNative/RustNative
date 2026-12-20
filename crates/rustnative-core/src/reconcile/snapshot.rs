@@ -556,12 +556,14 @@ pub(super) fn map_node(
         grid.gap = vertical(grid.gap);
         for track in &mut grid.columns {
             if let Track::Fixed(value) = track {
-                *value = horizontal(*value);
+                *value = u32::try_from(horizontal(i32::try_from(*value).unwrap_or(i32::MAX)))
+                    .unwrap_or(0);
             }
         }
         for track in &mut grid.rows {
             if let Track::Fixed(value) = track {
-                *value = vertical(*value);
+                *value =
+                    u32::try_from(vertical(i32::try_from(*value).unwrap_or(i32::MAX))).unwrap_or(0);
             }
         }
     }

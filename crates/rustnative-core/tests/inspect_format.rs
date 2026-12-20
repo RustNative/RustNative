@@ -52,7 +52,10 @@ fn fixture_v1_still_loads() {
         }
     );
     assert_eq!(requests[4], Request::Trace { since: 40 });
-    assert_eq!(requests[5], Request::StartRecording { redact: vec!["password".into()] });
+    assert_eq!(
+        requests[5],
+        Request::StartRecording { redact: vec!["password".into()], reveal: Vec::new() }
+    );
     assert_eq!(requests[6], Request::Quit);
 
     let Reply::Ok(hello) = serde_json::from_str(replies[0]).unwrap() else { panic!("not ok") };

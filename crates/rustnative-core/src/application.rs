@@ -295,12 +295,13 @@ impl Application {
         }
         let started = self.scheduler_for(id).map_or_else(Default::default, Scheduler::now);
         self.record_input(id, &event);
-        let description = format!("{event:?}");
+        let (description, target) = crate::inspect::describe_event(&event);
         let handled = self.dispatch_untraced(id, event);
         self.trace_change(id, started, |pass| crate::inspect::TraceKind::Event {
             event: description,
             handled,
             pass: handled.then_some(pass),
+            target,
         });
         self.trace_failures(id);
         handled

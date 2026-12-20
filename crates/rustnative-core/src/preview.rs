@@ -45,14 +45,14 @@ use crate::node::Node;
 
 /// The environment variable `rustnative preview` sets for the application
 /// it runs: its value is the name of the preview to open first, or empty.
-pub const PREVIEW_VARIABLE: &str = "RUSTNATIVE_PREVIEW";
+pub const PREVIEW_VARIABLE: &str = crate::env::PREVIEW.name();
 
 /// Whether this run was asked to show the catalogue rather than the
 /// application — and, if so, which preview to open first (`""` for the
 /// first).
 #[must_use]
 pub fn requested() -> Option<String> {
-    std::env::var(PREVIEW_VARIABLE).ok()
+    crate::env::PREVIEW.get()
 }
 
 /// The pseudo-locale's tag ([`crate::i18n::PSEUDO_LOCALE`], kept here too,

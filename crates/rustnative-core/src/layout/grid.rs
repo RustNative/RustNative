@@ -16,8 +16,10 @@
 /// The size of one row or column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Track {
-    /// Exactly this many pixels.
-    Fixed(i32),
+    /// Exactly this many pixels — never fewer than none, so a negative
+    /// track is not representable (2026-12, `U37`: was `i32`, clamped at
+    /// layout).
+    Fixed(u32),
     /// As large as its content wants.
     Auto,
     /// This many shares of the space the other tracks leave.
@@ -174,7 +176,7 @@ pub(crate) fn size_tracks(
     let track = |index: usize| tracks.get(index).copied().unwrap_or(Track::Auto);
     let mut sizes = (0..count)
         .map(|index| match track(index) {
-            Track::Fixed(size) => size.max(0),
+            Track::Fixed(size) => i32::try_from(size).unwrap_or(i32::MAX),
             Track::Auto => natural.get(index).copied().unwrap_or(0),
             Track::Fraction(_) => 0,
         })

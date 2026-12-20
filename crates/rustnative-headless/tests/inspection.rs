@@ -73,13 +73,16 @@ fn record() -> Recording {
         "https://api.test/greet?name=Ada",
         HttpResponse::new(200, vec![("Set-Cookie".into(), "id=1".into())], b"Hello, Ada".to_vec()),
     );
-    let tape = HttpTape::new();
+    let tape = HttpTape::new().with_bodies();
     let services =
         Services::default().with_http(Arc::new(RecordingHttp::new(Arc::new(server), tape.clone())));
     let mut app =
         HeadlessApp::launch_with(window(), services, Theme::default(), || Greeter::new(()));
     app.application_mut().record_http(tape);
-    let _: Value = ask(&mut app, &Request::StartRecording { redact: vec!["secret".into()] });
+    let _: Value = ask(
+        &mut app,
+        &Request::StartRecording { redact: vec!["secret".into()], reveal: vec!["name".into()] },
+    );
     app.set_text(&Query::key("name"), "Ada").unwrap();
     app.advance(Duration::from_millis(250));
     app.set_text(&Query::key("secret"), "hunter2").unwrap();

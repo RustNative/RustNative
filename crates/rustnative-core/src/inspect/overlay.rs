@@ -68,7 +68,7 @@ pub(crate) fn draw(
                 .iter()
                 .rev()
                 .filter_map(|entry| match &entry.kind {
-                    TraceKind::Event { event, .. } => event_target(event, rects),
+                    TraceKind::Event { target, .. } => event_target(target.as_deref()?, rects),
                     _ => None,
                 })
                 .take(RECENT)
@@ -109,11 +109,7 @@ pub(crate) fn draw(
     list
 }
 
-/// The node an event's debug text names, found among `rects`.
-fn event_target(event: &str, rects: &HashMap<NodeId, Rect>) -> Option<NodeId> {
-    // `target: NodeId(<n>)` — the only form an event's target prints in.
-    let (_, rest) = event.split_once("NodeId(")?;
-    let (digits, _) = rest.split_once(')')?;
-    let id: u128 = digits.parse().ok()?;
-    rects.keys().copied().find(|node| node.get() == id)
+/// The node whose wire key is `target`, found among `rects`.
+fn event_target(target: &str, rects: &HashMap<NodeId, Rect>) -> Option<NodeId> {
+    rects.keys().copied().find(|node| crate::wire::key_of(*node) == target)
 }

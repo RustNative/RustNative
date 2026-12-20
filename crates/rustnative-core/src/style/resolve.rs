@@ -201,7 +201,10 @@ fn apply_normal(
         | StyleProperty::PaddingEnd
         | StyleProperty::PaddingBottom
         | StyleProperty::PaddingStart => {
-            let Some(length) = length else { return };
+            // A negative padding is invalid CSS: the declaration is
+            // ignored, as a browser ignores it (the rule `size` applies to
+            // a negative width or height).
+            let Some(length) = length.filter(|length| *length >= 0) else { return };
             if matches!(node, Node::Column(_) | Node::Row(_)) {
                 node.with_container_fields(|padding, _, _, _| edge(padding, property, length));
             } else {
@@ -247,7 +250,8 @@ fn apply_normal(
             }
         }
         StyleProperty::Gap => {
-            if let Some(length) = length {
+            // A negative gap is invalid CSS too.
+            if let Some(length) = length.filter(|length| *length >= 0) {
                 node.with_container_fields(|_, gap, _, _| *gap = length);
             }
         }

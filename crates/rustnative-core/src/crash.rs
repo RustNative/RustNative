@@ -111,10 +111,10 @@ thread_local! {
 /// (Android) passes its own directory to [`install_in`].
 #[must_use]
 pub fn directory(id: &str) -> Option<PathBuf> {
-    directory_in(&base_from(&|name| std::env::var_os(name))?, id)
+    directory_in(&base_from(&crate::env::platform_os)?, id)
 }
 
-fn base_from(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+fn base_from(var: &dyn Fn(&'static str) -> Option<OsString>) -> Option<PathBuf> {
     let absolute = |value: OsString| Some(PathBuf::from(value)).filter(|path| path.is_absolute());
     var("LOCALAPPDATA")
         .and_then(absolute)

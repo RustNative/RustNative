@@ -14,13 +14,21 @@
 //!
 //! | Platform | Base directory |
 //! |---|---|
-//! | Linux and other Unix | `$XDG_RUNTIME_DIR`, else `$XDG_CACHE_HOME`, else `$HOME/.cache` |
+//! | Linux and other Unix | `$XDG_RUNTIME_DIR` when it is usable, else `$XDG_CACHE_HOME`, else `$HOME/.cache` |
 //! | macOS | `$TMPDIR` (the per-user `/var/folders/…` directory) |
 //! | Windows | `%LOCALAPPDATA%` |
 //!
 //! Where none of these is set, the shared temporary directory is used with
 //! the user's id in the name, and [`private_directory`]'s checks are what
 //! keep another user out.
+//!
+//! `$XDG_RUNTIME_DIR` is usable when it is a directory this user owns that
+//! no other user can reach, as the XDG Base Directory specification
+//! requires of it. One that is set but missing, or open to others (a
+//! non-login shell under WSL sets it to a directory that does not exist),
+//! is passed over for the next base with a warning on standard error, as
+//! the specification asks of an application whose runtime directory is
+//! unusable.
 
 use std::fs::File;
 use std::io;
@@ -48,11 +56,14 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 /// only a location: [`private_directory`] creates and checks it.
 #[must_use]
 pub fn user_directory(name: &str) -> PathBuf {
-    match user_base() {
+    match user_base(&crate::env::platform_os) {
         Some(base) => base.join(name),
         None => shared_fallback(name),
     }
 }
+
+/// Reads a platform directory variable (see [`crate::env`]).
+type Lookup<'a> = &'a dyn Fn(&'static str) -> Option<std::ffi::OsString>;
 
 /// An absolute directory from the environment variable `variable`; a
 /// relative one is ignored, as the XDG specification requires.
@@ -63,29 +74,47 @@ pub fn user_directory(name: &str) -> PathBuf {
         reason = "only the Unix and Windows lookups read a directory from the environment"
     )
 )]
-fn variable_directory(variable: &str) -> Option<PathBuf> {
-    std::env::var_os(variable).map(PathBuf::from).filter(|path| path.is_absolute())
+fn variable_directory(lookup: Lookup<'_>, variable: &'static str) -> Option<PathBuf> {
+    lookup(variable).map(PathBuf::from).filter(|path| path.is_absolute())
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn user_base() -> Option<PathBuf> {
-    variable_directory("XDG_RUNTIME_DIR")
-        .or_else(|| variable_directory("XDG_CACHE_HOME"))
-        .or_else(|| variable_directory("HOME").map(|home| home.join(".cache")))
+fn user_base(lookup: Lookup<'_>) -> Option<PathBuf> {
+    let runtime = variable_directory(lookup, "XDG_RUNTIME_DIR").filter(|runtime| {
+        let usable = check_private_directory(runtime);
+        if let Err(error) = &usable {
+            warn_once(&format!(
+                "XDG_RUNTIME_DIR is not usable ({error}); using a private directory under the cache directory instead"
+            ));
+        }
+        usable.is_ok()
+    });
+    runtime
+        .or_else(|| variable_directory(lookup, "XDG_CACHE_HOME"))
+        .or_else(|| variable_directory(lookup, "HOME").map(|home| home.join(".cache")))
+}
+
+/// Says `message` on standard error, the first time only.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn warn_once(message: &str) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("rustnative: {message}");
+    }
 }
 
 #[cfg(target_os = "macos")]
-fn user_base() -> Option<PathBuf> {
-    variable_directory("TMPDIR")
+fn user_base(lookup: Lookup<'_>) -> Option<PathBuf> {
+    variable_directory(lookup, "TMPDIR")
 }
 
 #[cfg(windows)]
-fn user_base() -> Option<PathBuf> {
-    variable_directory("LOCALAPPDATA")
+fn user_base(lookup: Lookup<'_>) -> Option<PathBuf> {
+    variable_directory(lookup, "LOCALAPPDATA")
 }
 
 #[cfg(not(any(unix, windows)))]
-fn user_base() -> Option<PathBuf> {
+fn user_base(_lookup: Lookup<'_>) -> Option<PathBuf> {
     None
 }
 
@@ -277,5 +306,37 @@ mod tests {
 
         std::fs::remove_file(&link).unwrap();
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    // U37 (from U20b round 3): a runtime directory that is set but missing.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn an_unusable_runtime_directory_falls_back_to_the_cache_directory() {
+        let cache = scratch("cache");
+        let open = scratch("open-runtime");
+        std::fs::create_dir_all(&open).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let missing = scratch("missing-runtime");
+        for runtime in [&missing, &open] {
+            let lookup = |name: &'static str| match name {
+                "XDG_RUNTIME_DIR" => Some(runtime.clone().into_os_string()),
+                "XDG_CACHE_HOME" => Some(cache.clone().into_os_string()),
+                _ => None,
+            };
+            assert_eq!(user_base(&lookup), Some(cache.clone()), "{}", runtime.display());
+        }
+        let usable = scratch("usable-runtime");
+        private_directory(&usable).unwrap();
+        let lookup = |name: &'static str| match name {
+            "XDG_RUNTIME_DIR" => Some(usable.clone().into_os_string()),
+            "XDG_CACHE_HOME" => Some(cache.clone().into_os_string()),
+            _ => None,
+        };
+        assert_eq!(user_base(&lookup), Some(usable.clone()), "a usable one is used");
+        std::fs::remove_dir_all(&open).unwrap();
+        std::fs::remove_dir_all(&usable).unwrap();
     }
 }

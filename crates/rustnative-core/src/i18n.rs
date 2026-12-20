@@ -22,7 +22,7 @@
 //!   lengthened, and bracketed;
 //! - [`PSEUDO_RTL_LOCALE`] (`ar-XB`): the same, laid out right to left.
 //!
-//! With `RUSTNATIVE_I18N_SHOW_KEYS=1`, every message shows its key (`⟦inbox⟧`)
+//! With `RUSTNATIVE_I18N_SHOW_KEYS=1` (a debug build only), every message shows its key (`⟦inbox⟧`)
 //! — the translator's view of where each string is.
 //!
 //! ```
@@ -134,8 +134,11 @@ impl Message {
     }
 }
 
+/// Whether messages show their keys: read once, in a debug build only
+/// (`L3-F44`).
 fn show_keys() -> bool {
-    std::env::var("RUSTNATIVE_I18N_SHOW_KEYS").is_ok_and(|value| value == "1")
+    static SHOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SHOW.get_or_init(|| crate::env::I18N_SHOW_KEYS.is_on())
 }
 
 /// The locale, catalogues, and number formatting a component renders with,

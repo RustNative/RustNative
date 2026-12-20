@@ -87,7 +87,7 @@ fn replays_the_recorded_greeting() {
   "http": [
     {
       "method": "GET",
-      "url": "https://api.test/greet?name=Ada",
+      "url": "https://api.test/greet?[redacted]",
       "status": 200,
       "headers": [],
       "body": "Hello, Ada",
@@ -96,6 +96,9 @@ fn replays_the_recorded_greeting() {
   ],
   "redacted": [
     "secret"
+  ],
+  "revealed": [
+    "name"
   ],
   "final_state": {
     "": {

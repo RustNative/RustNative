@@ -24,6 +24,7 @@ rustnative-headless.workspace = true
 rustnative-build.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 serde_json = "1"
 rustnative-markup.workspace = true
 # `ffi_entries.rs` checks the interop generator's output, not its source text.

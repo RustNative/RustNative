@@ -8,6 +8,22 @@
 //! responses a [`RecordingHttp`] saw, and the inspectable state it ended
 //! in; [`Recording::replay`] drives an [`Application`] through it, and
 //! [`Recording::to_test`] writes it out as a regression test.
+//!
+//! A recording keeps only what it was told to (`L3-F41`): the text a
+//! person typed into a field, character keystrokes, and pasted text are
+//! withheld unless the field's key is one the [`RecordingPolicy`]
+//! reveals; anything this format does not replay is kept by its kind
+//! alone; the HTTP tape keeps no query string and no body unless made
+//! [`HttpTape::with_bodies`]; and both stop growing at a limit
+//! ([`MAX_RECORDED_INPUTS`], [`MAX_RECORDED_EXCHANGES`]).
+//!
+//! Migration (2026-12, `U37`): [`Application::start_recording`] takes a
+//! [`RecordingPolicy`] instead of the keys to redact — everything is
+//! redacted unless revealed, so `start_recording(vec!["password".into()])`
+//! becomes `start_recording(RecordingPolicy::default())`, and a recording
+//! that is to replay typed text names its fields with
+//! [`RecordingPolicy::reveal`]. A recording made before still reads and
+//! replays as it did.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,6 +42,57 @@ use crate::services::{HttpRequest, HttpResponse, HttpService, Method, ServiceErr
 
 /// Text recorded in place of a redacted value.
 const REDACTED: &str = "[redacted]";
+
+/// The most inputs a recording keeps; later ones are counted, not kept.
+pub const MAX_RECORDED_INPUTS: usize = 100_000;
+
+/// The most HTTP exchanges a tape keeps; later ones are not kept.
+pub const MAX_RECORDED_EXCHANGES: usize = 10_000;
+
+/// What a recording may keep of what a person typed: by default nothing —
+/// every text value, character keystroke, and paste is withheld. A field
+/// whose key contains a pattern [`Self::reveal`] names is recorded as
+/// typed, so the recording replays it; one whose key contains a pattern
+/// [`Self::redact`] names is withheld even then.
+///
+/// ```
+/// use rustnative_core::inspect::RecordingPolicy;
+///
+/// let policy = RecordingPolicy::default().reveal("search").redact("password");
+/// assert!(policy.reveals("search-box"));
+/// assert!(!policy.reveals("password"), "never revealed");
+/// assert!(!policy.reveals("note"), "not revealed");
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordingPolicy {
+    reveal: Vec<String>,
+    redact: Vec<String>,
+}
+
+impl RecordingPolicy {
+    /// Records text entered into fields whose key contains `pattern`.
+    #[must_use]
+    pub fn reveal(mut self, pattern: impl Into<String>) -> Self {
+        self.reveal.push(pattern.into());
+        self
+    }
+
+    /// Withholds text entered into fields whose key contains `pattern`,
+    /// whatever [`Self::reveal`] says.
+    #[must_use]
+    pub fn redact(mut self, pattern: impl Into<String>) -> Self {
+        self.redact.push(pattern.into());
+        self
+    }
+
+    /// Whether text entered into the field keyed `key` is recorded.
+    #[must_use]
+    pub fn reveals(&self, key: &str) -> bool {
+        let matches =
+            |patterns: &[String]| patterns.iter().any(|pattern| key.contains(pattern.as_str()));
+        matches(&self.reveal) && !matches(&self.redact)
+    }
+}
 
 /// Headers never recorded.
 const SECRET_HEADERS: [&str; 4] = ["authorization", "cookie", "set-cookie", "proxy-authorization"];
@@ -114,10 +181,20 @@ pub enum RecordedEvent {
         height: u32,
     },
     /// An event this format does not replay (pointer streams, gestures,
-    /// drags), kept so the recording says it happened.
+    /// drags, pastes, opened links), kept so the recording says it
+    /// happened.
     Unreplayable {
-        /// The event, as debug text.
+        /// The event's kind (`Clipboard`, `DeepLink`, …) — never its
+        /// payload. A recording made before `U37` holds its debug text.
         description: String,
+    },
+    /// A character keystroke into a field the recording does not reveal:
+    /// that it happened, not which key.
+    Withheld {
+        /// The target.
+        node: Option<NodeRef>,
+        /// `KeyDown` or `KeyUp`.
+        kind: String,
     },
 }
 
@@ -142,10 +219,14 @@ pub struct RecordedHttp {
     pub status: Option<u16>,
     /// The response's headers, secrets removed.
     pub headers: Vec<(String, String)>,
-    /// The response's body, as UTF-8 (lossily).
+    /// The response's body, as UTF-8 (lossily); empty unless the tape
+    /// keeps bodies ([`HttpTape::with_bodies`]).
     pub body: String,
     /// Why the request failed, when it did.
     pub error: Option<String>,
+    /// Whether the body was left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub body_withheld: bool,
 }
 
 impl RecordedHttp {
@@ -182,8 +263,17 @@ pub struct Recording {
     pub inputs: Vec<RecordedInput>,
     /// The HTTP exchanges, in order.
     pub http: Vec<RecordedHttp>,
-    /// The node keys whose text was redacted.
+    /// The node-key patterns whose text was redacted.
     pub redacted: Vec<String>,
+    /// The node-key patterns whose text was recorded; every other field's
+    /// text was withheld. `None` in a recording made before `U37`, where
+    /// only [`Self::redacted`] was withheld.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revealed: Option<Vec<String>>,
+    /// How many inputs arrived after [`MAX_RECORDED_INPUTS`] and were not
+    /// kept.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dropped_inputs: u64,
     /// Each inspectable component's state when recording stopped, by key
     /// path relative to the root (see [`ComponentTree::relative_states`]).
     pub final_state: BTreeMap<String, serde_json::Value>,
@@ -304,11 +394,20 @@ impl Recording {
                 Event::WindowResized { window, size: Size::new(*width, *height) }
             }
             RecordedEvent::Unreplayable { .. } => return Ok(None),
+            RecordedEvent::Withheld { node, .. } => {
+                return Err(ReplayError::Redacted(
+                    node.clone()
+                        .unwrap_or(NodeRef { component: String::new(), key: String::new() }),
+                ));
+            }
         }))
     }
 
     fn is_redacted(&self, key: &str) -> bool {
-        self.redacted.iter().any(|pattern| key.contains(pattern.as_str()))
+        let matches =
+            |patterns: &[String]| patterns.iter().any(|pattern| key.contains(pattern.as_str()));
+        matches(&self.redacted)
+            || self.revealed.as_deref().is_some_and(|revealed| !matches(revealed))
     }
 
     /// This recording as a regression test on the headless backend:
@@ -347,6 +446,12 @@ fn {name}() {{
     }
 }
 
+/// Whether `value` is its type's default (serde's `skip_serializing_if`
+/// passes a reference).
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 fn longest_hash_run(text: &str) -> usize {
     let (mut longest, mut run) = (0, 0);
     for character in text.chars() {
@@ -360,30 +465,53 @@ fn longest_hash_run(text: &str) -> usize {
 #[derive(Debug)]
 pub(crate) struct Recorder {
     started: Duration,
-    redact: Vec<String>,
+    policy: RecordingPolicy,
     inputs: Vec<RecordedInput>,
+    dropped: u64,
 }
 
 impl Recorder {
-    pub(crate) const fn new(started: Duration, redact: Vec<String>) -> Self {
-        Self { started, redact, inputs: Vec::new() }
+    pub(crate) const fn new(started: Duration, policy: RecordingPolicy) -> Self {
+        Self { started, policy, inputs: Vec::new(), dropped: 0 }
+    }
+
+    fn reveals(&self, node: Option<&NodeRef>) -> bool {
+        node.is_some_and(|node| self.policy.reveals(&node.key))
     }
 
     fn redacted(&self, node: Option<&NodeRef>, text: &str) -> String {
-        if node.is_some_and(|node| {
-            self.redact.iter().any(|pattern| node.key.contains(pattern.as_str()))
-        }) {
-            REDACTED.to_owned()
+        if self.reveals(node) { text.to_owned() } else { REDACTED.to_owned() }
+    }
+
+    /// A key event: a character into a field not revealed is withheld.
+    fn key(
+        &self,
+        node: Option<NodeRef>,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+        up: bool,
+    ) -> RecordedEvent {
+        if matches!(key, KeyCode::Character(_)) && !self.reveals(node.as_ref()) {
+            let kind = if up { "KeyUp" } else { "KeyDown" }.to_owned();
+            return RecordedEvent::Withheld { node, kind };
+        }
+        if up {
+            RecordedEvent::KeyUp { node, key, modifiers }
         } else {
-            text.to_owned()
+            RecordedEvent::KeyDown { node, key, modifiers }
         }
     }
 
     /// Records `event`, dispatched to a window whose tree is `tree`.
     pub(crate) fn record(&mut self, now: Duration, tree: &ComponentTree, event: &Event) {
+        if self.inputs.len() >= MAX_RECORDED_INPUTS {
+            self.dropped = self.dropped.saturating_add(1);
+            return;
+        }
         let node = |id: &NodeId| NodeRef::of(tree, *id);
         let optional = |id: &Option<NodeId>| id.as_ref().and_then(node);
-        let unreplayable = || RecordedEvent::Unreplayable { description: format!("{event:?}") };
+        let unreplayable =
+            || RecordedEvent::Unreplayable { description: super::trace::event_name(event) };
         let recorded = match event {
             Event::Click { target } => node(target).map(|node| RecordedEvent::Click { node }),
             Event::FocusGained { target } => {
@@ -401,16 +529,12 @@ impl Recorder {
                 let text = self.redacted(node.as_ref(), text);
                 Some(RecordedEvent::TextInput { node, text })
             }
-            Event::KeyDown { target, key, modifiers } => Some(RecordedEvent::KeyDown {
-                node: optional(target),
-                key: *key,
-                modifiers: *modifiers,
-            }),
-            Event::KeyUp { target, key, modifiers } => Some(RecordedEvent::KeyUp {
-                node: optional(target),
-                key: *key,
-                modifiers: *modifiers,
-            }),
+            Event::KeyDown { target, key, modifiers } => {
+                Some(self.key(optional(target), *key, *modifiers, false))
+            }
+            Event::KeyUp { target, key, modifiers } => {
+                Some(self.key(optional(target), *key, *modifiers, true))
+            }
             Event::WindowResized { size, .. } => {
                 Some(RecordedEvent::Resized { width: size.width, height: size.height })
             }
@@ -432,28 +556,53 @@ impl Recorder {
             version: super::PROTOCOL_VERSION,
             inputs: self.inputs,
             http,
-            redacted: self.redact,
+            redacted: self.policy.redact,
+            revealed: Some(self.policy.reveal),
+            dropped_inputs: self.dropped,
             final_state,
         }
     }
 }
 
-/// Where a [`RecordingHttp`] writes the exchanges it sees.
+/// Where a [`RecordingHttp`] writes the exchanges it sees: each request's
+/// method and URL without its query string (`?[redacted]` in its place),
+/// and the response's status and headers, secrets removed — its body only
+/// when made [`Self::with_bodies`]. At most [`MAX_RECORDED_EXCHANGES`]
+/// between [`Self::take`]s.
 #[derive(Debug, Clone, Default)]
-pub struct HttpTape(Arc<Mutex<Vec<RecordedHttp>>>);
+pub struct HttpTape {
+    exchanges: Arc<Mutex<Vec<RecordedHttp>>>,
+    bodies: bool,
+}
 
 impl HttpTape {
-    /// An empty tape.
+    /// An empty tape that keeps no response bodies.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// This tape, keeping response bodies — so a replay answers with them;
+    /// for a session whose responses hold nothing private.
+    #[must_use]
+    pub fn with_bodies(mut self) -> Self {
+        self.bodies = true;
+        self
+    }
+
     /// Everything recorded since the last call.
     #[must_use]
     pub fn take(&self) -> Vec<RecordedHttp> {
-        std::mem::take(&mut *self.0.lock())
+        std::mem::take(&mut *self.exchanges.lock())
     }
+}
+
+/// `url` with its query string replaced by `?[redacted]` and its fragment
+/// dropped.
+fn without_query(url: &str) -> String {
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    let (head, tail) = url.split_at(end);
+    if tail.starts_with('?') { format!("{head}?{REDACTED}") } else { head.to_owned() }
 }
 
 /// An HTTP service that records every exchange onto a tape, secrets
@@ -483,8 +632,9 @@ impl RecordingHttp {
 impl HttpService for RecordingHttp {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
         let method = request.method().as_str().to_owned();
-        let url = request.url().to_owned();
+        let url = without_query(request.url());
         let result = self.inner.execute(request).await;
+        let bodies = self.tape.bodies;
         let recorded = match &result {
             Ok(response) => RecordedHttp {
                 method,
@@ -498,8 +648,13 @@ impl HttpService for RecordingHttp {
                     })
                     .cloned()
                     .collect(),
-                body: String::from_utf8_lossy(response.body_bytes()).into_owned(),
+                body: if bodies {
+                    String::from_utf8_lossy(response.body_bytes()).into_owned()
+                } else {
+                    String::new()
+                },
                 error: None,
+                body_withheld: !bodies && !response.body_bytes().is_empty(),
             },
             Err(error) => RecordedHttp {
                 method,
@@ -508,9 +663,14 @@ impl HttpService for RecordingHttp {
                 headers: Vec::new(),
                 body: String::new(),
                 error: Some(error.to_string()),
+                body_withheld: false,
             },
         };
-        self.tape.0.lock().push(recorded);
+        let mut exchanges = self.tape.exchanges.lock();
+        if exchanges.len() < MAX_RECORDED_EXCHANGES {
+            exchanges.push(recorded);
+        }
+        drop(exchanges);
         result
     }
 }

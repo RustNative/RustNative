@@ -117,11 +117,15 @@ pub enum Question {
         /// What it draws.
         mode: OverlayChoice,
     },
-    /// Starts recording input and service responses.
+    /// Starts recording input and service responses. Text typed into a
+    /// field is withheld unless `--reveal` names its key.
     Record {
-        /// Node keys whose text is recorded as `[redacted]`.
+        /// Node keys whose text is withheld even when revealed.
         #[arg(long)]
         redact: Vec<String>,
+        /// Node keys whose text is recorded, so the recording replays it.
+        #[arg(long)]
+        reveal: Vec<String>,
     },
     /// Stops recording and writes the recording.
     Stop {
@@ -254,7 +258,9 @@ pub fn run(target: &Target, question: Question) -> Result<()> {
                 OverlayChoice::Off => None,
             },
         },
-        Question::Record { redact } => Request::StartRecording { redact: redact.clone() },
+        Question::Record { redact, reveal } => {
+            Request::StartRecording { redact: redact.clone(), reveal: reveal.clone() }
+        }
         Question::Stop { .. } => Request::StopRecording,
         Question::ToTest { .. } => unreachable!("answered above"),
     };

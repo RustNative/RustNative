@@ -409,6 +409,23 @@ fn a_negative_width_or_height_is_ignored() {
     assert_eq!(node.layout(), unstyled.layout());
 }
 
+// U37 (with L0-F4's rule): a negative padding or gap is invalid CSS too,
+// so the declaration is ignored rather than reaching layout.
+#[test]
+fn a_negative_padding_or_gap_is_ignored() {
+    let unstyled = resolved(column(ColumnStyle::default()));
+    for (declaration, declarations) in [
+        ("padding-top", styles!("padding-top: -4px")),
+        ("padding-left", styles!("padding-left: -1rem")),
+        ("gap", styles!("gap: -2px")),
+    ] {
+        let node = resolved(column(ColumnStyle::default()).with_declarations(declarations));
+        assert_eq!(node.column_style(), unstyled.column_style(), "{declaration}");
+    }
+    let leaf = resolved(label().with_declarations(styles!("padding-bottom: -4px")));
+    assert_eq!(leaf.visual_style(), resolved(label()).visual_style(), "a leaf's padding");
+}
+
 #[test]
 fn a_theme_switch_re_resolves_every_token() {
     let mut tree = ComponentTree::new(Show(label().with_class(classes!("bg-blue-500 p-2"))));

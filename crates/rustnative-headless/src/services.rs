@@ -30,8 +30,20 @@ struct MockState {
     unexpected: Vec<String>,
 }
 
+/// Whether a request to `url` meets an expectation of `expected`: the same
+/// URL, or — for an expectation from a recording, whose query string was
+/// withheld as `?[redacted]` — the same URL with a query.
+fn url_matches(expected: &str, url: &str) -> bool {
+    if expected == url {
+        return true;
+    }
+    let Some(base) = expected.strip_suffix("?[redacted]") else { return false };
+    url.strip_prefix(base).is_some_and(|rest| rest.starts_with('?'))
+}
+
 /// An [`HttpService`] that answers scripted requests in order and records
-/// every request it receives.
+/// every request it receives. An expected URL ending `?[redacted]` (a
+/// recorded one, whose query was withheld) matches any query.
 ///
 /// ```
 /// use rustnative_core::{HttpRequest, HttpResponse, HttpService, Method};
@@ -111,10 +123,9 @@ impl HttpService for MockHttp {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
         let mut state = self.state.lock();
         state.requests.push(request.clone());
-        let matches = state
-            .expected
-            .front()
-            .is_some_and(|next| next.method == *request.method() && next.url == request.url());
+        let matches = state.expected.front().is_some_and(|next| {
+            next.method == *request.method() && url_matches(&next.url, request.url())
+        });
         if matches {
             if let Some(next) = state.expected.pop_front() {
                 return next.response;

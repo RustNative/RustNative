@@ -78,7 +78,7 @@ rustnative inspect set my_app::Root/counter count 5
 rustnative inspect trace --since 40
 rustnative inspect caps
 rustnative inspect overlay layout            # layout | events | frame-cost | off
-rustnative inspect record --redact password
+rustnative inspect record --reveal search   # text in other fields is withheld
 rustnative inspect stop --out session.json
 rustnative inspect to-test session.json --launch "my_app::Root::new(())" --out tests/session.rs
 ```
@@ -119,10 +119,17 @@ responses, replayed against the same program, reach the same state.
 
   Nodes are named by key and by their component's path from the root, so a
   recording made by one binary replays in another.
-- **Redaction.** Text entered into a node whose key contains a redacted pattern
-  is recorded as `[redacted]`. Authorization and cookie headers are never
-  recorded. A redacted input refuses to replay, rather than typing
-  `[redacted]` into the field.
+- **Redaction.** A recording keeps only what it is told to (`L3-F41`). Text
+  entered into a field is recorded as `[redacted]`, and a character keystroke
+  into it as `withheld`, unless the field's key contains a pattern the
+  `RecordingPolicy` reveals (`--reveal`; `--redact` withholds a key even
+  then). A paste, a drop, or an opened link is noted by its kind alone.
+  Authorization and cookie headers are never recorded; the HTTP tape keeps a
+  URL without its query string (`?[redacted]`, which a replay matches against
+  any query) and no response body unless made `HttpTape::with_bodies()`.
+  A recording keeps at most 100 000 inputs and a tape 10 000 exchanges. A
+  redacted input refuses to replay, rather than typing `[redacted]` into the
+  field. The trace keeps each event's kind and target key, never its payload.
 - **Replay.**
   - `HeadlessApp::replay` is deterministic: virtual time advances between
     inputs, and the recorded HTTP responses stand in for the server.

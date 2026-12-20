@@ -9,25 +9,26 @@
 //! assert!(rustnative_core::dev::resource("uploads").is_none() || rustnative_core::dev::is_dev());
 //! ```
 
+use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 /// The environment variable `rustnative dev` sets.
-pub const DEV_VARIABLE: &str = "RUSTNATIVE_DEV";
+pub const DEV_VARIABLE: &str = crate::env::DEV.name();
 
-/// Whether this is a development run.
+/// Whether this is a development run: [`DEV_VARIABLE`] is `1` in a debug
+/// build (a release build is never one, `L3-F44`).
 #[must_use]
 pub fn is_dev() -> bool {
-    std::env::var(DEV_VARIABLE).is_ok_and(|value| value == "1")
+    crate::env::DEV.is_on()
 }
 
 /// The folder or file `rustnative dev` provisioned for the resource `name`
 /// declared in `rustnative.toml`'s `[resources]` (passed as
-/// `RUSTNATIVE_RESOURCE_<NAME>`), if it did.
+/// `RUSTNATIVE_RESOURCE_<NAME>`), if it did. A release build has none: it
+/// never substitutes a file because of the environment (`L3-F44`).
 #[must_use]
 pub fn resource(name: &str) -> Option<PathBuf> {
-    let variable = format!("RUSTNATIVE_RESOURCE_{}", name.to_ascii_uppercase().replace('-', "_"));
-    std::env::var_os(variable).map(PathBuf::from)
+    crate::env::resource(name).map(PathBuf::from)
 }
 
 /// Where a panic happened.
@@ -43,33 +44,90 @@ pub struct PanicSite {
     pub column: u32,
     /// The `.rsx` file the Rust file was lowered from, when it was.
     pub markup: Option<String>,
+    /// The column in [`Self::markup`] — the Rust column with the text
+    /// lowering inserted before it on that line taken away (`L3-RP13`).
+    pub markup_column: Option<u32>,
 }
 
 impl std::fmt::Display for PanicSite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let file = self.markup.as_deref().unwrap_or(&self.file);
-        write!(f, "{}\n\nat {file}:{}:{}", self.message, self.line, self.column)
+        let (file, column) = match &self.markup {
+            Some(markup) => (markup.as_str(), self.markup_column.unwrap_or(self.column)),
+            None => (self.file.as_str(), self.column),
+        };
+        write!(f, "{}\n\nat {file}:{}:{column}", self.message, self.line)
     }
 }
 
-static LAST_PANIC: Mutex<Option<PanicSite>> = Mutex::new(None);
+thread_local! {
+    /// This thread's last panic: the UI thread's, read on the UI thread,
+    /// is never a worker's (`L3-RP13`).
+    static LAST_PANIC: RefCell<Option<PanicSite>> = const { RefCell::new(None) };
+}
+
+/// The source map `rustnative_build::compile_rsx` writes beside a lowered
+/// file (`<file>.map`; `rustnative_markup::SourceMap`'s format).
+#[derive(Debug, serde::Deserialize)]
+struct SourceMap {
+    source: String,
+    #[serde(default)]
+    lines: std::collections::BTreeMap<usize, Vec<(usize, isize)>>,
+}
+
+impl SourceMap {
+    fn read(file: &str) -> Option<Self> {
+        let map = std::fs::read_to_string(format!("{file}.map")).ok()?;
+        serde_json::from_str(&map).ok()
+    }
+
+    /// The `.rsx` column of `column` on `line` of the lowered file —
+    /// `rustnative_markup::SourceMap::to_source`'s rule, which a
+    /// conformance test holds this to.
+    fn to_source(&self, line: usize, column: usize) -> usize {
+        let Some(edits) = self.lines.get(&line) else { return column };
+        let mut shift: isize = 0;
+        for (at, inserted) in edits {
+            if column < *at {
+                break;
+            }
+            let end = at.saturating_add_signed(*inserted);
+            if *inserted > 0 && column < end {
+                return at.saturating_add_signed(-shift);
+            }
+            shift += inserted;
+        }
+        column.saturating_add_signed(-shift)
+    }
+}
 
 /// The `.rsx` file `file` was lowered from, read from the source map
 /// `rustnative_build::compile_rsx` writes beside it (`<file>.map`). Lowering
 /// keeps lines, so the line is the same.
 #[must_use]
 pub fn markup_source(file: &str) -> Option<String> {
-    let map = std::fs::read_to_string(format!("{file}.map")).ok()?;
-    let map: serde_json::Value = serde_json::from_str(&map).ok()?;
-    map.get("source")?.as_str().map(str::to_owned)
+    SourceMap::read(file).map(|map| map.source)
+}
+
+/// The `.rsx` file and column of `(line, column)` in lowered file `file`,
+/// when it was lowered from markup: the column with what lowering inserted
+/// before it on that line taken away.
+#[must_use]
+pub fn markup_position(file: &str, line: u32, column: u32) -> Option<(String, u32)> {
+    let map = SourceMap::read(file)?;
+    let line = usize::try_from(line).ok()?;
+    let column = map.to_source(line, usize::try_from(column).ok()?);
+    Some((map.source, u32::try_from(column).unwrap_or(u32::MAX)))
 }
 
 /// In a development run, records where each panic happens (and still
 /// reports it as before), for [`take_panic`]. Does nothing otherwise.
 pub fn capture_panics() {
-    if !is_dev() {
-        return;
+    if is_dev() {
+        install_capture();
     }
+}
+
+fn install_capture() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let message = info
@@ -79,23 +137,30 @@ pub fn capture_panics() {
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "a panic with a non-string payload".to_owned());
         if let Some(location) = info.location() {
+            let markup = markup_position(location.file(), location.line(), location.column());
             let site = PanicSite {
                 message,
                 file: location.file().to_owned(),
                 line: location.line(),
                 column: location.column(),
-                markup: markup_source(location.file()),
+                markup_column: markup.as_ref().map(|(_, column)| *column),
+                markup: markup.map(|(file, _)| file),
             };
-            *LAST_PANIC.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(site);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a panic during the thread's own teardown has nowhere to be kept"
+            )]
+            let _ = LAST_PANIC.try_with(|last| last.replace(Some(site)));
         }
         previous(info);
     }));
 }
 
-/// The last panic [`capture_panics`] recorded, if any.
+/// The last panic [`capture_panics`] recorded on this thread, if any — so
+/// the UI thread never reports a worker thread's panic as its own.
 #[must_use]
 pub fn take_panic() -> Option<PanicSite> {
-    LAST_PANIC.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    LAST_PANIC.with(RefCell::take)
 }
 
 #[cfg(test)]
@@ -120,6 +185,7 @@ mod tests {
             line: 12,
             column: 5,
             markup: Some("src/app.rsx".into()),
+            markup_column: None,
         };
         assert!(site.to_string().ends_with("at src/app.rsx:12:5"));
         #[expect(
@@ -127,5 +193,47 @@ mod tests {
             reason = "best-effort cleanup: the path may already be gone"
         )]
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    // L3-RP13
+    #[test]
+    fn a_panic_after_an_insertion_names_the_markup_column() {
+        let directory =
+            std::env::temp_dir().join(format!("rustnative-dev-column-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let lowered = directory.join("app.rs").display().to_string();
+        // Line 3 gained 9 characters at column 5 (`Node::new(` for `<`).
+        std::fs::write(
+            format!("{lowered}.map"),
+            r#"{"source":"src/app.rsx","lines":{"3":[[5,9]]}}"#,
+        )
+        .unwrap();
+        assert_eq!(markup_position(&lowered, 3, 20), Some(("src/app.rsx".into(), 11)));
+        assert_eq!(markup_position(&lowered, 3, 2), Some(("src/app.rsx".into(), 2)));
+        assert_eq!(markup_position(&lowered, 4, 20), Some(("src/app.rsx".into(), 20)));
+        let site = PanicSite {
+            message: "boom".into(),
+            file: lowered.clone(),
+            line: 3,
+            column: 20,
+            markup: Some("src/app.rsx".into()),
+            markup_column: Some(11),
+        };
+        assert!(site.to_string().ends_with("at src/app.rsx:3:11"), "{site}");
+        #[expect(clippy::let_underscore_must_use, reason = "best-effort cleanup")]
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    // L3-RP13
+    #[test]
+    fn a_worker_threads_panic_is_not_the_ui_threads() {
+        install_capture();
+        let worker = std::thread::spawn(|| {
+            let caught = std::panic::catch_unwind(|| panic!("worker"));
+            assert!(caught.is_err());
+            take_panic().map(|site| site.message)
+        });
+        assert_eq!(worker.join().unwrap().as_deref(), Some("worker"), "the worker's own");
+        assert_eq!(take_panic(), None, "never this thread's");
     }
 }

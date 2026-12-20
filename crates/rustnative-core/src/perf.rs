@@ -6,7 +6,7 @@
 //! process started (which only the host knows). Frame times and the last
 //! realization are recorded only while something asked for them.
 //!
-//! With `RUSTNATIVE_STARTUP_TRACE=1` in the environment the phases are
+//! With `RUSTNATIVE_STARTUP_TRACE=1` in the environment (a debug build only) the phases are
 //! printed to standard error when the application becomes interactive.
 //!
 //! ```
@@ -136,10 +136,7 @@ pub fn mark(phase: StartupPhase) -> bool {
         state.marks.push((phase, Instant::now()));
         true
     });
-    if first
-        && phase == StartupPhase::Interactive
-        && std::env::var("RUSTNATIVE_STARTUP_TRACE").is_ok_and(|value| value == "1")
-    {
+    if first && phase == StartupPhase::Interactive && crate::env::STARTUP_TRACE.is_on() {
         eprint!("rustnative startup:\n{}", startup_trace());
     }
     first
@@ -223,14 +220,16 @@ pub fn last_realized() -> Option<Instant> {
     with(|state| state.realized)
 }
 
-/// `values` at percentile `p` (0–100), nearest rank; `None` when empty.
+/// `values` at percentile `p` (0–100) by the nearest-rank method: the
+/// smallest value with at least `p`% of the values at or below it, the
+/// value of 1-based rank `ceil(p/100 × n)` (rank 1 for `p = 0`); `None`
+/// when empty. The median of `[10 ms, 100 ms]` is 10 ms (`L3-RP12`).
 #[must_use]
 pub fn percentile(values: &[Duration], p: u8) -> Option<Duration> {
     let mut sorted = values.to_vec();
     sorted.sort_unstable();
-    let last = sorted.len().checked_sub(1)?;
-    let rank = (last * usize::from(p.min(100))).div_ceil(100);
-    sorted.get(rank).copied()
+    let rank = (sorted.len() * usize::from(p.min(100))).div_ceil(100).max(1);
+    sorted.get(rank - 1).copied()
 }
 
 #[cfg(test)]
@@ -251,11 +250,21 @@ mod tests {
         assert!(trace.to_string().contains("first_frame"));
     }
 
+    // L3-RP12
     #[test]
     fn percentiles_use_the_nearest_rank() {
         let values: Vec<_> = (1..=100).map(Duration::from_millis).collect();
-        assert_eq!(percentile(&values, 50), Some(Duration::from_millis(51)));
-        assert_eq!(percentile(&values, 99), Some(Duration::from_millis(100)));
+        assert_eq!(percentile(&values, 50), Some(Duration::from_millis(50)));
+        assert_eq!(percentile(&values, 0), Some(Duration::from_millis(1)));
+        let two = [Duration::from_millis(100), Duration::from_millis(10)];
+        assert_eq!(percentile(&two, 50), Some(Duration::from_millis(10)), "rank ceil(0.5 x 2) = 1");
+        let ten: Vec<_> = (1..=10).map(Duration::from_millis).collect();
+        assert_eq!(percentile(&ten, 90), Some(Duration::from_millis(9)), "not the maximum");
+        assert_eq!(
+            percentile(&values, 99),
+            Some(Duration::from_millis(99)),
+            "rank ceil(0.99 x 100) = 99"
+        );
         assert_eq!(percentile(&values, 100), Some(Duration::from_millis(100)));
         assert_eq!(percentile(&[], 50), None);
     }

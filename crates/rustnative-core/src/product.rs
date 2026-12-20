@@ -121,8 +121,9 @@ impl Flags {
     #[must_use]
     pub fn new() -> Self {
         let flags = Self::default();
-        // `RUSTNATIVE_FLAGS=key=value,key=value` overrides locally.
-        if let Ok(text) = std::env::var("RUSTNATIVE_FLAGS") {
+        // `RUSTNATIVE_FLAGS=key=value,key=value` overrides locally, in a
+        // debug build only (`L3-F44`).
+        if let Some(text) = crate::env::FLAGS.get() {
             for pair in text.split(',') {
                 if let Some((key, value)) = pair.split_once('=') {
                     let value = serde_json::from_str(value)
@@ -146,13 +147,14 @@ impl Flags {
         pick(&self.overrides).or_else(|| pick(&self.remote)).unwrap_or_else(|| flag.default.clone())
     }
 
-    /// Applies fetched remote configuration (an object of flag values).
+    /// Applies fetched remote configuration (an object of flag values): it
+    /// *replaces* the previous remote configuration, so a key removed
+    /// upstream falls back to its compiled default (`L3-RP11`) — the usual
+    /// way to undo a rollout. Anything but an object changes nothing.
     pub fn apply_remote(&self, configuration: &Value) {
         if let Some(object) = configuration.as_object() {
-            let mut remote = self.remote.lock().unwrap_or_else(PoisonError::into_inner);
-            for (key, value) in object {
-                remote.insert(key.clone(), value.clone());
-            }
+            *self.remote.lock().unwrap_or_else(PoisonError::into_inner) =
+                object.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
             self.version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
     }
@@ -184,19 +186,30 @@ impl Flags {
     }
 
     /// Fetches the remote configuration from `url` (a JSON object) and
-    /// applies it.
+    /// applies it ([`Self::apply_remote`]).
     ///
     /// # Errors
     ///
-    /// The fetch failed; the current values stay.
+    /// The fetch failed, the server answered with a status other than
+    /// `2xx` (an error page is not configuration, whatever its body), or
+    /// the body is not a JSON object; the current values stay.
     pub async fn refresh(
         &self,
         http: &dyn crate::services::HttpService,
         url: &str,
     ) -> Result<(), ServiceError> {
         let response = http.execute(crate::services::HttpRequest::get(url)).await?;
+        if !(200..300).contains(&response.status()) {
+            return Err(ServiceError::new(format!(
+                "the flag configuration answered with status {}",
+                response.status()
+            )));
+        }
         let value: Value = serde_json::from_slice(response.body_bytes())
             .map_err(|error| ServiceError::new(error.to_string()))?;
+        if !value.is_object() {
+            return Err(ServiceError::new("the flag configuration is not a JSON object"));
+        }
         self.apply_remote(&value);
         Ok(())
     }
@@ -318,5 +331,47 @@ impl CommerceService for FakeStore {
 
     async fn entitlements(&self) -> Result<Vec<Receipt>, Unavailable> {
         Ok(self.owned.lock().unwrap_or_else(PoisonError::into_inner).clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scheduler::block_on_for_test;
+    use crate::services::{HttpRequest, HttpResponse, HttpService};
+
+    const NEW_EDITOR: Flag<bool> = Flag::new("new-editor", false);
+
+    /// Answers every request with `status` and `body`.
+    struct Answer(u16, &'static str);
+
+    #[async_trait::async_trait]
+    impl HttpService for Answer {
+        async fn execute(&self, _request: HttpRequest) -> Result<HttpResponse, ServiceError> {
+            Ok(HttpResponse::new(self.0, Vec::new(), self.1.as_bytes().to_vec()))
+        }
+    }
+
+    // L3-RP11
+    #[test]
+    fn a_flag_removed_upstream_returns_to_its_default() {
+        let flags = Flags::default();
+        flags.apply_remote(&serde_json::json!({ "new-editor": true }));
+        assert!(flags.get(&NEW_EDITOR));
+        flags.apply_remote(&serde_json::json!({}));
+        assert!(!flags.get(&NEW_EDITOR), "removing the key undoes the rollout");
+        assert_eq!(flags.to_cache(), serde_json::json!({}), "and the cache forgets it");
+    }
+
+    // L3-RP11
+    #[test]
+    fn an_error_status_leaves_the_flags_untouched() {
+        let flags = Flags::default();
+        flags.apply_remote(&serde_json::json!({ "new-editor": true }));
+        let refused = Answer(500, r#"{"new-editor": false, "error": "upstream down"}"#);
+        let outcome = block_on_for_test(flags.refresh(&refused, "https://flags.example/app"));
+        assert!(outcome.is_err(), "a 500 is not configuration");
+        assert!(flags.get(&NEW_EDITOR));
+        assert_eq!(flags.to_cache(), serde_json::json!({ "new-editor": true }));
     }
 }

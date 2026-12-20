@@ -22,6 +22,8 @@ use rustnative_core::{
 };
 use serde_json::{Value, json};
 
+mod support_inspect;
+
 /// A counter that shows its state to the inspector and makes it editable.
 struct Counter {
     count: u32,
@@ -262,7 +264,10 @@ fn the_trace_gives_every_component_a_render_or_skip_reason() {
 #[test]
 fn a_recording_redacts_replays_and_becomes_a_test() {
     let mut app = screen();
-    let _: Value = ask(&mut app, &Request::StartRecording { redact: vec!["password".into()] });
+    let _: Value = ask(
+        &mut app,
+        &Request::StartRecording { redact: vec!["password".into()], reveal: vec!["name".into()] },
+    );
     let name = app.components().find_node(None, "name").unwrap();
     let password = app.components().find_node(None, "password").unwrap();
     app.dispatch(Event::TextChanged { target: name, value: "Ada".into() });
@@ -434,4 +439,23 @@ fn connections_past_the_ceiling_are_refused_and_freed_slots_serve_again() {
     drop(held);
     std::thread::sleep(Duration::from_millis(100));
     assert!(matches!(hello_over_tcp(&mut app, &endpoint), Reply::Ok(_)));
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig { cases: 256, ..Default::default() })]
+
+    // Plan task 3.12 step 1: every request and reply survives the protocol's
+    // JSON line form, one line each.
+    #[test]
+    fn every_protocol_message_round_trips(
+        request in support_inspect::request(),
+        reply in support_inspect::reply(),
+    ) {
+        let line = serde_json::to_string(&request).unwrap();
+        proptest::prop_assert!(!line.contains('\n'), "one line: {line}");
+        proptest::prop_assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), request);
+        let line = serde_json::to_string(&reply).unwrap();
+        proptest::prop_assert!(!line.contains('\n'), "one line: {line}");
+        proptest::prop_assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), reply);
+    }
 }
