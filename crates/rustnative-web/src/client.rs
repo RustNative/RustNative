@@ -1437,6 +1437,17 @@ pub mod rt {
         fn checked_rem(self, other: Self) -> Option<Self>;
         /// `-self`, if it fits.
         fn checked_neg(self) -> Option<Self>;
+        /// `self` to the power `exponent`, if it fits.
+        fn checked_pow(self, exponent: u32) -> Option<Self>;
+        /// `self + other`, saturating at the type's bounds.
+        #[must_use]
+        fn saturating_add(self, other: Self) -> Self;
+        /// `self - other`, saturating at the type's bounds.
+        #[must_use]
+        fn saturating_sub(self, other: Self) -> Self;
+        /// `self * other`, saturating at the type's bounds.
+        #[must_use]
+        fn saturating_mul(self, other: Self) -> Self;
         /// Whether JavaScript represents it exactly.
         fn is_safe(self) -> bool;
     }
@@ -1450,6 +1461,10 @@ pub mod rt {
                 fn checked_div(self, other: Self) -> Option<Self> { <$type>::checked_div(self, other) }
                 fn checked_rem(self, other: Self) -> Option<Self> { <$type>::checked_rem(self, other) }
                 fn checked_neg(self) -> Option<Self> { <$type>::checked_neg(self) }
+                fn checked_pow(self, exponent: u32) -> Option<Self> { <$type>::checked_pow(self, exponent) }
+                fn saturating_add(self, other: Self) -> Self { <$type>::saturating_add(self, other) }
+                fn saturating_sub(self, other: Self) -> Self { <$type>::saturating_sub(self, other) }
+                fn saturating_mul(self, other: Self) -> Self { <$type>::saturating_mul(self, other) }
                 fn is_safe(self) -> bool { true }
             }
         )*};
@@ -1464,6 +1479,10 @@ pub mod rt {
                 fn checked_div(self, other: Self) -> Option<Self> { <$type>::checked_div(self, other) }
                 fn checked_rem(self, other: Self) -> Option<Self> { <$type>::checked_rem(self, other) }
                 fn checked_neg(self) -> Option<Self> { <$type>::checked_neg(self) }
+                fn checked_pow(self, exponent: u32) -> Option<Self> { <$type>::checked_pow(self, exponent) }
+                fn saturating_add(self, other: Self) -> Self { <$type>::saturating_add(self, other) }
+                fn saturating_sub(self, other: Self) -> Self { <$type>::saturating_sub(self, other) }
+                fn saturating_mul(self, other: Self) -> Self { <$type>::saturating_mul(self, other) }
                 fn is_safe(self) -> bool {
                     let limit = i128::from(super::MAX_SAFE_INTEGER);
                     i128::try_from(self).is_ok_and(|value| value <= limit && value >= -limit)
@@ -1569,6 +1588,89 @@ pub mod rt {
     #[track_caller]
     pub fn neg<A: Value>(a: A) -> A::Int {
         checked(a.get().checked_neg(), "negate")
+    }
+
+    /// The integer methods `#[client]` rewrites to checked ones:
+    /// `a.pow(e)` becomes `Checked(a).pow(e)`, and an integer `sum` or
+    /// `product` of an iterator `Checked(iterator).sum()`, so an overflow
+    /// (or a 64-bit result beyond ±(2⁵³ − 1)) is the same error in Rust, in
+    /// every build, as in the browser.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Checked<T>(pub T);
+
+    /// A result that fits the type but not JavaScript's exact range.
+    #[track_caller]
+    fn safe<T: Int>(value: T, operation: &str) -> T {
+        if value.is_safe() { value } else { overflow(operation) }
+    }
+
+    impl<A: Value> Checked<A> {
+        /// `a.pow(exponent)`.
+        #[track_caller]
+        #[must_use]
+        pub fn pow(self, exponent: u32) -> A::Int {
+            checked(self.0.get().checked_pow(exponent), "exponentiate")
+        }
+
+        /// `a.checked_add(b)`: `None` beyond the type, an overflow beyond
+        /// ±(2⁵³ − 1).
+        #[track_caller]
+        pub fn checked_add<B: Value<Int = A::Int>>(self, b: B) -> Option<A::Int> {
+            self.0.get().checked_add(b.get()).map(|value| safe(value, "add"))
+        }
+
+        /// `a.checked_sub(b)`, as [`Checked::checked_add`].
+        #[track_caller]
+        pub fn checked_sub<B: Value<Int = A::Int>>(self, b: B) -> Option<A::Int> {
+            self.0.get().checked_sub(b.get()).map(|value| safe(value, "subtract"))
+        }
+
+        /// `a.checked_mul(b)`, as [`Checked::checked_add`].
+        #[track_caller]
+        pub fn checked_mul<B: Value<Int = A::Int>>(self, b: B) -> Option<A::Int> {
+            self.0.get().checked_mul(b.get()).map(|value| safe(value, "multiply"))
+        }
+
+        /// `a.saturating_add(b)`: saturating at the type's bounds, an
+        /// overflow beyond ±(2⁵³ − 1).
+        #[track_caller]
+        pub fn saturating_add<B: Value<Int = A::Int>>(self, b: B) -> A::Int {
+            safe(self.0.get().saturating_add(b.get()), "add")
+        }
+
+        /// `a.saturating_sub(b)`, as [`Checked::saturating_add`].
+        #[track_caller]
+        pub fn saturating_sub<B: Value<Int = A::Int>>(self, b: B) -> A::Int {
+            safe(self.0.get().saturating_sub(b.get()), "subtract")
+        }
+
+        /// `a.saturating_mul(b)`, as [`Checked::saturating_add`].
+        #[track_caller]
+        pub fn saturating_mul<B: Value<Int = A::Int>>(self, b: B) -> A::Int {
+            safe(self.0.get().saturating_mul(b.get()), "multiply")
+        }
+    }
+
+    impl<I: Iterator> Checked<I> {
+        /// `iterator.sum()` of integers.
+        #[track_caller]
+        pub fn sum<S: Cast>(self) -> S
+        where
+            I::Item: Value<Int = S>,
+        {
+            self.0.fold(S::narrow(0), |total, item| checked(total.checked_add(item.get()), "add"))
+        }
+
+        /// `iterator.product()` of integers.
+        #[track_caller]
+        pub fn product<S: Cast>(self) -> S
+        where
+            I::Item: Value<Int = S>,
+        {
+            self.0.fold(S::narrow(1), |total, item| {
+                checked(total.checked_mul(item.get()), "multiply")
+            })
+        }
     }
     /// An integer as an `i128` and back, with `as`'s wrapping.
     pub trait Cast: Int {

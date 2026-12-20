@@ -167,6 +167,17 @@ impl Ty {
         matches!(self, Self::Int(_) | Self::Float(_))
     }
 
+    /// Whether this is, or holds, an `Option<()>`.
+    pub fn contains_unit_option(&self) -> bool {
+        match self {
+            Self::Opt(inner) => **inner == Self::Unit || inner.contains_unit_option(),
+            Self::Vec(inner) | Self::Iter(inner) | Self::Fn(inner) => inner.contains_unit_option(),
+            Self::Res(ok, err) => ok.contains_unit_option() || err.contains_unit_option(),
+            Self::Tuple(items) => items.iter().any(Self::contains_unit_option),
+            _ => false,
+        }
+    }
+
     /// Whether values of this type are JavaScript primitives, compared by
     /// `===` and copied by assignment.
     pub fn is_primitive(&self) -> bool {
@@ -258,6 +269,12 @@ pub fn read(ty: &syn::Type, local: &dyn Fn(&str) -> bool) -> Ty {
                 |index: usize| args.get(index).map_or(Ty::Opaque("_".into()), |ty| read(ty, local));
             if let Some(kind) = IntK::from_name(&name) {
                 return Ty::Int(kind);
+            }
+            // A module type shadows a framework type of the same name, as
+            // it does in Rust (L7-F12: `Point`, `Color`, `Event` were read
+            // as the framework's).
+            if path.path.segments.len() == 1 && local(&name) {
+                return Ty::Adt(name);
             }
             match name.as_str() {
                 "f64" => Ty::Float(false),

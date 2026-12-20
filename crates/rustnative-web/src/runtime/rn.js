@@ -85,26 +85,36 @@ export function rem(a, b, kind) {
 }
 export function neg(a, kind) { return inRange(-a, kind, "negate"); }
 
-/// `value as kind` for an integer target: Rust's wrapping cast for narrow
-/// types; for 64-bit types, a result beyond ±(2^53 − 1) is an overflow.
-export function castInt(value, kind) {
-  if (typeof value === "boolean") return value ? 1 : 0;
-  if (typeof value === "string") value = value.codePointAt(0);
-  if (!Number.isInteger(value)) {
-    // From a float: saturating, NaN is zero.
-    if (Number.isNaN(value)) return 0;
-    const range = RANGES[kind];
-    const truncated = Math.trunc(value);
-    if (BITS[kind] === 64) {
-      if (truncated > range[1] || truncated < range[0]) panic("attempt to cast with overflow");
-      return truncated + 0;
-    }
-    return Math.min(range[1], Math.max(range[0], truncated)) + 0;
-  }
+/// `value as kind` for an integer target, from the source type the
+/// translator knows (`from`: "int", "float", "bool", or "char"); never
+/// guessed from the value, since a whole-number float is still a float
+/// (L7-F28). From an integer, Rust's wrapping cast; from a float, its
+/// saturating one (NaN is zero). Either way a result beyond ±(2^53 − 1) is
+/// an overflow, as `rt::cast` and `rt::cast_float` make it in Rust.
+const FULL = {
+  i64: [-(2n ** 63n), 2n ** 63n - 1n], isize: [-(2n ** 63n), 2n ** 63n - 1n],
+  u64: [0n, 2n ** 64n - 1n], usize: [0n, 2n ** 64n - 1n],
+};
+export function castInt(value, kind, from) {
   const bits = BITS[kind];
-  const wrapped = SIGNED[kind] ? BigInt.asIntN(bits, BigInt(value)) : BigInt.asUintN(bits, BigInt(value));
-  const result = Number(wrapped);
-  if (bits === 64 && Math.abs(result) > MAX_SAFE) panic("attempt to cast with overflow");
+  let result;
+  if (from === "float") {
+    if (Number.isNaN(value)) return 0;
+    if (bits === 64) {
+      const [min, max] = FULL[kind];
+      const truncated = Number.isFinite(value) ? BigInt(Math.trunc(value)) : value > 0 ? max : min;
+      result = Number(truncated < min ? min : truncated > max ? max : truncated);
+    } else {
+      const range = RANGES[kind];
+      result = Math.min(range[1], Math.max(range[0], Math.trunc(value)));
+    }
+  } else {
+    if (from === "bool") value = value ? 1 : 0;
+    else if (from === "char") value = value.codePointAt(0);
+    const wide = BigInt(value);
+    result = Number(SIGNED[kind] ? BigInt.asIntN(bits, wide) : BigInt.asUintN(bits, wide));
+  }
+  if (Math.abs(result) > MAX_SAFE) panic("attempt to cast with overflow");
   return result + 0;
 }
 
@@ -198,41 +208,46 @@ const ESCAPES = { '"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t
 /// A string as `{:?}` writes it.
 // Rust's `is_printable` is false for control, format, surrogate,
 // private-use, and unassigned characters, and separators other than the
-// space; `escape_debug` also escapes a leading grapheme extender.
+// space; `Debug` also escapes every grapheme extender.
 const UNPRINTABLE = /^(?:[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}]|(?! )\p{Zs})$/u;
 
 export function debugString(text, quote) {
   let out = quote;
-  let first = true;
   for (const ch of text) {
     const code = ch.codePointAt(0);
     if (ch === quote || (ch in ESCAPES && ch !== (quote === '"' ? "'" : '"'))) out += ESCAPES[ch] ?? "\\" + ch;
-    else if (UNPRINTABLE.test(ch) || (first && /^\p{Grapheme_Extend}$/u.test(ch))) out += "\\u{" + code.toString(16) + "}";
+    else if (UNPRINTABLE.test(ch) || /^\p{Grapheme_Extend}$/u.test(ch)) out += "\\u{" + code.toString(16) + "}";
     else out += ch;
-    first = false;
   }
   return out + quote;
 }
 
 /// Applies a format spec: `{ fill, align, sign, width, zero, radix, upper }`.
 export function pad(text, spec, numeric) {
+  // Sign, then radix prefix, then digits: zeros go between the prefix and
+  // the digits (`{:#06x}` of 5 is `0x0005`).
+  let prefix = "";
   if (spec.radix) {
     const value = BigInt(text);
     const bits = spec.bits || 64;
     const unsigned = value < 0n ? BigInt.asUintN(bits, value) : value;
     text = unsigned.toString(spec.radix);
     if (spec.upper) text = text.toUpperCase();
-    if (spec.alternate) text = { 16: "0x", 2: "0b", 8: "0o" }[spec.radix] + text;
+    if (spec.alternate) prefix = { 16: "0x", 2: "0b", 8: "0o" }[spec.radix];
   }
-  if (spec.sign && numeric && !text.startsWith("-")) text = "+" + text;
+  let sign = "";
+  if (numeric && text.startsWith("-")) {
+    sign = "-";
+    text = text.slice(1);
+  } else if (spec.sign && numeric && text !== "NaN") {
+    sign = "+";
+  }
   const width = spec.width || 0;
-  const length = [...text].length;
+  const length = [...sign + prefix + text].length;
+  if (spec.zero && numeric && length < width) return sign + prefix + "0".repeat(width - length) + text;
+  text = sign + prefix + text;
   if (length >= width) return text;
   const missing = width - length;
-  if (spec.zero && numeric) {
-    const sign = /^[+-]/.test(text) ? text[0] : "";
-    return sign + "0".repeat(missing) + text.slice(sign.length);
-  }
   const fill = spec.fill ?? " ";
   const align = spec.align ?? (numeric ? ">" : "<");
   if (align === "<") return text + fill.repeat(missing);
@@ -259,14 +274,22 @@ export function trim(text) { return text.replace(WHITE, ""); }
 export function trimStart(text) { return text.replace(/^[\p{White_Space}]+/u, ""); }
 export function trimEnd(text) { return text.replace(/[\p{White_Space}]+$/u, ""); }
 export function splitWhitespace(text) { return text.split(/[\p{White_Space}]+/u).filter((part) => part !== ""); }
+/// `str::lines`: a line ends at `\n` or `\r\n`; a `\r` not before a `\n`
+/// stays, and a final empty line is not one.
 export function lines(text) {
   if (text === "") return [];
-  const parts = text.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
-  if (text.endsWith("\n")) parts.pop();
-  return parts;
+  const parts = text.split("\n");
+  const last = parts.pop();
+  const out = parts.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+  if (last !== "") out.push(last);
+  return out;
 }
-export function split(text, separator) { return text.split(separator); }
-export function replaceAll(text, from, to) { return text.split(from).join(to); }
+/// `str::split` by a string: an empty separator matches at every
+/// character boundary, both ends included (`"ab"` gives `"", "a", "b", ""`).
+export function split(text, separator) {
+  return separator === "" ? ["", ...text, ""] : text.split(separator);
+}
+export function replaceAll(text, from, to) { return split(text, from).join(to); }
 export function isWhitespace(ch) { return /^\p{White_Space}$/u.test(ch); }
 export function isAlphabetic(ch) { return /^\p{Alphabetic}$/u.test(ch); }
 export function isNumeric(ch) { return /^\p{N}$/u.test(ch); }
@@ -377,14 +400,16 @@ export function unwrapOk(result, what) {
   return result.Ok;
 }
 
-export function range(start, end) {
+export function range(start, end, inclusive = false) {
   const out = [];
-  for (let i = start; i < end; i++) out.push(i);
+  for (let i = start; inclusive ? i <= end : i < end; i++) out.push(i);
   return out;
 }
 
+/// `Iterator::sum`: integers checked; floats start from -0.0, so an empty
+/// sum is -0.0 as in Rust (L7-F22).
 export function sum(values, kind) {
-  let total = 0;
+  let total = kind ? 0 : -0;
   for (const value of values) total = kind ? add(total, value, kind) : total + value;
   return total;
 }
@@ -442,31 +467,104 @@ export function orElse(option, make) { return option === null || option === unde
 export function round(value) { return value < 0 ? -Math.round(-value) : Math.round(value); }
 export function signum(value) { return Number.isNaN(value) ? NaN : value > 0 || Object.is(value, 0) ? 1 : -1; }
 export function fract(value) { return value - Math.trunc(value); }
-export function fmin(a, b) { return Number.isNaN(a) ? b : Number.isNaN(b) ? a : Math.min(a, b); }
-export function fmax(a, b) { return Number.isNaN(a) ? b : Number.isNaN(b) ? a : Math.max(a, b); }
+// `f64::min`/`max`: for 0.0 and -0.0 Rust leaves either answer open; this
+// is what it gives on x86-64 (`minsd`/`maxsd`: the second operand when equal).
+export function fmin(a, b) { return Number.isNaN(a) ? b : Number.isNaN(b) ? a : a < b ? a : b; }
+export function fmax(a, b) { return Number.isNaN(a) ? b : Number.isNaN(b) ? a : a > b ? a : b; }
 
+/// `base.pow(exponent)`, exact (BigInt), never looping per unit of the
+/// exponent; beyond the type's range, Rust's overflow.
 export function pow(base, exponent, kind) {
-  let result = 1;
-  for (let i = 0; i < exponent; i++) result = mul(result, base, kind);
-  return result;
+  const [min, max] = RANGES[kind];
+  const b = BigInt(base);
+  let result = 1n;
+  for (let e = 0; e < exponent; e++) {
+    result *= b;
+    if (result > BigInt(max) || result < BigInt(min)) panic("attempt to exponentiate with overflow");
+    if (result === 0n || result === 1n) break;
+    if (result === -1n) { result = exponent % 2 === 0 ? 1n : -1n; break; }
+  }
+  return Number(result) + 0;
+}
+
+/// `clamp` on integers and floats, with Rust's messages.
+export function clamp(value, min, max, float) {
+  if (float) {
+    if (!(min <= max)) panic(`min > max, or either was NaN. min = ${debugFloat(min)}, max = ${debugFloat(max)}`);
+    return value < min ? min : value > max ? max : value;
+  }
+  if (min > max) panic(`min > max. min = ${min}, max = ${max}`);
+  return Math.min(max, Math.max(min, value));
+}
+
+/// A float as `{:?}` writes it: like `Display`, with `.0` on whole
+/// numbers, and in exponent form below 1e-4 and from 1e16.
+export function debugFloat(value, kind = "f64") {
+  if (!Number.isFinite(value) || value === 0) {
+    const text = float(value, kind);
+    return value === 0 ? text + ".0" : text;
+  }
+  const magnitude = Math.abs(value);
+  if (magnitude < 1e-4 || magnitude >= 1e16) {
+    const digits = kind === "f32" ? Number(float(value, kind)) : value;
+    return digits.toExponential().replace("e+", "e");
+  }
+  const text = float(value, kind);
+  return text.includes(".") ? text : text + ".0";
 }
 
 const OPERATIONS = { add, sub, mul, div, rem };
 
 /// `a.checked_op(b)`: the result, or `null` where Rust's is `None`.
+// `a op b` exactly, the type's full bounds, and the word Rust's overflow
+// message uses for the operation.
+const WORDS = { add: "add", sub: "subtract", mul: "multiply" };
+function exact(operation, a, b) {
+  const [x, y] = [BigInt(a), BigInt(b)];
+  return operation === "add" ? x + y : operation === "sub" ? x - y : x * y;
+}
+function bounds(kind) {
+  return FULL[kind] ?? RANGES[kind].map(BigInt);
+}
+
+/// `a.checked_op(b)`: `null` where Rust's is `None` (beyond the type), and,
+/// as `rt::Checked` makes it in Rust, an overflow where the result fits the
+/// type but not ±(2^53 − 1).
 export function checked(operation, a, b, kind) {
+  if (operation in WORDS) {
+    const result = exact(operation, a, b);
+    const [min, max] = bounds(kind);
+    if (result < min || result > max) return null;
+    if (result > BigInt(MAX_SAFE) || result < -BigInt(MAX_SAFE)) panic(`attempt to ${WORDS[operation]} with overflow`);
+    return Number(result) + 0;
+  }
   try { return OPERATIONS[operation](a, b, kind); } catch (error) { if (error instanceof Panic) return null; throw error; }
 }
 
+/// `a.saturating_op(b)`: clamped to the type's bounds, then, as in Rust's
+/// `rt::Checked`, an overflow beyond ±(2^53 − 1).
 export function saturating(operation, a, b, kind) {
-  const range = RANGES[kind];
-  const exact = operation === "add" ? a + b : operation === "sub" ? a - b : a * b;
-  return Math.min(range[1], Math.max(range[0], exact)) + 0;
+  const [min, max] = bounds(kind);
+  let result = exact(operation, a, b);
+  result = result < min ? min : result > max ? max : result;
+  if (result > BigInt(MAX_SAFE) || result < -BigInt(MAX_SAFE)) panic(`attempt to ${WORDS[operation]} with overflow`);
+  return Number(result) + 0;
 }
 
 export function remEuclid(a, b, kind) {
   const r = rem(a, b, kind);
   return r < 0 ? add(r, Math.abs(b), kind) : r;
+}
+
+/// `Iterator::step_by`: every `step`th item from the first; a zero step is
+/// Rust's assertion.
+export function stepBy(values, step) {
+  if (step === 0) panic("assertion failed: step != 0");
+  return values.filter((_, i) => i % step === 0);
+}
+
+export function isPowerOfTwo(value) {
+  return value > 0 && (BigInt(value) & (BigInt(value) - 1n)) === 0n;
 }
 
 export function tryFrom(value, kind) {

@@ -55,6 +55,21 @@ pub struct Module {
     pub message: Ty,
 }
 
+/// Why ordering a module type is refused (L7-F12): its derived order is
+/// declaration order and field-wise, which the runtime does not know.
+pub const ORDER_REFUSAL: &str = "the subset orders numbers, strings, characters, and booleans, and vectors, tuples, and options of \
+     them; a derived order on a module type is not reproduced";
+
+/// Whether the runtime's `rn.cmp` orders values of `ty` as Rust does.
+pub fn orderable(ty: &Ty) -> bool {
+    match ty {
+        Ty::Int(_) | Ty::Float(_) | Ty::Str | Ty::Char | Ty::Bool => true,
+        Ty::Vec(inner) | Ty::Iter(inner) | Ty::Opt(inner) => orderable(inner),
+        Ty::Tuple(items) => items.iter().all(orderable),
+        _ => false,
+    }
+}
+
 impl Module {
     pub fn is_local(&self, name: &str) -> bool {
         self.structs.contains_key(name) || self.enums.contains_key(name)
@@ -108,6 +123,58 @@ impl Module {
     }
 }
 
+/// Standard traits whose hand-written impls the translator refuses: the
+/// translated operators and methods would not call them.
+const STD_TRAITS: &[&str] = &[
+    "PartialEq",
+    "Eq",
+    "PartialOrd",
+    "Ord",
+    "Clone",
+    "Copy",
+    "Hash",
+    "Debug",
+    "Display",
+    "From",
+    "Into",
+    "TryFrom",
+    "TryInto",
+    "FromStr",
+    "ToString",
+    "AsRef",
+    "AsMut",
+    "Borrow",
+    "BorrowMut",
+    "Deref",
+    "DerefMut",
+    "Drop",
+    "Iterator",
+    "IntoIterator",
+    "Extend",
+    "FromIterator",
+    "Index",
+    "IndexMut",
+    "Add",
+    "Sub",
+    "Mul",
+    "Div",
+    "Rem",
+    "Neg",
+    "Not",
+    "AddAssign",
+    "SubAssign",
+    "MulAssign",
+    "DivAssign",
+    "RemAssign",
+    "Sum",
+    "Product",
+    "Serialize",
+    "Deserialize",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+];
+
 /// How a name is bound in a function.
 #[derive(Debug, Clone)]
 pub struct Binding {
@@ -117,20 +184,7 @@ pub struct Binding {
     pub ty: Ty,
 }
 
-/// A translated expression: statements that must run first, then a
-/// JavaScript expression, and its type.
-#[derive(Debug, Clone)]
-pub struct V {
-    pub pre: Vec<String>,
-    pub js: String,
-    pub ty: Ty,
-}
-
-impl V {
-    pub fn new(js: impl Into<String>, ty: Ty) -> Self {
-        Self { pre: Vec::new(), js: js.into(), ty }
-    }
-}
+pub use crate::ir::V;
 
 /// One function's translation.
 pub struct Cx<'a> {
@@ -152,6 +206,9 @@ pub struct Cx<'a> {
     pub break_ty: Option<Ty>,
     /// Integer literals in rewritten arithmetic, with their kinds.
     pub lits: Vec<(String, IntK)>,
+    /// The `move` closures being translated, innermost last: the scope
+    /// depth each starts at, and the outer bindings it reads (L7-F21).
+    pub moves: std::cell::RefCell<Vec<(usize, Vec<Binding>)>>,
 }
 
 impl<'a> Cx<'a> {
@@ -177,6 +234,7 @@ impl<'a> Cx<'a> {
             break_target: None,
             break_ty: None,
             lits: Vec::new(),
+            moves: std::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -211,10 +269,23 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// The binding `name` reads; a `move` closure that it is outside of
+    /// captures it.
     pub fn lookup(&self, name: &str) -> Option<&Binding> {
-        self.scopes.iter().rev().find_map(|scope| {
-            scope.iter().rev().find(|(bound, _)| bound == name).map(|(_, binding)| binding)
-        })
+        let (depth, binding) =
+            self.scopes.iter().enumerate().rev().find_map(|(depth, scope)| {
+                scope
+                    .iter()
+                    .rev()
+                    .find(|(bound, _)| bound == name)
+                    .map(|(_, binding)| (depth, binding))
+            })?;
+        for (start, captured) in self.moves.borrow_mut().iter_mut() {
+            if depth < *start && !captured.iter().any(|known| known.js == binding.js) {
+                captured.push(binding.clone());
+            }
+        }
+        Some(binding)
     }
 
     /// Updates a binding's type (an integer literal's kind, learned later).
@@ -405,6 +476,18 @@ fn check_serde(attrs: &[syn::Attribute], errors: &mut Vec<syn::Error>) {
     }
 }
 
+/// A field or variant name becomes an object key; `__proto__` as a key
+/// sets the object's prototype instead (L7-F10).
+fn check_key(name: &str, span: Span, errors: &mut Vec<syn::Error>) {
+    if name.trim_start_matches("r#") == "__proto__" {
+        errors.push(refuse(
+            span,
+            "a field or variant named `__proto__`",
+            "in JavaScript that name sets an object's prototype; rename it",
+        ));
+    }
+}
+
 fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
     let mut out = Module { name: module.ident.to_string(), ..Module::default() };
     let Some((_, items)) = &module.content else { return out };
@@ -451,6 +534,7 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
                             .ident
                             .as_ref()
                             .map_or_else(|| index.to_string(), ToString::to_string);
+                        check_key(&name, field.span(), errors);
                         (name, read(&field.ty, &local))
                     })
                     .collect();
@@ -480,6 +564,14 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
                     .iter()
                     .map(|variant| {
                         check_serde(&variant.attrs, errors);
+                        check_key(&variant.ident.to_string(), variant.ident.span(), errors);
+                        if let syn::Fields::Named(fields) = &variant.fields {
+                            for field in &fields.named {
+                                if let Some(ident) = &field.ident {
+                                    check_key(&ident.to_string(), ident.span(), errors);
+                                }
+                            }
+                        }
                         if has_attr_path(&variant.attrs, "default") {
                             default = Some(variant.ident.to_string());
                         }
@@ -839,7 +931,7 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
                 let mut cx = Cx::new(&info, &mut css, &mut tokens, &mut server_fns);
                 let ty = info.read(&item.ty);
                 match cx.expr(&mut item.expr, Some(&ty)) {
-                    Ok(value) if value.pre.is_empty() => {
+                    Ok(value) if !value.has_statements() => {
                         let line =
                             format!("const {} = {};", ident(&item.ident.to_string()), value.js);
                         cx.w.line(&line, Some(item.ident.span()));
@@ -872,8 +964,21 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
                 let type_name = crate::ty::last_segment(&self_ty.path);
                 let trait_name =
                     item.trait_.as_ref().map(|(_, path, _)| crate::ty::last_segment(path));
-                if trait_name.is_some() && trait_name.as_deref() != Some("Default") {
-                    continue;
+                if let Some(name) = trait_name.as_deref() {
+                    // A standard trait the subset's operators and methods
+                    // would consult is not translated, so its impl would be
+                    // silently ignored (L7-F12): `==` would stay structural.
+                    if STD_TRAITS.contains(&name) {
+                        errors.push(refuse(
+                            item.span(),
+                            &format!("`impl {name}`"),
+                            "the subset uses the derived behaviour or none; a hand-written impl of this \
+                             standard trait is not translated",
+                        ));
+                    }
+                    if name != "Default" {
+                        continue;
+                    }
                 }
                 for impl_item in &mut item.items {
                     let syn::ImplItem::Fn(method) = impl_item else { continue };

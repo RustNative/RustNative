@@ -2702,14 +2702,17 @@ dependencies = [
  "async-trait",
  "image-webp",
  "proptest",
+ "quote",
  "rustnative-core",
  "rustnative-style",
  "rustnative-web-macros",
  "rustnative-web-testing",
+ "rustnative-webgen",
  "serde",
  "serde_json",
  "skrifa",
  "subsetter",
+ "syn 2.0.119",
 ]
 
 [[package]]

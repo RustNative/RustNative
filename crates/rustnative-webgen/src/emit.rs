@@ -131,5 +131,7 @@ const RESERVED: &[&str] = &[
 /// A Rust identifier as a JavaScript one.
 pub fn ident(name: &str) -> String {
     let name = name.trim_start_matches("r#");
-    if RESERVED.contains(&name) { format!("{name}_") } else { name.to_owned() }
+    // `$` is never in a Rust identifier, so the renamed one cannot be
+    // another binding's name (L7-F10: `rn_` could be).
+    if RESERVED.contains(&name) { format!("{name}$") } else { name.to_owned() }
 }

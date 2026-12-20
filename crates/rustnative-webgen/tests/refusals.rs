@@ -160,3 +160,150 @@ fn a_fixed_size_takes_a_u32_and_refuses_any_other_integer() {
         assert!(errors[0].contains("u32"), "`{ty}`: {}", errors[0]);
     }
 }
+
+/// A module of `items` beside the usual state, translated.
+fn module_refusals(items: proc_macro2::TokenStream) -> Vec<String> {
+    let module = quote! {
+        mod sample {
+            use rustnative_core::{Event, Node};
+            use rustnative_web::Effects;
+            #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+            pub struct State { pub count: i32 }
+            impl State {
+                pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) {}
+                pub fn view(&self) -> Node { Node::label("x", "x") }
+            }
+            #items
+        }
+    };
+    let mut module: syn::ItemMod = syn::parse2(module).unwrap();
+    match rustnative_webgen::translate(&mut module) {
+        Ok(_) => Vec::new(),
+        Err(errors) => errors.iter().map(ToString::to_string).collect(),
+    }
+}
+
+// Every `syn::Expr`, `syn::Stmt`, and `syn::Pat` variant the translator
+// does not handle is refused at the construct, with the ways forward: one
+// test per variant (plan task 5.2).
+macro_rules! refuses {
+    ($($name:ident: { $($body:tt)* } => $what:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            refused(quote! { let _ = &event; let _ = &fx; $($body)* }, $what);
+        }
+    )*};
+}
+
+refuses! {
+    expr_async_block_is_refused: { let _f = async { 1 }; } => "asynchronous code";
+    expr_await_is_refused: { let _v = self.count.await; } => "asynchronous code";
+    expr_const_block_is_refused: { let _v = const { 1 }; } => "this expression";
+    expr_infer_is_refused: { let _v: i32 = _; } => "this expression";
+    expr_let_outside_a_condition_is_refused: { let _v = (let Some(_x) = Some(1)); } => "`let` outside";
+    expr_raw_address_is_refused: { let _p = &raw const self.count; } => "this expression";
+    expr_try_operator_is_refused: { let _v = Some(1)?; } => "the `?` operator";
+    expr_unsafe_block_is_refused: { let _v = unsafe { 1 }; } => "`unsafe`";
+    expr_yield_is_refused: { let _v = yield 1; } => "this expression";
+    stmt_item_is_refused: { fn inner() {} inner(); } => "item";
+    pat_slice_is_refused: { match self.text.as_str() { [..] => {} } } => "a slice pattern";
+    pat_const_block_is_refused: { match self.count { const { 1 } => {} _ => {} } } => "this pattern";
+    pat_macro_is_refused: { match self.count { m!() => {} _ => {} } } => "this pattern";
+}
+
+#[test]
+fn ordering_a_module_type_is_refused() {
+    // L7-F12 (1, 2): a derived order is declaration order and field-wise;
+    // the runtime compared variant names, or objects as equal.
+    let errors = module_refusals(quote! {
+        #[derive(Clone, Copy, PartialEq, PartialOrd)]
+        pub enum Level { High, Low }
+        pub fn lower(a: Level, b: Level) -> bool { a < b }
+        pub fn sorted(mut v: Vec<Level>) -> Vec<Level> { v.sort(); v }
+    });
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().all(|error| error.contains("derived order")), "{errors:?}");
+}
+
+#[test]
+fn a_hand_written_standard_trait_impl_is_refused() {
+    // L7-F12 (3): `==` stayed structural while the impl was skipped.
+    let errors = module_refusals(quote! {
+        #[derive(Clone)]
+        pub struct Loose { pub value: i32 }
+        impl PartialEq for Loose {
+            fn eq(&self, _other: &Self) -> bool { true }
+        }
+    });
+    assert!(errors.iter().any(|error| error.contains("`impl PartialEq`")), "{errors:?}");
+}
+
+#[test]
+fn an_option_of_unit_is_refused() {
+    // L7-F12 (5): `Some(())` and `None` were both `null`.
+    refused(quote! { let _ = (&event, &fx); let _seen = Some(()); }, "`Option<()>`");
+}
+
+#[test]
+fn a_short_circuiting_consumer_after_a_closure_adapter_is_refused() {
+    // L7-F12 (6): iterators are eager arrays, so `map` ran on every item.
+    refused(
+        quote! { let _ = (&event, &fx); let _first: i32 = self.items.iter().map(|x| 10 / x).take(1).sum(); },
+        "`.take()` after `.map()`",
+    );
+    let errors = refusals(
+        quote! { let _ = (&event, &fx); let _first: i32 = self.items.iter().take(1).map(|x| 10 / x).sum(); },
+    );
+    assert!(errors.is_empty(), "taking first is in the subset: {errors:?}");
+}
+
+#[test]
+fn a_module_type_shadows_the_framework_type_of_its_name() {
+    // L7-F12: the type reader resolved framework names first, so a module
+    // `Point` with `i64` fields was read as the framework's `i32` one.
+    let module = quote! {
+        mod sample {
+            use rustnative_core::{Event, Node};
+            use rustnative_web::Effects;
+            #[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+            pub struct Point { pub x: i64 }
+            #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+            pub struct State { pub at: Point }
+            impl State {
+                pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) { self.at.x = self.at.x * 3; }
+                pub fn view(&self) -> Node { Node::label("x", "x") }
+            }
+        }
+    };
+    let mut module: syn::ItemMod = syn::parse2(module).unwrap();
+    let js = rustnative_webgen::translate(&mut module).map_or_else(
+        |e| panic!("{:?}", e.iter().map(ToString::to_string).collect::<Vec<_>>()),
+        |t| t.js,
+    );
+    assert!(js.contains("\"i64\""), "{js}");
+}
+
+#[test]
+fn a_proto_field_is_refused() {
+    // L7-F10: `{ __proto__: v }` sets the prototype.
+    let errors = module_refusals(quote! {
+        #[derive(Clone, PartialEq)]
+        pub struct Odd { pub __proto__: i32 }
+    });
+    assert!(errors.iter().any(|error| error.contains("`__proto__`")), "{errors:?}");
+}
+
+#[test]
+fn a_move_closure_capturing_a_borrowed_element_is_refused() {
+    // L7-F21: an alias of a place cannot be copied into the closure.
+    refused(
+        quote! {
+            let _ = (&event, &fx);
+            for x in self.items.iter_mut() {
+                let f = move |y: i32| *x + y;
+                let _ = f(1);
+            }
+        },
+        "a `move` closure capturing a borrowed element",
+    );
+}

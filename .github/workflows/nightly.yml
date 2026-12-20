@@ -134,6 +134,13 @@ jobs:
         run: cargo test --workspace --exclude rustnative-linux --release -- property
       - name: rustnative-core property_tests
         run: cargo test -p rustnative-core --release --test property_tests
+      # Plan task 5.2 (L7-F4): generated client-subset programs, each run
+      # in Rust and as JavaScript under Node, must mean the same.
+      - name: client subset, 10 000 generated programs
+        env:
+          RUSTNATIVE_SUBSET_CASES: 10000
+          RUSTNATIVE_NODE_REQUIRED: 1
+        run: cargo test -p rustnative-web --release --test client_subset_generated
       # Checks that need a build and fit beside the property tests
       # rather than in a slot of their own (docs/quality/ci-budget.md).
       # Gap E8: the committed Unicode width table is what the generator

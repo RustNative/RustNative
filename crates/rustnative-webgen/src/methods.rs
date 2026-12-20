@@ -9,7 +9,8 @@ use syn::spanned::Spanned;
 
 use crate::emit::{ident, string};
 use crate::expr::{R, paren, seq};
-use crate::items::{Cx, Shape, V};
+use crate::ir::Seq;
+use crate::items::{Cx, Shape, V, orderable};
 use crate::ty::{IntK, Ty, last_segment};
 
 const USIZE: Ty = Ty::Int(IntK::Usize);
@@ -235,14 +236,109 @@ fn float_const(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Arguments of a call, each translated against its expected type.
+/// Iterator methods that stop pulling items before the end.
+const SHORT_CIRCUIT: &[&str] = &[
+    "take",
+    "take_while",
+    "map_while",
+    "find",
+    "find_map",
+    "any",
+    "all",
+    "position",
+    "nth",
+    "next",
+    "zip",
+    "peekable",
+    "try_fold",
+    "try_for_each",
+];
+
+/// Iterator adapters that run a closure on each item they pull.
+const CLOSURE_ADAPTERS: &[&str] = &[
+    "map",
+    "filter",
+    "filter_map",
+    "flat_map",
+    "inspect",
+    "scan",
+    "map_while",
+    "take_while",
+    "skip_while",
+];
+
+/// The first closure adapter in `receiver`'s method chain, if any.
+fn closure_adapter_upstream(mut receiver: &syn::Expr) -> Option<String> {
+    loop {
+        match receiver {
+            syn::Expr::MethodCall(call) => {
+                let name = call.method.to_string();
+                if CLOSURE_ADAPTERS.contains(&name.as_str()) {
+                    return Some(name);
+                }
+                receiver = &call.receiver;
+            }
+            syn::Expr::Paren(inner) => receiver = &inner.expr,
+            _ => return None,
+        }
+    }
+}
+
+/// Rewrites `receiver.method(..)` in the Rust to
+/// `rt::Checked(receiver).method(..)`: an integer method whose overflow the
+/// runtime reports (`pow`, `sum`, `product`, and the checked and saturating
+/// operations, whose 64-bit results beyond ±(2⁵³ − 1) JavaScript cannot
+/// hold), so Rust reports it the same way in every build.
+fn checked_receiver(call: &mut syn::ExprMethodCall) {
+    let receiver = &call.receiver;
+    let span = call.method.span();
+    *call.receiver =
+        syn::parse_quote_spanned!(span=> ::rustnative_web::client::rt::Checked(#receiver));
+}
+
+/// Arguments of a call, each translated against its expected type, in
+/// written order; the operands are read after the last one is added.
 fn arguments(
     cx: &mut Cx<'_>,
     args: &mut syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
     expected: &[Ty],
-) -> R<(Vec<String>, Vec<String>, Vec<Ty>)> {
-    let mut pre = Vec::new();
-    let mut js = Vec::new();
+) -> R<(Seq, Vec<String>, Vec<Ty>)> {
+    let mut seq = Seq::new();
+    let (js, types) = arguments_into(cx, &mut seq, args, expected)?;
+    Ok((seq, js, types))
+}
+
+/// [`arguments`], added after the operands `seq` already has (a
+/// receiver's); returns the arguments as they read once all are added.
+fn arguments_into(
+    cx: &mut Cx<'_>,
+    seq: &mut Seq,
+    args: &mut syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+    expected: &[Ty],
+) -> R<(Vec<String>, Vec<Ty>)> {
+    arguments_with(cx, seq, args, expected, false)
+}
+
+/// [`arguments_into`] for a method the runtime implements: its expression
+/// may read an argument lazily (`r === null ? a : r`) or twice, so each is
+/// read once, as Rust evaluates it.
+fn arguments_once(
+    cx: &mut Cx<'_>,
+    seq: &mut Seq,
+    args: &mut syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+    expected: &[Ty],
+) -> R<(Vec<String>, Vec<Ty>)> {
+    arguments_with(cx, seq, args, expected, true)
+}
+
+fn arguments_with(
+    cx: &mut Cx<'_>,
+    seq: &mut Seq,
+    args: &mut syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+    expected: &[Ty],
+    once: bool,
+) -> R<(Vec<String>, Vec<Ty>)> {
+    let start = seq.operands().len();
     let mut types = Vec::new();
     for (index, arg) in args.iter_mut().enumerate() {
         let expect = expected.get(index);
@@ -267,11 +363,14 @@ fn arguments(
                 return Err(());
             }
         }
-        pre.extend(value.pre);
-        js.push(value.js);
-        types.push(value.ty);
+        types.push(value.ty.clone());
+        if once && !matches!(value.ty, Ty::Fn(_)) {
+            seq.add_once(cx, value);
+        } else {
+            seq.add(cx, value);
+        }
     }
-    Ok((pre, js, types))
+    Ok((seq.operands()[start..].to_vec(), types))
 }
 
 fn variant_constructor(name: &str, fields: usize) -> String {
@@ -424,14 +523,12 @@ impl Cx<'_> {
             ),
             _ => {
                 let callee = self.expr(&mut call.func, None)?;
-                let (pre, args, _) = arguments(self, &mut call.args, &[])?;
-                let mut all = callee.pre;
-                all.extend(pre);
-                return Ok(seq(
-                    all,
-                    format!("{}({})", paren(&callee.js), args.join(", ")),
-                    result_of(&callee.ty),
-                ));
+                let ty = result_of(&callee.ty);
+                let mut all = Seq::new();
+                let callee = all.add(self, callee);
+                let (args, _) = arguments_into(self, &mut all, &mut call.args, &[])?;
+                let js = format!("{}({})", paren(all.get(callee)), args.join(", "));
+                return Ok(all.finish(js, ty));
             }
         };
         let name = segments.last().cloned().unwrap_or_default();
@@ -445,8 +542,7 @@ impl Cx<'_> {
         if segments.len() == 1 {
             if let Some(binding) = self.lookup(&name).cloned() {
                 let (pre, args, _) = arguments(self, &mut call.args, &[])?;
-                return Ok(seq(
-                    pre,
+                return Ok(pre.finish(
                     format!("{}({})", binding.js, args.join(", ")),
                     result_of(&binding.ty),
                 ));
@@ -459,8 +555,7 @@ impl Cx<'_> {
                     };
                     let (pre, args, types) =
                         arguments(self, &mut call.args, &inner.into_iter().collect::<Vec<_>>())?;
-                    return Ok(seq(
-                        pre,
+                    return Ok(pre.finish(
                         args.join(""),
                         Ty::Opt(Box::new(types.into_iter().next().unwrap_or(Ty::Unit))),
                     ));
@@ -478,13 +573,13 @@ impl Cx<'_> {
                     } else {
                         Ty::Res(Box::new(ok), Box::new(value))
                     };
-                    return Ok(seq(pre, format!("{{ {name}: {} }}", args.join("")), ty));
+                    return Ok(pre.finish(format!("{{ {name}: {} }}", args.join("")), ty));
                 }
                 _ => {}
             }
             if let Some(sig) = self.module.fns.get(&name).cloned() {
                 let (pre, args, _) = arguments(self, &mut call.args, &sig.params)?;
-                return Ok(seq(pre, format!("{}({})", ident(&name), args.join(", ")), sig.ret));
+                return Ok(pre.finish(format!("{}({})", ident(&name), args.join(", ")), sig.ret));
             }
             if let Some(def) = self.module.structs.get(&name).cloned() {
                 if def.tuple {
@@ -495,7 +590,7 @@ impl Cx<'_> {
                     } else {
                         format!("[{}]", args.join(", "))
                     };
-                    return Ok(seq(pre, js, Ty::Adt(name)));
+                    return Ok(pre.finish(js, Ty::Adt(name)));
                 }
             }
             return self.fail(
@@ -517,7 +612,7 @@ impl Cx<'_> {
                 } else {
                     format!("{{ {}: [{}] }}", string(&name), args.join(", "))
                 };
-                return Ok(seq(pre, js, Ty::Adt(owner)));
+                return Ok(pre.finish(js, Ty::Adt(owner)));
             }
         }
         // A module type's associated function or method.
@@ -528,7 +623,7 @@ impl Cx<'_> {
             }
             expected.extend(sig.params.iter().cloned());
             let (pre, args, _) = arguments(self, &mut call.args, &expected)?;
-            return Ok(seq(pre, format!("{owner}${name}({})", args.join(", ")), sig.ret));
+            return Ok(pre.finish(format!("{owner}${name}({})", args.join(", ")), sig.ret));
         }
         if name == "default" && (self.module.is_local(&owner) || owner == "Default") {
             let ty = if owner == "Default" {
@@ -569,7 +664,7 @@ impl Cx<'_> {
                       ty: Ty|
          -> R<V> {
             let (pre, args, _) = arguments(cx, &mut call.args, expected)?;
-            Ok(seq(pre, js(&args), ty))
+            Ok(pre.finish(js(&args), ty))
         };
         let node_key = |args: &[String]| format!("String({})", args[0]);
         match (owner, name) {
@@ -994,11 +1089,12 @@ impl Cx<'_> {
                     &mut call.args,
                     &expect.into_iter().cloned().collect::<Vec<_>>(),
                 )?;
-                Ok(seq(pre, args.join(""), types.into_iter().next().unwrap_or(Ty::Unit)))
+                Ok(pre.finish(args.join(""), types.into_iter().next().unwrap_or(Ty::Unit)))
             }
             ("mem", "take") => {
                 let Some(argument) = call.args.first_mut() else { return Err(()) };
-                let (mut pre, place, ty) = self.place(strip_ref(argument))?;
+                let place = self.place(strip_ref(argument))?;
+                let ty = place.ty.clone();
                 let default = match self.module.default_js(&ty, span) {
                     Ok(js) => js,
                     Err(error) => {
@@ -1007,35 +1103,56 @@ impl Cx<'_> {
                     }
                 };
                 let taken = self.temp();
-                pre.push(format!("const {taken} = {place};"));
-                pre.push(format!("{place} = {default};"));
-                Ok(seq(pre, taken, ty))
+                let mut all = Seq::new();
+                let place = all.place(self, place);
+                all.statement(format!("const {taken} = {place};"));
+                all.statement(format!("{place} = {default};"));
+                Ok(all.finish(taken, ty))
             }
             ("mem", "replace") => {
                 let mut args = call.args.iter_mut();
                 let (Some(target), Some(value)) = (args.next(), args.next()) else {
                     return Err(());
                 };
-                let (mut pre, place, ty) = self.place(strip_ref(target))?;
+                // `replace(&mut place, value)`: the place, then the value.
+                let place = self.place(strip_ref(target))?;
+                let ty = place.ty.clone();
                 let value = self.expr(value, Some(&ty))?;
-                pre.extend(value.pre);
                 let taken = self.temp();
-                pre.push(format!("const {taken} = {place};"));
-                pre.push(format!("{place} = {};", value.js));
-                Ok(seq(pre, taken, ty))
+                let mut all = Seq::new();
+                let place = all.place(self, place);
+                let value = all.add(self, value);
+                let value = all.get(value).to_owned();
+                all.statement(format!("const {taken} = {place};"));
+                all.statement(format!("{place} = {value};"));
+                Ok(all.finish(taken, ty))
             }
             ("mem", "swap") => {
                 let mut args = call.args.iter_mut();
                 let (Some(a), Some(b)) = (args.next(), args.next()) else { return Err(()) };
-                let (mut pre, a, ty) = self.place(strip_ref(a))?;
-                let (more, b, _) = self.place(strip_ref(b))?;
-                pre.extend(more);
-                pre.push(format!("[{a}, {b}] = [{b}, {a}];"));
-                Ok(seq(pre, "undefined", ty))
+                let a = self.place(strip_ref(a))?;
+                let b = self.place(strip_ref(b))?;
+                let mut all = Seq::new();
+                let a = all.place(self, a);
+                let b = all.place(self, b);
+                all.statement(format!("[{a}, {b}] = [{b}, {a}];"));
+                Ok(all.finish("undefined", Ty::Unit))
             }
             ("cmp", "max" | "min") => {
-                let (pre, args, types) = arguments(self, &mut call.args, &[])?;
+                let (mut pre, _, types) = arguments(self, &mut call.args, &[])?;
                 let ty = self.unify(&types[0], &types[1]);
+                if !ty.is_numeric() {
+                    if !orderable(&ty) {
+                        return self.fail(
+                            span,
+                            &format!("`cmp::{name}` of {ty}"),
+                            crate::items::ORDER_REFUSAL,
+                        );
+                    }
+                    // Each is read twice below: read once first.
+                    pre.settle(self);
+                }
+                let args = pre.operands().to_vec();
                 let js = if ty.is_numeric() {
                     format!("Math.{name}({}, {})", args[0], args[1])
                 } else if name == "max" {
@@ -1043,33 +1160,33 @@ impl Cx<'_> {
                 } else {
                     format!("(rn.cmp({0}, {1}) <= 0 ? {0} : {1})", args[0], args[1])
                 };
-                Ok(seq(pre, js, ty))
+                Ok(pre.finish(js, ty))
             }
             (kind, "from") if IntK::from_name(kind).is_some() || kind == "f64" || kind == "f32" => {
-                let (pre, args, _) = arguments(self, &mut call.args, &[])?;
+                let (pre, args, types) = arguments(self, &mut call.args, &[])?;
                 let ty = crate::ty::read(&syn::parse_str(kind).map_err(|_| ())?, &|_| false);
-                let js = match (&ty, args[0].as_str()) {
-                    (Ty::Float(true), value) => format!("Math.fround({value})"),
-                    (_, value) => format!(
-                        "rn.castInt(Number({value}), {})",
-                        self.kind_js(match ty {
-                            Ty::Int(kind) => kind,
-                            _ => IntK::I32,
-                        })
-                    ),
+                let value = &args[0];
+                let js = match &ty {
+                    Ty::Float(true) => format!("Math.fround(Number({value}))"),
+                    Ty::Float(false) => format!("Number({value})"),
+                    Ty::Int(kind) => {
+                        // A lossless `From`: from an integer, a `bool`, or
+                        // a `char`, as the source type says.
+                        let from = match types[0] {
+                            Ty::Bool => "bool",
+                            Ty::Char => "char",
+                            _ => "int",
+                        };
+                        format!("rn.castInt({value}, {}, \"{from}\")", self.kind_js(*kind))
+                    }
+                    _ => return Err(()),
                 };
-                let js = if matches!(ty, Ty::Float(false)) {
-                    format!("Number({})", args[0])
-                } else {
-                    js
-                };
-                Ok(seq(pre, js, ty))
+                Ok(pre.finish(js, ty))
             }
             (kind, "try_from") if IntK::from_name(kind).is_some() => {
                 let kind = IntK::from_name(kind).unwrap_or(IntK::I32);
                 let (pre, args, _) = arguments(self, &mut call.args, &[])?;
-                Ok(seq(
-                    pre,
+                Ok(pre.finish(
                     format!("rn.tryFrom({}, {})", args[0], self.kind_js(kind)),
                     Ty::Res(Box::new(Ty::Int(kind)), Box::new(Ty::ParseError)),
                 ))
@@ -1091,7 +1208,7 @@ impl Cx<'_> {
             ("IntoIterator", "into_iter") => {
                 let (pre, args, types) = arguments(self, &mut call.args, &[])?;
                 let element = types[0].element().unwrap_or(Ty::Opaque("_".into()));
-                Ok(seq(pre, format!("[...{}]", paren(&args[0])), Ty::Iter(Box::new(element))))
+                Ok(pre.finish(format!("[...{}]", paren(&args[0])), Ty::Iter(Box::new(element))))
             }
             ("Into" | "From", "into" | "from") => {
                 let (pre, args, types) = arguments(
@@ -1102,7 +1219,7 @@ impl Cx<'_> {
                 let ty = expect.cloned().unwrap_or_else(|| types[0].clone());
                 let js =
                     if ty == Ty::Str { format!("String({})", args[0]) } else { args[0].clone() };
-                Ok(seq(pre, js, ty))
+                Ok(pre.finish(js, ty))
             }
             ("IntoChildren", "extend_into") => {
                 let mut args = call.args.iter_mut();
@@ -1110,10 +1227,13 @@ impl Cx<'_> {
                     return Err(());
                 };
                 let children = self.expr(children, None)?;
-                let (mut pre, target, _) = self.place(strip_ref(target))?;
-                pre.extend(children.pre);
-                pre.push(format!("rn.extendChildren({target}, {});", children.js));
-                Ok(seq(pre, "undefined", Ty::Unit))
+                let target = self.place(strip_ref(target))?;
+                let mut all = Seq::new();
+                let children = all.add(self, children);
+                let target = all.place(self, target);
+                Ok(all.finish_statement(|operands| {
+                    format!("rn.extendChildren({target}, {});", operands[children])
+                }))
             }
             _ => self.fail(
                 span,
@@ -1134,19 +1254,19 @@ impl Cx<'_> {
             method.as_str(),
             "push_str" | "push" | "clear" | "insert_str" | "truncate" | "pop"
         ) {
-            if let Ok((pre, place, ty)) = self.place_quiet(&mut call.receiver) {
-                if ty == Ty::Str {
-                    let (more, args, _) = arguments(self, &mut call.args, &[Ty::Str])?;
-                    let mut all = pre;
-                    all.extend(more);
+            if let Ok(place) = self.place_quiet(&mut call.receiver) {
+                if place.ty == Ty::Str {
+                    let mut all = Seq::new();
+                    let place = all.place(self, place);
+                    let (args, _) = arguments_into(self, &mut all, &mut call.args, &[Ty::Str])?;
                     let js = match method.as_str() {
                         "push_str" | "push" => format!("{place} = {place} + {}", args[0]),
                         "clear" => format!("{place} = \"\""),
                         "pop" => {
                             let last = self.temp();
-                            all.push(format!("const {last} = [...{place}].pop() ?? null;"));
-                            all.push(format!("if ({last} !== null) {place} = {place}.slice(0, {place}.length - {last}.length);"));
-                            return Ok(seq(all, last, Ty::Opt(Box::new(Ty::Char))));
+                            all.statement(format!("const {last} = [...{place}].pop() ?? null;"));
+                            all.statement(format!("if ({last} !== null) {place} = {place}.slice(0, {place}.length - {last}.length);"));
+                            return Ok(all.finish(last, Ty::Opt(Box::new(Ty::Char))));
                         }
                         _ => {
                             return self.fail(
@@ -1156,30 +1276,35 @@ impl Cx<'_> {
                             );
                         }
                     };
-                    all.push(format!("{js};"));
-                    return Ok(seq(all, "undefined", Ty::Unit));
+                    return Ok(all.finish_statement(|_| format!("{js};")));
                 }
             }
         }
         if method == "take" || method == "replace" || method == "get_or_insert_with" {
-            if let Ok((pre, place, Ty::Opt(inner))) = self.place_quiet(&mut call.receiver) {
-                let mut all = pre;
+            let place = self.place_quiet(&mut call.receiver);
+            if let Ok(place @ V { ty: Ty::Opt(_), .. }) = place {
+                let Ty::Opt(inner) = place.ty.clone() else { return Err(()) };
+                let mut all = Seq::new();
+                let place = all.place(self, place);
                 let taken = self.temp();
-                all.push(format!("const {taken} = {place};"));
                 if method == "take" {
-                    all.push(format!("{place} = null;"));
+                    all.statement(format!("const {taken} = {place};"));
+                    all.statement(format!("{place} = null;"));
                 } else if method == "replace" {
-                    let (more, args, _) = arguments(self, &mut call.args, &[(*inner).clone()])?;
-                    all.extend(more);
-                    all.push(format!("{place} = {};", args[0]));
+                    // The receiver, then the argument, then the swap.
+                    let (args, _) =
+                        arguments_into(self, &mut all, &mut call.args, &[(*inner).clone()])?;
+                    let value = args[0].clone();
+                    all.statement(format!("const {taken} = {place};"));
+                    all.statement(format!("{place} = {value};"));
                 } else {
                     let Some(argument) = call.args.first_mut() else { return Err(()) };
                     let make = closure_arg(self, argument, &[])?;
-                    all.extend(make.pre);
-                    all.push(format!("if ({place} === null) {place} = {}();", make.js));
-                    return Ok(seq(all, place, (*inner).clone()));
+                    let make = all.operand(self, make);
+                    all.statement(format!("if ({place} === null) {place} = {}();", make.js));
+                    return Ok(all.finish(place, (*inner).clone()));
                 }
-                return Ok(seq(all, taken, Ty::Opt(inner)));
+                return Ok(all.finish(taken, Ty::Opt(inner)));
             }
         }
         let turbofish: Vec<syn::Type> = call
@@ -1202,28 +1327,27 @@ impl Cx<'_> {
             Ty::Adt(adt) => {
                 if let Some(sig) = self.module.methods.get(&(adt.clone(), method.clone())).cloned()
                 {
-                    let (pre, args, _) = arguments(self, &mut call.args, &sig.params)?;
-                    let mut all = receiver.pre;
-                    all.extend(pre);
-                    let mut list = vec![receiver.js];
-                    list.extend(args);
-                    return Ok(seq(all, format!("{adt}${method}({})", list.join(", ")), sig.ret));
+                    let mut all = Seq::new();
+                    let receiver = all.add(self, receiver);
+                    arguments_into(self, &mut all, &mut call.args, &sig.params)?;
+                    let _ = receiver;
+                    let js = format!("{adt}${method}({})", all.operands().join(", "));
+                    return Ok(all.finish(js, sig.ret));
                 }
                 match method.as_str() {
-                    "clone" => {
-                        Ok(seq(receiver.pre, format!("rn.clone({})", receiver.js), receiver_ty))
-                    }
+                    "clone" => Ok(receiver.map(|js| format!("rn.clone({js})"))),
                     "eq" | "ne" => {
-                        let (pre, args, _) =
-                            arguments(self, &mut call.args, std::slice::from_ref(&receiver_ty))?;
-                        let mut all = receiver.pre;
-                        all.extend(pre);
+                        let mut all = Seq::new();
+                        all.add(self, receiver);
+                        arguments_into(
+                            self,
+                            &mut all,
+                            &mut call.args,
+                            std::slice::from_ref(&receiver_ty),
+                        )?;
                         let negate = if method == "ne" { "!" } else { "" };
-                        Ok(seq(
-                            all,
-                            format!("{negate}rn.eq({}, {})", receiver.js, args[0]),
-                            Ty::Bool,
-                        ))
+                        let js = format!("{negate}rn.eq({}, {})", all.get(0), all.get(1));
+                        Ok(all.finish(js, Ty::Bool))
                     }
                     _ => self.fail(
                         span,
@@ -1238,7 +1362,7 @@ impl Cx<'_> {
     }
 
     /// A place, without reporting when it is not one.
-    fn place_quiet(&mut self, expr: &mut syn::Expr) -> R<(Vec<String>, String, Ty)> {
+    fn place_quiet(&mut self, expr: &mut syn::Expr) -> R<V> {
         let errors = self.errors.len();
         let result = self.place(expr);
         self.errors.truncate(errors);
@@ -1267,24 +1391,20 @@ impl Cx<'_> {
                 let syn::Type::Path(path) = function else { return Err(()) };
                 self.server_fns.push(path.path.clone());
                 let name = last_segment(&path.path);
-                let (pre, args, _) = arguments(
+                let mut all = Seq::new();
+                all.add(self, fx);
+                arguments_into(
                     self,
+                    &mut all,
                     &mut call.args,
                     &[
                         Ty::Opaque("Input".into()),
                         Ty::Res(Box::new(Ty::Opaque("Output".into())), Box::new(Ty::ServerFnError)),
                     ],
                 )?;
-                let mut all = fx.pre;
-                all.extend(pre);
-                all.push(format!(
-                    "{}.call(fns[{}], {}, {});",
-                    fx.js,
-                    string(&name),
-                    args[0],
-                    args[1]
-                ));
-                return Ok(seq(all, "undefined", Ty::Unit));
+                return Ok(all.finish_statement(|a| {
+                    format!("{}.call(fns[{}], {}, {});", a[0], string(&name), a[1], a[2])
+                }));
             }
             "after" => (vec![Ty::Int(IntK::U64), message.clone()], |a, fx| {
                 format!("{fx}.after({}, {})", a[0], a[1])
@@ -1323,28 +1443,30 @@ impl Cx<'_> {
             ),
             other => {
                 if let Some((extra, expected)) = capability_signature(other, &message) {
-                    let (pre, mut args, _) = arguments(self, &mut call.args, &expected)?;
-                    // Values crossing to the runtime are copies, as in Rust.
-                    if other == "db_put" || other == "worker" {
-                        if let Some(value) = args.get_mut(if other == "db_put" { 2 } else { 1 }) {
-                            *value = format!("rn.clone({value})");
+                    let mut all = Seq::new();
+                    all.add(self, fx);
+                    arguments_once(self, &mut all, &mut call.args, &expected)?;
+                    return Ok(all.finish_statement(|a| {
+                        let mut args = a[1..].to_vec();
+                        // Values crossing to the runtime are copies, as in Rust.
+                        if other == "db_put" || other == "worker" {
+                            if let Some(value) = args.get_mut(if other == "db_put" { 2 } else { 1 })
+                            {
+                                *value = format!("rn.clone({value})");
+                            }
                         }
-                    }
-                    let mut all = fx.pre;
-                    all.extend(pre);
-                    all.push(format!("{}.{extra}({});", fx.js, args.join(", ")));
-                    return Ok(seq(all, "undefined", Ty::Unit));
+                        format!("{}.{extra}({});", a[0], args.join(", "))
+                    }));
                 }
                 return self.fail(span, &format!("`fx.{other}`"), "no such effect");
             }
         };
         let expected: Vec<Ty> =
             if method == "load" { vec![Ty::Str, Ty::Fn(Box::new(message))] } else { expected };
-        let (pre, args, _) = arguments(self, &mut call.args, &expected)?;
-        let mut all = fx.pre;
-        all.extend(pre);
-        all.push(format!("{};", js_args(&args, &fx.js)));
-        Ok(seq(all, "undefined", Ty::Unit))
+        let mut all = Seq::new();
+        all.add(self, fx);
+        arguments_once(self, &mut all, &mut call.args, &expected)?;
+        Ok(all.finish_statement(|a| format!("{};", js_args(&a[1..], &a[0]))))
     }
 
     #[allow(clippy::cognitive_complexity, reason = "one table per receiver type")]
@@ -1357,22 +1479,29 @@ impl Cx<'_> {
         expect: Option<&Ty>,
         span: Span,
     ) -> R<V> {
-        let V { pre: mut all, js: r, ty } = receiver;
-        let r = paren(&r);
+        let ty = receiver.ty.clone();
+        let mut all = Seq::new();
+        // The receiver is read first, and once: a by-value one into a
+        // constant, so arguments read after it cannot change it.
+        let receiver = if ty.is_primitive() {
+            all.add_const(self, receiver)
+        } else {
+            all.add_once(self, receiver)
+        };
+        let r = paren(all.get(receiver));
         let unknown = |cx: &mut Self, ty: &Ty| -> R<V> {
             cx.fail(span, &format!("`.{method}()` on {ty}"), "the subset does not know this method")
         };
         macro_rules! args {
             ($($ty:expr),*) => {{
                 let expected = [$($ty),*];
-                let (pre, args, types) = arguments(self, &mut call.args, &expected)?;
-                all.extend(pre);
+                let (args, types) = arguments_once(self, &mut all, &mut call.args, &expected)?;
                 (args, types)
             }};
         }
         macro_rules! done {
             ($js:expr, $ty:expr) => {
-                return Ok(seq(all, $js, $ty))
+                return Ok(all.finish($js, $ty))
             };
         }
         // Methods every value has.
@@ -1515,6 +1644,7 @@ impl Cx<'_> {
                     "abs" => done!(format!("rn.neg({r} < 0 ? {r} : -{r}, {k})"), Ty::Int(kind)),
                     "pow" => {
                         let (args, _) = args!(Ty::Int(IntK::U32));
+                        checked_receiver(call);
                         done!(format!("rn.pow({r}, {}, {k})", args[0]), Ty::Int(kind));
                     }
                     "min" | "max" => {
@@ -1523,18 +1653,22 @@ impl Cx<'_> {
                     }
                     "clamp" => {
                         let (args, _) = args!(Ty::Int(kind), Ty::Int(kind));
-                        done!(format!("Math.min(Math.max({r}, {}), {})", args[0], args[1]), Ty::Int(kind));
+                        done!(format!("rn.clamp({r}, {}, {}, false)", args[0], args[1]), Ty::Int(kind));
                     }
                     "signum" => done!(format!("Math.sign({r})"), Ty::Int(kind)),
                     "is_positive" => done!(format!("({r} > 0)"), Ty::Bool),
                     "is_negative" => done!(format!("({r} < 0)"), Ty::Bool),
                     "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem" => {
                         let (args, _) = args!(Ty::Int(kind));
+                        if matches!(method, "checked_add" | "checked_sub" | "checked_mul") {
+                            checked_receiver(call);
+                        }
                         let operation = method.strip_prefix("checked_").unwrap_or(method);
                         done!(format!("rn.checked(\"{operation}\", {r}, {}, {k})", args[0]), Ty::Opt(Box::new(Ty::Int(kind))));
                     }
                     "saturating_add" | "saturating_sub" | "saturating_mul" => {
                         let (args, _) = args!(Ty::Int(kind));
+                        checked_receiver(call);
                         let operation = method.strip_prefix("saturating_").unwrap_or(method);
                         done!(format!("rn.saturating(\"{operation}\", {r}, {}, {k})", args[0]), Ty::Int(kind));
                     }
@@ -1544,9 +1678,18 @@ impl Cx<'_> {
                     }
                     "abs_diff" => {
                         let (args, _) = args!(Ty::Int(kind));
-                        done!(format!("Math.abs({r} - {})", args[0]), Ty::Int(kind));
+                        let unsigned = match self.resolve(kind) {
+                            IntK::I8 => IntK::U8,
+                            IntK::I16 => IntK::U16,
+                            IntK::I32 => IntK::U32,
+                            IntK::I64 => IntK::U64,
+                            IntK::Isize => IntK::Usize,
+                            other => other,
+                        };
+                        let k = self.kind_js(unsigned);
+                        done!(format!("rn.castInt(Math.abs({r} - {}), {k}, \"int\")", args[0]), Ty::Int(unsigned));
                     }
-                    "is_power_of_two" => done!(format!("({r} > 0 && ({r} & ({r} - 1)) === 0)"), Ty::Bool),
+                    "is_power_of_two" => done!(format!("rn.isPowerOfTwo({r})"), Ty::Bool),
                     _ => unknown(self, &ty),
                 }
             }
@@ -1594,7 +1737,7 @@ impl Cx<'_> {
                     }
                     "clamp" => {
                         let (args, _) = args!(Ty::Float(f32), Ty::Float(f32));
-                        done!(format!("Math.min(Math.max({r}, {}), {})", args[0], args[1]), Ty::Float(f32));
+                        done!(format!("rn.clamp({r}, {}, {}, true)", args[0], args[1]), Ty::Float(f32));
                     }
                     "is_nan" => done!(format!("Number.isNaN({r})"), Ty::Bool),
                     "is_finite" => done!(format!("Number.isFinite({r})"), Ty::Bool),
@@ -1672,7 +1815,7 @@ impl Cx<'_> {
                     "unwrap_or_else" => {
                         let Some(argument) = call.args.first_mut() else { return Err(()) };
                         let make = closure_arg(self, argument, &[])?;
-                        all.extend(make.pre);
+                        let make = all.operand(self, make);
                         done!(format!("rn.orElse({r}, {})", make.js), inner);
                     }
                     "map" | "and_then" | "filter" | "is_some_and" | "is_none_or" | "map_or" | "map_or_else" | "ok_or" | "ok_or_else" | "or" | "or_else" | "xor" | "zip" => {
@@ -1715,14 +1858,14 @@ impl Cx<'_> {
                     "unwrap_or_else" => {
                         let Some(argument) = call.args.first_mut() else { return Err(()) };
                         let make = closure_arg(self, argument, &[err])?;
-                        all.extend(make.pre);
+                        let make = all.operand(self, make);
                         done!(format!("(\"Ok\" in {r} ? {r}.Ok : {}({r}.Err))", make.js), ok);
                     }
                     "map" | "map_err" | "and_then" | "is_ok_and" | "is_err_and" => {
                         let Some(argument) = call.args.first_mut() else { return Err(()) };
                         let parameter = if method == "map_err" || method == "is_err_and" { err.clone() } else { ok.clone() };
                         let function = closure_arg(self, argument, &[parameter])?;
-                        all.extend(function.pre);
+                        let function = all.operand(self, function);
                         let out = result_of(&function.ty);
                         let f = function.js;
                         match method {
@@ -1750,7 +1893,7 @@ impl Cx<'_> {
 
     fn option_combinator(
         &mut self,
-        mut all: Vec<String>,
+        mut all: Seq,
         r: &str,
         inner: Ty,
         method: &str,
@@ -1762,23 +1905,21 @@ impl Cx<'_> {
             "map" | "and_then" | "filter" | "is_some_and" | "is_none_or" => {
                 let Some(argument) = args.next() else { return Err(()) };
                 let function = closure_arg(self, argument, std::slice::from_ref(&inner))?;
-                all.extend(function.pre);
+                let function = all.operand(self, function);
                 let f = function.js;
                 let out = result_of(&function.ty);
                 Ok(match method {
-                    "map" => seq(
-                        all,
+                    "map" => all.finish(
                         format!("({r} === null ? null : {f}({r}))"),
                         Ty::Opt(Box::new(out)),
                     ),
-                    "and_then" => seq(all, format!("({r} === null ? null : {f}({r}))"), out),
-                    "filter" => seq(
-                        all,
+                    "and_then" => all.finish(format!("({r} === null ? null : {f}({r}))"), out),
+                    "filter" => all.finish(
                         format!("({r} !== null && {f}({r}) ? {r} : null)"),
                         Ty::Opt(Box::new(inner)),
                     ),
-                    "is_some_and" => seq(all, format!("({r} !== null && {f}({r}))"), Ty::Bool),
-                    _ => seq(all, format!("({r} === null || {f}({r}))"), Ty::Bool),
+                    "is_some_and" => all.finish(format!("({r} !== null && {f}({r}))"), Ty::Bool),
+                    _ => all.finish(format!("({r} === null || {f}({r}))"), Ty::Bool),
                 })
             }
             "map_or" | "map_or_else" => {
@@ -1791,12 +1932,11 @@ impl Cx<'_> {
                     closure_arg(self, default, &[])?
                 };
                 let function = closure_arg(self, function, &[inner])?;
-                all.extend(default.pre);
-                all.extend(function.pre);
+                let default = all.operand(self, default);
+                let function = all.operand(self, function);
                 let fallback =
                     if method == "map_or" { default.js } else { format!("{}()", default.js) };
-                Ok(seq(
-                    all,
+                Ok(all.finish(
                     format!("({r} === null ? {fallback} : {}({r}))", function.js),
                     result_of(&function.ty),
                 ))
@@ -1808,11 +1948,10 @@ impl Cx<'_> {
                 } else {
                     closure_arg(self, argument, &[])?
                 };
-                all.extend(error.pre);
+                let error = all.operand(self, error);
                 let value = if method == "ok_or" { error.js } else { format!("{}()", error.js) };
                 let error_ty = if method == "ok_or" { error.ty } else { result_of(&error.ty) };
-                Ok(seq(
-                    all,
+                Ok(all.finish(
                     format!("({r} === null ? {{ Err: {value} }} : {{ Ok: {r} }})"),
                     Ty::Res(Box::new(inner), Box::new(error_ty)),
                 ))
@@ -1824,19 +1963,17 @@ impl Cx<'_> {
                 } else {
                     self.expr(argument, None)?
                 };
-                all.extend(other.pre);
+                let other = all.operand(self, other);
                 let o = if method == "or_else" { format!("{}()", other.js) } else { other.js };
                 Ok(match method {
                     "or" | "or_else" => {
-                        seq(all, format!("({r} !== null ? {r} : {o})"), Ty::Opt(Box::new(inner)))
+                        all.finish(format!("({r} !== null ? {r} : {o})"), Ty::Opt(Box::new(inner)))
                     }
-                    "xor" => seq(
-                        all,
+                    "xor" => all.finish(
                         format!("(({r} === null) !== ({o} === null) ? ({r} ?? {o}) : null)"),
                         Ty::Opt(Box::new(inner)),
                     ),
-                    _ => seq(
-                        all,
+                    _ => all.finish(
                         format!("({r} !== null && {o} !== null ? [{r}, {o}] : null)"),
                         Ty::Opt(Box::new(Ty::Tuple(vec![inner, Ty::Opaque("_".into())]))),
                     ),
@@ -1849,7 +1986,7 @@ impl Cx<'_> {
     #[allow(clippy::too_many_arguments, reason = "a method's receiver, name, and call site")]
     fn vec_method(
         &mut self,
-        mut all: Vec<String>,
+        mut all: Seq,
         r: &str,
         element: Ty,
         method: &str,
@@ -1862,8 +1999,7 @@ impl Cx<'_> {
         macro_rules! args {
             ($($ty:expr),*) => {{
                 let expected = [$($ty),*];
-                let (pre, args, types) = arguments(self, &mut call.args, &expected)?;
-                all.extend(pre);
+                let (args, types) = arguments_once(self, &mut all, &mut call.args, &expected)?;
                 (args, types)
             }};
         }
@@ -1871,8 +2007,8 @@ impl Cx<'_> {
             if element.is_primitive() { format!("{a} === {b}") } else { format!("rn.eq({a}, {b})") }
         };
         Ok(match method {
-            "len" => seq(all, format!("{r}.length"), USIZE),
-            "is_empty" => seq(all, format!("({r}.length === 0)"), Ty::Bool),
+            "len" => all.finish(format!("{r}.length"), USIZE),
+            "is_empty" => all.finish(format!("({r}.length === 0)"), Ty::Bool),
             "push" => {
                 let (args, types) = args!(element.clone());
                 let copied = if self.module.is_copy(&types[0]) {
@@ -1880,111 +2016,123 @@ impl Cx<'_> {
                 } else {
                     args[0].clone()
                 };
-                all.push(format!("{r}.push({copied});"));
-                seq(all, "undefined", Ty::Unit)
+                all.statement(format!("{r}.push({copied});"));
+                all.finish("undefined", Ty::Unit)
             }
             "pop" => {
-                seq(all, format!("({r}.length ? {r}.pop() : null)"), Ty::Opt(Box::new(element)))
+                all.finish(format!("({r}.length ? {r}.pop() : null)"), Ty::Opt(Box::new(element)))
             }
             "insert" => {
                 let (args, _) = args!(USIZE, element.clone());
-                all.push(format!("rn.vecInsert({r}, {}, {});", args[0], args[1]));
-                seq(all, "undefined", Ty::Unit)
+                all.statement(format!("rn.vecInsert({r}, {}, {});", args[0], args[1]));
+                all.finish("undefined", Ty::Unit)
             }
             "remove" => {
                 let (args, _) = args!(USIZE);
-                seq(all, format!("rn.vecRemove({r}, {})", args[0]), element)
+                all.finish(format!("rn.vecRemove({r}, {})", args[0]), element)
             }
             "swap_remove" => {
                 let (args, _) = args!(USIZE);
-                seq(all, format!("rn.swapRemove({r}, {})", args[0]), element)
+                all.finish(format!("rn.swapRemove({r}, {})", args[0]), element)
             }
             "clear" => {
-                all.push(format!("{r}.length = 0;"));
-                seq(all, "undefined", Ty::Unit)
+                all.statement(format!("{r}.length = 0;"));
+                all.finish("undefined", Ty::Unit)
             }
             "truncate" => {
                 let (args, _) = args!(USIZE);
-                all.push(format!("if ({r}.length > {0}) {r}.length = {0};", args[0]));
-                seq(all, "undefined", Ty::Unit)
+                all.statement(format!("if ({r}.length > {0}) {r}.length = {0};", args[0]));
+                all.finish("undefined", Ty::Unit)
             }
             "contains" => {
                 let (args, _) = args!(element.clone());
                 let test = eq(&element, "x", &args[0]);
-                seq(all, format!("{r}.some((x) => {test})"), Ty::Bool)
+                all.finish(format!("{r}.some((x) => {test})"), Ty::Bool)
             }
             "get" => {
                 let (args, _) = args!(USIZE);
-                seq(
-                    all,
+                all.finish(
                     format!("({0} < {r}.length ? {r}[{0}] : null)", args[0]),
                     Ty::Opt(Box::new(element)),
                 )
             }
             "get_mut" => {
                 let (args, _) = args!(USIZE);
-                seq(
-                    all,
+                all.finish(
                     format!("({0} < {r}.length ? {r}[{0}] : null)", args[0]),
                     Ty::Opt(Box::new(element)),
                 )
             }
             "first" => {
-                seq(all, format!("({r}.length ? {r}[0] : null)"), Ty::Opt(Box::new(element)))
+                all.finish(format!("({r}.length ? {r}[0] : null)"), Ty::Opt(Box::new(element)))
             }
-            "last" => seq(
-                all,
+            "last" => all.finish(
                 format!("({r}.length ? {r}[{r}.length - 1] : null)"),
                 Ty::Opt(Box::new(element)),
             ),
             "sort" | "sort_unstable" => {
-                all.push(format!("{r}.sort(rn.cmp);"));
-                seq(all, "undefined", Ty::Unit)
+                if !orderable(&element) {
+                    return self.fail(
+                        span,
+                        &format!("`.{method}()` of {element}"),
+                        crate::items::ORDER_REFUSAL,
+                    );
+                }
+                all.statement(format!("{r}.sort(rn.cmp);"));
+                all.finish("undefined", Ty::Unit)
             }
             "sort_by_key" | "sort_unstable_by_key" | "sort_by_cached_key" => {
                 let Some(argument) = call.args.first_mut() else { return Err(()) };
                 let key = closure_arg(self, argument, &[element])?;
-                all.extend(key.pre);
-                all.push(format!(
+                let key_ty = result_of(&key.ty);
+                if !orderable(&key_ty) && !matches!(key_ty, Ty::Opaque(_)) {
+                    return self.fail(
+                        span,
+                        &format!("`.{method}()` by {key_ty}"),
+                        crate::items::ORDER_REFUSAL,
+                    );
+                }
+                let key = all.operand(self, key);
+                all.statement(format!(
                     "{{ const k = {}; {r}.sort((a, b) => rn.cmp(k(a), k(b))); }}",
                     key.js
                 ));
-                seq(all, "undefined", Ty::Unit)
+                all.finish("undefined", Ty::Unit)
             }
             "sort_by" | "sort_unstable_by" => {
                 let Some(argument) = call.args.first_mut() else { return Err(()) };
                 let compare = closure_arg(self, argument, &[element.clone(), element])?;
-                all.extend(compare.pre);
-                all.push(format!("{r}.sort({});", compare.js));
-                seq(all, "undefined", Ty::Unit)
+                let compare = all.operand(self, compare);
+                all.statement(format!("{r}.sort({});", compare.js));
+                all.finish("undefined", Ty::Unit)
             }
             "reverse" => {
-                all.push(format!("{r}.reverse();"));
-                seq(all, "undefined", Ty::Unit)
+                all.statement(format!("{r}.reverse();"));
+                all.finish("undefined", Ty::Unit)
             }
             "retain" => {
                 let Some(argument) = call.args.first_mut() else { return Err(()) };
                 let keep = closure_arg(self, argument, &[element])?;
-                all.extend(keep.pre);
-                all.push(format!("rn.retain({r}, {});", keep.js));
-                seq(all, "undefined", Ty::Unit)
+                let keep = all.operand(self, keep);
+                all.statement(format!("rn.retain({r}, {});", keep.js));
+                all.finish("undefined", Ty::Unit)
             }
             "dedup" => {
-                all.push(format!("rn.dedup({r});"));
-                seq(all, "undefined", Ty::Unit)
+                all.statement(format!("rn.dedup({r});"));
+                all.finish("undefined", Ty::Unit)
             }
             "extend" | "append" | "extend_from_slice" => {
                 let (args, _) = args!(Ty::Vec(Box::new(element)));
-                all.push(format!("{r}.push(...rn.clone([...{}]));", args[0]));
+                all.statement(format!("{r}.push(...rn.clone([...{}]));", args[0]));
                 if method == "append" {
-                    all.push(format!("{}.length = 0;", args[0]));
+                    all.statement(format!("{}.length = 0;", args[0]));
                 }
-                seq(all, "undefined", Ty::Unit)
+                all.finish("undefined", Ty::Unit)
             }
             "swap" => {
                 let (args, _) = args!(USIZE, USIZE);
-                all.push(format!("rn.swap({r}, {}, {});", args[0], args[1]));
-                seq(all, "undefined", Ty::Unit)
+                all.statement(format!("rn.swap({r}, {}, {});", args[0], args[1]));
+                all.finish("undefined", Ty::Unit)
             }
             "join" | "concat" if element == Ty::Str => {
                 let (args, _) = if method == "join" {
@@ -1992,16 +2140,16 @@ impl Cx<'_> {
                 } else {
                     (vec!["\"\"".to_owned()], Vec::new())
                 };
-                seq(all, format!("{r}.join({})", args[0]), Ty::Str)
+                all.finish(format!("{r}.join({})", args[0]), Ty::Str)
             }
-            "to_vec" | "into_vec" => seq(all, format!("rn.clone({r})"), vec),
+            "to_vec" | "into_vec" => all.finish(format!("rn.clone({r})"), vec),
             "iter" | "iter_mut" | "into_iter" | "drain" => {
                 if method == "drain" {
                     let taken = self.temp();
-                    all.push(format!("const {taken} = {r}.splice(0);"));
-                    return Ok(seq(all, taken, Ty::Iter(Box::new(element))));
+                    all.statement(format!("const {taken} = {r}.splice(0);"));
+                    return Ok(all.finish(taken, Ty::Iter(Box::new(element))));
                 }
-                seq(all, format!("[...{r}]"), Ty::Iter(Box::new(element)))
+                all.finish(format!("[...{r}]"), Ty::Iter(Box::new(element)))
             }
             _ => {
                 return self.iter_method(
@@ -2021,7 +2169,7 @@ impl Cx<'_> {
     #[allow(clippy::too_many_arguments, reason = "a method's receiver, name, and call site")]
     fn iter_method(
         &mut self,
-        mut all: Vec<String>,
+        mut all: Seq,
         r: &str,
         element: Ty,
         method: &str,
@@ -2030,21 +2178,33 @@ impl Cx<'_> {
         expect: Option<&Ty>,
         span: Span,
     ) -> R<V> {
+        // Iterators are arrays, built eagerly: a consumer that stops early
+        // would have run a closure adapter's closure on items Rust never
+        // reaches (L7-F12).
+        if SHORT_CIRCUIT.contains(&method) {
+            if let Some(adapter) = closure_adapter_upstream(&call.receiver) {
+                return self.fail(
+                    span,
+                    &format!("`.{method}()` after `.{adapter}()`"),
+                    "iterators run eagerly in the browser, so the closure would run on every item; \
+                     put the `.{method}()` first, or collect before it",
+                );
+            }
+        }
         let iter = |ty: Ty| Ty::Iter(Box::new(ty));
-        let mut function = |cx: &mut Self, params: &[Ty], all: &mut Vec<String>| -> R<V> {
+        let mut function = |cx: &mut Self, params: &[Ty], all: &mut Seq| -> R<V> {
             let Some(argument) = call.args.first_mut() else { return Err(()) };
             let value = closure_arg(cx, argument, params)?;
-            all.extend(value.pre.clone());
-            Ok(value)
+            Ok(all.operand(cx, value))
         };
         Ok(match method {
             "map" => {
                 let f = function(self, &[element], &mut all)?;
-                seq(all, format!("{r}.map({})", f.js), iter(result_of(&f.ty)))
+                all.finish(format!("{r}.map({})", f.js), iter(result_of(&f.ty)))
             }
             "filter" => {
                 let f = function(self, std::slice::from_ref(&element), &mut all)?;
-                seq(all, format!("{r}.filter({})", f.js), iter(element))
+                all.finish(format!("{r}.filter({})", f.js), iter(element))
             }
             "filter_map" => {
                 let f = function(self, &[element], &mut all)?;
@@ -2052,13 +2212,12 @@ impl Cx<'_> {
                     Ty::Opt(inner) => *inner,
                     other => other,
                 };
-                seq(all, format!("{r}.map({}).filter((x) => x !== null)", f.js), iter(out))
+                all.finish(format!("{r}.map({}).filter((x) => x !== null)", f.js), iter(out))
             }
             "flat_map" | "flatten" => {
                 if method == "flatten" {
                     let inner = element.element().unwrap_or(Ty::Opaque("_".into()));
-                    return Ok(seq(
-                        all,
+                    return Ok(all.finish(
                         format!(
                             "{r}.flatMap((x) => (x === null ? [] : Array.isArray(x) ? x : [x]))"
                         ),
@@ -2067,8 +2226,7 @@ impl Cx<'_> {
                 }
                 let f = function(self, &[element], &mut all)?;
                 let out = result_of(&f.ty).element().unwrap_or(Ty::Opaque("_".into()));
-                seq(
-                    all,
+                all.finish(
                     format!(
                         "{r}.flatMap((x) => {{ const y = ({})(x); return y === null ? [] : Array.isArray(y) ? y : [y]; }})",
                         f.js
@@ -2076,63 +2234,76 @@ impl Cx<'_> {
                     iter(out),
                 )
             }
-            "enumerate" => seq(
-                all,
+            "enumerate" => all.finish(
                 format!("{r}.map((x, i) => [i, x])"),
                 iter(Ty::Tuple(vec![USIZE, element])),
             ),
-            "rev" => seq(all, format!("[...{r}].reverse()"), iter(element)),
+            "rev" => all.finish(format!("[...{r}].reverse()"), iter(element)),
             "skip" | "take" => {
-                let (pre, args, _) = arguments(self, &mut call.args, &[USIZE])?;
-                all.extend(pre);
+                let (args, _) = arguments_once(self, &mut all, &mut call.args, &[USIZE])?;
                 let js = if method == "skip" {
                     format!("{r}.slice({})", args[0])
                 } else {
                     format!("{r}.slice(0, {})", args[0])
                 };
-                seq(all, js, iter(element))
+                all.finish(js, iter(element))
             }
             "step_by" => {
-                let (pre, args, _) = arguments(self, &mut call.args, &[USIZE])?;
-                all.extend(pre);
-                seq(all, format!("{r}.filter((_, i) => i % {} === 0)", args[0]), iter(element))
+                let (args, _) = arguments_once(self, &mut all, &mut call.args, &[USIZE])?;
+                all.finish(format!("rn.stepBy({r}, {})", args[0]), iter(element))
             }
             "chain" => {
-                let (pre, args, _) = arguments(self, &mut call.args, &[iter(element.clone())])?;
-                all.extend(pre);
-                seq(all, format!("[...{r}, ...{}]", args[0]), iter(element))
+                let (args, _) =
+                    arguments_once(self, &mut all, &mut call.args, &[iter(element.clone())])?;
+                all.finish(format!("[...{r}, ...{}]", args[0]), iter(element))
             }
             "zip" => {
-                let (pre, args, types) = arguments(self, &mut call.args, &[])?;
-                all.extend(pre);
+                let (args, types) = arguments_once(self, &mut all, &mut call.args, &[])?;
                 let other = types[0].element().unwrap_or(Ty::Opaque("_".into()));
-                seq(
-                    all,
+                all.finish(
                     format!("rn.zip({r}, [...{}])", args[0]),
                     iter(Ty::Tuple(vec![element, other])),
                 )
             }
-            "count" => seq(all, format!("{r}.length"), USIZE),
+            "count" => all.finish(format!("{r}.length"), USIZE),
             "sum" | "product" => {
                 let js = match &element {
-                    Ty::Int(kind) => format!("rn.{method}({r}, {})", self.kind_js(*kind)),
+                    Ty::Int(kind) => {
+                        checked_receiver(call);
+                        format!("rn.{method}({r}, {})", self.kind_js(*kind))
+                    }
                     _ => format!("rn.{method}({r}, null)"),
                 };
                 let ty = match (&element, expect) {
                     (Ty::Opaque(_), Some(expect)) => expect.clone(),
                     _ => element,
                 };
-                seq(all, js, ty)
+                all.finish(js, ty)
             }
-            "min" | "max" => seq(
-                all,
-                format!("rn.minMax({r}, {})", if method == "max" { 1 } else { -1 }),
-                Ty::Opt(Box::new(element)),
-            ),
+            "min" | "max" => {
+                if !orderable(&element) {
+                    return self.fail(
+                        span,
+                        &format!("`.{method}()` of {element}"),
+                        crate::items::ORDER_REFUSAL,
+                    );
+                }
+                all.finish(
+                    format!("rn.minMax({r}, {})", if method == "max" { 1 } else { -1 }),
+                    Ty::Opt(Box::new(element)),
+                )
+            }
             "min_by_key" | "max_by_key" => {
                 let f = function(self, std::slice::from_ref(&element), &mut all)?;
-                seq(
-                    all,
+                let key_ty = result_of(&f.ty);
+                if !orderable(&key_ty) && !matches!(key_ty, Ty::Opaque(_)) {
+                    return self.fail(
+                        span,
+                        &format!("`.{method}()` by {key_ty}"),
+                        crate::items::ORDER_REFUSAL,
+                    );
+                }
+                all.finish(
                     format!(
                         "rn.byKey({r}, {}, {})",
                         f.js,
@@ -2143,26 +2314,23 @@ impl Cx<'_> {
             }
             "any" | "all" => {
                 let f = function(self, &[element], &mut all)?;
-                seq(
-                    all,
+                all.finish(
                     format!("{r}.{}({})", if method == "any" { "some" } else { "every" }, f.js),
                     Ty::Bool,
                 )
             }
             "find" => {
                 let f = function(self, std::slice::from_ref(&element), &mut all)?;
-                seq(all, format!("({r}.find({}) ?? null)", f.js), Ty::Opt(Box::new(element)))
+                all.finish(format!("({r}.find({}) ?? null)", f.js), Ty::Opt(Box::new(element)))
             }
             "position" => {
                 let f = function(self, &[element], &mut all)?;
-                seq(all, format!("rn.position({r}, {})", f.js), Ty::Opt(Box::new(USIZE)))
+                all.finish(format!("rn.position({r}, {})", f.js), Ty::Opt(Box::new(USIZE)))
             }
-            "last" => seq(all, format!("rn.lastOf({r})"), Ty::Opt(Box::new(element))),
+            "last" => all.finish(format!("rn.lastOf({r})"), Ty::Opt(Box::new(element))),
             "nth" => {
-                let (pre, args, _) = arguments(self, &mut call.args, &[USIZE])?;
-                all.extend(pre);
-                seq(
-                    all,
+                let (args, _) = arguments_once(self, &mut all, &mut call.args, &[USIZE])?;
+                all.finish(
                     format!("({0} < {r}.length ? {r}[{0}] : null)", args[0]),
                     Ty::Opt(Box::new(element)),
                 )
@@ -2174,31 +2342,31 @@ impl Cx<'_> {
                 };
                 let initial = self.expr(initial, expect)?;
                 let step = closure_arg(self, step, &[initial.ty.clone(), element])?;
-                all.extend(initial.pre);
-                all.extend(step.pre);
-                seq(all, format!("{r}.reduce({}, {})", step.js, initial.js), initial.ty)
+                let initial = all.operand(self, initial);
+                let step = all.operand(self, step);
+                all.finish(format!("{r}.reduce({}, {})", step.js, initial.js), initial.ty)
             }
             "for_each" => {
                 let f = function(self, &[element], &mut all)?;
-                all.push(format!("{r}.forEach({});", f.js));
-                seq(all, "undefined", Ty::Unit)
+                all.statement(format!("{r}.forEach({});", f.js));
+                all.finish("undefined", Ty::Unit)
             }
             "cloned" | "copied" => {
                 if element.is_primitive() {
-                    seq(all, r.to_owned(), iter(element))
+                    all.finish(r.to_owned(), iter(element))
                 } else {
-                    seq(all, format!("rn.clone({r})"), iter(element))
+                    all.finish(format!("rn.clone({r})"), iter(element))
                 }
             }
-            "iter" | "into_iter" | "by_ref" | "peekable" => seq(all, r.to_owned(), iter(element)),
+            "iter" | "into_iter" | "by_ref" | "peekable" => all.finish(r.to_owned(), iter(element)),
             "collect" => {
                 let target =
                     turbofish.first().map(|ty| self.module.read(ty)).or_else(|| expect.cloned());
                 match target {
-                    Some(Ty::Str) => seq(all, format!("{r}.join(\"\")"), Ty::Str),
+                    Some(Ty::Str) => all.finish(format!("{r}.join(\"\")"), Ty::Str),
                     Some(Ty::Vec(inner)) => {
                         let inner = if matches!(*inner, Ty::Opaque(_)) { element } else { *inner };
-                        seq(all, r.to_owned(), Ty::Vec(Box::new(inner)))
+                        all.finish(r.to_owned(), Ty::Vec(Box::new(inner)))
                     }
                     Some(Ty::Opt(_)) | Some(Ty::Res(..)) => {
                         return self.fail(
@@ -2207,15 +2375,14 @@ impl Cx<'_> {
                             "collect into a `Vec` and check it",
                         );
                     }
-                    _ => seq(all, r.to_owned(), Ty::Vec(Box::new(element))),
+                    _ => all.finish(r.to_owned(), Ty::Vec(Box::new(element))),
                 }
             }
-            "len" => seq(all, format!("{r}.length"), USIZE),
-            "is_empty" => seq(all, format!("({r}.length === 0)"), Ty::Bool),
+            "len" => all.finish(format!("{r}.length"), USIZE),
+            "is_empty" => all.finish(format!("({r}.length === 0)"), Ty::Bool),
             "join" => {
-                let (pre, args, _) = arguments(self, &mut call.args, &[Ty::Str])?;
-                all.extend(pre);
-                seq(all, format!("{r}.join({})", args[0]), Ty::Str)
+                let (args, _) = arguments_once(self, &mut all, &mut call.args, &[Ty::Str])?;
+                all.finish(format!("{r}.join({})", args[0]), Ty::Str)
             }
             _ => {
                 return self.fail(
@@ -2229,7 +2396,7 @@ impl Cx<'_> {
 
     fn node_method(
         &mut self,
-        mut all: Vec<String>,
+        mut all: Seq,
         r: &str,
         method: &str,
         call: &mut syn::ExprMethodCall,
@@ -2255,16 +2422,15 @@ impl Cx<'_> {
                 );
             }
         };
-        let (pre, args, _) = arguments(self, &mut call.args, &expected)?;
-        all.extend(pre);
+        let (args, _) = arguments_once(self, &mut all, &mut call.args, &expected)?;
         let mut list = vec![r.to_owned()];
         list.extend(args);
-        Ok(seq(all, format!("rn.{function}({})", list.join(", ")), Ty::Node))
+        Ok(all.finish(format!("rn.{function}({})", list.join(", ")), Ty::Node))
     }
 
     fn builder_method(
         &mut self,
-        mut all: Vec<String>,
+        mut all: Seq,
         r: &str,
         ty: &Ty,
         method: &str,
@@ -2376,13 +2542,12 @@ impl Cx<'_> {
                 );
             }
         };
-        let (pre, args, _) = arguments(self, &mut call.args, &expected)?;
-        all.extend(pre);
+        let (args, _) = arguments_once(self, &mut all, &mut call.args, &expected)?;
         let mut js = js;
         for (index, argument) in args.iter().enumerate().rev() {
             js = js.replace(&format!("${index}"), argument);
         }
-        Ok(seq(all, js, ty.clone()))
+        Ok(all.finish(js, ty.clone()))
     }
 
     // ------------------------------------------------------------ macros ----
@@ -2456,10 +2621,10 @@ impl Cx<'_> {
             "println" | "print" | "eprintln" | "eprint" => {
                 let (value, tokens) = self.format_args(mac.mac.tokens.clone(), span)?;
                 mac.mac.tokens = tokens;
-                let mut pre = value.pre;
                 let log = if name.starts_with('e') { "console.error" } else { "console.log" };
-                pre.push(format!("{log}({});", value.js));
-                Ok(seq(pre, "undefined", Ty::Unit))
+                let mut all = Seq::new();
+                all.add(self, value);
+                Ok(all.finish_statement(|a| format!("{log}({});", a[0])))
             }
             "panic" | "unreachable" | "todo" | "unimplemented" => {
                 let (value, tokens) = if mac.mac.tokens.is_empty() {
@@ -2478,9 +2643,11 @@ impl Cx<'_> {
                     self.format_args(mac.mac.tokens.clone(), span)?
                 };
                 mac.mac.tokens = tokens;
-                let mut pre = value.pre;
-                pre.push(format!("rn.panic({});", value.js));
-                Ok(seq(pre, "undefined", expect.cloned().unwrap_or(Ty::Unit)))
+                let mut all = Seq::new();
+                all.add(self, value);
+                let statement = format!("rn.panic({});", all.get(0));
+                all.statement(statement);
+                Ok(all.finish("undefined", expect.cloned().unwrap_or(Ty::Unit)))
             }
             "assert" | "debug_assert" | "assert_eq" | "debug_assert_eq" | "assert_ne"
             | "debug_assert_ne" => {
@@ -2498,40 +2665,85 @@ impl Cx<'_> {
                 if args.len() < count {
                     return Err(());
                 }
-                let mut pre = Vec::new();
-                let mut values = Vec::new();
+                // The operands are read once each, in order; the message is
+                // formatted only when the assertion fails, as in Rust.
+                let mut pre = Seq::new();
+                let mut types = Vec::new();
                 for arg in args.iter_mut().take(count) {
                     let value = self.expr(arg, None)?;
-                    pre.extend(value.pre.clone());
-                    values.push(value);
+                    types.push(value.ty.clone());
+                    pre.add_once(self, value);
                 }
+                let values = pre.operands().to_vec();
                 let test = if pairwise {
-                    let equal = if values[0].ty.is_primitive() {
-                        format!("{} === {}", values[0].js, values[1].js)
+                    let equal = if types[0].is_primitive() {
+                        format!("{} === {}", values[0], values[1])
                     } else {
-                        format!("rn.eq({}, {})", values[0].js, values[1].js)
+                        format!("rn.eq({}, {})", values[0], values[1])
                     };
                     if name.contains("_ne") { format!("!({equal})") } else { equal }
                 } else {
-                    values[0].js.clone()
+                    values[0].clone()
                 };
-                let message = if args.len() > count {
+                let custom = if args.len() > count {
                     let rest: TokenStream = {
                         let rest = &args[count..];
                         quote!(#(#rest),*)
                     };
                     let (message, tokens) = self.format_args(rest, span)?;
-                    pre.extend(message.pre);
                     let rewritten = &args[..count];
                     mac.mac.tokens = quote!(#(#rewritten),*, #tokens);
-                    message.js
+                    Some(self.capture(|cx| {
+                        let js = cx.flush(message);
+                        cx.w.line(&format!("$message = {js};"), None);
+                    }))
                 } else {
                     let rewritten = &args;
                     mac.mac.tokens = quote!(#(#rewritten),*);
-                    string(&format!("assertion failed: {}", quote!(#(#args),*)))
+                    None
                 };
-                pre.push(format!("if (!({test})) rn.panic({message});"));
-                Ok(seq(pre, "undefined", Ty::Unit))
+                // Rust's message: the condition's text for `assert!`; for
+                // the pairwise ones the operator and both operands' `Debug`.
+                let head = if pairwise {
+                    let op = if name.contains("_ne") { "!=" } else { "==" };
+                    format!("assertion `left {op} right` failed")
+                } else {
+                    format!("assertion failed: {}", quote!(#(#args),*))
+                };
+                let mut body = String::new();
+                match &custom {
+                    Some(format) => {
+                        body.push_str("let $message;\n");
+                        body.push_str(format);
+                        if pairwise {
+                            body.push_str(
+                                &["$message = ", &string(&head), " + \": \" + $message;\n"]
+                                    .concat(),
+                            );
+                        }
+                    }
+                    None => {
+                        body.push_str(&["const $message = ", &string(&head), ";\n"].concat());
+                    }
+                }
+                if pairwise {
+                    let left = self.debug_js(&values[0], &types[0], span)?;
+                    let right = self.debug_js(&values[1], &types[1], span)?;
+                    body.push_str(
+                        &[
+                            "rn.panic($message + \"\\n  left: \" + ",
+                            &left,
+                            " + \"\\n right: \" + ",
+                            &right,
+                            ");",
+                        ]
+                        .concat(),
+                    );
+                } else {
+                    body.push_str("rn.panic($message);");
+                }
+                pre.statement(format!("if (!({test})) {{\n{body}\n}}"));
+                Ok(pre.finish("undefined", Ty::Unit))
             }
             "vec" => {
                 let tokens = mac.mac.tokens.clone();
@@ -2588,11 +2800,15 @@ impl Cx<'_> {
                     }
                 };
                 let value = self.expr(&mut scrutinee, None)?;
-                let mut pre = value.pre;
+                let ty = value.ty.clone();
                 let target = self.temp();
-                pre.push(format!("const {target} = {};", value.js));
+                let head = self.capture(|cx| {
+                    let js = cx.flush(value);
+                    cx.w.line(&format!("const {target} = {js};"), None);
+                });
+                let mut pre = vec![head];
                 self.push_scope();
-                let (test, bindings) = self.pattern(&pat, &target, &value.ty)?;
+                let (test, bindings) = self.pattern(&pat, &target, &ty)?;
                 let result = self.temp();
                 pre.push(format!("let {result} = false;"));
                 let test = test.unwrap_or_else(|| "true".into());
@@ -2608,12 +2824,11 @@ impl Cx<'_> {
                 match &mut guard {
                     Some(guard) => {
                         let guard_value = self.expr(guard, Some(&Ty::Bool))?;
-                        inner.push_str(&guard_value.pre.join("\n"));
-                        #[expect(
-                            clippy::let_underscore_must_use,
-                            reason = "formatting into a `String` cannot fail"
-                        )]
-                        let _ = write!(inner, "\n{result} = {};", guard_value.js);
+                        let guard_text = self.capture(|cx| {
+                            let js = cx.flush(guard_value);
+                            cx.w.line(&format!("{result} = {js};"), None);
+                        });
+                        inner.push_str(&guard_text);
                     }
                     None => {
                         #[expect(
@@ -2672,13 +2887,17 @@ impl Cx<'_> {
             Ok(pieces) => pieces,
             Err(message) => return self.fail(literal.span(), "this format string", &message),
         };
-        let mut pre = Vec::new();
-        let mut values: Vec<V> = Vec::new();
+        // Each argument is evaluated once, in order, however often and in
+        // whatever order the pieces use it.
+        let mut pre = Seq::new();
+        let mut types = Vec::new();
         for (_, arg) in &mut args {
             let value = self.expr(arg, None)?;
-            pre.extend(value.pre.clone());
-            values.push(value);
+            types.push(value.ty.clone());
+            pre.add_once(self, value);
         }
+        let values: Vec<V> =
+            pre.operands().iter().zip(types).map(|(js, ty)| V::new(js.clone(), ty)).collect();
         let mut parts = Vec::new();
         let mut next = 0;
         for piece in pieces {
@@ -2726,7 +2945,13 @@ impl Cx<'_> {
             None => quote!(#expr),
         });
         let _ = span;
-        Ok((seq(pre, format!("({js})"), Ty::Str), quote!(#literal #(, #rewritten)*)))
+        Ok((pre.finish(format!("({js})"), Ty::Str), quote!(#literal #(, #rewritten)*)))
+    }
+
+    /// `{:?}` of a value already read: an assertion's operands.
+    fn debug_js(&mut self, js: &str, ty: &Ty, span: Span) -> R<String> {
+        let spec = Spec { kind: "?".into(), ..Spec::default() };
+        self.format_one(&V::new(js, ty.clone()), &spec, span)
     }
 
     fn format_one(&mut self, value: &V, spec: &Spec, span: Span) -> R<String> {
@@ -2997,18 +3222,22 @@ pub fn framework_struct(
         _ => {
             // Data from outside the module, written field by field: an
             // object with the fields as named (serde's default shape).
-            let mut pre = Vec::new();
-            let mut fields = Vec::new();
+            let mut pre = Seq::new();
+            let mut members = Vec::new();
             for field in &mut literal.fields {
                 let syn::Member::Named(member) = &field.member else {
                     return cx.fail(field.span(), "a numbered field", "name the field");
                 };
-                let member = member.to_string();
+                members.push(member.to_string());
                 let value = cx.expr(&mut field.expr, None)?;
                 let value = cx.copy_if_place(&field.expr, value);
-                pre.extend(value.pre);
-                fields.push(format!("{}: {}", string(&member), value.js));
+                pre.add(cx, value);
             }
+            let fields: Vec<String> = members
+                .iter()
+                .zip(pre.operands())
+                .map(|(member, js)| format!("{}: {js}", string(member)))
+                .collect();
             if literal.rest.is_some() {
                 return cx.fail(
                     span,
@@ -3017,15 +3246,14 @@ pub fn framework_struct(
                 );
             }
             let _ = expect;
-            return Ok(seq(
-                pre,
-                format!("{{ {} }}", fields.join(", ")),
-                Ty::Opaque(name.to_owned()),
-            ));
+            return Ok(
+                pre.finish(format!("{{ {} }}", fields.join(", ")), Ty::Opaque(name.to_owned()))
+            );
         }
     };
-    let mut pre = Vec::new();
-    let mut values = Vec::new();
+    // Fields in written order, then `..base` (F29), as Rust evaluates them.
+    let mut pre = Seq::new();
+    let mut members = Vec::new();
     for field in &mut literal.fields {
         let syn::Member::Named(member) = &field.member else {
             return cx.fail(field.span(), "a numbered field", "name the field");
@@ -3038,17 +3266,23 @@ pub fn framework_struct(
                 &format!("`{name}` has no such field"),
             );
         };
-        let value = cx.expr(&mut field.expr, Some(field_ty))?;
-        pre.extend(value.pre);
-        let js = if *field_ty == Ty::Str {
-            format!("String({})", value.js)
-        } else if matches!(field_ty, Ty::Vec(_)) {
-            format!("[...{}].map((x) => x)", value.js)
-        } else {
-            value.js
-        };
-        values.push(format!("{member}: {js}"));
+        let field_ty = field_ty.clone();
+        let value = cx.expr(&mut field.expr, Some(&field_ty))?;
+        let value = value.map(|js| {
+            if field_ty == Ty::Str {
+                format!("String({js})")
+            } else if matches!(field_ty, Ty::Vec(_)) {
+                format!("[...{js}].map((x) => x)")
+            } else {
+                js.to_owned()
+            }
+        });
+        pre.add(cx, value);
+        members.push(member);
     }
+    pre.settle(cx);
+    let values: Vec<String> =
+        members.iter().zip(pre.operands()).map(|(member, js)| format!("{member}: {js}")).collect();
     let object = if let Some(rest) = &mut literal.rest {
         let base = if crate::expr::is_default_call(rest) {
             match cx.module.default_js(&ty, span) {
@@ -3060,8 +3294,8 @@ pub fn framework_struct(
             }
         } else {
             let value = cx.expr(rest, Some(&ty))?;
-            pre.extend(value.pre);
-            format!("rn.clone({})", value.js)
+            let index = pre.add(cx, value);
+            format!("rn.clone({})", pre.get(index))
         };
         format!("{{ ...{base}, {} }}", values.join(", "))
     } else {
@@ -3078,5 +3312,5 @@ pub fn framework_struct(
         Some(variant) => format!("{{ {}: {object} }}", string(&variant)),
         None => object,
     };
-    Ok(seq(pre, js, ty))
+    Ok(pre.finish(js, ty))
 }

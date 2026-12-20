@@ -1,0 +1,805 @@
+//! The client subset, generated (plan task 5.2, indicators L7.4, L7.9 and
+//! L7.13; L7-F4): a proptest strategy writes programs in the subset —
+//! integer arithmetic at every width's boundaries (64-bit ones past 2⁵³),
+//! division and remainder by zero and of negatives, float-to-integer casts,
+//! strings with non-ASCII, combining and astral characters, nested control
+//! flow, operands with side effects next to reads of the same place, `move`
+//! closures over mutated locals, struct update, and format flags. Each
+//! program is translated by `rustnative_webgen`; the Rust it rewrites is
+//! compiled with `rustc` (with `rustnative_web::client::rt`, the checked
+//! arithmetic it calls) and run natively, and the JavaScript it generates
+//! runs in Node with the browser runtime. The two results — the value, or
+//! the panic's message — must be equal, and a program the subset refuses is
+//! a failure too (the generator writes only what the subset documents).
+//!
+//! What the generated programs hold the translator to: evaluation order of
+//! operands with side effects (L7-F20), `move` closures copying what they
+//! capture (L7-F21), saturating float casts, integer `clamp` and an empty
+//! float sum (L7-F22, L7-F28), fields before `..base` (L7-F29), and the
+//! string, format, and overflow details of L7-F12 (`replace("")`, `lines`,
+//! `{:#010x}`, `{:+}` of NaN, `pow`, `step_by`, `Debug` of combining
+//! characters). Against b6d779b, 55 of the first 256 programs disagreed.
+//!
+//! `RUSTNATIVE_SUBSET_CASES` sets the number of programs (256 by default;
+//! `nightly.yml` runs 10 000) and `RUSTNATIVE_SUBSET_SEED` the seed, which a
+//! failure prints. Node is found as `tests/client_subset.rs` finds it
+//! (`RUSTNATIVE_NODE`, then `PATH`); CI sets `RUSTNATIVE_NODE_REQUIRED`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::needless_pass_by_value,
+    reason = "a generator and harness: a failed expectation is the test failing"
+)]
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use proptest::prelude::*;
+use proptest::strategy::ValueTree;
+use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+use quote::ToTokens;
+use serde_json::{Value, json};
+
+// ------------------------------------------------------------ programs ----
+
+/// The integer types the programs compute with, and the variable of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum K {
+    I32,
+    I64,
+    U8,
+    Usize,
+}
+
+impl K {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::U8 => "u8",
+            Self::Usize => "usize",
+        }
+    }
+    const fn var(self) -> &'static str {
+        match self {
+            Self::I32 => "a",
+            Self::I64 => "b",
+            Self::U8 => "c",
+            Self::Usize => "n",
+        }
+    }
+    const fn signed(self) -> bool {
+        matches!(self, Self::I32 | Self::I64)
+    }
+    #[rustfmt::skip]
+    fn literals(self) -> &'static [&'static str] {
+        match self {
+            Self::I32 => &[
+                "0", "1", "-1", "7", "-7", "2", "3", "-3", "10", "100", "46341", "65536",
+                "2147483647", "-2147483648", "2147483646", "-2147483647",
+            ],
+            Self::I64 => &[
+                "0", "1", "-1", "7", "-7", "3", "4294967296", "2147483648", "3037000499",
+                "9007199254740991", "-9007199254740991", "9007199254740990", "94906265",
+            ],
+            Self::U8 => &["0", "1", "2", "7", "16", "128", "254", "255"],
+            Self::Usize => &["0", "1", "2", "3", "5", "4294967295", "9007199254740991"],
+        }
+    }
+}
+
+const INTS: [K; 4] = [K::I32, K::I64, K::U8, K::Usize];
+
+const STRINGS: &[&str] = &[
+    "",
+    "abc",
+    "a",
+    "héllo wörld",
+    "e\u{301}",
+    "😀x",
+    "日本語",
+    " a b ",
+    "a\r\nb\n",
+    "ß",
+    "İ",
+    "Ab😀ß",
+    "ffi",
+    "aaa",
+];
+
+const FLOATS: &[&str] = &[
+    "0.0",
+    "-0.0",
+    "1.5",
+    "-1.5",
+    "2.0",
+    "0.5",
+    "2.5",
+    "-2.5",
+    "300.0",
+    "-1.0",
+    "3e9",
+    "1e20",
+    "255.5",
+    "0.1",
+    "1e300",
+    "-3e9",
+    "9007199254740993.0",
+    "1.0e-7",
+];
+
+fn pick(items: &'static [&'static str]) -> BoxedStrategy<String> {
+    proptest::sample::select(items).prop_map(str::to_owned).boxed()
+}
+
+fn int_literal(kind: K) -> BoxedStrategy<String> {
+    let name = kind.name();
+    prop_oneof![
+        // `-7i32.abs()` is `-(7i32.abs())`, which the translator must keep;
+        // but `-2147483648i32.abs()` negates an out-of-range literal, a
+        // compile error in Rust (`overflowing_literals`), so it is wrapped.
+        4 => pick(kind.literals()).prop_map(move |digits| {
+            if digits == "-2147483648" { format!("({digits}{name})") } else { format!("{digits}{name}") }
+        }),
+        1 => (0_u8..=50).prop_map(move |value| format!("{value}{name}")),
+    ]
+    .boxed()
+}
+
+fn string_literal() -> BoxedStrategy<String> {
+    pick(STRINGS).prop_map(|text| format!("{text:?}")).boxed()
+}
+
+/// An expression of integer type `kind`.
+fn int(kind: K, depth: u32) -> BoxedStrategy<String> {
+    let name = kind.name();
+    let leaf = prop_oneof![int_literal(kind), Just(kind.var().to_owned())].boxed();
+    if depth == 0 {
+        return leaf;
+    }
+    let sub = move || int(kind, depth - 1);
+    let mut options: Vec<(u32, BoxedStrategy<String>)> = vec![
+        (3, leaf),
+        (
+            6,
+            (sub(), proptest::sample::select(&["+", "-", "*", "/", "%"][..]), sub())
+                .prop_map(|(left, op, right)| format!("({left} {op} {right})"))
+                .boxed(),
+        ),
+        (
+            2,
+            (proptest::sample::select(&INTS[..]), any::<u32>())
+                .prop_flat_map(move |(from, _)| int(from, depth - 1))
+                .prop_map(move |from| format!("({from} as {name})"))
+                .boxed(),
+        ),
+        (2, float(depth - 1).prop_map(move |value| format!("({value} as {name})")).boxed()),
+        (1, (sub(), sub()).prop_map(|(a, b)| format!("{a}.min({b})")).boxed()),
+        (1, (sub(), sub()).prop_map(|(a, b)| format!("{a}.max({b})")).boxed()),
+        (1, (sub(), sub(), sub()).prop_map(|(a, lo, hi)| format!("{a}.clamp({lo}, {hi})")).boxed()),
+        (1, (sub(), 0_u32..40).prop_map(|(a, e)| format!("{a}.pow({e})")).boxed()),
+        (1, (sub(), sub()).prop_map(|(a, b)| format!("{a}.saturating_sub({b})")).boxed()),
+        (
+            1,
+            (sub(), sub(), sub())
+                .prop_map(|(a, b, c)| format!("{a}.checked_div({b}).unwrap_or({c})"))
+                .boxed(),
+        ),
+        (
+            2,
+            (bool_(depth - 1), sub(), sub())
+                .prop_map(|(c, t, e)| format!("(if {c} {{ {t} }} else {{ {e} }})"))
+                .boxed(),
+        ),
+        (
+            1,
+            (sub(), sub())
+                .prop_map(|(value, then)| format!("{{ let t = {value}; t + {then} }}"))
+                .boxed(),
+        ),
+    ];
+    if kind.signed() {
+        options.push((1, sub().prop_map(|a| format!("(-{a})")).boxed()));
+        options.push((1, sub().prop_map(|a| format!("{a}.abs()")).boxed()));
+        options.push((1, (sub(), sub()).prop_map(|(a, b)| format!("{a}.rem_euclid({b})")).boxed()));
+    }
+    match kind {
+        K::I32 => {
+            // Side effects on `v`, `a` and `w`, next to reads of them.
+            options.push((2, sub().prop_map(|e| format!("v.pop().unwrap_or({e})")).boxed()));
+            options.push((
+                2,
+                sub()
+                    .prop_map(|e| format!("(match v.pop() {{ Some(t) => t, None => {e} }})"))
+                    .boxed(),
+            ));
+            options.push((
+                1,
+                sub()
+                    .prop_map(|e| format!("(if let Some(t) = v.pop() {{ t }} else {{ {e} }})"))
+                    .boxed(),
+            ));
+            options.push((2, sub().prop_map(|e| format!("{{ a = {e}; a }}")).boxed()));
+            options.push((1, sub().prop_map(|e| format!("w.v.pop().unwrap_or({e})")).boxed()));
+            options.push((1, Just("w.n".to_owned()).boxed()));
+            options.push((1, Just("w.m".to_owned()).boxed()));
+            options.push((
+                2,
+                (sub(), sub())
+                    .prop_map(|(later, arg)| {
+                        format!("{{ let f = move |y: i32| a + y; a = {later}; f({arg}) }}")
+                    })
+                    .boxed(),
+            ));
+            options.push((1, Just("v.iter().sum::<i32>()".to_owned()).boxed()));
+            options.push((
+                1,
+                sub().prop_map(|e| format!("{{ let d = {e}; v.iter().take(1).map(|t| 100 / (t - d)).sum::<i32>() }}"))
+                    .boxed(),
+            ));
+            options.push((
+                1,
+                Just("v.iter().copied().fold(0i32, |acc, t| acc + t)".to_owned()).boxed(),
+            ));
+        }
+        K::I64 => {
+            options.push((1, Just("v.iter().map(|t| *t as i64).sum::<i64>()".to_owned()).boxed()));
+        }
+        K::Usize => {
+            options.push((2, Just("s.len()".to_owned()).boxed()));
+            options.push((2, Just("s.chars().count()".to_owned()).boxed()));
+            options.push((1, Just("v.len()".to_owned()).boxed()));
+            options.push((1, Just("{ s.pop(); s.len() }".to_owned()).boxed()));
+            options.push((1, Just("v.iter().step_by(n % 3).count()".to_owned()).boxed()));
+            options.push((
+                1,
+                Just("(match s.pop() { Some(ch) => ch.len_utf8(), None => 0usize })".to_owned())
+                    .boxed(),
+            ));
+            options.push((
+                1,
+                string(depth - 1)
+                    .prop_map(|text| format!("{{ let t: String = {text}; t.len() }}"))
+                    .boxed(),
+            ));
+        }
+        K::U8 => {}
+    }
+    proptest::strategy::Union::new_weighted(options).boxed()
+}
+
+/// An `f64` expression.
+fn float(depth: u32) -> BoxedStrategy<String> {
+    let leaf =
+        prop_oneof![pick(FLOATS).prop_map(|value| format!("{value}f64")), Just("x".to_owned())]
+            .boxed();
+    if depth == 0 {
+        return leaf;
+    }
+    let sub = move || float(depth - 1);
+    prop_oneof![
+        3 => leaf,
+        4 => (sub(), proptest::sample::select(&["+", "-", "*", "/"][..]), sub())
+            .prop_map(|(l, op, r)| format!("({l} {op} {r})")),
+        2 => (proptest::sample::select(&INTS[..]), any::<u32>())
+            .prop_flat_map(move |(kind, _)| int(kind, depth - 1))
+            .prop_map(|value| format!("({value} as f64)")),
+        1 => (sub(), proptest::sample::select(&["round", "floor", "ceil", "trunc", "abs", "sqrt"][..]))
+            .prop_map(|(value, method)| format!("{value}.{method}()")),
+        1 => (sub(), sub()).prop_map(|(a, b)| format!("{a}.min({b})")),
+        1 => (sub(), sub()).prop_map(|(a, b)| format!("{a}.max({b})")),
+        1 => Just("f.iter().sum::<f64>()".to_owned()),
+        1 => Just("f.pop().unwrap_or(-0.0)".to_owned()),
+    ]
+    .boxed()
+}
+
+/// A `String` expression (an owned value).
+fn string(depth: u32) -> BoxedStrategy<String> {
+    let leaf = prop_oneof![
+        string_literal().prop_map(|text| format!("String::from({text})")),
+        Just("s.clone()".to_owned()),
+    ]
+    .boxed();
+    if depth == 0 {
+        return leaf;
+    }
+    let sub = move || string(depth - 1);
+    let int_flags = &[
+        "{}", "{:>6}", "{:<5}", "{:^7}", "{:+}", "{:05}", "{:x}", "{:#x}", "{:#010x}", "{:#b}",
+        "{:?}",
+    ][..];
+    let float_flags = &["{}", "{:.2}", "{:+.1}", "{:8.3}", "{:+}", "{:.0}"][..];
+    let str_flags = &["{}", "{:>6}", "{:^7}", "{:-<5}", "{:?}"][..];
+    prop_oneof![
+        2 => leaf,
+        1 => Just("s.to_uppercase()".to_owned()),
+        1 => Just("s.to_lowercase()".to_owned()),
+        1 => Just("s.trim().to_string()".to_owned()),
+        1 => Just("s.chars().rev().collect::<String>()".to_owned()),
+        1 => (string_literal(), string_literal()).prop_map(|(from, to)| format!("s.replace({from}, {to})")),
+        1 => Just("s.lines().collect::<Vec<_>>().join(\"|\")".to_owned()),
+        1 => (proptest::sample::select(&INTS[..]), any::<u32>())
+            .prop_flat_map(move |(kind, _)| int(kind, depth - 1))
+            .prop_map(|value| format!("({value}).to_string()")),
+        2 => (proptest::sample::select(&INTS[..]), proptest::sample::select(int_flags))
+            .prop_flat_map(move |(kind, flag)| int(kind, depth - 1).prop_map(move |value| format!("format!(\"[{flag}]\", {value})"))),
+        1 => (float(depth - 1), proptest::sample::select(float_flags))
+            .prop_map(|(value, flag)| format!("format!(\"[{flag}]\", {value})")),
+        1 => (sub(), proptest::sample::select(str_flags))
+            .prop_map(|(value, flag)| format!("format!(\"[{flag}]\", {value})")),
+        1 => (sub(), sub()).prop_map(|(a, b)| format!("format!(\"{{}}{{}}\", {a}, {b})")),
+        1 => int(K::Usize, depth - 1)
+            .prop_map(|index| format!("{{ let k = {index}; s.chars().nth(k).unwrap_or('?').to_string() }}")),
+    ]
+    .boxed()
+}
+
+/// A `bool` expression.
+fn bool_(depth: u32) -> BoxedStrategy<String> {
+    let leaf = prop_oneof![
+        Just("true".to_owned()),
+        Just("false".to_owned()),
+        Just("s.is_empty()".to_owned()),
+        Just("v.is_empty()".to_owned()),
+        Just("n.is_power_of_two()".to_owned()),
+        Just("(b as u64).is_power_of_two()".to_owned()),
+        string_literal().prop_map(|text| format!("s.contains({text})")),
+        string_literal().prop_map(|text| format!("s.starts_with({text})")),
+    ]
+    .boxed();
+    if depth == 0 {
+        return leaf;
+    }
+    let sub = move || bool_(depth - 1);
+    let compare = &["==", "!=", "<", "<=", ">", ">="][..];
+    prop_oneof![
+        2 => leaf,
+        3 => (proptest::sample::select(&INTS[..]), proptest::sample::select(compare))
+            .prop_flat_map(move |(kind, op)| (int(kind, depth - 1), int(kind, depth - 1)).prop_map(move |(l, r)| format!("({l} {op} {r})"))),
+        1 => (float(depth - 1), proptest::sample::select(compare), float(depth - 1)).prop_map(|(l, op, r)| format!("({l} {op} {r})")),
+        1 => (string(depth - 1), proptest::sample::select(compare), string(depth - 1)).prop_map(|(l, op, r)| format!("({l} {op} {r})")),
+        1 => sub().prop_map(|value| format!("(!{value})")),
+        1 => (sub(), sub()).prop_map(|(l, r)| format!("({l} && {r})")),
+        1 => (sub(), sub()).prop_map(|(l, r)| format!("({l} || {r})")),
+        1 => int(K::I32, depth - 1).prop_map(|value| format!("{{ let t = {value}; v.contains(&t) }}")),
+    ]
+    .boxed()
+}
+
+/// A statement.
+fn statement(depth: u32) -> BoxedStrategy<String> {
+    let d = depth.saturating_sub(1);
+    let simple = prop_oneof![
+        3 => int(K::I32, 2).prop_map(|e| format!("a = {e};")),
+        2 => int(K::I64, 2).prop_map(|e| format!("b = {e};")),
+        1 => int(K::U8, 2).prop_map(|e| format!("c = {e};")),
+        1 => int(K::Usize, 2).prop_map(|e| format!("n = {e};")),
+        2 => float(2).prop_map(|e| format!("x = {e};")),
+        1 => float(1).prop_map(|e| format!("{{ let t: f64 = {e}; f.push(t); }}")),
+        2 => string(2).prop_map(|e| format!("{{ let t: String = {e}; s.push_str(&t); }}")),
+        1 => string(1).prop_map(|e| format!("s = {e};")),
+        2 => int(K::I32, 2).prop_map(|e| format!("{{ let t: i32 = {e}; v.push(t); }}")),
+        1 => Just("v.sort();".to_owned()),
+        1 => Just("v.reverse();".to_owned()),
+        2 => int(K::I32, 2).prop_map(|e| format!("w = W {{ n: {e}, ..w }};")),
+        1 => (int(K::I32, 1), int(K::I32, 1)).prop_map(|(m, n)| format!("w = W {{ m: {m}, n: {n}, ..w }};")),
+        1 => int(K::I32, 1).prop_map(|e| format!("{{ let t: i32 = {e}; w.v.push(t); }}")),
+        1 => int(K::I32, 2).prop_map(|e| format!("a += {e};")),
+        1 => int(K::I64, 2).prop_map(|e| format!("b -= {e};")),
+    ]
+    .boxed();
+    if depth == 0 {
+        return simple;
+    }
+    let sub = move || statement(d);
+    prop_oneof![
+        4 => simple,
+        1 => (bool_(1), sub(), sub()).prop_map(|(c, t, e)| format!("if {c} {{ {t} }} else {{ {e} }}")),
+        1 => (0_u8..3, sub()).prop_map(|(count, body)| format!("for _ in 0..{count} {{ {body} }}")),
+        1 => sub().prop_map(|body| format!("{{ let mut k = 0; while v.len() > 4 && k < 8 {{ k += 1; v.pop(); {body} }} }}")),
+        1 => (sub(), sub()).prop_map(|(t, e)| format!("match v.last() {{ Some(t) if *t > 0 => {{ {t} }} _ => {{ {e} }} }}")),
+    ]
+    .boxed()
+}
+
+/// A whole program: the body of `fn run() -> String`.
+fn program() -> BoxedStrategy<String> {
+    (
+        proptest::sample::select(K::I32.literals()),
+        proptest::sample::select(K::I64.literals()),
+        proptest::sample::select(K::U8.literals()),
+        proptest::sample::select(&["0", "1", "3", "9007199254740990"][..]),
+        pick(FLOATS),
+        string_literal(),
+        proptest::collection::vec(proptest::sample::select(&["0", "1", "-1", "2", "5", "-7", "2147483647"][..]), 0..5),
+        proptest::collection::vec(pick(FLOATS), 0..3),
+        proptest::collection::vec(statement(2), 1..5),
+    )
+        .prop_map(|(a, b, c, n, x, s, v, f, statements)| {
+            let v = v.iter().map(|value| format!("{value}i32")).collect::<Vec<_>>().join(", ");
+            let f = f.join(", ");
+            let mut body = format!(
+                "let mut a: i32 = {a};\nlet mut b: i64 = {b};\nlet mut c: u8 = {c};\nlet mut n: usize = {n};\n\
+                 let mut x: f64 = {x};\nlet mut s: String = String::from({s});\nlet mut v: Vec<i32> = vec![{v}];\n\
+                 let mut f: Vec<f64> = vec![{f}];\nlet mut w = W {{ n: 1, m: 2, v: vec![3, 4] }};\n"
+            );
+            for statement in statements {
+                body.push_str(&statement);
+                body.push('\n');
+            }
+            // `{:?}` is for numbers, strings, characters and booleans in the
+            // subset; collections are joined.
+            let join = |name: &str| format!("{name}.iter().map(|t| t.to_string()).collect::<Vec<String>>().join(\",\")");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
+            let _ = write!(
+                body,
+                "format!(\"{{}} {{}} {{}} {{}} {{}} {{:?}} {{}} {{}} {{}} {{}} {{}}\", a, b, c, n, x, s, {}, w.n, w.m, {}, {})",
+                join("v"),
+                join("w.v"),
+                join("f")
+            );
+            body
+        })
+        .boxed()
+}
+
+/// The client module a program is translated in.
+fn module(body: &str) -> String {
+    format!(
+        "mod program {{
+            use rustnative_core::{{Event, Node}};
+            use rustnative_web::Effects;
+            #[derive(Debug, Clone, Default, PartialEq)]
+            pub struct W {{ pub n: i32, pub m: i32, pub v: Vec<i32> }}
+            #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+            pub struct State {{ pub out: String }}
+            #[allow(unused_mut, unused_variables, unused_assignments, unused_parens, unused_braces)]
+            pub fn run() -> String {{
+                {body}
+            }}
+            impl State {{
+                pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) {{ self.out = run(); }}
+                pub fn view(&self) -> Node {{ Node::label(\"out\", self.out.clone()) }}
+            }}
+        }}"
+    )
+}
+
+// -------------------------------------------------------------- running ----
+
+/// One translated program: its JavaScript and its rewritten Rust (`W` and
+/// `run`).
+struct Translated {
+    js: String,
+    rust: String,
+}
+
+fn translate(body: &str) -> Result<Translated, String> {
+    let mut module: syn::ItemMod =
+        syn::parse_str(&module(body)).map_err(|error| format!("parse: {error}"))?;
+    let translation = rustnative_webgen::translate(&mut module)
+        .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
+    let mut rust = String::new();
+    for item in &module.content.as_ref().unwrap().1 {
+        match item {
+            syn::Item::Struct(item) if item.ident == "W" => {
+                rust.push_str(&item.to_token_stream().to_string());
+            }
+            syn::Item::Fn(item) if item.sig.ident == "run" => {
+                rust.push('\n');
+                rust.push_str(&item.to_token_stream().to_string());
+            }
+            _ => {}
+        }
+    }
+    Ok(Translated { js: translation.js, rust })
+}
+
+/// `rustnative_web::client::rt`, the checked arithmetic the rewritten Rust
+/// calls, as a crate of its own (read from the source, so it is the same
+/// code).
+fn rt_crate() -> String {
+    let file: syn::File = syn::parse_str(include_str!("../src/client.rs")).unwrap();
+    let rt = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Mod(module) if module.ident == "rt" => Some(module),
+            _ => None,
+        })
+        .expect("client.rs has `pub mod rt`");
+    format!(
+        "pub mod client {{ pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991; {} }}",
+        rt.to_token_stream()
+    )
+}
+
+fn rustc() -> String {
+    std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned())
+}
+
+fn run_rustc(args: &[&std::ffi::OsStr]) {
+    let output = Command::new(rustc()).args(args).output().expect("rustc runs");
+    assert!(output.status.success(), "rustc failed:\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
+const NATIVE_MAIN: &str = r#"
+fn escape(text: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+fn report(result: std::thread::Result<String>) {
+    match result {
+        Ok(text) => println!("{{\"ok\":{}}}", escape(&text)),
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+                .unwrap_or_default();
+            println!("{{\"panic\":{}}}", escape(&message));
+        }
+    }
+}
+"#;
+
+/// Runs `programs` natively; one result per program.
+fn native(directory: &Path, programs: &[&Translated]) -> Vec<Value> {
+    let rt = directory.join("rt.rs");
+    std::fs::write(&rt, rt_crate()).unwrap();
+    let rlib = directory.join("librustnative_web.rlib");
+    run_rustc(&[
+        "--edition=2024".as_ref(),
+        "--crate-type=rlib".as_ref(),
+        "--crate-name=rustnative_web".as_ref(),
+        "--cap-lints=allow".as_ref(),
+        rt.as_os_str(),
+        "-o".as_ref(),
+        rlib.as_os_str(),
+    ]);
+    let mut source = String::from(NATIVE_MAIN);
+    for (index, program) in programs.iter().enumerate() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
+        let _ = writeln!(source, "mod p{index} {{ {} }}", program.rust);
+    }
+    source.push_str("fn main() {\n    std::panic::set_hook(Box::new(|_| {}));\n");
+    for index in 0..programs.len() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "formatting into a `String` cannot fail"
+        )]
+        let _ = writeln!(source, "    report(std::panic::catch_unwind(p{index}::run));");
+    }
+    source.push_str("}\n");
+    let main = directory.join("programs.rs");
+    std::fs::write(&main, source).unwrap();
+    let exe = directory.join(if cfg!(windows) { "programs.exe" } else { "programs" });
+    let extern_arg = format!("rustnative_web={}", rlib.display());
+    run_rustc(&[
+        "--edition=2024".as_ref(),
+        "--cap-lints=allow".as_ref(),
+        "-Coverflow-checks=on".as_ref(),
+        "-Cdebug-assertions=on".as_ref(),
+        "--extern".as_ref(),
+        extern_arg.as_ref(),
+        main.as_os_str(),
+        "-o".as_ref(),
+        exe.as_os_str(),
+    ]);
+    let output = run_with_deadline(Command::new(&exe));
+    String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+const HARNESS: &str = r#"
+import * as rn from "./rn.mjs";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const input = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const out = [];
+for (const path of input.modules) {
+  let record;
+  try {
+    const module = (await import(pathToFileURL(path).href)).default(rn, {});
+    const state = { out: "" };
+    module.update(state, input.event, new Proxy({}, { get: () => () => {} }));
+    record = { ok: state.out };
+  } catch (error) {
+    record = error instanceof rn.Panic ? { panic: error.message } : { error: String((error && error.stack) || error) };
+  }
+  out.push(record);
+}
+process.stdout.write(JSON.stringify(out));
+"#;
+
+/// Runs `programs`' JavaScript in Node; one result per program.
+fn javascript(node: &Path, directory: &Path, programs: &[&Translated]) -> Vec<Value> {
+    std::fs::write(directory.join("rn.mjs"), rustnative_web::runtime::RUNTIME_JS).unwrap();
+    std::fs::write(directory.join("harness.mjs"), HARNESS).unwrap();
+    let mut modules = Vec::new();
+    for (index, program) in programs.iter().enumerate() {
+        let path = directory.join(format!("p{index}.mjs"));
+        std::fs::write(&path, &program.js).unwrap();
+        modules.push(path);
+    }
+    let event = rustnative_web::client::event_json(&rustnative_core::Event::Click {
+        target: rustnative_core::NodeId::from_key("go"),
+    })
+    .unwrap();
+    let input = directory.join("input.json");
+    std::fs::write(&input, json!({ "modules": modules, "event": event }).to_string()).unwrap();
+    let mut command = Command::new(node);
+    command.arg(directory.join("harness.mjs")).arg(&input);
+    let output = run_with_deadline(command);
+    serde_json::from_slice::<Value>(&output).unwrap().as_array().unwrap().clone()
+}
+
+/// Runs `command`, killing it after two minutes (a program that does not
+/// end is a failure, not a hung test).
+fn run_with_deadline(mut command: Command) -> Vec<u8> {
+    use std::io::Read as _;
+    let mut child = command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            let mut stderr = String::new();
+            child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+            assert!(status.success(), "{command:?} failed:\n{stderr}");
+            return reader.join().unwrap();
+        }
+        if Instant::now() > deadline {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the child may have exited already, and the panic below reports the timeout"
+            )]
+            let _ = child.kill();
+            panic!("{command:?} did not finish in two minutes");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn scratch() -> PathBuf {
+    // Cargo's scratch directory beside the build, not the system's: the
+    // programs and their binaries are large next to a small system drive.
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("rn-subset-generated-{}", std::process::id()));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup of a scratch directory"
+    )]
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+fn seed() -> u64 {
+    std::env::var("RUSTNATIVE_SUBSET_SEED")
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(0x5eed_0007)
+}
+
+fn cases() -> usize {
+    std::env::var("RUSTNATIVE_SUBSET_CASES").ok().and_then(|text| text.parse().ok()).unwrap_or(256)
+}
+
+/// How many programs one `rustc` and one Node run take.
+const BATCH: usize = 256;
+
+#[test]
+fn generated_programs_mean_the_same_in_rust_and_in_javascript() {
+    let Some(node) = rustnative_web_testing::find_node() else {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE; CI sets RUSTNATIVE_NODE_REQUIRED)");
+        return;
+    };
+    let seed = seed();
+    let mut bytes = [0_u8; 32];
+    bytes[..8].copy_from_slice(&seed.to_le_bytes());
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &bytes),
+    );
+    let strategy = program();
+    let bodies: Vec<String> =
+        (0..cases()).map(|_| strategy.new_tree(&mut runner).unwrap().current()).collect();
+    let directory = scratch();
+    let mut failures = Vec::new();
+    for (batch_index, batch) in bodies.chunks(BATCH).enumerate() {
+        let mut translated = Vec::new();
+        let mut sources = Vec::new();
+        for body in batch {
+            match translate(body) {
+                Ok(program) => {
+                    translated.push(program);
+                    sources.push(body);
+                }
+                Err(refusal) => {
+                    failures.push(format!("refused:\n{body}\n--- refusal ---\n{refusal}"));
+                }
+            }
+        }
+        let batch_directory = directory.join(format!("b{batch_index}"));
+        std::fs::create_dir_all(&batch_directory).unwrap();
+        let programs: Vec<&Translated> = translated.iter().collect();
+        let rust = native(&batch_directory, &programs);
+        let js = javascript(&node, &batch_directory, &programs);
+        assert_eq!(rust.len(), programs.len());
+        assert_eq!(js.len(), programs.len());
+        for (index, ((rust, js), body)) in rust.iter().zip(&js).zip(&sources).enumerate() {
+            if rust != js {
+                failures.push(format!(
+                    "disagree:\n{body}\n--- rust ---\n{rust}\n--- javascript ---\n{js}\n--- module ---\n{}",
+                    translated[index].js
+                ));
+            }
+        }
+    }
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup of a scratch directory"
+    )]
+    let _ = std::fs::remove_dir_all(&directory);
+    if !failures.is_empty() {
+        // The first failure of each kind, so one common kind does not hide
+        // the others.
+        let kind_of = |failure: &str| -> String {
+            if failure.starts_with("refused") {
+                failure.split("--- refusal ---\n").nth(1).unwrap_or("").chars().take(90).collect()
+            } else {
+                "disagree".to_owned()
+            }
+        };
+        let mut kinds: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        let mut shown: Vec<&String> = Vec::new();
+        for failure in &failures {
+            let count = kinds.entry(kind_of(failure)).or_default();
+            if *count == 0 || (shown.len() < 12 && kind_of(failure) == "disagree") {
+                shown.push(failure);
+            }
+            *count += 1;
+        }
+        eprintln!("failure kinds: {kinds:#?}");
+        panic!(
+            "{} of {} generated programs failed (seed {seed}; RUSTNATIVE_SUBSET_SEED reproduces):\n\n{}",
+            failures.len(),
+            bodies.len(),
+            shown.iter().map(|failure| failure.as_str()).collect::<Vec<_>>().join("\n\n=====\n\n")
+        );
+    }
+}

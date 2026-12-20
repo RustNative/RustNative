@@ -41,6 +41,7 @@
 
 mod emit;
 mod expr;
+mod ir;
 mod items;
 mod methods;
 mod pat;

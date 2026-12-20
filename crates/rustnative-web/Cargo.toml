@@ -40,5 +40,10 @@ async-trait.workspace = true
 [dev-dependencies]
 rustnative-core.workspace = true
 rustnative-web-testing.workspace = true
-# The output-context oracle (`tests/contexts.rs`).
+# The output-context oracle (`tests/contexts.rs`), and the client
+# subset's program generator (`tests/client_subset_generated.rs`), which
+# translates each program itself.
 proptest = "1"
+rustnative-webgen.workspace = true
+syn = { version = "2", features = ["full"] }
+quote = "1"

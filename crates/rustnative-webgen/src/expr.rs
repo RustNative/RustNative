@@ -11,14 +11,13 @@
 //! `rt`'s checked arithmetic, and `rsx!` its builder expansion, so the Rust
 //! that compiles is the Rust that was translated.
 
-use std::fmt::Write as _;
-
 use proc_macro2::Span;
 use quote::ToTokens;
 use syn::spanned::Spanned;
 
 use crate::emit::{ident, string};
-use crate::items::{Cx, Shape, V};
+use crate::ir::{Seq, V};
+use crate::items::{Cx, Shape, orderable};
 use crate::refuse;
 use crate::ty::{IntK, Ty, last_segment};
 
@@ -43,7 +42,7 @@ fn rt_call(name: &str, span: Span, args: &[&syn::Expr]) -> syn::Expr {
 
 /// Flattens statements and a value: `pre` then `js`.
 pub fn seq(pre: Vec<String>, js: impl Into<String>, ty: Ty) -> V {
-    V { pre, js: js.into(), ty }
+    V::with(pre, js, ty)
 }
 
 impl Cx<'_> {
@@ -51,14 +50,6 @@ impl Cx<'_> {
     pub fn fail<T>(&mut self, span: Span, what: &str, why: &str) -> R<T> {
         self.error(refuse(span, what, why));
         Err(())
-    }
-
-    /// Writes `v`'s statements and returns its expression.
-    pub fn flush(&mut self, v: V) -> String {
-        for statement in v.pre {
-            self.w.line(&statement, None);
-        }
-        v.js
     }
 
     /// Runs `f` writing into a fresh writer; returns what it wrote.
@@ -253,7 +244,7 @@ impl Cx<'_> {
     pub fn copy_if_place(&self, expr: &syn::Expr, value: V) -> V {
         let place = matches!(expr, syn::Expr::Path(_) | syn::Expr::Field(_) | syn::Expr::Index(_));
         if place && !value.ty.is_primitive() && self.module.is_copy(&value.ty) {
-            return V { js: format!("rn.clone({})", value.js), ..value };
+            return value.map(|js| format!("rn.clone({js})"));
         }
         value
     }
@@ -347,12 +338,26 @@ impl Cx<'_> {
 
     #[allow(clippy::cognitive_complexity, reason = "one arm per expression kind")]
     pub fn expr(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
+        let value = self.expr_any(expr, expect)?;
+        // `None` is `null`, and so is `()`: `Some(())` would read as `None`
+        // (L7-F12).
+        if value.ty.contains_unit_option() {
+            return self.fail(
+                expr.span(),
+                "an `Option<()>`",
+                "`Some(())` and `None` are the same value in JavaScript; use a `bool`",
+            );
+        }
+        Ok(value)
+    }
+
+    fn expr_any(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let span = expr.span();
         match expr {
             syn::Expr::Lit(literal) => self.literal(&literal.lit, expect),
             syn::Expr::Paren(inner) => {
                 let value = self.expr(&mut inner.expr, expect)?;
-                Ok(V { js: format!("({})", value.js), ..value })
+                Ok(value.map(|js| format!("({js})")))
             }
             syn::Expr::Group(inner) => self.expr(&mut inner.expr, expect),
             syn::Expr::Reference(reference) => self.expr(&mut reference.expr, expect),
@@ -360,18 +365,20 @@ impl Cx<'_> {
             syn::Expr::Unary(_) => self.unary(expr, expect),
             syn::Expr::Binary(_) => self.binary(expr, expect),
             syn::Expr::Assign(assign) => {
-                let (pre, place, ty) = self.place(&mut assign.left)?;
+                // Rust evaluates the assigned value, then the place.
+                let place = self.place(&mut assign.left)?;
+                let ty = place.ty.clone();
                 let value = self.expr(&mut assign.right, Some(&ty))?;
                 self.unify(&ty, &value.ty);
                 let value = self.copy_if_place(&assign.right, value);
-                let mut all = pre;
-                all.extend(value.pre);
-                all.push(format!("{place} = {};", value.js));
-                Ok(seq(all, "undefined", Ty::Unit))
+                let mut seq = Seq::new();
+                let value = seq.add(self, value);
+                let place = seq.place(self, place);
+                Ok(seq.finish_statement(|operands| format!("{place} = {};", operands[value])))
             }
             syn::Expr::Field(field) => {
                 let base = self.expr(&mut field.base, None)?;
-                self.field(base, &field.member, span)
+                self.field(&base, &field.member, span)
             }
             syn::Expr::Index(index) => {
                 let base = self.expr(&mut index.expr, None)?;
@@ -386,9 +393,11 @@ impl Cx<'_> {
                 }) else {
                     return self.fail(span, &format!("indexing a {}", base.ty), "strings are indexed by bytes in Rust and by UTF-16 units in JavaScript");
                 };
-                let mut pre = base.pre;
-                pre.extend(position.pre);
-                Ok(seq(pre, format!("rn.at({}, {})", base.js, position.js), element))
+                let mut seq = Seq::new();
+                let base = seq.add(self, base);
+                let position = seq.add(self, position);
+                let js = format!("rn.at({}, {})", seq.get(base), seq.get(position));
+                Ok(seq.finish(js, element))
             }
             syn::Expr::MethodCall(_) => self.method_call(expr, expect),
             syn::Expr::Call(_) => self.call(expr, expect),
@@ -439,42 +448,47 @@ impl Cx<'_> {
                     Some(Ty::Tuple(items)) => items.iter().cloned().map(Some).collect(),
                     _ => vec![None; tuple.elems.len()],
                 };
-                let mut pre = Vec::new();
-                let mut items = Vec::new();
+                let mut seq = Seq::new();
                 let mut types = Vec::new();
                 for (element, expected) in tuple.elems.iter_mut().zip(expected.into_iter().chain(std::iter::repeat(None))) {
                     let value = self.expr(element, expected.as_ref())?;
-                    pre.extend(value.pre);
-                    items.push(value.js);
-                    types.push(value.ty);
+                    // A `Copy` value put in a tuple is a copy (L7-F12).
+                    let value = self.copy_if_place(element, value);
+                    types.push(value.ty.clone());
+                    seq.add(self, value);
                 }
-                Ok(seq(pre, format!("[{}]", items.join(", ")), Ty::Tuple(types)))
+                let js = format!("[{}]", seq.operands().join(", "));
+                Ok(seq.finish(js, Ty::Tuple(types)))
             }
             syn::Expr::Array(array) => {
                 let element = match expect {
                     Some(Ty::Vec(inner)) => Some((**inner).clone()),
                     _ => None,
                 };
-                let mut pre = Vec::new();
-                let mut items = Vec::new();
+                let mut seq = Seq::new();
                 let mut ty = element.clone();
                 for item in &mut array.elems {
                     let value = self.expr(item, ty.as_ref())?;
-                    pre.extend(value.pre);
-                    items.push(value.js);
+                    let value = self.copy_if_place(item, value);
                     ty = Some(match ty {
                         Some(existing) => self.unify(&existing, &value.ty),
-                        None => value.ty,
+                        None => value.ty.clone(),
                     });
+                    seq.add(self, value);
                 }
-                Ok(seq(pre, format!("[{}]", items.join(", ")), Ty::Vec(Box::new(ty.unwrap_or(Ty::Opaque("_".into()))))))
+                let js = format!("[{}]", seq.operands().join(", "));
+                Ok(seq.finish(js, Ty::Vec(Box::new(ty.unwrap_or(Ty::Opaque("_".into()))))))
             }
             syn::Expr::Repeat(repeat) => {
                 let value = self.expr(&mut repeat.expr, None)?;
                 let count = self.expr(&mut repeat.len, Some(&Ty::Int(IntK::Usize)))?;
-                let mut pre = value.pre;
-                pre.extend(count.pre);
-                Ok(seq(pre, format!("Array.from({{ length: {} }}, () => rn.clone({}))", count.js, value.js), Ty::Vec(Box::new(value.ty))))
+                let element = value.ty.clone();
+                let mut seq = Seq::new();
+                // Evaluated once, and cloned into each element.
+                let value = seq.add_once(self, value);
+                let count = seq.add(self, count);
+                let js = format!("Array.from({{ length: {} }}, () => rn.clone({}))", seq.get(count), seq.get(value));
+                Ok(seq.finish(js, Ty::Vec(Box::new(element))))
             }
             syn::Expr::Closure(closure) => self.closure(closure, expect),
             syn::Expr::Struct(_) => self.struct_literal(expr, expect),
@@ -497,14 +511,15 @@ impl Cx<'_> {
                     Ty::Int(kind) => kind,
                     _ => kind,
                 };
-                let mut pre = start.pre;
-                pre.extend(end.pre);
-                let end_js = if matches!(range.limits, syn::RangeLimits::Closed(_)) {
-                    format!("rn.add({}, 1, {})", end.js, self.kind_js(kind))
-                } else {
-                    end.js
-                };
-                Ok(seq(pre, format!("rn.range({}, {end_js})", start.js), Ty::Iter(Box::new(Ty::Int(kind)))))
+                let mut seq = Seq::new();
+                let start = seq.add(self, start);
+                let end = seq.add(self, end);
+                // An inclusive range may end at the type's maximum, where
+                // `end + 1` would overflow.
+                let inclusive = matches!(range.limits, syn::RangeLimits::Closed(_));
+                let _ = kind;
+                let js = format!("rn.range({}, {}, {inclusive})", seq.get(start), seq.get(end));
+                Ok(seq.finish(js, Ty::Iter(Box::new(Ty::Int(kind)))))
             }
             syn::Expr::Let(_) => self.fail(span, "`let` outside an `if` or `while` condition", "bind with `let` in a statement"),
             syn::Expr::Try(_) => self.fail(span, "the `?` operator", "match on the `Option` or `Result`"),
@@ -572,8 +587,9 @@ impl Cx<'_> {
 
     // ------------------------------------------------------ places ----
 
-    /// An assignable place: its statements, its JavaScript, its type.
-    pub fn place(&mut self, expr: &mut syn::Expr) -> R<(Vec<String>, String, Ty)> {
+    /// An assignable place: its statements, then its JavaScript, and its
+    /// type.
+    pub fn place(&mut self, expr: &mut syn::Expr) -> R<V> {
         let span = expr.span();
         match expr {
             syn::Expr::Paren(inner) => self.place(&mut inner.expr),
@@ -583,7 +599,7 @@ impl Cx<'_> {
             syn::Expr::Path(path) if path.path.segments.len() == 1 => {
                 let name = path.path.segments[0].ident.to_string();
                 match self.lookup(&name) {
-                    Some(binding) => Ok((Vec::new(), binding.js.clone(), binding.ty.clone())),
+                    Some(binding) => Ok(V::new(binding.js.clone(), binding.ty.clone())),
                     None => self.fail(
                         span,
                         &format!("`{name}`"),
@@ -592,18 +608,20 @@ impl Cx<'_> {
                 }
             }
             syn::Expr::Field(field) => {
-                let (pre, base, ty) = self.place(&mut field.base)?;
-                let value = self.field(seq(pre, base, ty), &field.member, span)?;
-                Ok((value.pre, value.js, value.ty))
+                let base = self.place(&mut field.base)?;
+                self.field(&base, &field.member, span)
             }
             syn::Expr::Index(index) => {
-                let (mut pre, base, ty) = self.place(&mut index.expr)?;
-                let position = self.expr(&mut index.index, Some(&Ty::Int(IntK::Usize)))?;
-                pre.extend(position.pre);
-                let Ty::Vec(element) = ty else {
+                let base = self.place(&mut index.expr)?;
+                let Ty::Vec(element) = base.ty.clone() else {
                     return self.fail(span, "this index", "only a `Vec` is indexed in the subset");
                 };
-                Ok((pre, format!("{base}[rn.idx({base}, {})]", position.js), *element))
+                let position = self.expr(&mut index.index, Some(&Ty::Int(IntK::Usize)))?;
+                let mut seq = Seq::new();
+                let base = seq.place(self, base);
+                let position = seq.add(self, position);
+                let js = format!("{base}[rn.idx({base}, {})]", seq.get(position));
+                Ok(seq.finish(js, *element))
             }
             _ => {
                 self.fail(span, "assigning to this", "assign to a variable, a field, or an element")
@@ -611,8 +629,11 @@ impl Cx<'_> {
         }
     }
 
-    pub fn field(&mut self, base: V, member: &syn::Member, span: Span) -> R<V> {
-        let V { pre, js, ty } = base;
+    pub fn field(&mut self, base: &V, member: &syn::Member, span: Span) -> R<V> {
+        let ty = base.ty.clone();
+        let js = base.js.clone();
+        // The field of `base`: its statements, a new expression and type.
+        let at = |field_js: String, field_ty: Ty| base.clone().map(|_| field_js).typed(field_ty);
         match (member, &ty) {
             (syn::Member::Named(name), Ty::Adt(adt)) => {
                 let name = name.to_string();
@@ -628,7 +649,7 @@ impl Cx<'_> {
                     );
                 };
                 let field_ty = field_ty.clone();
-                Ok(seq(pre, format!("{js}.{}", ident_field(&name)), field_ty))
+                Ok(at(format!("{js}.{}", ident_field(&name)), field_ty))
             }
             (syn::Member::Unnamed(index), Ty::Adt(adt)) => {
                 let def = self.module.structs.get(adt).cloned();
@@ -641,22 +662,22 @@ impl Cx<'_> {
                 };
                 // A one-field tuple struct is its field in JSON.
                 if def.fields.len() == 1 {
-                    return Ok(seq(pre, js, field_ty.clone()));
+                    return Ok(at(js, field_ty.clone()));
                 }
-                Ok(seq(pre, format!("{js}[{index}]"), field_ty.clone()))
+                Ok(at(format!("{js}[{index}]"), field_ty.clone()))
             }
             (syn::Member::Unnamed(index), Ty::Tuple(items)) => {
                 let index = index.index as usize;
                 let Some(item) = items.get(index) else {
                     return self.fail(span, "this field", "no such element");
                 };
-                Ok(seq(pre, format!("{js}[{index}]"), item.clone()))
+                Ok(at(format!("{js}[{index}]"), item.clone()))
             }
             (syn::Member::Named(name), framework) => {
                 let name = name.to_string();
                 let field_ty = crate::methods::framework_field(framework, &name);
                 match field_ty {
-                    Some(field_ty) => Ok(seq(pre, format!("{js}.{name}"), field_ty)),
+                    Some(field_ty) => Ok(at(format!("{js}.{name}"), field_ty)),
                     None => self.fail(
                         span,
                         &format!("`.{name}` on {ty}"),
@@ -684,7 +705,7 @@ impl Cx<'_> {
                         "bitwise operators are not in the subset",
                     );
                 }
-                Ok(V { js: format!("!{}", paren(&value.js)), ..value })
+                Ok(value.map(|js| format!("!{}", paren(js))))
             }
             syn::UnOp::Neg(_) => {
                 // A negative literal is a literal.
@@ -694,20 +715,18 @@ impl Cx<'_> {
                 }) = &*unary.expr
                 {
                     let value = self.expr(&mut unary.expr, expect)?;
-                    return Ok(V { js: format!("-{}", value.js), ..value });
+                    return Ok(value.map(|js| format!("-{js}")));
                 }
                 let value = self.expr(&mut unary.expr, expect)?;
                 match value.ty.clone() {
                     Ty::Int(kind) => {
-                        let js = format!("rn.neg({}, {})", value.js, self.kind_js(kind));
+                        let kind_js = self.kind_js(kind);
                         let operand = (*unary.expr).clone();
                         let operand = self.literal_slot(&operand, kind);
                         *expr = rt_call("neg", span, &[&operand]);
-                        Ok(seq(value.pre, js, Ty::Int(kind)))
+                        Ok(value.map(|js| format!("rn.neg({js}, {kind_js})")))
                     }
-                    Ty::Float(f32) => {
-                        Ok(seq(value.pre, format!("(-{})", paren(&value.js)), Ty::Float(f32)))
-                    }
+                    Ty::Float(_) => Ok(value.map(|js| format!("(-{})", paren(js)))),
                     other => {
                         self.fail(span, &format!("`-` on {other}"), "only numbers are negated")
                     }
@@ -727,32 +746,37 @@ impl Cx<'_> {
             let left = self.expr(&mut binary.left, Some(&Ty::Bool))?;
             let right = self.expr(&mut binary.right, Some(&Ty::Bool))?;
             let symbol = if matches!(op, B::And(_)) { "&&" } else { "||" };
-            if right.pre.is_empty() {
-                return Ok(seq(left.pre, format!("({} {symbol} {})", left.js, right.js), Ty::Bool));
+            if !right.has_statements() {
+                return Ok(left.map(|left| format!("({left} {symbol} {})", right.js)));
             }
+            // The right side's statements run only when it is evaluated.
             let target = self.temp();
-            let mut pre = left.pre;
-            pre.push(format!("let {target} = {};", left.js));
             let condition = if symbol == "&&" { target.clone() } else { format!("!{target}") };
-            let mut inner = right.pre.join("\n");
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "formatting into a `String` cannot fail"
-            )]
-            let _ = write!(inner, "\n{target} = {};", right.js);
-            pre.push(format!("if ({condition}) {{\n{inner}\n}}"));
-            return Ok(seq(pre, target, Ty::Bool));
+            let left = self.capture(|cx| {
+                let left = cx.flush(left);
+                cx.w.line(&format!("let {target} = {left};"), None);
+            });
+            let right = self.capture(|cx| {
+                let right = cx.flush(right);
+                cx.w.line(&format!("{target} = {right};"), None);
+            });
+            return Ok(seq(
+                vec![left, format!("if ({condition}) {{\n{right}\n}}")],
+                target,
+                Ty::Bool,
+            ));
         }
         let compound = matches!(
             op,
             B::AddAssign(_) | B::SubAssign(_) | B::MulAssign(_) | B::DivAssign(_) | B::RemAssign(_)
         );
         if compound {
-            let (pre, place, ty) = self.place(&mut binary.left)?;
+            // For numbers and strings Rust evaluates the right side, then
+            // the place.
+            let place = self.place(&mut binary.left)?;
+            let ty = place.ty.clone();
             let right = self.expr(&mut binary.right, Some(&ty))?;
             let ty = self.unify(&ty, &right.ty);
-            let mut all = pre;
-            all.extend(right.pre);
             let name = match op {
                 B::AddAssign(_) => "add",
                 B::SubAssign(_) => "sub",
@@ -760,39 +784,40 @@ impl Cx<'_> {
                 B::DivAssign(_) => "div",
                 _ => "rem",
             };
-            let js = match &ty {
-                Ty::Int(kind) => {
-                    let left = (*binary.left).clone();
-                    let rhs = self.literal_slot(&binary.right, *kind);
-                    let call = rt_call(name, span, &[&left, &rhs]);
-                    *expr = syn::parse_quote_spanned!(span=> #left = #call);
-                    format!("{place} = rn.{name}({place}, {}, {})", right.js, self.kind_js(*kind))
-                }
-                Ty::Float(f32) => {
-                    let symbol = match name {
-                        "add" => "+",
-                        "sub" => "-",
-                        "mul" => "*",
-                        "div" => "/",
-                        _ => "%",
-                    };
-                    if *f32 {
-                        format!("{place} = Math.fround({place} {symbol} {})", right.js)
-                    } else {
-                        format!("{place} = {place} {symbol} {}", right.js)
-                    }
-                }
-                Ty::Str if name == "add" => format!("{place} = {place} + {}", right.js),
-                other => {
-                    return self.fail(
-                        span,
-                        &format!("`{}` on {other}", op.to_token_stream()),
-                        "only numbers and strings",
-                    );
-                }
+            let symbol = match name {
+                "add" => "+",
+                "sub" => "-",
+                "mul" => "*",
+                "div" => "/",
+                _ => "%",
             };
-            all.push(format!("{js};"));
-            return Ok(seq(all, "undefined", Ty::Unit));
+            if let Ty::Int(kind) = &ty {
+                // The Rust keeps that order too: the right side into a
+                // local first.
+                let left = (*binary.left).clone();
+                let rhs = self.literal_slot(&binary.right, *kind);
+                let local = syn::Ident::new("__rn_rhs", span);
+                let call = rt_call(name, span, &[&left, &syn::parse_quote!(#local)]);
+                *expr = syn::parse_quote_spanned!(span=> { let #local = #rhs; #left = #call; });
+            } else if !(matches!(ty, Ty::Float(_)) || ty == Ty::Str && name == "add") {
+                return self.fail(
+                    span,
+                    &format!("`{}` on {ty}", op.to_token_stream()),
+                    "only numbers and strings",
+                );
+            }
+            let kind_js = if let Ty::Int(kind) = &ty { self.kind_js(*kind) } else { String::new() };
+            let mut seq = Seq::new();
+            let right = seq.add(self, right);
+            let place = seq.place(self, place);
+            return Ok(seq.finish_statement(|operands| {
+                let right = &operands[right];
+                match &ty {
+                    Ty::Int(_) => format!("{place} = rn.{name}({place}, {right}, {kind_js});"),
+                    Ty::Float(true) => format!("{place} = Math.fround({place} {symbol} {right});"),
+                    _ => format!("{place} = {place} {symbol} {right};"),
+                }
+            }));
         }
         let arithmetic = matches!(op, B::Add(_) | B::Sub(_) | B::Mul(_) | B::Div(_) | B::Rem(_));
         let left_expect = if arithmetic { expect.cloned() } else { None };
@@ -800,9 +825,11 @@ impl Cx<'_> {
         let right_expect = left.ty.clone();
         let right = self.expr(&mut binary.right, Some(&right_expect))?;
         let ty = self.unify(&left.ty, &right.ty);
-        let mut pre = left.pre.clone();
-        pre.extend(right.pre.clone());
-        let (a, b) = (left.js.clone(), right.js.clone());
+        let mut seq = Seq::new();
+        let a = seq.add(self, left);
+        let b = seq.add(self, right);
+        let (a, b) = (seq.get(a).to_owned(), seq.get(b).to_owned());
+        let pre = seq.finish("", Ty::Unit);
         if arithmetic {
             let name = match op {
                 B::Add(_) => "add",
@@ -819,7 +846,7 @@ impl Cx<'_> {
                         self.literal_slot(&binary.right, *kind),
                     );
                     *expr = rt_call(name, span, &[&l, &r]);
-                    Ok(seq(pre, js, Ty::Int(*kind)))
+                    Ok(pre.map(|_| js).typed(Ty::Int(*kind)))
                 }
                 Ty::Float(f32) => {
                     let symbol = match name {
@@ -830,13 +857,10 @@ impl Cx<'_> {
                         _ => "%",
                     };
                     let js = format!("({a} {symbol} {b})");
-                    Ok(seq(
-                        pre,
-                        if *f32 { format!("Math.fround{js}") } else { js },
-                        Ty::Float(*f32),
-                    ))
+                    let js = if *f32 { format!("Math.fround{js}") } else { js };
+                    Ok(pre.map(|_| js).typed(Ty::Float(*f32)))
                 }
-                Ty::Str if name == "add" => Ok(seq(pre, format!("({a} + {b})"), Ty::Str)),
+                Ty::Str if name == "add" => Ok(pre.map(|_| format!("({a} + {b})")).typed(Ty::Str)),
                 other => self.fail(
                     span,
                     &format!("`{}` on {other}", op.to_token_stream()),
@@ -860,6 +884,13 @@ impl Cx<'_> {
             }
         };
         let numeric = ty.is_numeric() || matches!(ty, Ty::Bool);
+        if !matches!(comparison, "==" | "!=") && !orderable(&ty) {
+            return self.fail(
+                span,
+                &format!("`{comparison}` on {ty}"),
+                crate::items::ORDER_REFUSAL,
+            );
+        }
         let js = match comparison {
             "==" | "!=" => {
                 let negate = comparison == "!=";
@@ -872,7 +903,7 @@ impl Cx<'_> {
             order if numeric => format!("({a} {order} {b})"),
             order => format!("(rn.cmp({a}, {b}) {order} 0)"),
         };
-        Ok(seq(pre, js, Ty::Bool))
+        Ok(pre.map(|_| js).typed(Ty::Bool))
     }
 
     fn cast(&mut self, expr: &mut syn::Expr) -> R<V> {
@@ -881,9 +912,18 @@ impl Cx<'_> {
         let target = self.module.read(&cast.ty);
         let value = self.expr(&mut cast.expr, None)?;
         match (&value.ty, &target) {
-            (from, Ty::Int(kind)) => {
+            (from @ (Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char), Ty::Int(kind)) => {
                 let kind = *kind;
-                let js = format!("rn.castInt({}, {})", value.js, self.kind_js(kind));
+                // The runtime is told the source's type, never guesses it
+                // from the value (L7-F28, L7.16): a whole `f64` saturates,
+                // an integer wraps.
+                let source = match from {
+                    Ty::Float(_) => "float",
+                    Ty::Int(_) => "int",
+                    Ty::Bool => "bool",
+                    _ => "char",
+                };
+                let kind_js = self.kind_js(kind);
                 let operand = bare(&cast.expr).clone();
                 let ty = &cast.ty;
                 let path: syn::Path = syn::parse_str(&format!("{RT}::cast")).map_err(|_| ())?;
@@ -902,18 +942,16 @@ impl Cx<'_> {
                     }
                     _ => {}
                 }
-                Ok(seq(value.pre, js, Ty::Int(kind)))
+                Ok(value
+                    .map(|js| format!("rn.castInt({js}, {kind_js}, \"{source}\")"))
+                    .typed(Ty::Int(kind)))
             }
-            (_, Ty::Float(f32)) => {
-                let js = format!(
-                    "rn.castFloat({}, {})",
-                    value.js,
-                    if *f32 { "\"f32\"" } else { "\"f64\"" }
-                );
-                Ok(seq(value.pre, js, Ty::Float(*f32)))
+            (Ty::Int(_) | Ty::Float(_) | Ty::Bool, Ty::Float(f32)) => {
+                let kind = if *f32 { "\"f32\"" } else { "\"f64\"" };
+                Ok(value.map(|js| format!("rn.castFloat({js}, {kind})")).typed(Ty::Float(*f32)))
             }
             (Ty::Int(_), Ty::Char) => {
-                Ok(seq(value.pre, format!("rn.charFromU8({})", value.js), Ty::Char))
+                Ok(value.map(|js| format!("rn.charFromU8({js})")).typed(Ty::Char))
             }
             (from, to) => self.fail(
                 span,
@@ -1179,8 +1217,11 @@ impl Cx<'_> {
                         let start = self.expr(start, Some(&Ty::Int(kind)))?;
                         let end = self.expr(end, Some(&Ty::Int(kind)))?;
                         let ty = self.unify(&start.ty, &end.ty);
-                        let start = self.flush(start);
-                        let end = self.flush(end);
+                        let mut seq = Seq::new();
+                        seq.add(self, start);
+                        seq.add(self, end);
+                        let [start, end]: [String; 2] =
+                            seq.write(self).try_into().map_err(|_| ())?;
                         let bound = self.temp();
                         let comparison = if matches!(range.limits, syn::RangeLimits::Closed(_)) {
                             "<="
@@ -1205,7 +1246,7 @@ impl Cx<'_> {
                         {
                             if element.is_primitive() {
                                 let element = (**element).clone();
-                                let array = self.flush(receiver);
+                                let array = self.flush_once(receiver);
                                 let index = self.temp();
                                 self.push_scope();
                                 self.alias(
@@ -1220,13 +1261,7 @@ impl Cx<'_> {
                                 return Ok(Ty::Unit);
                             }
                         }
-                        let value = V::new(receiver.js.clone(), receiver.ty.clone());
-                        return self.for_each(
-                            looped,
-                            seq(receiver.pre, value.js, value.ty),
-                            &label,
-                            span,
-                        );
+                        return self.for_each(looped, receiver, &label, span);
                     }
                 }
                 let iterable = self.expr(&mut looped.expr, None)?;
@@ -1277,6 +1312,38 @@ impl Cx<'_> {
         self.closure_with(closure, &params, span)
     }
 
+    /// A `move` closure: its body reads its own copies of the outer
+    /// variables it captures, taken where the closure is written, not the
+    /// variables themselves as a JavaScript closure would (L7-F21).
+    fn move_closure(&mut self, closure: &mut syn::ExprClosure, params: &[Ty], span: Span) -> R<V> {
+        self.moves.borrow_mut().push((self.scopes.len(), Vec::new()));
+        let capture = closure.capture.take();
+        let function = self.closure_with(closure, params, span);
+        closure.capture = capture;
+        let (_, captured) = self.moves.borrow_mut().pop().unwrap_or_default();
+        let function = function?;
+        if captured.is_empty() {
+            return Ok(function);
+        }
+        let mut names = Vec::new();
+        let mut copies = Vec::new();
+        for binding in captured {
+            if !binding.js.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+                return self.fail(
+                    span,
+                    "a `move` closure capturing a borrowed element",
+                    "copy the element into a variable before the closure",
+                );
+            }
+            copies.push(match binding.ty {
+                ty if ty.is_primitive() || matches!(ty, Ty::Fn(_)) => binding.js.clone(),
+                _ => format!("rn.clone({})", binding.js),
+            });
+            names.push(binding.js);
+        }
+        Ok(function.map(|js| format!("(({}) => {js})({})", names.join(", "), copies.join(", "))))
+    }
+
     /// A closure whose parameters have `params`' types.
     pub fn closure_with(
         &mut self,
@@ -1284,6 +1351,9 @@ impl Cx<'_> {
         params: &[Ty],
         span: Span,
     ) -> R<V> {
+        if closure.capture.is_some() {
+            return self.move_closure(closure, params, span);
+        }
         self.push_scope();
         let mut names = Vec::new();
         let mut destructure = Vec::new();
@@ -1347,7 +1417,7 @@ impl Cx<'_> {
         let struct_name =
             if name == "Self" { self.self_ty.clone().unwrap_or_default() } else { name.clone() };
         if let Some(def) = self.module.structs.get(&struct_name).cloned() {
-            let mut pre = Vec::new();
+            let mut seq = Seq::new();
             let mut fields = Vec::new();
             for field in &mut literal.fields {
                 let syn::Member::Named(member) = &field.member else {
@@ -1367,8 +1437,7 @@ impl Cx<'_> {
                 };
                 let value = self.expr(&mut field.expr, Some(ty))?;
                 let value = self.copy_if_place(&field.expr, value);
-                pre.extend(value.pre);
-                fields.push(format!("{}: {}", string(&member), value.js));
+                fields.push((member, seq.add(self, value)));
             }
             let base = match &mut literal.rest {
                 Some(rest) => {
@@ -1381,19 +1450,24 @@ impl Cx<'_> {
                             }
                         }
                     } else {
+                        // Rust evaluates the fields, then `..base`; a spread
+                        // comes first in a JavaScript object literal, so the
+                        // fields are read before it (L7-F29).
                         let value = self.expr(rest, Some(&Ty::Adt(struct_name.clone())))?;
-                        pre.extend(value.pre);
-                        format!("rn.clone({})", value.js)
+                        seq.settle(self);
+                        let base = seq.add(self, value);
+                        format!("rn.clone({})", seq.get(base))
                     };
                     format!("...{base}, ")
                 }
                 None => String::new(),
             };
-            return Ok(seq(
-                pre,
-                format!("{{ {base}{} }}", fields.join(", ")),
-                Ty::Adt(struct_name),
-            ));
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(member, index)| format!("{}: {}", string(member), seq.get(*index)))
+                .collect();
+            let js = format!("{{ {base}{} }}", fields.join(", "));
+            return Ok(seq.finish(js, Ty::Adt(struct_name)));
         }
         // A module enum's struct variant.
         if let Some(def) = self.module.enums.get(&owner).cloned() {
@@ -1406,21 +1480,23 @@ impl Cx<'_> {
                     "no such struct variant",
                 );
             };
-            let mut pre = Vec::new();
+            let mut seq = Seq::new();
             let mut fields = Vec::new();
             for field in &mut literal.fields {
                 let syn::Member::Named(member) = &field.member else { return Err(()) };
                 let member = member.to_string();
                 let ty = shape.iter().find(|(name, _)| *name == member).map(|(_, ty)| ty.clone());
                 let value = self.expr(&mut field.expr, ty.as_ref())?;
-                pre.extend(value.pre);
-                fields.push(format!("{}: {}", string(&member), value.js));
+                // A `Copy` value put in a variant is a copy (L7-F12).
+                let value = self.copy_if_place(&field.expr, value);
+                fields.push((member, seq.add(self, value)));
             }
-            return Ok(seq(
-                pre,
-                format!("{{ {}: {{ {} }} }}", string(&name), fields.join(", ")),
-                Ty::Adt(owner),
-            ));
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(member, index)| format!("{}: {}", string(member), seq.get(*index)))
+                .collect();
+            let js = format!("{{ {}: {{ {} }} }}", string(&name), fields.join(", "));
+            return Ok(seq.finish(js, Ty::Adt(owner)));
         }
         crate::methods::framework_struct(self, literal, &owner, &name, expect)
     }

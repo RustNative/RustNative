@@ -173,6 +173,12 @@ forward.
 | generic types and functions | client data has one JSON shape, and each function one JavaScript body |
 | `async fn`, `async` blocks | asynchronous work is an effect; its answer is a message |
 | methods the tables above do not list | each translated method is written and tested against Rust; there is no general fallback |
+| `<`, `sort`, `min`, `max`, and `cmp::min`/`max` on module types | a derived order is declaration order and field by field; the runtime orders numbers, strings, characters, booleans, and vectors, tuples, and options of them |
+| hand-written impls of standard traits (`PartialEq`, `Ord`, `Clone`, `Display`, operators, …) | the translated operators and methods would not call them |
+| `Option<()>` | `Some(())` and `None` are the same JavaScript value |
+| a short-circuiting consumer (`take`, `find`, `any`, `nth`, `zip`, …) after a closure adapter (`map`, `filter`, …) | iterators are arrays, built eagerly, so the closure would run on items Rust never reaches; put the consumer first |
+| a `move` closure capturing a loop's borrowed element | the closure takes copies of what it captures; copy the element into a variable first |
+| a field or variant named `__proto__` | as an object key it sets the object's prototype |
 
 The ways forward:
 
@@ -191,5 +197,20 @@ both languages, the Rust natively and the JavaScript in Node with the
 browser runtime, through the same events. After every step the two must
 hold the same state, realize the same elements and rules, request the same
 effects, and panic at the same step with the same message.
+`crates/rustnative-web/tests/client_subset_generated.rs` generates
+programs in the subset (integer arithmetic of four widths at their
+boundaries, floats, strings with multi-byte characters, vectors, a struct,
+side effects inside operands, `move` closures, struct update, format
+flags), runs each natively and in Node, and requires the same output or
+the same panic message: 256 programs in every test run, 10 000 nightly
+(`RUSTNATIVE_SUBSET_CASES`; `RUSTNATIVE_SUBSET_SEED` reproduces a run).
 `crates/rustnative-webgen/tests/refusals.rs` holds each refusal to its
-construct and its message.
+construct and its message, with one test per expression, statement, and
+pattern form the translator does not handle.
+
+The translation keeps Rust's evaluation order: every operand that runs
+statements (a `match`, a block, `v.pop()`) is evaluated in written order,
+and the operands before it are read into temporaries first, so a later
+side effect never changes an earlier operand. Struct fields are evaluated
+before `..base`, an assignment's value before its place, and a compound
+assignment's right side before the place it updates.
