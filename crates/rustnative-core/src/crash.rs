@@ -139,7 +139,7 @@ pub fn directory_in(base: &Path, id: &str) -> Option<PathBuf> {
 
 /// Whether `name` is one Windows reads as a device (`con`, `nul`,
 /// `com1`, …), with or without an extension.
-fn is_device_name(name: &str) -> bool {
+pub(crate) fn is_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
     let port = stem.strip_prefix("com").or_else(|| stem.strip_prefix("lpt"));
     matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")

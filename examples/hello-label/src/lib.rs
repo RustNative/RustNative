@@ -1105,7 +1105,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // The backend for this target, and every service it provides, from the
     // one crate that knows which platform this is.
-    let identity = rustnative_host::AppIdentity::new(APP_ID, "Rust Native UI");
+    let identity = rustnative_host::AppIdentity::new(APP_ID, "Rust Native UI")?;
     let services = rustnative_host::services(&identity)?;
     let mut application = Application::with_services(
         AppShell::new(),

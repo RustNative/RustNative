@@ -519,7 +519,7 @@ backend's whole set of services.
 
 ```rust
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = rustnative_host::AppIdentity::new("com.example.inbox", "Inbox");
+    let app = rustnative_host::AppIdentity::new("com.example.inbox", "Inbox")?;
     let mut application = Application::with_services(
         Inbox::new(()),
         Window::new("Inbox", Size::new(640, 480)),

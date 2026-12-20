@@ -75,7 +75,7 @@ pub fn previews() -> Vec<Preview> {
 /// The backend could not start the application.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     use rustnative_core::{Application, Platform as _, Size, Window};
-    let identity = rustnative_host::AppIdentity::new(APP_ID, APP_NAME);
+    let identity = rustnative_host::AppIdentity::new(APP_ID, APP_NAME)?;
     // `rustnative run tui` (or `--tui`): the same application in the
     // terminal it was started from, on the terminal backend.
     if rustnative_host::wants_terminal() {
@@ -230,7 +230,7 @@ pub fn previews() -> Vec<Preview> {
 /// The backend could not start the application.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     use rustnative_core::{Application, Component, Platform as _, Size, Window};
-    let identity = rustnative_host::AppIdentity::new(APP_ID, APP_NAME);
+    let identity = rustnative_host::AppIdentity::new(APP_ID, APP_NAME)?;
     // `rustnative run tui` (or `--tui`): the same application in the
     // terminal it was started from, on the terminal backend.
     if rustnative_host::wants_terminal() {

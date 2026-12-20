@@ -10,7 +10,10 @@
 //!   `LinuxPlatform`, or `AndroidPlatform`. On a target whose backend is
 //!   planned but not built (macOS, iOS, iPadOS, embedded) it is
 //!   [`NoBackend`], which compiles and fails at [`Platform::run`] naming the
-//!   milestone that brings it — never a different platform's backend.
+//!   milestone that brings it — never a different platform's backend. This is
+//!   deliberate (Task 4.3): a workspace that holds a desktop application
+//!   still checks on those targets (CI's `apple` job), and running there
+//!   is a typed error, [`NoBackendError`], never a silent fallback.
 //! - [`services`] is that backend's full set of services: HTTP, clipboard,
 //!   file dialogs and documents, URLs and notifications, the share sheet
 //!   and background work where the host has them, crash-safe state,
@@ -36,7 +39,7 @@
 //! # }
 //!
 //! fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let app = rustnative_host::AppIdentity::new("com.example.notes", "Notes");
+//!     let app = rustnative_host::AppIdentity::new("com.example.notes", "Notes")?;
 //!     let services = rustnative_host::services(&app)?;
 //!     let mut application =
 //!         Application::with_services(Notes, Window::new("Notes", Size::new(480, 320)), services);
@@ -44,6 +47,14 @@
 //!     Ok(())
 //! }
 //! ```
+//!
+//! # Migration (layer solidity, U39)
+//!
+//! - `AppIdentity::new` returns a `Result` (the id is checked: L5-F1), and
+//!   the id is read with [`AppIdentity::id`]: add `?`.
+//! - [`install_crash_capture`] returns whether capture is on.
+//! - [`wants_terminal`] reads `RUSTNATIVE_TARGET` in debug builds only; a
+//!   release build is switched by `--tui`, which `rustnative run tui` passes.
 //!
 //! The browser is not a host here: a web application is pages and islands
 //! served by `rustnative-server`, and its capabilities are the browser's
@@ -60,23 +71,60 @@ pub use rustnative_core::Platform;
 use rustnative_core::{Application, ServiceError, Services};
 
 /// Who the application is: what single-instance hand-off, the state store's
-/// folder, secure storage, and notifications are keyed by.
+/// folder, the crash directory, secure storage, and notifications are keyed
+/// by.
+///
+/// The id is checked when the identity is made ([`AppIdentity::new`]), by
+/// the same rule `rustnative.toml`'s `app.id` is checked with
+/// ([`rustnative_core::app_id::check`]), so every folder named after it is a
+/// single plain name inside its base (L5-F1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppIdentity {
-    /// The application's id, a reverse domain name (`com.example.notes`):
-    /// `rustnative.toml`'s `app.id`.
-    pub id: String,
+    id: String,
     /// The name people see (notifications are sent as it).
     pub display_name: String,
 }
 
 impl AppIdentity {
-    /// The application `id`, shown as `display_name`.
+    /// The application `id` — a reverse domain name (`com.example.notes`):
+    /// `rustnative.toml`'s `app.id` — shown as `display_name`.
+    ///
+    /// # Errors
+    ///
+    /// `id` is not a reverse domain name of ASCII letters, digits, `-`, and
+    /// `_` ([`rustnative_core::app_id::check`]).
+    pub fn new(
+        id: impl Into<String>,
+        display_name: impl Into<String>,
+    ) -> Result<Self, InvalidAppId> {
+        let id = id.into();
+        match rustnative_core::app_id::check(&id) {
+            Ok(()) => Ok(Self { id, display_name: display_name.into() }),
+            Err(reason) => Err(InvalidAppId { id, reason }),
+        }
+    }
+
+    /// The application's id.
     #[must_use]
-    pub fn new(id: impl Into<String>, display_name: impl Into<String>) -> Self {
-        Self { id: id.into(), display_name: display_name.into() }
+    pub fn id(&self) -> &str {
+        &self.id
     }
 }
+
+/// An application id [`AppIdentity::new`] refused, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidAppId {
+    id: String,
+    reason: &'static str,
+}
+
+impl fmt::Display for InvalidAppId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "the application id {:?} {}", self.id, self.reason)
+    }
+}
+
+impl std::error::Error for InvalidAppId {}
 
 #[cfg(target_os = "windows")]
 pub use rustnative_windows::WindowsPlatform as HostPlatform;
@@ -202,8 +250,8 @@ pub fn services(app: &AppIdentity) -> Result<Services, ServiceError> {
 /// The terminal backend (`PLAN.md` Milestone 38), for the same application
 /// run in the terminal it was started from — chosen explicitly, never by
 /// target, so one binary can be both a GUI and a terminal application (the
-/// CLI's `rustnative run tui` sets `RUSTNATIVE_TARGET=tui`, which
-/// [`wants_terminal`] reads).
+/// CLI's `rustnative run tui` passes `--tui`, which [`wants_terminal`]
+/// reads).
 ///
 /// A program that is only a terminal application depends on
 /// `rustnative-tui` directly instead: this crate links the operating
@@ -214,12 +262,39 @@ pub fn terminal(app: &AppIdentity) -> rustnative_tui::TuiPlatform {
     rustnative_tui::TuiPlatform::new().with_app_id(app.id.clone())
 }
 
-/// Whether this run was asked to be a terminal application: `--tui` on
-/// the command line, or `RUSTNATIVE_TARGET=tui` in the environment.
+/// Whether this run was asked to be a terminal application:
+///
+/// | Asked by | Debug build | Release build |
+/// |---|---|---|
+/// | `--tui` before any `--` (`app --tui`, `app --tui file`) | yes | yes |
+/// | `--tui` after `--` (`app -- --tui`: a file named `--tui`) | no | no |
+/// | `RUSTNATIVE_TARGET=tui` (any case) | yes | no |
+/// | neither | no | no |
+///
+/// The environment is a development switch only: a released application's
+/// backend is never changed by a variable it inherits (L5-F2). Arguments
+/// that are not Unicode are read as they are, never a panic (L5-F23).
 #[must_use]
 pub fn wants_terminal() -> bool {
-    std::env::args().any(|argument| argument == "--tui")
-        || std::env::var("RUSTNATIVE_TARGET").is_ok_and(|target| target.eq_ignore_ascii_case("tui"))
+    terminal_requested(
+        std::env::args_os().skip(1),
+        std::env::var_os("RUSTNATIVE_TARGET"),
+        cfg!(debug_assertions),
+    )
+}
+
+/// [`wants_terminal`]'s decision, from the arguments after the program
+/// name, `RUSTNATIVE_TARGET`, and whether this is a debug build.
+fn terminal_requested(
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+    target: Option<std::ffi::OsString>,
+    debug: bool,
+) -> bool {
+    arguments
+        .into_iter()
+        .take_while(|argument| argument != "--")
+        .any(|argument| argument == "--tui")
+        || (debug && target.is_some_and(|target| target.eq_ignore_ascii_case("tui")))
 }
 
 /// The terminal's services for `app` over `platform`'s channel — the OSC 52
@@ -246,12 +321,25 @@ pub fn conditions() -> Arc<dyn rustnative_data::Conditions> {
     host::conditions()
 }
 
-/// Turns crash capture on for application `app` at `version`: a panic —
-/// and, where the host has them, its own failures (an unhandled exception on
-/// Windows, with a minidump) — leaves a report in the application's crash
+/// Turns crash capture on for application `app` at `version`, and returns
+/// whether it is on: a failure leaves a report in the application's crash
 /// directory, which `rustnative crash list` reads (`rustnative_core::crash`).
-pub fn install_crash_capture(app: &AppIdentity, version: &str) {
-    host::install_crash_capture(app, version);
+///
+/// What is captured differs by host (L5-F3):
+///
+/// | Host | A panic | The process's own failures |
+/// |---|---|---|
+/// | Windows | report and minidump | unhandled exceptions: report and minidump |
+/// | Linux | report | none: a native signal or `abort` leaves no report |
+/// | Android | report, in `getFilesDir()/crashes` | none, as Linux |
+/// | no backend | report | none |
+///
+/// It is off — `false`, with the reason on standard error — when there is
+/// no crash directory: no state home on a desktop, or on Android before the
+/// activity has started (call it again from the activity's start).
+#[must_use]
+pub fn install_crash_capture(app: &AppIdentity, version: &str) -> bool {
+    host::install_crash_capture(app, version)
 }
 
 /// The host's image decoder (`rustnative_data::ImageLoader`).
@@ -299,8 +387,9 @@ mod host {
         Arc::new(backend::WicDecoder)
     }
 
-    pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) {
+    pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) -> bool {
         backend::crash::install(&app.id, version);
+        rustnative_core::crash::installed()
     }
 
     pub(super) fn run_catalogue(
@@ -350,14 +439,16 @@ mod host {
         Arc::new(backend::PixbufDecoder)
     }
 
-    pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) {
+    pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) -> bool {
         // `$XDG_STATE_HOME/<id>/crashes`.
-        if !rustnative_core::crash::install(&app.id, version) {
+        let on = rustnative_core::crash::install(&app.id, version);
+        if !on {
             eprintln!(
                 "rustnative: crash capture is off: no private crash directory for {:?}",
                 app.id
             );
         }
+        on
     }
 
     pub(super) fn run_catalogue(
@@ -410,10 +501,16 @@ mod host {
         Arc::new(backend::BitmapDecoder)
     }
 
-    pub(super) fn install_crash_capture(_app: &super::AppIdentity, version: &str) {
+    pub(super) fn install_crash_capture(_app: &super::AppIdentity, version: &str) -> bool {
         // The package's own files directory: `getFilesDir()/crashes`. Before
-        // the activity starts there is none, and nothing to report from.
-        let _ = backend::crash::install(version);
+        // the activity starts there is none: capture stays off, and says so.
+        match backend::crash::install(version) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("rustnative: crash capture is off: {error}");
+                false
+            }
+        }
     }
 
     pub(super) fn run_catalogue(
@@ -447,13 +544,15 @@ mod host {
         Arc::new(rustnative_data::PortableDecoder)
     }
 
-    pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) {
-        if !rustnative_core::crash::install(&app.id, version) {
+    pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) -> bool {
+        let on = rustnative_core::crash::install(&app.id, version);
+        if !on {
             eprintln!(
                 "rustnative: crash capture is off: no private crash directory for {:?}",
                 app.id
             );
         }
+        on
     }
 
     pub(super) fn run_catalogue(
@@ -466,11 +565,17 @@ mod host {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+
     use super::*;
+
+    fn identity(id: &str) -> AppIdentity {
+        AppIdentity::new(id, "Host").unwrap()
+    }
 
     #[test]
     fn this_target_has_its_own_backend_or_says_which_milestone_brings_it() {
-        let platform = platform(&AppIdentity::new("com.example.host", "Host"));
+        let platform = platform(&identity("com.example.host"));
         if cfg!(any(target_os = "windows", target_os = "linux", target_os = "android")) {
             assert!(!std::any::type_name_of_val(&platform).contains("NoBackend"));
         } else {
@@ -479,18 +584,130 @@ mod tests {
         assert_eq!(platform.app_id(), Some("com.example.host"));
     }
 
+    // L5-F1
     #[test]
-    fn the_default_services_cover_every_contract_the_host_offers() {
-        let services = services(&AppIdentity::new("com.example.host-tests", "Host")).unwrap();
-        assert!(services.documents().is_some());
-        if cfg!(any(target_os = "windows", target_os = "linux", target_os = "android")) {
-            assert!(services.http().is_some());
-            assert!(services.clipboard().is_some());
-            assert!(services.file_dialogs().is_some());
-            assert!(services.system().is_some());
-            assert!(services.state_store().is_some());
-            assert!(services.permissions().is_some());
-            assert!(services.secure_storage().is_some());
+    fn an_identity_refuses_an_id_that_is_not_one_plain_folder_name() {
+        for id in ["", "notes", "../x.y", r"C:\x.y", "con.example", "com..example", "a/b.c"] {
+            let error = AppIdentity::new(id, "Host").unwrap_err();
+            assert!(error.to_string().contains(&format!("{id:?}")), "{error}");
+        }
+        assert_eq!(identity("com.example.notes").id(), "com.example.notes");
+    }
+
+    /// Every service kind `Services` holds, with what this host gives: `Ok`
+    /// for provided, `Err(why)` for intentionally absent. A kind this table
+    /// does not list fails the test, so a new `Services` field is decided
+    /// here for every host (L5-F4).
+    fn expected_kinds() -> Vec<(&'static str, Result<(), &'static str>)> {
+        let backend = cfg!(any(target_os = "windows", target_os = "linux", target_os = "android"));
+        let android = cfg!(target_os = "android");
+        let no_backend = "no backend on this target";
+        let on = |provided: bool, why: &'static str| if provided { Ok(()) } else { Err(why) };
+        vec![
+            ("http", on(backend, no_backend)),
+            ("storage", Err("the key-value store is the application's choice, not the host's")),
+            ("clipboard", on(backend, no_backend)),
+            ("file_dialogs", on(backend, no_backend)),
+            ("system", on(backend, no_backend)),
+            ("state", on(backend, no_backend)),
+            ("clock", Err("the system clock is the default when none is set")),
+            ("permissions", on(backend, no_backend)),
+            ("catalogues", Err("the application's own translations, added by it")),
+            ("locale", on(backend, no_backend)),
+            ("printing", on(backend, no_backend)),
+            ("serial", on(backend, no_backend)),
+            ("secure_storage", on(backend, no_backend)),
+            ("push", on(backend, no_backend)),
+            ("commerce", on(backend, no_backend)),
+            (
+                "share",
+                on(android, "not built yet for Windows (DataTransferManager) or Linux (portal)"),
+            ),
+            (
+                "work",
+                on(
+                    android,
+                    "not built yet for Windows (background tasks) or Linux (systemd timers)",
+                ),
+            ),
+            ("documents", Ok(())),
+        ]
+    }
+
+    // L5-F4
+    #[test]
+    fn the_default_services_are_every_kind_this_host_is_meant_to_give() {
+        let services = services(&identity("com.example.host-tests")).unwrap();
+        let debug = format!("{services:#?}");
+        // The top-level fields of `Services`' debug form: `    name: value,`.
+        let fields: Vec<(&str, &str)> = debug
+            .lines()
+            .filter(|line| line.starts_with("    ") && !line.starts_with("     "))
+            .filter_map(|line| line.trim().split_once(": "))
+            .map(|(name, value)| (name, value.trim_end_matches(',')))
+            .collect();
+        let expected = expected_kinds();
+        let not_kinds = ["surfaces", "flags", "packages", "extensions"];
+        for (name, value) in &fields {
+            if not_kinds.contains(name) {
+                continue;
+            }
+            let Some((_, wanted)) = expected.iter().find(|(kind, _)| kind == name) else {
+                panic!("`Services::{name}` is a kind this host's table does not decide");
+            };
+            assert_eq!(*value == "true", wanted.is_ok(), "{name}: {wanted:?}");
+        }
+        for (kind, _) in &expected {
+            assert!(fields.iter().any(|(name, _)| name == kind), "{kind} is not a field");
+        }
+    }
+
+    // L5-F2, L5-F23
+    #[test]
+    fn the_terminal_is_chosen_by_this_decision_table() {
+        let arguments = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        let tui = Some(OsString::from("TUI"));
+        // (arguments, RUSTNATIVE_TARGET, debug build) -> terminal?
+        let table: [(&[&str], Option<OsString>, bool, bool); 9] = [
+            (&["--tui"], None, false, true),
+            (&["file", "--tui"], None, false, true),
+            (&["--tui", "--", "x"], None, true, true),
+            (&["--", "--tui"], None, true, false),
+            (&["--tuix", "-tui"], None, true, false),
+            (&[], tui.clone(), true, true),
+            (&[], tui.clone(), false, false),
+            (&[], Some(OsString::from("gui")), true, false),
+            (&[], None, true, false),
+        ];
+        for (list, target, debug, wanted) in table {
+            assert_eq!(
+                terminal_requested(arguments(list), target.clone(), debug),
+                wanted,
+                "{list:?} {target:?} debug={debug}"
+            );
+        }
+        // An argument that is not Unicode is read, not a panic.
+        #[cfg(unix)]
+        let foreign = {
+            use std::os::unix::ffi::OsStringExt as _;
+            OsString::from_vec(b"caf\xE9.txt".to_vec())
+        };
+        #[cfg(windows)]
+        let foreign = {
+            use std::os::windows::ffi::OsStringExt as _;
+            OsString::from_wide(&[0x63, 0xD800, 0x2E])
+        };
+        #[cfg(any(unix, windows))]
+        assert!(terminal_requested([foreign, OsString::from("--tui")], None, false));
+    }
+
+    // L5-F3
+    #[test]
+    fn crash_capture_says_whether_it_is_on() {
+        let on = install_crash_capture(&identity("dev.rustnative.host-crash-tests"), "0.0.0");
+        assert_eq!(on, rustnative_core::crash::installed());
+        if cfg!(any(target_os = "windows", target_os = "linux")) {
+            assert!(on, "a desktop with a state home has a crash directory");
         }
     }
 }

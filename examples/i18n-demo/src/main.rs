@@ -5,7 +5,7 @@ use rustnative_core::{Application, Component, Size, Window};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let identity =
-        rustnative_host::AppIdentity::new("dev.rustnative.i18n-demo", "Rust Native i18n");
+        rustnative_host::AppIdentity::new("dev.rustnative.i18n-demo", "Rust Native i18n")?;
     // The host's services include its locale formatting: numbers, dates,
     // and casing as the host writes them for each locale.
     let services = rustnative_host::services(&identity)?.with_catalogues(messages::catalogues());

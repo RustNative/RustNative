@@ -150,7 +150,7 @@ mod android {
         let identity = rustnative_host::AppIdentity::new(
             "dev.rustnative.product-services",
             "Product services",
-        );
+        )?;
         let services = rustnative_host::services(&identity)?.with_flags(Flags::new());
         let mut application = Application::with_services(
             super::Product::new(()),

@@ -10,7 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Remote configuration would be fetched with `Flags::refresh`; locally,
     // `RUSTNATIVE_FLAGS=compact-layout=true` turns the feature on.
     let identity =
-        rustnative_host::AppIdentity::new("dev.rustnative.product-services", "Product services");
+        rustnative_host::AppIdentity::new("dev.rustnative.product-services", "Product services")?;
     let services = rustnative_host::services(&identity)?.with_flags(Flags::new());
     let mut application = Application::with_services(
         Product::new(()),

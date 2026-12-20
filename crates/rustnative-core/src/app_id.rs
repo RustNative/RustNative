@@ -1,0 +1,96 @@
+//! The application id's grammar, checked in one place: `rustnative.toml`'s
+//! `app.id` (the CLI) and `rustnative_host::AppIdentity` (the running
+//! application) both call [`check`], so a project the CLI accepts never
+//! fails to start, and an id the application runs with is always a single
+//! plain folder name — it names the state, crash, and secure-storage folders
+//! and the single-instance key (L5-F1).
+
+/// The longest id: a folder name on every file system the backends use.
+pub const MAX_LEN: usize = 255;
+
+/// Whether `id` is a reverse domain name an application can be keyed by:
+/// at most [`MAX_LEN`] bytes, two or more `.`-separated parts, each a
+/// letter followed by ASCII letters, digits, `-`, or `_`, and not starting
+/// with a name Windows reads as a device (`con`, `nul`, `com1`, …).
+///
+/// # Errors
+///
+/// What is wrong with `id`, for a message that names it.
+pub fn check(id: &str) -> Result<(), &'static str> {
+    if id.len() > MAX_LEN {
+        return Err("is longer than 255 bytes");
+    }
+    let parts: Vec<&str> = id.split('.').collect();
+    if parts.len() < 2 || parts.iter().any(|part| part.is_empty()) {
+        return Err("is not a reverse domain name like `com.example.app`");
+    }
+    if !parts.iter().all(|part| {
+        part.starts_with(|c: char| c.is_ascii_alphabetic())
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    }) {
+        return Err("has a part that does not start with a letter or holds a character other \
+                    than ASCII letters, digits, `-`, and `_`");
+    }
+    if crate::crash::is_device_name(id) {
+        return Err("starts with a name Windows reserves for a device (`con`, `nul`, `com1`, …)");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // L5-F1
+    #[test]
+    fn an_id_is_a_plain_reverse_domain_name() {
+        for id in [
+            "",
+            ".",
+            "..",
+            "notes",
+            "../x.y",
+            "com..example",
+            ".com.example",
+            "com.example.",
+            r"C:\x.y",
+            "a/b.c",
+            "com.example.my app",
+            "com.1example",
+            "con.example",
+            "NUL.app",
+            "com1.example",
+            "com.example.caf\u{e9}",
+        ] {
+            assert!(check(id).is_err(), "{id:?}");
+        }
+        assert!(check(&format!("a.{}", "b".repeat(MAX_LEN))).is_err());
+        for id in ["com.example.notes", "RustNative.DataDemo", "dev.rustnative.i18n-demo", "a.b_c"]
+        {
+            assert_eq!(check(id), Ok(()), "{id:?}");
+        }
+    }
+
+    // L5-F1: every accepted id is one folder name under any base.
+    #[test]
+    fn every_accepted_id_stays_inside_its_base() {
+        let base = std::path::Path::new("base");
+        let alphabet = ['a', 'Z', '0', '.', '-', '_', '/', '\\', ':', ' ', '\u{e9}'];
+        let mut seed = 0x2545_f491_u32;
+        for _ in 0..20_000 {
+            let length = 1 + (seed % 12) as usize;
+            let id: String = (0..length)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    alphabet[seed as usize % alphabet.len()]
+                })
+                .collect();
+            if check(&id).is_ok() {
+                let folder = crate::crash::directory_in(base, &id).expect("a crash folder");
+                assert_eq!(folder.parent().and_then(std::path::Path::parent), Some(base), "{id:?}");
+            }
+        }
+    }
+}

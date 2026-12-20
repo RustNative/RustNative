@@ -39,9 +39,10 @@ started from.
 
 A binary that is both a desktop and a terminal application uses
 `rustnative_host::terminal`, `terminal_services`, and `wants_terminal`
-(`--tui`, or `RUSTNATIVE_TARGET=tui`, which `rustnative run tui` sets); the
-project template does. On Windows such a binary is GUI-subsystem, and in
-terminal mode it attaches to the console of the process that started it.
+(`--tui` before any `--`, which `rustnative run tui` passes, or
+`RUSTNATIVE_TARGET=tui` in a debug build only); the project template does.
+On Windows such a binary is GUI-subsystem, and in terminal mode it attaches
+to the console of the process that started it.
 
 In markup the same view is written the same way — the terminal never sees
 either syntax:

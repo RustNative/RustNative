@@ -918,17 +918,18 @@ fn cargo_for(
     linux_host(platform)?;
     let project = Project::find(here)?;
     println!("{subcommand}: {} for {platform}", project.config.app.display_name);
-    if platform == Platform::Tui {
-        // A binary that is both a GUI and a terminal application starts in
-        // the terminal when asked (`rustnative_host::wants_terminal`).
-        // SAFETY: set before this process starts any thread.
-        unsafe { std::env::set_var("RUSTNATIVE_TARGET", "tui") };
-    }
     let mut arguments = vec![subcommand.to_owned()];
     if release {
         arguments.push("--release".to_owned());
     }
     arguments.extend(extra.iter().map(|argument| (*argument).to_owned()));
+    if platform == Platform::Tui && subcommand == "run" {
+        // A binary that is both a GUI and a terminal application starts in
+        // the terminal when asked (`rustnative_host::wants_terminal`): by
+        // its `--tui` argument, which a release build honours too, where
+        // `RUSTNATIVE_TARGET` is a debug-build switch only (L5-F2).
+        arguments.extend(["--".to_owned(), "--tui".to_owned()]);
+    }
     // Structured diagnostics, so positions in lowered `.rsx` files are
     // reported in the `.rsx` file (see `diagnostics`).
     crate::diagnostics::run_cargo(&project.root, &arguments)

@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let identity = rustnative_host::AppIdentity::new(
         format!("dev.rustnative.collab-notes-{replica}"),
         "Notes",
-    );
+    )?;
     let services = rustnative_host::services(&identity)?;
     let http = services.http().cloned().ok_or("this host has no HTTP service")?;
     let transport = Arc::new(HttpSync::new(http, "http://127.0.0.1:8090", Vec::new()));

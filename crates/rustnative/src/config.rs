@@ -336,17 +336,13 @@ impl Config {
             "app.name",
             "must be a Cargo package name: ASCII letters, digits, `-`, and `_`",
         )?;
-        invalid_if(
-            app.id.is_empty()
-                || !app.id.contains('.')
-                || !app
-                    .id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-                || app.id.split('.').any(str::is_empty),
-            "app.id",
-            "must be a dotted identifier like `com.example.app`",
-        )?;
+        // The rule the running application checks too
+        // (`rustnative_host::AppIdentity::new`), so a project accepted here
+        // never fails to start (L5-F1).
+        rustnative_core::app_id::check(&app.id).map_err(|reason| ConfigError::Invalid {
+            field: "app.id",
+            problem: format!("{reason}: a reverse domain name like `com.example.app`"),
+        })?;
         invalid_if(app.display_name.trim().is_empty(), "app.display-name", "must not be empty")?;
         if let Some(style) = &self.style {
             invalid_if(
@@ -444,6 +440,9 @@ url-schemes = ["demo"]
         let cases = [
             ("name = \"demo\"", "name = \"not a name\"", "app.name"),
             ("id = \"com.example.demo\"", "id = \"nodots\"", "app.id"),
+            // L5-F1: the id the running application would refuse.
+            ("id = \"com.example.demo\"", "id = \"con.example\"", "app.id"),
+            ("id = \"com.example.demo\"", "id = \"com.1example\"", "app.id"),
             ("display-name = \"Demo\"", "display-name = \"  \"", "app.display-name"),
             ("version = \"1.2.3\"", "version = \"1.2\"", "app.version"),
             ("url-schemes = [\"demo\"]", "url-schemes = [\"Demo!\"]", "app.url-schemes"),

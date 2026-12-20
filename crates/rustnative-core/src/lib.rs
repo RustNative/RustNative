@@ -128,6 +128,7 @@
 //! | [`scheduler`] | Structured concurrency: [`Scheduler`], [`TaskScope`], the pluggable [`Executor`] backend |
 //! | [`wire`] | The tree on the wire, for server-rendered and server-interactive screens |
 //! | [`crash`] | Crash reports: the panic, the backtrace, and the tree at failure |
+//! | [`app_id`] | The application id's grammar, shared by the CLI and the host |
 //! | [`dev`] | What a development run adds |
 //! | [`environment`] | Typed values flowing down the tree, and preferences flowing up |
 //! | [`localization`] | Pseudo-localization |
@@ -361,6 +362,7 @@ pub mod accessibility;
 pub mod affinity;
 pub mod animation;
 pub mod api_schema;
+pub mod app_id;
 pub mod application;
 pub mod capability;
 pub mod clock;

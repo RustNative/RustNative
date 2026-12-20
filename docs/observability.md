@@ -46,7 +46,9 @@ Nothing leaves the machine unless the person agrees
 ## Crash reports
 
 `rustnative_host::install_crash_capture(&app, version)` turns crash capture on
-for whichever backend the target uses; the report format and its reader are
+for whichever backend the target uses, and returns whether it is on (its
+docs list what each host captures: only Windows captures the process's own
+failures, not just panics); the report format and its reader are
 `rustnative_core::crash`, the same everywhere. Each report holds:
 
 - the message;

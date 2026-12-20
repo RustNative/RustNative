@@ -16,7 +16,7 @@ panic = '\b(panic|unreachable|todo|unimplemented)!'
 let_ignore = 'let _ ='
 
 [crates."rustnative"]
-unsafe = 3
+unsafe = 2
 allow = 22
 allow_bare = 0
 expect_attr = 67

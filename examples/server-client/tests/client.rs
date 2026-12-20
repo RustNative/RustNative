@@ -82,7 +82,8 @@ fn the_client_signs_in_writes_and_shows_the_servers_answer() {
 #[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn the_host_http_stack_calls_the_server_over_a_socket() {
-    let identity = rustnative_host::AppIdentity::new("dev.rustnative.notes-client-tests", "Notes");
+    let identity =
+        rustnative_host::AppIdentity::new("dev.rustnative.notes-client-tests", "Notes").unwrap();
     let services = rustnative_host::services(&identity).unwrap();
     let http = services.http().cloned().expect("the host has HTTP");
     let http = &*http;
