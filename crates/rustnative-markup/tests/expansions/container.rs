@@ -32,15 +32,19 @@ fn expansion() -> ::rustnative_core::Node {
                 }
                 for item in items {
                     __children
-                        .push({
-                            let __layout = <::rustnative_core::LayoutStyle as ::core::default::Default>::default();
-                            let __node = ::rustnative_core::Node::label_with_layout(
-                                item,
-                                item,
-                                __layout,
-                            );
-                            __node
-                        });
+                        .push(
+                            match (item, item) {
+                                (__value0, __value1) => {
+                                    let __layout = <::rustnative_core::LayoutStyle as ::core::default::Default>::default();
+                                    let __node = ::rustnative_core::Node::label_with_layout(
+                                        __value0,
+                                        __value1,
+                                        __layout,
+                                    );
+                                    __node
+                                }
+                            },
+                        );
                 }
                 ::rustnative_core::IntoChildren::extend_into(extra, &mut __children);
                 __children

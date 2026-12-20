@@ -190,6 +190,30 @@ pub(crate) fn write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Every file under an output directory, none when it does not exist.
+/// Outputs are not inputs, so the walk is not traced, and links are not
+/// followed (a link loop is not walked).
+pub(crate) fn outputs(directory: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&directory) else { continue };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(entry.path());
+            } else {
+                found.push(entry.path());
+            }
+        }
+    }
+    found
+}
+
+/// Removes an output.
+pub(crate) fn remove(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path).map_err(|error| context("removing", path, &error))
+}
+
 fn context(doing: &str, path: &Path, error: &std::io::Error) -> std::io::Error {
     std::io::Error::new(error.kind(), format!("{doing} {}: {error}", path.display()))
 }

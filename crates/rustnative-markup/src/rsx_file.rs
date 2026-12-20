@@ -25,8 +25,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use proc_macro2::{Delimiter, Spacing, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Literal, Spacing, Span, TokenStream, TokenTree};
+use quote::ToTokens;
 use serde::{Deserialize, Serialize};
+use syn::parse::{ParseStream, Parser};
+
+use crate::ast::{first_component, rust_expressions};
+use crate::parse::MAX_DEPTH;
 
 /// Where a `.rsx` file lives, so its `mod` declarations can be resolved.
 #[derive(Debug, Clone)]
@@ -174,14 +179,44 @@ enum FnContext {
 /// parameter to use, an inner attribute (which `include!` cannot carry),
 /// or a file the host lexer rejects.
 pub fn compile(source: &str, options: &CompileOptions) -> Result<RsxOutput, Vec<RsxError>> {
+    on_own_thread(|| compile_here(source, options))
+}
+
+/// Runs `work` on a thread of its own, so the source map `proc_macro2`
+/// keeps per thread for the text it lexed (it never forgets a file) is
+/// freed with the thread: an editor that recompiles a file on every
+/// keystroke does not grow by the file each time (L2-F26). Runs it here if
+/// no thread can be started.
+pub(crate) fn on_own_thread<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    let mut work = Some(work);
+    let mut result = None;
+    std::thread::scope(|scope| {
+        let spawned = std::thread::Builder::new()
+            .name("rustnative-markup".to_owned())
+            .spawn_scoped(scope, || work.take().map(|work| work()));
+        if let Ok(handle) = spawned {
+            match handle.join() {
+                Ok(done) => result = done,
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+    });
+    match (result, work) {
+        (Some(result), _) => result,
+        // No thread could be started: the work never moved.
+        (None, Some(work)) => work(),
+        (None, None) => unreachable!("a thread that took the work returned its result"),
+    }
+}
+
+fn compile_here(source: &str, options: &CompileOptions) -> Result<RsxOutput, Vec<RsxError>> {
     let tokens = TokenStream::from_str(source).map_err(|error| {
         let start = error.span().start();
         vec![RsxError { line: start.line, column: start.column + 1, message: error.to_string() }]
     })?;
     let mut scanner =
         Scanner { options, source, sites: Vec::new(), edits: Vec::new(), errors: Vec::new() };
-    scanner.scan(tokens, &FnContext::None);
-    scanner.inner_doc_comments();
+    scanner.scan(tokens, &FnContext::None, 0);
     if !scanner.errors.is_empty() {
         return Err(scanner.errors);
     }
@@ -198,27 +233,36 @@ pub fn compile(source: &str, options: &CompileOptions) -> Result<RsxOutput, Vec<
     Ok(apply_edits(source, &edits, &options.source_path))
 }
 
-#[allow(
-    clippy::string_slice,
-    reason = "edits start and end at token spans or at an ASCII `//!`; `code` is cut just after a newline"
-)]
+#[allow(clippy::string_slice, reason = "edits start and end at token spans or at an ASCII `//!`")]
 fn apply_edits(source: &str, edits: &[Edit], path: &Path) -> RsxOutput {
     let mut code = String::with_capacity(source.len() + edits.len() * 24);
     let mut map = SourceMap { source: path.display().to_string(), lines: BTreeMap::new() };
+    // Where the end of `code` is, kept up to date as it grows rather than
+    // recounted over the whole output per edit (L2-F24).
+    let mut line = 1;
+    let mut column = 1;
+    let advance = |line: &mut usize, column: &mut usize, text: &str| match text.rfind('\n') {
+        Some(last) => {
+            *line += text.matches('\n').count();
+            *column = text[last + 1..].chars().count() + 1;
+        }
+        None => *column += text.chars().count(),
+    };
     let mut cursor = 0;
     for edit in edits {
-        code.push_str(&source[cursor..edit.start]);
+        let before = &source[cursor..edit.start];
+        code.push_str(before);
+        advance(&mut line, &mut column, before);
         // The position of the edit in the *lowered* file.
-        let line = code.matches('\n').count() + 1;
-        let line_start = code.rfind('\n').map_or(0, |index| index + 1);
-        let column = code[line_start..].chars().count() + 1;
+        let (edit_line, edit_column) = (line, column);
         let removed = source[edit.start..edit.end].chars().count();
         let inserted = edit.replacement.chars().count();
         code.push_str(&edit.replacement);
+        advance(&mut line, &mut column, &edit.replacement);
         #[allow(clippy::cast_possible_wrap, reason = "line lengths are far below isize::MAX")]
         let delta = inserted as isize - removed as isize;
         if delta != 0 {
-            map.lines.entry(line).or_default().push((column, delta));
+            map.lines.entry(edit_line).or_default().push((edit_column, delta));
         }
         cursor = edit.end;
     }
@@ -237,106 +281,73 @@ impl Scanner<'_> {
         self.errors.push(RsxError { line, column, message: message.into() });
     }
 
-    fn scan(&mut self, stream: TokenStream, context: &FnContext) {
+    /// Scans one token stream at `depth` groups and markup expressions
+    /// deep: every element in it is a site, and the Rust inside an element
+    /// is scanned in turn.
+    fn scan(&mut self, stream: TokenStream, context: &FnContext, depth: usize) {
         let tokens: Vec<TokenTree> = stream.into_iter().collect();
+        if depth > MAX_DEPTH {
+            if let Some(first) = tokens.first() {
+                self.error(
+                    first.span(),
+                    format!("nested too deeply: more than {MAX_DEPTH} levels of groups and markup"),
+                );
+            }
+            return;
+        }
         let mut prev = Prev::Start;
-        let mut pending_fn: Option<FnContext> = None;
+        // The function whose signature was just read: its body's index in
+        // `tokens`, and the context that body may use.
+        let mut pending_fn: Option<(usize, FnContext)> = None;
         let mut index = 0;
         while index < tokens.len() {
             let token = &tokens[index];
             if let TokenTree::Punct(punct) = token {
-                if punct.as_char() == '<' && prev != Prev::Other && starts_element(&tokens[index..])
-                {
-                    match crate::rsx_scan::match_element(&tokens[index..]) {
-                        Ok(element) => {
-                            let consumed = element.len;
-                            let site_context = if element.has_component {
-                                match context {
-                                    FnContext::One(name) => Some(name.clone()),
-                                    FnContext::None => {
-                                        self.error(
-                                            element.open,
-                                            "a component element needs a `ComponentContext`, and the enclosing \
-                                             function has no such parameter; write `rsx!(in context, …)` instead",
-                                        );
-                                        None
-                                    }
-                                    FnContext::Ambiguous(names) => {
-                                        self.error(
-                                            element.open,
-                                            format!(
-                                                "the enclosing function has more than one `ComponentContext` \
-                                                 parameter ({}); name one with `rsx!(in context, …)`",
-                                                names.join(", ")
-                                            ),
-                                        );
-                                        None
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                            self.sites.push(Site {
-                                start: element.open.byte_range().start,
-                                end: element.close.byte_range().end,
-                                context: site_context,
-                            });
-                            // The Rust inside the element — attribute values,
-                            // braced children, conditions — is `.rsx` Rust
-                            // too, and may hold markup of its own.
-                            for stream in element.rust {
-                                self.scan(stream, context);
-                            }
-                            index += consumed.max(1);
-                            prev = Prev::Other;
-                            continue;
-                        }
-                        Err(error) => {
-                            self.error(error.span, error.message);
-                            return;
-                        }
+                // The second `<` of `<<` (and `<<=`) is an operator, not a
+                // tag (L2-F34).
+                let shift = matches!(
+                    index.checked_sub(1).and_then(|previous| tokens.get(previous)),
+                    Some(TokenTree::Punct(p)) if p.as_char() == '<' && p.spacing() == Spacing::Joint
+                );
+                if punct.as_char() == '<' && prev != Prev::Other && !shift {
+                    if let Some(consumed) = self.element_at(&tokens[index..], context, depth) {
+                        index += consumed.max(1);
+                        prev = Prev::Other;
+                        continue;
                     }
+                }
+                if depth == 0 && punct.as_char() == '#' {
+                    self.inner_attribute(&tokens[index..]);
                 }
             }
             match token {
                 TokenTree::Group(group) => {
-                    let inner_context = match (group.delimiter(), pending_fn.take()) {
-                        (Delimiter::Brace, Some(fn_context)) => fn_context,
-                        (Delimiter::Parenthesis, Some(fn_context)) => {
-                            // A tuple-returning signature's parameters are
-                            // not the body; keep waiting for the brace.
-                            pending_fn = Some(fn_context);
-                            context.clone()
-                        }
-                        (_, other) => {
+                    let inner_context = match pending_fn.take() {
+                        Some((body, fn_context)) if body == index => fn_context,
+                        other => {
                             pending_fn = other;
                             context.clone()
                         }
                     };
-                    self.scan(group.stream(), &inner_context);
+                    self.scan(group.stream(), &inner_context, depth + 1);
                     prev = Prev::Other;
                 }
                 TokenTree::Ident(ident) => {
                     let name = ident.to_string();
-                    if name == "fn" {
-                        pending_fn = Some(fn_context_from(&tokens[index + 1..]));
+                    // `fn name` begins a function item; `fn(` is a
+                    // function-pointer type, which has no body (L2-F37).
+                    if name == "fn" && matches!(tokens.get(index + 1), Some(TokenTree::Ident(_))) {
+                        pending_fn = function_body(&tokens, index);
                     } else if name == "mod" {
-                        self.module_declaration(&tokens[index..]);
+                        self.module_declaration(&tokens, index);
                     }
                     prev = if matches!(name.as_str(), "return" | "break" | "in") {
                         Prev::ExprStart
                     } else {
                         Prev::Other
                     };
-                    if name == "fn" || name == "impl" || name == "where" {
-                        prev = Prev::Other;
-                    }
                 }
                 TokenTree::Punct(punct) => {
-                    if punct.as_char() == ';' {
-                        // A bodiless signature (`fn f();`) ends here.
-                        pending_fn = None;
-                    }
                     prev = classify_punct(
                         punct.as_char(),
                         punct.spacing(),
@@ -350,19 +361,103 @@ impl Scanner<'_> {
         }
     }
 
+    /// The element starting at `tokens[0]` (a `<` in expression-start
+    /// position), recorded as a site, with the Rust inside it scanned;
+    /// returns the tokens it occupies, or `None` when this `<` does not
+    /// begin an element. A malformed element is an error, and the rest of
+    /// the group is skipped.
+    ///
+    /// The element is read by the macro's own parser (L2-F5): there is one
+    /// grammar, so where an element ends here is where `rsx!` will find it
+    /// ending.
+    fn element_at(
+        &mut self,
+        tokens: &[TokenTree],
+        context: &FnContext,
+        depth: usize,
+    ) -> Option<usize> {
+        if !starts_element(tokens) {
+            return None;
+        }
+        // ponytail: the rest of the group is copied for each element in it
+        // (O(n·k) for k sibling elements); a cursor-based scan if a file's
+        // groups ever hold thousands of elements.
+        let rest: TokenStream = tokens.iter().cloned().collect();
+        if is_qualified_path(rest.clone()) {
+            return None;
+        }
+        let (element, consumed) = match crate::parse::scan_leading_element(rest) {
+            Ok(found) => found,
+            Err(error) => {
+                self.error(error.span(), error.to_string());
+                return Some(tokens.len());
+            }
+        };
+        let site_context = first_component(&element).and_then(|component| match context {
+            FnContext::One(name) => Some(name.clone()),
+            FnContext::None => {
+                self.error(
+                    component.open_span,
+                    "a component element needs a `ComponentContext`, and the enclosing \
+                     function has no such parameter; write `rsx!(in context, …)` instead",
+                );
+                None
+            }
+            FnContext::Ambiguous(names) => {
+                self.error(
+                    component.open_span,
+                    format!(
+                        "the enclosing function has more than one `ComponentContext` \
+                         parameter ({}); name one with `rsx!(in context, …)`",
+                        names.join(", ")
+                    ),
+                );
+                None
+            }
+        });
+        self.sites.push(Site {
+            start: element.open_span.byte_range().start,
+            end: element.close_span.byte_range().end,
+            context: site_context,
+        });
+        // The Rust inside the element — attribute values, braced children,
+        // conditions — is `.rsx` Rust too, and may hold markup of its own.
+        for expr in rust_expressions(&element) {
+            if let syn::Expr::Verbatim(stream) = expr {
+                self.scan(stream.clone(), context, depth + 1);
+            }
+        }
+        Some(consumed)
+    }
+
     /// Rewrites `mod name;` so a `.rsx` module can have `.rs` and `.rsx`
     /// children alike (the lowered file lives in `OUT_DIR`, where a plain
-    /// `mod name;` would look in the wrong directory).
-    fn module_declaration(&mut self, tokens: &[TokenTree]) {
-        let (Some(TokenTree::Ident(name)), Some(TokenTree::Punct(semi))) =
-            (tokens.get(1), tokens.get(2))
+    /// `mod name;` would look in the wrong directory). `tokens[at]` is the
+    /// `mod`; a visibility before it (`pub`, `pub(crate)`) stays where it
+    /// is (L2-F2).
+    fn module_declaration(&mut self, tokens: &[TokenTree], at: usize) {
+        let (
+            Some(TokenTree::Ident(keyword)),
+            Some(TokenTree::Ident(name)),
+            Some(TokenTree::Punct(semi)),
+        ) = (tokens.get(at), tokens.get(at + 1), tokens.get(at + 2))
         else {
             return;
         };
         if semi.as_char() != ';' {
             return;
         }
-        let Some(TokenTree::Ident(keyword)) = tokens.first() else { return };
+        let is_pub = |token: Option<&TokenTree>| matches!(token, Some(TokenTree::Ident(word)) if word == "pub");
+        let item_start = match at.checked_sub(1).and_then(|before| tokens.get(before)) {
+            Some(token) if is_pub(Some(token)) => token.span(),
+            Some(TokenTree::Group(group))
+                if group.delimiter() == Delimiter::Parenthesis
+                    && is_pub(at.checked_sub(2).and_then(|before| tokens.get(before))) =>
+            {
+                tokens[at - 2].span()
+            }
+            _ => keyword.span(),
+        };
         let module = name.to_string();
         let base = module_base(&self.options.source_path);
         let candidates = [
@@ -374,49 +469,75 @@ impl Scanner<'_> {
         let Some((path, is_rsx)) = candidates.into_iter().find(|(path, _)| path.exists()) else {
             return;
         };
-        let replacement = if is_rsx {
+        if is_rsx {
+            // `mod name { include!(…) }`: the visibility before `mod` applies
+            // to the inline module as it did to the declaration.
             let relative =
                 path.strip_prefix(&self.options.src_root).unwrap_or(&path).with_extension("rs");
-            let relative = relative.to_string_lossy().replace('\\', "/");
-            format!("mod {module} {{ include!(concat!(env!(\"OUT_DIR\"), \"/rsx/{relative}\")); }}")
+            let relative = relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            let location = Literal::string(&format!("/rsx/{relative}"));
+            self.edits.push(Edit {
+                start: keyword.span().byte_range().start,
+                end: semi.span().byte_range().end,
+                replacement: format!(
+                    "mod {module} {{ include!(concat!(env!(\"OUT_DIR\"), {location})); }}"
+                ),
+            });
         } else {
-            let absolute = path.canonicalize().unwrap_or(path).to_string_lossy().replace('\\', "/");
-            let absolute = absolute.trim_start_matches("//?/").to_owned();
-            format!("#[path = \"{absolute}\"] mod {module};")
-        };
-        self.edits.push(Edit {
-            start: keyword.span().byte_range().start,
-            end: semi.span().byte_range().end,
-            replacement,
-        });
+            // `#[path = "…"]` before the whole item, visibility included:
+            // an attribute after `pub` does not parse.
+            let absolute = path.canonicalize().unwrap_or(path);
+            let absolute = absolute.to_string_lossy();
+            let absolute = absolute
+                .strip_prefix(r"\\?\UNC\")
+                .map(|share| format!(r"\\{share}"))
+                .or_else(|| absolute.strip_prefix(r"\\?\").map(str::to_owned))
+                .unwrap_or_else(|| absolute.clone().into_owned());
+            let start = item_start.byte_range().start;
+            self.edits.push(Edit {
+                start,
+                end: start,
+                replacement: format!("#[path = {}] ", Literal::string(&absolute)),
+            });
+        }
     }
 
-    /// `include!` cannot carry inner attributes, so inner doc comments
-    /// become ordinary comments (same length) and any other inner attribute
-    /// is an error naming the fix.
-    fn inner_doc_comments(&mut self) {
-        let mut offset = 0;
-        for line in self.source.split_inclusive('\n') {
-            let trimmed = line.trim_start();
-            let indent = line.len() - trimmed.len();
-            if trimmed.starts_with("//!") {
-                self.edits.push(Edit {
-                    start: offset + indent,
-                    end: offset + indent + 3,
-                    replacement: "// ".to_owned(),
-                });
-            } else if trimmed.starts_with("#![") {
-                #[allow(clippy::string_slice, reason = "`offset` is the start of a line")]
-                let line_number = self.source[..offset].matches('\n').count() + 1;
-                self.errors.push(RsxError {
-                    line: line_number,
-                    column: indent + 1,
-                    message: "a `.rsx` module is included into its parent, which cannot carry inner attributes; \
-                              put this attribute on the `rsx_mod!` declaration instead"
-                        .to_owned(),
-                });
-            }
-            offset += line.len();
+    /// `include!` cannot carry inner attributes at the top of a file, so an
+    /// inner doc comment there becomes an ordinary comment (same length)
+    /// and any other inner attribute is an error naming the fix. Read from
+    /// the tokens (`#`, `!`, `[…]`), so text inside a string literal is
+    /// never mistaken for one (L2-F4).
+    #[allow(clippy::string_slice, reason = "a token's span starts at a character boundary")]
+    fn inner_attribute(&mut self, tokens: &[TokenTree]) {
+        let (
+            Some(TokenTree::Punct(pound)),
+            Some(TokenTree::Punct(bang)),
+            Some(TokenTree::Group(group)),
+        ) = (tokens.first(), tokens.get(1), tokens.get(2))
+        else {
+            return;
+        };
+        if bang.as_char() != '!' || group.delimiter() != Delimiter::Bracket {
+            return;
+        }
+        let start = pound.span().byte_range().start;
+        let text = self.source.get(start..).unwrap_or_default();
+        if let Some(opener) = ["//!", "/*!"].into_iter().find(|opener| text.starts_with(opener)) {
+            self.edits.push(Edit {
+                start,
+                end: start + 3,
+                replacement: format!("{} ", &opener[..2]),
+            });
+        } else {
+            self.error(
+                pound.span(),
+                "a `.rsx` module is included into its parent, which cannot carry inner attributes; \
+                 put this attribute on the `rsx_mod!` declaration instead",
+            );
         }
     }
 }
@@ -430,48 +551,25 @@ fn module_base(path: &Path) -> PathBuf {
     }
 }
 
-/// Whether the tokens at a `<` begin an element: `<` then an identifier or
-/// `>`, and not a qualified path.
+/// Whether the tokens at a `<` may begin an element: `<` then an
+/// identifier or `>`.
 fn starts_element(tokens: &[TokenTree]) -> bool {
     match tokens.get(1) {
-        Some(TokenTree::Ident(_)) => !is_qualified_path(tokens),
+        Some(TokenTree::Ident(_)) => true,
         Some(TokenTree::Punct(punct)) => punct.as_char() == '>',
         _ => false,
     }
 }
 
-/// `<T>::item` or `<T as Trait>::item`: the `<` is matched by a `>` that is
-/// followed by `::`, or has `as` at its own depth.
-fn is_qualified_path(tokens: &[TokenTree]) -> bool {
-    let mut depth = 0_i32;
-    for (index, token) in tokens.iter().enumerate() {
-        match token {
-            TokenTree::Punct(punct) if punct.as_char() == '<' => depth += 1,
-            TokenTree::Punct(punct) if punct.as_char() == '>' => {
-                depth -= 1;
-                if depth == 0 {
-                    return matches!(
-                        (tokens.get(index + 1), tokens.get(index + 2)),
-                        (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)))
-                            if a.as_char() == ':' && b.as_char() == ':'
-                    );
-                }
-            }
-            TokenTree::Ident(ident) if depth == 1 && ident == "as" => return true,
-            // An element's attributes contain `=` at depth one; a qualified
-            // path never does.
-            TokenTree::Punct(punct)
-                if depth == 1 && (punct.as_char() == '=' || punct.as_char() == '/') =>
-            {
-                return false;
-            }
-            _ => {}
-        }
-        if index > 64 {
-            return false;
-        }
-    }
-    false
+/// `<T>::item` or `<T as Trait>::item`: whether the tokens begin a
+/// qualified path, by `syn`'s own reading of one (L2-F5).
+fn is_qualified_path(tokens: TokenStream) -> bool {
+    let parser = |input: ParseStream<'_>| {
+        let path = input.parse::<syn::ExprPath>()?;
+        let _rest: TokenStream = input.parse()?;
+        Ok(path.qself.is_some())
+    };
+    parser.parse2(tokens).unwrap_or(false)
 }
 
 fn classify_punct(
@@ -509,39 +607,51 @@ fn classify_punct(
     }
 }
 
-/// The `ComponentContext` parameter of the function whose signature starts
-/// at `tokens` (just after `fn`).
-fn fn_context_from(tokens: &[TokenTree]) -> FnContext {
-    let Some(params) = tokens.iter().find_map(|token| match token {
-        TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => {
-            Some(group.stream())
-        }
-        _ => None,
-    }) else {
-        return FnContext::None;
-    };
-    let tokens: Vec<TokenTree> = params.into_iter().collect();
-    let mut names = Vec::new();
-    for param in tokens.split(|token| matches!(token, TokenTree::Punct(p) if p.as_char() == ',')) {
-        let colon = param.iter().enumerate().position(|(index, token)| {
-            matches!(token, TokenTree::Punct(p) if p.as_char() == ':' && p.spacing() == Spacing::Alone)
-                && !matches!(index.checked_sub(1).and_then(|i| param.get(i)), Some(TokenTree::Punct(q)) if q.as_char() == ':')
-        });
-        let Some(colon) = colon else { continue };
-        let is_context = param[colon + 1..]
-            .iter()
-            .any(|token| matches!(token, TokenTree::Ident(ident) if ident == "ComponentContext"));
-        if !is_context {
-            continue;
-        }
-        if let Some(TokenTree::Ident(name)) = param[..colon]
-            .iter()
-            .rev()
-            .find(|token| matches!(token, TokenTree::Ident(ident) if ident != "mut"))
-        {
-            names.push(name.to_string());
+/// The body of the function item whose `fn` is `tokens[at]`, and the
+/// `ComponentContext` parameter it may use: the signature is read by
+/// `syn`, up to the first brace after which it parses (L2-F5: a generic
+/// bound's `Fn(u8)` is not the parameter list; a const generic's braces
+/// are not the body). `None` for a bodiless signature.
+fn function_body(tokens: &[TokenTree], at: usize) -> Option<(usize, FnContext)> {
+    for (offset, token) in tokens[at..].iter().enumerate() {
+        match token {
+            TokenTree::Punct(punct) if punct.as_char() == ';' => return None,
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
+                let signature: TokenStream = tokens[at..at + offset].iter().cloned().collect();
+                if let Ok(signature) = syn::parse2::<syn::Signature>(signature) {
+                    return Some((at + offset, context_parameter(&signature)));
+                }
+            }
+            _ => {}
         }
     }
+    None
+}
+
+/// Whether `tokens` name `ComponentContext` anywhere.
+fn names_context(tokens: TokenStream) -> bool {
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Ident(ident) => ident == "ComponentContext",
+        TokenTree::Group(group) => names_context(group.stream()),
+        _ => false,
+    })
+}
+
+/// The parameters of `signature` whose type names `ComponentContext`.
+fn context_parameter(signature: &syn::Signature) -> FnContext {
+    let mut names: Vec<String> = signature
+        .inputs
+        .iter()
+        .filter_map(|input| match input {
+            syn::FnArg::Typed(typed) => Some(typed),
+            syn::FnArg::Receiver(_) => None,
+        })
+        .filter(|typed| names_context(typed.ty.to_token_stream()))
+        .filter_map(|typed| match &*typed.pat {
+            syn::Pat::Ident(binding) => Some(binding.ident.to_string()),
+            _ => None,
+        })
+        .collect();
     match names.len() {
         0 => FnContext::None,
         1 => FnContext::One(names.remove(0)),
@@ -653,6 +763,210 @@ mod tests {
         let source = "//! A screen.\nfn f() -> u8 { 1 }\n";
         let code = lowered(source);
         assert_eq!(code, "//  A screen.\nfn f() -> u8 { 1 }\n");
+    }
+
+    /// Runs `test` on a thread with a 2 MiB stack, so a missing depth
+    /// bound overflows here rather than passing by luck on a larger one.
+    fn on_small_stack(test: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(test)
+            .expect("spawns")
+            .join()
+            .expect("no panic, no overflow");
+    }
+
+    /// The lowered file is Rust: with every site wrapped, `syn` reads it.
+    fn assert_rust(code: &str) {
+        syn::parse_file(code).unwrap_or_else(|error| panic!("not Rust: {error}\n{code}"));
+    }
+
+    // L2-F2: a visibility ended up before the inserted attribute
+    // (`pub #[path = …] mod`). L2-F36: the path went into the literal
+    // unescaped, and every `\` became `/`.
+    #[test]
+    fn module_declarations_keep_their_visibility_and_their_exact_paths() {
+        // A directory name that needs escaping where the file system
+        // allows it.
+        let odd = if cfg!(windows) { "it's {#1}" } else { "we\"ird\\dir" };
+        let root = std::env::temp_dir()
+            .join(format!("rustnative-rsx-mods-{}", std::process::id()))
+            .join(odd);
+        let src = root.join("src");
+        std::fs::create_dir_all(src.join("screen")).expect("dirs");
+        std::fs::write(src.join("screen/child.rs"), "").expect("write");
+        std::fs::write(src.join("screen/view.rsx"), "").expect("write");
+        let options = CompileOptions {
+            source_path: src.join("screen.rsx"),
+            src_root: src.clone(),
+            wrapper: None,
+        };
+        let source = "pub mod child;\npub(crate) mod view;\nmod absent;\n";
+        let code = compile(source, &options).expect("compiles").code;
+        let file = syn::parse_file(&code).unwrap_or_else(|error| panic!("{error}: {code}"));
+        let [syn::Item::Mod(child), syn::Item::Mod(view), syn::Item::Mod(absent)] = &file.items[..]
+        else {
+            panic!("three modules: {code}");
+        };
+        assert!(matches!(child.vis, syn::Visibility::Public(_)), "{code}");
+        assert!(matches!(view.vis, syn::Visibility::Restricted(_)), "{code}");
+        assert!(absent.attrs.is_empty() && absent.content.is_none(), "left alone: {code}");
+        let path = child
+            .attrs
+            .iter()
+            .find(|attr| attr.path().is_ident("path"))
+            .and_then(|attr| match &attr.meta {
+                syn::Meta::NameValue(syn::MetaNameValue {
+                    value: syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(path), .. }),
+                    ..
+                }) => Some(path.value()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("a `#[path]`: {code}"));
+        assert_eq!(
+            std::fs::canonicalize(&path).ok(),
+            std::fs::canonicalize(src.join("screen/child.rs")).ok(),
+            "`{path}` names the child"
+        );
+        let included =
+            view.content.as_ref().map(|(_, items)| quote::quote!(#(#items)*).to_string());
+        assert!(included.is_some_and(|text| text.contains("\"/rsx/screen/view.rs\"")), "{code}");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(root.parent().unwrap_or(&root));
+    }
+
+    // L2-F1: a half-typed arm indexed an empty slice and panicked.
+    #[test]
+    fn a_half_typed_match_arm_is_an_error_not_a_panic() {
+        for source in [
+            "fn f(v: u8) -> Node { <Column key=\"c\"> match v { 0 => } </Column> }",
+            "fn f(v: u8) -> Node { <Column key=\"c\"> match v { 0 => <Label key=\"a\" text=\"x\" />, _ => } </Column> }",
+            "fn f(v: u8) -> Node { <Column key=\"c\"> match v { 0 = </Column> }",
+            "fn f() -> Node { <Column key=\"c\"> for x in </Column> }",
+            "fn f() -> Node { <Column key=\"c\"> if </Column> }",
+            "fn f() -> Node { <",
+            "fn f() -> Node { <Label",
+        ] {
+            assert!(compile(source, &options()).is_err(), "refused: {source}");
+        }
+        // Every prefix of a file with every construct is answered.
+        let whole = "fn f(v: u8, b: bool, items: &[u8]) -> Node {\n    <Column key=\"c\" gap=4>\n        if b { <Label key=\"a\" text=\"x\" /> } else if !b { <></> } else { {g()} }\n        match v { 0 => <Label key=\"m\" text=\"0\" />, n if n > 1 => { <Label key=\"n\" text=\"n\" /> } _ => {} }\n        for i in items.iter() { <Label key={i.to_string()} text={format!(\"{i}\")} ..{h} /> }\n    </Column>\n}\n";
+        for end in (0..=whole.len()).filter(|end| whole.is_char_boundary(*end)) {
+            drop(compile(&whole[..end], &options()));
+        }
+    }
+
+    // L2-F5: the condition's extent is `syn`'s, so a block in it (`unsafe
+    // { … }`, `{ … }`) is not taken for the body.
+    #[test]
+    fn a_block_in_a_condition_is_part_of_the_condition() {
+        let source = "fn f(v: Vec<u8>) -> Node {\n    <Column key=\"c\">\n        if v.iter().any(|x| { *x > 1 }) { <Label key=\"a\" text=\"x\" /> } else { <Label key=\"e\" text=\"z\" /> }\n        if unsafe { ready() } { <Label key=\"u\" text=\"u\" /> } else { <Label key=\"v\" text=\"v\" /> }\n        match { v.len() } { 0 => <Label key=\"z\" text=\"0\" />, _ => {} }\n        match v.iter().find(|x| { **x == 2 }) { Some(_) => <Label key=\"b\" text=\"y\" />, None => {} }\n        for x in v.iter().filter(|x| { **x > 0 }) { {x.to_string()} }\n    </Column>\n}\n";
+        let code = lowered(source);
+        assert_eq!(code.matches("::rustnative_core::rsx!(").count(), 1, "{code}");
+        assert_rust(&code);
+        // Markup in a closure inside a condition is found and wrapped too.
+        let nested = "fn f(v: Vec<u8>) -> Node { <Column key=\"c\"> if v.iter().map(|x| <Label key=\"k\" text={x.to_string()} />).count() > 0 { <Label key=\"a\" text=\"x\" /> } </Column> }";
+        let code = lowered(nested);
+        assert_eq!(code.matches("::rustnative_core::rsx!(").count(), 2, "{code}");
+        assert_rust(&code);
+    }
+
+    // L2-F5: a generic bound's `Fn(u8)` is not the parameter list, and a
+    // const generic's braces are not the body.
+    #[test]
+    fn the_context_parameter_is_read_from_the_whole_signature() {
+        for source in [
+            "fn f<T: Fn(u8)>(ctx: &mut ComponentContext<'_, ()>, t: T) -> Node { <Screen key=\"s\" /> }",
+            "fn f<const N: usize>(ctx: &mut ComponentContext<'_, ()>) -> Wrap<{ N }> { <Screen key=\"s\" /> }",
+            "fn f(mut ctx: &mut ComponentContext<'_, ()>) -> Node where u8: Copy { <Screen key=\"s\" /> }",
+        ] {
+            let code = lowered(source);
+            assert!(code.contains("rsx!(in ctx, <Screen"), "{source}\n=> {code}");
+        }
+    }
+
+    // L2-F37: a function-pointer type is not a function.
+    #[test]
+    fn a_function_pointer_type_keeps_the_enclosing_context() {
+        for source in [
+            "fn f(ctx: &mut ComponentContext<'_, ()>) -> fn(u8) -> u8 { let _ = <Screen key=\"s\" />; g }",
+            "fn f(ctx: &mut ComponentContext<'_, ()>) -> Node { let h = |cb: fn(u8)| cb(1); <Screen key=\"s\" /> }",
+        ] {
+            let code = lowered(source);
+            assert!(code.contains("rsx!(in ctx, <Screen"), "{source}\n=> {code}");
+        }
+    }
+
+    // L2-F34: `<<` by an identifier is a shift.
+    #[test]
+    fn a_shift_by_an_identifier_stays_rust() {
+        for source in [
+            "fn f(s: u32) -> u32 { 1 << s }\n",
+            "fn f(mut m: u32, s: u32) -> u32 { m <<= s; m }\n",
+            "fn f(s: u32) -> u32 { (1u32 << s) | (2 << self_bits) }\n",
+        ] {
+            assert_eq!(lowered(source), source, "unchanged: {source}");
+        }
+        let inside = "fn f(s: u32) -> Node { <Label key=\"a\" text={(1 << s).to_string()} /> }";
+        let code = lowered(inside);
+        assert_eq!(code.matches("::rustnative_core::rsx!(").count(), 1, "{code}");
+    }
+
+    // L2-F4: `//!` and `#![` inside a string are the string's own bytes.
+    #[test]
+    fn text_inside_string_literals_is_never_rewritten() {
+        let source = "//! Docs.\nfn f() -> (&'static str, &'static str) {\n    (\"a\n//! not a comment\", r#\"\n#![not an attribute]\"#)\n}\n";
+        let code = lowered(source);
+        assert_eq!(code, source.replacen("//!", "// ", 1), "{code}");
+        let block = "/*! Docs. */\nfn f() -> u8 { 1 }\n";
+        assert_eq!(lowered(block), "/*  Docs. */\nfn f() -> u8 { 1 }\n");
+        let attribute = "#![allow(dead_code)]\nfn f() -> u8 { 1 }\n";
+        let errors = compile(attribute, &options()).expect_err("an inner attribute");
+        assert!(errors[0].message.contains("inner attributes"), "{errors:?}");
+        // Inside an inline module, inner attributes are the module's own and
+        // `include!` carries them.
+        let nested = "mod m {\n    //! Docs.\n    #![allow(dead_code)]\n}\n";
+        assert_eq!(lowered(nested), nested);
+    }
+
+    // L2-F40: the error is at the component, wherever it sits.
+    #[test]
+    fn a_missing_context_is_reported_at_the_component() {
+        let source = "fn view(b: bool) -> Node {\n    <Column key=\"c\"> if b { <Card key=\"s\" /> } </Column>\n}\n";
+        let errors = compile(source, &options()).expect_err("no context");
+        let column = source.lines().nth(1).and_then(|line| line.find("<Card")).expect("card") + 1;
+        assert_eq!((errors[0].line, errors[0].column), (2, column), "{errors:?}");
+    }
+
+    // L2-F6, L2-F39: nesting is bounded everywhere the compiler recurses.
+    #[test]
+    fn deep_nesting_is_an_error_not_a_stack_overflow() {
+        on_small_stack(|| {
+            let depth = 10_000;
+            let parens = format!("fn f() -> u8 {{ {}1{} }}", "(".repeat(depth), ")".repeat(depth));
+            let errors = compile(&parens, &options()).expect_err("too deep");
+            assert!(errors[0].message.contains("nested too deeply"), "{errors:?}");
+            let markup = format!(
+                "fn f() -> Node {{ {}{} }}",
+                "<Column key=\"c\">".repeat(depth),
+                "</Column>".repeat(depth)
+            );
+            let errors = compile(&markup, &options()).expect_err("too deep");
+            assert!(errors[0].message.contains("nested too deeply"), "{errors:?}");
+        });
+        // The deepest nesting allowed compiles.
+        on_small_stack(|| {
+            let depth = MAX_DEPTH - 1;
+            let markup = format!(
+                "fn f() -> Node {{ {}{} }}",
+                "<Column key=\"c\">".repeat(depth),
+                "</Column>".repeat(depth)
+            );
+            assert!(compile(&markup, &options()).is_ok());
+        });
     }
 
     #[test]

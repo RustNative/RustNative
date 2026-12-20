@@ -21,3 +21,12 @@ fn style_diagnostics() {
         cases.compile_fail("tests/style_ui_windows/*.rs");
     }
 }
+
+/// The expansion's own bindings are invisible to the developer's
+/// expressions, and attribute values are evaluated in the order written: a
+/// case that compiles and runs (L2-F7, L2-F38, plan Task 2.3 step 4).
+#[test]
+fn markup_is_hygienic_and_evaluates_in_written_order() {
+    let cases = trybuild::TestCases::new();
+    cases.pass("tests/hygiene/*.rs");
+}

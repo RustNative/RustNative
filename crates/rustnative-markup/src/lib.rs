@@ -32,13 +32,12 @@ pub mod format;
 pub mod lower;
 pub mod parse;
 pub mod rsx_file;
-mod rsx_scan;
 pub mod table;
 
 pub use ast::{Attr, AttrValue, Child, Element, Markup};
 pub use format::{format_element_at, format_markup};
 pub use lower::lower;
-pub use parse::{parse_leading_element, parse_markup};
+pub use parse::{MAX_DEPTH, parse_leading_element, parse_markup};
 pub use rsx_file::{CompileOptions, RsxError, RsxOutput, SourceMap, compile};
 pub use table::{AttrKind, AttrSpec, Constructor, ElementSpec, element_spec, element_table};
 

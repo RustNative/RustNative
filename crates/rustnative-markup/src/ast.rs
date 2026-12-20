@@ -223,27 +223,39 @@ fn collect_if<'a>(branch: &'a IfChild, out: &mut Vec<&'a Expr>) {
 /// than a built-in node kind — what decides whether a context is needed.
 #[must_use]
 pub fn contains_component(element: &Element) -> bool {
-    !crate::table::is_builtin(&element.name_string())
-        || element.children.iter().any(child_contains_component)
+    first_component(element).is_some()
 }
 
-fn child_contains_component(child: &Child) -> bool {
+/// The first component element in `element` or its descendants, in source
+/// order, looking through fragments and `if`/`match`/`for` children — where
+/// an error about a missing context belongs (L2-F40). The one walk behind
+/// [`contains_component`], so the two cannot disagree.
+#[must_use]
+pub fn first_component(element: &Element) -> Option<&Element> {
+    if !crate::table::is_builtin(&element.name_string()) {
+        return Some(element);
+    }
+    element.children.iter().find_map(child_component)
+}
+
+fn child_component(child: &Child) -> Option<&Element> {
     match child {
-        Child::Element(element) => contains_component(element),
-        Child::Expr(_) => false,
-        Child::Fragment(children) => children.iter().any(child_contains_component),
-        Child::If(branch) => if_contains_component(branch),
-        Child::Match { arms, .. } => {
-            arms.iter().any(|arm| arm.body.iter().any(child_contains_component))
+        Child::Element(element) => first_component(element),
+        Child::Expr(_) => None,
+        Child::Fragment(children) | Child::For { body: children, .. } => {
+            children.iter().find_map(child_component)
         }
-        Child::For { body, .. } => body.iter().any(child_contains_component),
+        Child::If(branch) => if_component(branch),
+        Child::Match { arms, .. } => {
+            arms.iter().find_map(|arm| arm.body.iter().find_map(child_component))
+        }
     }
 }
 
-fn if_contains_component(branch: &IfChild) -> bool {
-    branch.then.iter().any(child_contains_component)
-        || branch.otherwise.as_deref().is_some_and(|otherwise| match otherwise {
-            ElseBranch::If(next) => if_contains_component(next),
-            ElseBranch::Block(children) => children.iter().any(child_contains_component),
-        })
+fn if_component(branch: &IfChild) -> Option<&Element> {
+    branch.then.iter().find_map(child_component).or_else(|| match branch.otherwise.as_deref() {
+        Some(ElseBranch::If(next)) => if_component(next),
+        Some(ElseBranch::Block(children)) => children.iter().find_map(child_component),
+        None => None,
+    })
 }

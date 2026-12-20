@@ -337,13 +337,20 @@ pub fn element_table() -> Vec<ElementSpec> {
 /// The built-in element named `name`.
 #[must_use]
 pub fn element_spec(name: &str) -> Option<ElementSpec> {
-    element_table().into_iter().find(|spec| spec.name == name)
+    spec(name).cloned()
+}
+
+/// The built-in element named `name`, from a table built once per process:
+/// a macro expansion looks elements up several times each (L2-F24).
+pub(crate) fn spec(name: &str) -> Option<&'static ElementSpec> {
+    static TABLE: std::sync::LazyLock<Vec<ElementSpec>> = std::sync::LazyLock::new(element_table);
+    TABLE.iter().find(|spec| spec.name == name)
 }
 
 /// Whether `name` is a built-in element (anything else is a component).
 #[must_use]
 pub fn is_builtin(name: &str) -> bool {
-    element_spec(name).is_some()
+    spec(name).is_some()
 }
 
 /// The attribute name closest to `wanted` among `candidates`, if close

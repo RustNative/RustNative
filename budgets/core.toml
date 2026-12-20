@@ -17,3 +17,8 @@ diff_ratio_1e5_1e4 = { max = 12, tolerance = 0.0 }
 # event end to end (component runtime, pipeline, realization) in allocations:
 # that one is L3.0.4.
 update_ratio_1e4_1e3 = { max = 1.5, tolerance = 0.0 }
+# Expanding a column of 2 000 labels over expanding one of 200, counted in
+# allocations (plan Task 2.3, E10) by `rustnative-markup`'s
+# `expanding_ten_times_the_elements_is_at_most_the_budgeted_ratio_more_work`;
+# linear work is 10.
+markup_expand_ratio_2000_200 = { max = 12, tolerance = 0.0 }

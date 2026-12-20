@@ -146,7 +146,30 @@ pub fn compile_tree(src: &Path, out: &Path) -> Result<Vec<PathBuf>, Vec<RsxFailu
             Err(errors) => failures.push(RsxFailure { path: source_path, errors }),
         }
     }
+    remove_stale(out, src);
     if failures.is_empty() { Ok(written) } else { Err(failures) }
+}
+
+/// Removes the lowered files (and source maps) under `out` whose `.rsx`
+/// source under `src` is gone, so a deleted module stops compiling rather
+/// than compiling from its last output (L2-F35). Anything else in `out` is
+/// left alone.
+fn remove_stale(out: &Path, src: &Path) {
+    for path in crate::script::outputs(out) {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let Some(stem) = name.strip_suffix(".rs.map").or_else(|| name.strip_suffix(".rs")) else {
+            continue;
+        };
+        let relative =
+            path.strip_prefix(out).unwrap_or(&path).with_file_name(format!("{stem}.rsx"));
+        if !crate::script::is_file(&src.join(relative)) {
+            // A file that stays is included by no module once its source
+            // is gone; say so rather than fail the build.
+            if let Err(error) = crate::script::remove(&path) {
+                crate::script::warn(&format!("stale output was not removed: {error}"));
+            }
+        }
+    }
 }
 
 /// Writes `code` to `target` (`script::write`: atomic, and unchanged output
@@ -186,6 +209,36 @@ mod tests {
         let app = std::fs::read_to_string(out.join("app.rs")).expect("lowered");
         assert!(app.contains("::rustnative_core::rsx!(<Label"));
         assert!(out.join("screens/home.rs.map").exists());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // L2-F35: output whose source is gone kept compiling through `rsx_mod!`.
+    #[test]
+    fn output_whose_source_was_deleted_is_removed() {
+        let root =
+            std::env::temp_dir().join(format!("rustnative-rsx-stale-{}", std::process::id()));
+        let src = root.join("src");
+        std::fs::create_dir_all(src.join("screens")).expect("dirs");
+        std::fs::write(src.join("old.rsx"), "fn g() -> u8 { 1 }\n").expect("write");
+        std::fs::write(src.join("screens/gone.rsx"), "fn g() -> u8 { 1 }\n").expect("write");
+        std::fs::write(src.join("kept.rsx"), "fn g() -> u8 { 1 }\n").expect("write");
+        let out = root.join("out");
+        compile_tree(&src, &out).expect("compiles");
+        // Something a build script of the application put beside the
+        // mirror is not the compiler's to remove.
+        std::fs::write(out.join("notes.txt"), "mine").expect("write");
+        std::fs::remove_file(src.join("old.rsx")).expect("delete");
+        std::fs::remove_dir_all(src.join("screens")).expect("delete");
+        compile_tree(&src, &out).expect("compiles");
+        assert!(!out.join("old.rs").exists(), "a deleted source's output is removed");
+        assert!(!out.join("old.rs.map").exists(), "and its source map");
+        assert!(!out.join("screens/gone.rs").exists());
+        assert!(out.join("kept.rs").exists());
+        assert!(out.join("notes.txt").exists());
         #[expect(
             clippy::let_underscore_must_use,
             reason = "best-effort cleanup: the path may already be gone"

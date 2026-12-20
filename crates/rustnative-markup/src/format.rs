@@ -20,7 +20,7 @@ use std::str::FromStr as _;
 use proc_macro2::Span;
 use syn::spanned::Spanned;
 
-use crate::ast::{AttrValue, Child, Element, ElseBranch, IfChild, Markup};
+use crate::ast::{AttrValue, Child, Element, ElseBranch, IfChild, Markup, MatchArm};
 
 /// The widest line the formatter produces before breaking an element's
 /// attributes onto their own lines.
@@ -284,7 +284,30 @@ impl<'a> Formatter<'a> {
         }
     }
 
+    // `element`, `children`, `child`, `block`, and `if_child` are what a
+    // nesting level passes through; they keep only small locals and leave
+    // the text work to helpers that return before the next level starts,
+    // so `MAX_DEPTH` levels fit a 2 MiB stack unoptimized (L2-F6).
     fn element(&mut self, element: &Element, indent: usize) {
+        self.open_tag(element, indent);
+        if element.children.is_empty() {
+            return;
+        }
+        self.at_open = true;
+        let close = start_of(element.close_span);
+        let end = self.last_token(close, '<').unwrap_or(close);
+        self.children(&element.children, indent + 4, end);
+        self.close_tag(element, end, indent);
+    }
+
+    #[inline(never)]
+    fn close_tag(&mut self, element: &Element, end: usize, indent: usize) {
+        self.close(end, indent, &format!("</{}>", element.name_string()));
+    }
+
+    /// The opening tag, attributes and all.
+    #[inline(never)]
+    fn open_tag(&mut self, element: &Element, indent: usize) {
         let name = element.name_string();
         let mut last_end =
             element.name.segments.last().map_or(start_of(element.open_span), |segment| {
@@ -332,14 +355,6 @@ impl<'a> Formatter<'a> {
             }
             self.close(tag_end, indent, if element.children.is_empty() { "/>" } else { ">" });
         }
-        if element.children.is_empty() {
-            return;
-        }
-        self.at_open = true;
-        let close = start_of(element.close_span);
-        let end = self.last_token(close, '<').unwrap_or(close);
-        self.children(&element.children, indent + 4, end);
-        self.close(end, indent, &format!("</{name}>"));
     }
 
     /// Writes `children` at `indent`; `end` is where the list ends in the
@@ -367,12 +382,7 @@ impl<'a> Formatter<'a> {
     fn child(&mut self, child: &Child, indent: usize, next: usize) {
         match child {
             Child::Element(element) => self.element(element, indent),
-            Child::Expr(expr) => {
-                let text = self.braced(expr.span());
-                self.out.push('{');
-                self.out.push_str(&text);
-                self.out.push('}');
-            }
+            Child::Expr(expr) => self.expr_child(expr),
             Child::Fragment(children) => {
                 self.out.push_str("<>");
                 self.at_open = true;
@@ -382,51 +392,76 @@ impl<'a> Formatter<'a> {
             }
             Child::If(branch) => self.if_child(branch, indent, next),
             Child::Match { expr, arms } => {
-                self.out.push_str("match ");
-                let text = self.copy(expr.span());
-                self.out.push_str(&text);
-                self.out.push_str(" {");
-                self.at_open = true;
-                let close = self.brace_after(expr.span().byte_range().end).unwrap_or(next);
+                let close = self.match_head(expr, next);
                 for (index, arm) in arms.iter().enumerate() {
-                    let start = start_of(arm.pat.span());
-                    let arm_next =
-                        arms.get(index + 1).map_or(close, |arm| start_of(arm.pat.span()));
-                    self.flush(start, indent + 4);
-                    self.line(start, indent + 4);
-                    let pat = self.copy(arm.pat.span());
-                    self.out.push_str(&pat);
-                    let mut head_end = arm.pat.span().byte_range().end;
-                    if let Some(guard) = &arm.guard {
-                        self.out.push_str(" if ");
-                        let guard_text = self.copy(guard.span());
-                        self.out.push_str(&guard_text);
-                        head_end = guard.span().byte_range().end;
-                    }
-                    self.out.push_str(" => ");
-                    // A braced body ends at its `}`; a bare one at the next arm.
-                    let body_end = self
-                        .first_token(head_end, '>')
-                        .and_then(|arrow| self.token_after(arrow + 1))
-                        .filter(|token| token.ch == Some('{') && token.start < arm_next)
-                        .map_or(arm_next, |token| token.close);
+                    let body_end = self.arm_head(arms, index, close, indent);
                     self.block(&arm.body, indent + 4, body_end);
                 }
                 self.close(close, indent, "}");
             }
             Child::For { pat, expr, body } => {
-                self.out.push_str("for ");
-                let pat = self.copy(pat.span());
-                self.out.push_str(&pat);
-                self.out.push_str(" in ");
-                let end = expr.span().byte_range().end;
-                let expr = self.copy(expr.span());
-                self.out.push_str(&expr);
-                self.out.push(' ');
-                let close = self.brace_after(end).unwrap_or(next);
+                let close = self.for_head(pat, expr, next);
                 self.block(body, indent, close);
             }
         }
+    }
+
+    #[inline(never)]
+    fn expr_child(&mut self, expr: &syn::Expr) {
+        let text = self.braced(expr.span());
+        self.out.push('{');
+        self.out.push_str(&text);
+        self.out.push('}');
+    }
+
+    /// `match scrutinee {`; returns where its `}` is.
+    #[inline(never)]
+    fn match_head(&mut self, expr: &syn::Expr, next: usize) -> usize {
+        self.out.push_str("match ");
+        let text = self.copy(expr.span());
+        self.out.push_str(&text);
+        self.out.push_str(" {");
+        self.at_open = true;
+        self.brace_after(expr.span().byte_range().end).unwrap_or(next)
+    }
+
+    /// `pattern if guard => ` of `arms[index]`; returns where its body ends.
+    #[inline(never)]
+    fn arm_head(&mut self, arms: &[MatchArm], index: usize, close: usize, indent: usize) -> usize {
+        let arm = &arms[index];
+        let start = start_of(arm.pat.span());
+        let arm_next = arms.get(index + 1).map_or(close, |arm| start_of(arm.pat.span()));
+        self.flush(start, indent + 4);
+        self.line(start, indent + 4);
+        let pat = self.copy(arm.pat.span());
+        self.out.push_str(&pat);
+        let mut head_end = arm.pat.span().byte_range().end;
+        if let Some(guard) = &arm.guard {
+            self.out.push_str(" if ");
+            let guard_text = self.copy(guard.span());
+            self.out.push_str(&guard_text);
+            head_end = guard.span().byte_range().end;
+        }
+        self.out.push_str(" => ");
+        // A braced body ends at its `}`; a bare one at the next arm.
+        self.first_token(head_end, '>')
+            .and_then(|arrow| self.token_after(arrow + 1))
+            .filter(|token| token.ch == Some('{') && token.start < arm_next)
+            .map_or(arm_next, |token| token.close)
+    }
+
+    /// `for pattern in expression `; returns where the body's `}` is.
+    #[inline(never)]
+    fn for_head(&mut self, pat: &syn::Pat, expr: &syn::Expr, next: usize) -> usize {
+        self.out.push_str("for ");
+        let pat = self.copy(pat.span());
+        self.out.push_str(&pat);
+        self.out.push_str(" in ");
+        let end = expr.span().byte_range().end;
+        let expr = self.copy(expr.span());
+        self.out.push_str(&expr);
+        self.out.push(' ');
+        self.brace_after(end).unwrap_or(next)
     }
 
     fn if_child(&mut self, branch: &IfChild, indent: usize, next: usize) {

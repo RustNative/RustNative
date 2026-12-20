@@ -10,8 +10,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use proc_macro::TokenStream;
 use proc_macro2::Span;
@@ -57,40 +56,84 @@ fn error(span: Span, message: &str) -> proc_macro2::TokenStream {
     quote_spanned!(span=> ::core::compile_error!(#message))
 }
 
-/// The `[style]` table of the crate's `rustnative.toml`, if it has one.
-fn style_table() -> Option<toml::Table> {
-    let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR")?);
-    let text = std::fs::read_to_string(root.join("rustnative.toml")).ok()?;
-    match text.parse::<toml::Table>().ok()?.remove("style")? {
-        toml::Value::Table(table) => Some(table),
-        _ => None,
-    }
+/// What `rustnative.toml` says about styles, read once per macro call.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Project {
+    /// The project's style file: `[style] file`, else `app.css` beside the
+    /// manifest if there is one.
+    style_file: Option<PathBuf>,
+    /// The backends the project declares it is realized on (`[style]
+    /// targets`), or `None` when it declares none.
+    targets: Option<Vec<String>>,
 }
 
-/// The project's style file: `[style] file` in `rustnative.toml`, else
-/// `app.css`, beside the crate's manifest.
-fn style_file() -> Option<PathBuf> {
-    let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR")?);
-    let configured = style_table()
-        .and_then(|table| table.get("file").and_then(toml::Value::as_str).map(str::to_owned));
-    let path = root.join(configured.as_deref().unwrap_or("app.css"));
-    path.is_file().then_some(path)
+/// The crate's `rustnative.toml`, as the macros use it. Every problem is
+/// an error the build reports, never a silent default (L2-F8): a file that
+/// does not parse, a `[style]` that is not a table, a `targets` that is not
+/// a list of names, or a `file` that does not exist would otherwise check
+/// styles against the wrong backends or the default vocabulary.
+fn project() -> Result<Project, String> {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| Ok(Project::default()), |root| project_in(Path::new(&root)))
 }
 
-/// The backends the project declares it is realized on: `[style] targets`
-/// in `rustnative.toml` (`targets = ["windows", "web"]`), or `None` when it
-/// declares none.
-fn declared_targets() -> Option<Vec<String>> {
-    let table = style_table()?;
-    let targets = table.get("targets")?.as_array()?;
-    Some(
-        targets
-            .iter()
-            .filter_map(toml::Value::as_str)
-            .map(str::to_ascii_lowercase)
-            .filter(|item| !item.is_empty())
-            .collect(),
-    )
+/// [`project`] for the crate whose manifest is in `root`.
+fn project_in(root: &Path) -> Result<Project, String> {
+    let manifest = root.join("rustnative.toml");
+    let style = match std::fs::read_to_string(&manifest) {
+        Ok(text) => {
+            let mut table = text
+                .parse::<toml::Table>()
+                .map_err(|error| format!("{} does not parse: {error}", manifest.display()))?;
+            match table.remove("style") {
+                None => toml::Table::new(),
+                Some(toml::Value::Table(style)) => style,
+                Some(_) => {
+                    return Err(format!("`style` in {} must be a table", manifest.display()));
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+        Err(error) => return Err(format!("reading {}: {error}", manifest.display())),
+    };
+    let style_file = match style.get("file") {
+        Some(toml::Value::String(file)) => {
+            let path = root.join(file);
+            if !path.is_file() {
+                return Err(format!(
+                    "`[style] file` in {} names `{file}`, which is not a file",
+                    manifest.display()
+                ));
+            }
+            Some(path)
+        }
+        Some(_) => {
+            return Err(format!("`[style] file` in {} must be a string", manifest.display()));
+        }
+        None => Some(root.join("app.css")).filter(|path| path.is_file()),
+    };
+    let targets = match style.get("targets") {
+        None => None,
+        Some(toml::Value::Array(items)) => Some(
+            items
+                .iter()
+                .map(|item| match item.as_str() {
+                    Some(name) if !name.is_empty() => Ok(name.to_ascii_lowercase()),
+                    _ => Err(format!(
+                        "`[style] targets` in {} must list target names (strings), not `{item}`",
+                        manifest.display()
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        Some(other) => {
+            return Err(format!(
+                "`[style] targets` in {} must be a list of target names, not `{other}`",
+                manifest.display()
+            ));
+        }
+    };
+    Ok(Project { style_file, targets })
 }
 
 /// Targets with a shipped backend and capability table.
@@ -148,36 +191,68 @@ fn table_for(target: &str) -> Option<rustnative_style::StyleCapabilities> {
     }
 }
 
-type Cache = HashMap<PathBuf, (Option<SystemTime>, Result<Vocabulary, String>)>;
+type Loaded = Arc<Result<Vocabulary, String>>;
 
-/// The vocabulary for this crate, cached per style file and modification
-/// time (an editor's long-lived macro server sees edits).
-fn vocabulary(path: Option<&Path>) -> Result<Vocabulary, String> {
-    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-    let Some(path) = path else { return Ok(Vocabulary::defaults()) };
-    let modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
+/// The vocabulary for a style file (`None`: the defaults), loaded once per
+/// file *content*: a long-lived macro server (rust-analyzer) reads the file
+/// on each call and sees every edit, even two within the file system's
+/// timestamp resolution (L2-RP3), and a call shares the loaded vocabulary
+/// rather than copying it (L2-F24).
+fn vocabulary(path: Option<&Path>) -> Loaded {
+    static DEFAULTS: LazyLock<Loaded> = LazyLock::new(|| Arc::new(Ok(Vocabulary::defaults())));
+    static CACHE: LazyLock<Mutex<HashMap<PathBuf, (String, Loaded)>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let Some(path) = path else { return Arc::clone(&DEFAULTS) };
+    let source = match std::fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(cause) => return Arc::new(Err(format!("reading {}: {cause}", path.display()))),
+    };
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((stamp, vocabulary)) = cache.get(path) {
-        if *stamp == modified {
-            return vocabulary.clone();
+    if let Some((cached, vocabulary)) = cache.get(path) {
+        if *cached == source {
+            return Arc::clone(vocabulary);
         }
     }
-    let loaded = std::fs::read_to_string(path)
-        .map_err(|cause| format!("reading {}: {cause}", path.display()))
-        .and_then(|source| {
-            Vocabulary::with_style_file(&source).map_err(|errors| {
-                let problems: Vec<String> = errors
-                    .iter()
-                    .map(|problem| {
-                        let (line, column) = problem.line_column(&source);
-                        format!("{}:{line}:{column}: {}", path.display(), problem.message)
-                    })
-                    .collect();
-                problems.join("\n")
+    let loaded = Vocabulary::with_style_file(&source).map_err(|errors| {
+        let problems: Vec<String> = errors
+            .iter()
+            .map(|problem| {
+                let (line, column) = problem.line_column(&source);
+                format!("{}:{line}:{column}: {}", path.display(), problem.message)
             })
-        });
-    cache.insert(path.to_path_buf(), (modified, loaded.clone()));
+            .collect();
+        problems.join("\n")
+    });
+    let loaded = Arc::new(loaded);
+    cache.insert(path.to_path_buf(), (source, Arc::clone(&loaded)));
     loaded
+}
+
+/// `const _: &str = include_str!(…);` naming `path`, so a change to it
+/// rebuilds what used the macro: relative to the crate's manifest when it
+/// is inside it, so the expansion carries no build-machine path (L2-F25).
+fn tracked(path: &Path) -> proc_macro2::TokenStream {
+    let root = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+    let relative = root.as_deref().and_then(|root| path.strip_prefix(root).ok()).map(|relative| {
+        relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    });
+    if let Some(relative) = relative {
+        let relative = format!("/{relative}");
+        quote!(
+            const _: &str = ::core::include_str!(
+                ::core::concat!(::core::env!("CARGO_MANIFEST_DIR"), #relative)
+            );
+        )
+    } else {
+        let path = path.display().to_string();
+        quote!(
+            const _: &str = ::core::include_str!(#path);
+        )
+    }
 }
 
 fn style_macro(input: proc_macro2::TokenStream, kind: Kind) -> proc_macro2::TokenStream {
@@ -193,8 +268,12 @@ fn style_macro(input: proc_macro2::TokenStream, kind: Kind) -> proc_macro2::Toke
         );
     };
     let span = literal.span();
-    let file = style_file();
-    let vocabulary = match vocabulary(file.as_deref()) {
+    let project = match project() {
+        Ok(project) => project,
+        Err(message) => return error(span, &message),
+    };
+    let loaded = vocabulary(project.style_file.as_deref());
+    let vocabulary = match &*loaded {
         Ok(vocabulary) => vocabulary,
         Err(message) => {
             return error(span, &format!("the project's style file does not compile:\n{message}"));
@@ -230,7 +309,7 @@ fn style_macro(input: proc_macro2::TokenStream, kind: Kind) -> proc_macro2::Toke
     // declares none is checked against the native backend of the operating
     // system it is compiled for: the error is emitted under that OS's
     // `cfg`, which the *application's* build evaluates.
-    let targets = match checked_targets(declared_targets().as_deref()) {
+    let targets = match checked_targets(project.targets.as_deref()) {
         Ok(targets) => targets,
         Err(message) => return error(span, &message),
     };
@@ -258,23 +337,13 @@ fn style_macro(input: proc_macro2::TokenStream, kind: Kind) -> proc_macro2::Toke
         }
     });
     let unavailable: Vec<_> = unavailable.collect();
-    let tracking = file.map(|path| {
-        let path = path.display().to_string();
-        quote!(
-            const _: &str = ::core::include_str!(#path);
-        )
-    });
+    let tracking = project.style_file.as_deref().map(tracked);
     // The declared targets decide what fails to build, so a change to them
     // must rebuild what uses the macro.
     let manifest_tracking = std::env::var_os("CARGO_MANIFEST_DIR")
         .map(|root| PathBuf::from(root).join("rustnative.toml"))
         .filter(|path| path.is_file())
-        .map(|path| {
-            let path = path.display().to_string();
-            quote!(
-                const _: &str = ::core::include_str!(#path);
-            )
-        });
+        .map(|path| tracked(&path));
     let prelude = quote_spanned!(span=> #tracking #manifest_tracking #(#unavailable)*);
     rustnative_style::tokens::declaration_set(
         &declarations,
@@ -288,6 +357,76 @@ fn style_macro(input: proc_macro2::TokenStream, kind: Kind) -> proc_macro2::Toke
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scratch crate root holding `files`.
+    fn crate_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("rustnative-macros-{name}-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&root));
+        std::fs::create_dir_all(&root).expect("dirs");
+        for (file, text) in files {
+            std::fs::write(root.join(file), text).expect("write");
+        }
+        root
+    }
+
+    // L2-F8: each of these fell back, silently, to the compiling OS's
+    // backends or to the default vocabulary.
+    #[test]
+    fn a_broken_manifest_is_an_error_not_a_default() {
+        for (case, manifest, needle) in [
+            ("unparsable", "[style\ntargets = [", "does not parse"),
+            ("not-a-table", "style = 3", "must be a table"),
+            ("targets-not-a-list", "[style]\ntargets = \"tui\"", "must be a list"),
+            ("target-not-a-name", "[style]\ntargets = [\"tui\", 3]", "target names"),
+            ("empty-name", "[style]\ntargets = [\"\"]", "target names"),
+            ("missing-file", "[style]\nfile = \"missing.css\"", "`missing.css`"),
+            ("file-not-a-string", "[style]\nfile = 1", "must be a string"),
+        ] {
+            let root = crate_with(case, &[("rustnative.toml", manifest)]);
+            let error = project_in(&root).expect_err(case);
+            assert!(error.contains(needle), "{case}: {error}");
+            drop(std::fs::remove_dir_all(&root));
+        }
+        let root = crate_with(
+            "valid",
+            &[("rustnative.toml", "[style]\ntargets = [\"TUI\"]"), ("app.css", "")],
+        );
+        assert_eq!(
+            project_in(&root),
+            Ok(Project {
+                style_file: Some(root.join("app.css")),
+                targets: Some(vec!["tui".into()])
+            })
+        );
+        drop(std::fs::remove_dir_all(&root));
+        let root = crate_with("none", &[]);
+        assert_eq!(project_in(&root), Ok(Project::default()));
+        drop(std::fs::remove_dir_all(&root));
+    }
+
+    // L2-RP3: the cache was keyed by modification time, so two edits
+    // within the timestamp's resolution left the first one in force.
+    #[test]
+    fn an_edit_to_the_style_file_is_seen_even_at_the_same_timestamp() {
+        let first = "@utility card {\n  border-radius: 8px;\n}\n";
+        let root = crate_with("edit", &[("app.css", first)]);
+        let path = root.join("app.css");
+        let stamp = std::fs::metadata(&path).and_then(|meta| meta.modified()).expect("mtime");
+        let resolves = |class: &str| {
+            let loaded = vocabulary(Some(&path));
+            (*loaded).as_ref().is_ok_and(|vocabulary| vocabulary.resolve_classes(class).is_ok())
+        };
+        assert!(resolves("card") && !resolves("panel"));
+        std::fs::write(&path, "@utility panel {\n  border-radius: 4px;\n}\n").expect("write");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(stamp))
+            .expect("same timestamp");
+        assert!(resolves("panel") && !resolves("card"), "the edit is seen");
+        drop(std::fs::remove_dir_all(&root));
+    }
 
     fn names(targets: &[CheckedTarget]) -> Vec<(&'static str, Option<&'static str>)> {
         targets.iter().map(|(table, os, _)| (table.backend, *os)).collect()

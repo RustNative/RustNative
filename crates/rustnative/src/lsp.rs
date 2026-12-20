@@ -501,8 +501,10 @@ fn markup_completion(prefix: &str) -> Option<Value> {
 
 /// Hover naming the builder method an attribute calls.
 fn markup_hover(text: &[char], character: usize) -> Option<Value> {
+    // A client may put the cursor past the line's end.
+    let character = character.min(text.len());
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let start = (0..character.min(text.len())).rev().take_while(|&i| is_word(text[i])).last()?;
+    let start = (0..character).rev().take_while(|&i| is_word(text[i])).last()?;
     let end = (character..text.len())
         .take_while(|&i| is_word(text[i]))
         .last()
