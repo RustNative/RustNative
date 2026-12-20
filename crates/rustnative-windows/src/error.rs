@@ -201,7 +201,10 @@ impl fmt::Display for NativeContext {
 }
 
 /// A failure from the Windows backend.
-#[derive(Debug)]
+///
+/// `Clone`, so what a guest or an embedded root reports is the caller's own
+/// copy ([`crate::ExternalLoop::error`]).
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Error {
     /// A Win32 API call reported failure.

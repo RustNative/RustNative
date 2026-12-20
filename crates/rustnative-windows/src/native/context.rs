@@ -175,7 +175,9 @@ impl<T> HostRef<T> {
     /// nested Win32 dispatch inside `f` must not re-enter the same
     /// accessor. So `with` must run inside [`exclusive`] (through
     /// [`with_runtime`], `sync_registry`, or `OwnedRegistry::with`): there a
-    /// nested dispatch is refused before it could reach the same value.
+    /// nested dispatch is refused before it could reach the same value. The
+    /// one exception is `OwnedRegistry::new`, which calls it on the registry
+    /// it has just made, before any copy of the pointer exists elsewhere.
     pub(crate) unsafe fn with<R>(self, f: impl FnOnce(&mut T) -> R) -> R {
         // SAFETY: `ptr` is non-null by construction and, per this
         // function's documented contract plus points 1-3 of the module
@@ -322,6 +324,25 @@ impl Drop for Release {
             run_postponed();
         }
     }
+}
+
+/// Runs `f`, a read of the framework's state from outside every callback,
+/// as its only holder, or returns `None` when a callback holds it. Unlike
+/// [`exclusive`], ending the read runs nothing postponed: a getter does not
+/// deliver the application's queued work.
+pub(crate) fn reading<R>(f: impl FnOnce() -> R) -> Option<R> {
+    /// Ends the read, also when `f` unwinds.
+    struct Read;
+    impl Drop for Read {
+        fn drop(&mut self) {
+            BUSY.with(|busy| busy.set(false));
+        }
+    }
+    if BUSY.with(|busy| busy.replace(true)) {
+        return None;
+    }
+    let _read = Read;
+    Some(f())
 }
 
 /// Whether a callback on this thread holds the framework's state, so a

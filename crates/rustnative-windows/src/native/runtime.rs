@@ -749,18 +749,48 @@ impl OwnedRegistry {
         super::context::exclusive(|| unsafe { self.registry.with(f) })
     }
 
-    /// A shared view between messages, for accessors that answer from it.
-    pub(crate) fn get(&self) -> &WindowRegistry {
-        // SAFETY: the registry lives until `self` is dropped, and this is
-        // called between messages (the owner is not reachable from inside a
-        // callback), so nothing holds a `&mut` to it; the view lives no
-        // longer than `self`.
-        unsafe { &*self.registry.as_ptr() }
+    /// Answers `f` from a shared view of the registry, or `None` when a
+    /// callback holds the framework's state.
+    ///
+    /// The view is lent to `f` only: what `f` returns cannot borrow it
+    /// (its type is chosen before the view exists), so every answer is
+    /// owned or `Copy`. A borrow handed out instead would outlive the read,
+    /// and any synchronous dispatch after it (a `SetWindowPos`, a host's
+    /// `SendMessageW`) could replace what it points at (re-review 2,
+    /// finding 1).
+    pub(crate) fn get<R>(&self, f: impl FnOnce(&WindowRegistry) -> R) -> Option<R> {
+        // SAFETY: the registry lives until `self` is dropped. Inside
+        // `reading` this thread holds the state, so no callback holds a
+        // `&mut` to the registry while `f` runs, and a dispatch `f` caused
+        // would be postponed rather than reach it; the view cannot outlive
+        // `f` (above), so it never outlives the read.
+        super::context::reading(|| f(unsafe { &*self.registry.as_ptr() }))
     }
 }
 
 impl Drop for OwnedRegistry {
     fn drop(&mut self) {
+        // A start refused because a callback holds the state (`Reentered`)
+        // created nothing, and what is queued is that callback's own: it is
+        // left to arrive (re-review 2, finding 4).
+        if !super::context::busy() {
+            self.tear_down();
+        }
+        // SAFETY: the pointer `HostRef::from_box` leaked in `new`, freed
+        // once; the runtimes that hold copies go with it, and their windows
+        // are gone.
+        drop(unsafe { Box::from_raw(self.registry.as_ptr()) });
+    }
+}
+
+impl OwnedRegistry {
+    /// Destroys every window still open, delivering nothing queued for
+    /// them to the application on the way (re-review 2, finding 3): the
+    /// queue is dropped first, so no queued resize renders again — and, after
+    /// a failed start, panics again and ends the next run — while the
+    /// windows go.
+    fn tear_down(&self) {
+        super::context::discard_postponed();
         let windows = self
             .with(|registry| {
                 registry
@@ -790,9 +820,5 @@ impl Drop for OwnedRegistry {
         }
         // Anything still postponed was for the windows just destroyed.
         super::context::discard_postponed();
-        // SAFETY: the pointer `HostRef::from_box` leaked in `new`, freed
-        // once; the runtimes that hold copies go with it, and their windows
-        // are gone.
-        drop(unsafe { Box::from_raw(self.registry.as_ptr()) });
     }
 }

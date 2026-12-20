@@ -196,34 +196,40 @@ impl<'a> ExternalLoop<'a> {
         QUIT_REQUESTED.with(Cell::get)
     }
 
-    /// The first native failure a window recorded, if any.
+    /// The first native failure a window recorded, if any: a copy, the
+    /// caller's to keep. (It used to be a borrow, which a later failure —
+    /// recorded by a message sent while it was held — could free.)
     #[must_use]
-    pub fn error(&self) -> Option<&Error> {
-        let registry = self.registry.get();
-        registry
-            .error
-            .as_ref()
-            .or_else(|| registry.runtimes.values().find_map(|runtime| runtime.error.as_ref()))
+    pub fn error(&self) -> Option<Error> {
+        self.registry
+            .get(|registry| {
+                registry
+                    .error
+                    .as_ref()
+                    .or_else(|| {
+                        registry.runtimes.values().find_map(|runtime| runtime.error.as_ref())
+                    })
+                    .cloned()
+            })
+            .flatten()
     }
 
     /// The native window realizing `id`, while it exists.
     #[must_use]
     pub fn window(&self, id: WindowId) -> Option<HWND> {
         self.registry
-            .get()
-            .runtimes
-            .get(&id)
-            .filter(|runtime| !runtime.destroyed)
-            .map(|runtime| runtime.window)
+            .get(|registry| {
+                registry
+                    .runtimes
+                    .get(&id)
+                    .filter(|runtime| !runtime.destroyed)
+                    .map(|runtime| runtime.window)
+            })
+            .flatten()
     }
 
     fn primary(&self) -> Option<HWND> {
-        self.registry
-            .get()
-            .runtimes
-            .get(&WindowId::PRIMARY)
-            .filter(|runtime| !runtime.destroyed)
-            .map(|runtime| runtime.window)
+        self.window(WindowId::PRIMARY)
     }
 }
 
@@ -293,9 +299,10 @@ impl<'a> EmbeddedRoot<'a> {
         self.host.handle_message(message)
     }
 
-    /// The first native failure the embedded tree recorded, if any.
+    /// The first native failure the embedded tree recorded, if any; see
+    /// [`ExternalLoop::error`].
     #[must_use]
-    pub fn error(&self) -> Option<&Error> {
+    pub fn error(&self) -> Option<Error> {
         self.host.error()
     }
 }
@@ -395,12 +402,80 @@ mod tests {
     fn a_guest_started_inside_a_callback_is_refused() {
         let _lock = super::super::harness::exclusive();
         let mut application = Application::new(Empty, Window::new("inner", Size::new(200, 100)));
+        let arrived = std::rc::Rc::new(Cell::new(false));
         let refused = super::super::context::exclusive(|| {
+            // Work the outer callback postponed is its own: the refused
+            // guest's teardown must not drop it (re-review 2, finding 4).
+            let arrived = arrived.clone();
+            super::super::context::when_free("test", std::ptr::null_mut(), move || {
+                arrived.set(true);
+            });
             crate::WindowsPlatform::new().with_external(&mut application, |_| ())
         })
         .unwrap();
         assert!(matches!(refused, Err(Error::Reentered)), "{refused:?}");
         assert_eq!(HOST_LOOPS.with(Cell::get), 0);
+        assert!(arrived.get(), "the refused guest dropped the outer callback's queued work");
+    }
+
+    /// Each resize renders a foreign node of a kind nobody registered, so
+    /// each records a new error over the last.
+    struct Failing {
+        resized: u32,
+    }
+    impl Component for Failing {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self { resized: 0 }
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            if self.resized == 0 {
+                return Node::label("x", "fine");
+            }
+            Node::column(
+                "root",
+                [Node::foreign(
+                    "missing",
+                    format!("missing-{}", self.resized),
+                    rustnative_core::LayoutStyle::new(),
+                )],
+            )
+        }
+        fn update(&mut self, event: Event) {
+            if let Event::WindowResized { .. } = event {
+                self.resized += 1;
+            }
+        }
+    }
+
+    /// An error read from an embedded root is the caller's: a resize that
+    /// records another (sent synchronously, from inside the host's code)
+    /// cannot free the one already read (re-review 2, finding 1).
+    // L6-F54
+    #[test]
+    fn an_error_read_before_a_resize_that_records_another_stays_readable() {
+        let _lock = super::super::harness::exclusive();
+        let host = super::super::test_support::TestWindow::top_level_class();
+        let mut application =
+            Application::new(Failing::new(()), Window::new("root", Size::new(200, 100)));
+        crate::WindowsPlatform::new()
+            .embed(host.hwnd, &mut application, |root| {
+                root.set_bounds(0, 0, 120, 80);
+                let first: Option<Error> = root.error();
+                let first = first.map(|error| error.to_string()).unwrap_or_default();
+                assert!(first.contains("missing-"), "the resize recorded an error: {first:?}");
+                root.set_bounds(0, 0, 160, 90);
+                let second = root.error().map(|error| error.to_string()).unwrap_or_default();
+                assert_ne!(first, second, "the second resize recorded a new error");
+                // Still the caller's value, after the error it was read from was replaced.
+                assert!(first.contains("missing-"), "{first:?}");
+            })
+            .unwrap();
     }
 
     /// Guest-runtime mode: closing the primary window under a host's loop

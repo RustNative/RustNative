@@ -173,8 +173,28 @@ fn matching(node: &TreeNode, property: MappedProperty, mode: MapperMode) -> Vec<
 /// Applies `property` to `hwnd` for `node`: the replacement if one is
 /// registered, otherwise `built_in`; then every extension. Returns what the
 /// built-in mapper returned, or `replaced` when it was replaced.
+///
+/// Text mappers, registered or built in, write the text for the framework,
+/// so what the control sends about it (an `EDIT`'s `EN_CHANGE`) is muted
+/// (`native::context::quietly`): a mapper's write is never reported as the
+/// person's edit (L6-F21, U31).
 #[cfg(windows)]
 pub(crate) fn apply<R>(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    node: &TreeNode,
+    property: MappedProperty,
+    replaced: R,
+    built_in: impl FnOnce() -> R,
+) -> R {
+    if property == MappedProperty::Text {
+        crate::native::context::quietly(|| apply_loudly(hwnd, node, property, replaced, built_in))
+    } else {
+        apply_loudly(hwnd, node, property, replaced, built_in)
+    }
+}
+
+#[cfg(windows)]
+fn apply_loudly<R>(
     hwnd: windows_sys::Win32::Foundation::HWND,
     node: &TreeNode,
     property: MappedProperty,

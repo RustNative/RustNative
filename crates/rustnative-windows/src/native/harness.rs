@@ -121,8 +121,10 @@ impl Drop for DrainQueue {
 
 impl NativeHarness {
     /// The registry, read between messages.
-    fn registry(&self) -> &WindowRegistry {
-        self.registry.get()
+    /// Answers `f` from the registry, between pumps (when no callback
+    /// holds it); see `OwnedRegistry::get`.
+    fn registry<R: Default>(&self, f: impl FnOnce(&WindowRegistry) -> R) -> R {
+        self.registry.get(f).unwrap_or_default()
     }
 
     /// Attaches to `application`, creating every window it currently wants
@@ -231,7 +233,7 @@ impl NativeHarness {
     /// Every window id the backend currently has a `Runtime` for, including
     /// ones already torn down (see [`Self::is_destroyed`]).
     pub(crate) fn window_ids(&self) -> Vec<WindowId> {
-        let mut ids: Vec<_> = self.registry().runtimes.keys().copied().collect();
+        let mut ids: Vec<_> = self.registry(|registry| registry.runtimes.keys().copied().collect());
         ids.sort_unstable_by_key(|id| id.get());
         ids
     }
@@ -247,7 +249,10 @@ impl NativeHarness {
     ///
     /// Panics if `id` names no window the backend created.
     pub(crate) fn with_runtime<R>(&self, id: WindowId, f: impl FnOnce(&Runtime) -> R) -> R {
-        f(self.registry().runtimes.get(&id).expect("the harness was asked about an unknown window"))
+        self.registry
+            .get(|registry| registry.runtimes.get(&id).map(|runtime| f(runtime)))
+            .flatten()
+            .expect("the harness was asked about an unknown window, or inside a callback")
     }
 
     /// Runs `f` against one window's `Runtime` mutably — for tests that
@@ -311,7 +316,9 @@ impl NativeHarness {
 
     /// Whether the backend has torn this window's native window down.
     pub(crate) fn is_destroyed(&self, id: WindowId) -> bool {
-        self.registry().runtimes.get(&id).is_none_or(|runtime| runtime.destroyed)
+        !self.registry(|registry| {
+            registry.runtimes.get(&id).is_some_and(|runtime| !runtime.destroyed)
+        })
     }
 
     /// The native error a window recorded, if any. This is what
@@ -321,7 +328,7 @@ impl NativeHarness {
         // A failure reconciling the window set is the registry's
         // (`run_application` reports it the same way).
         self.with_runtime(id, |runtime| runtime.error.as_ref().map(ToString::to_string))
-            .or_else(|| self.registry().error.as_ref().map(ToString::to_string))
+            .or_else(|| self.registry(|registry| registry.error.as_ref().map(ToString::to_string)))
     }
 
     /// The `HWND` realizing `key`'s node in `window`, if the backend

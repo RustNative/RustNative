@@ -134,14 +134,18 @@ pub(crate) fn run_application(
     if let Some(url) = launch_url {
         super::single_instance::deliver_later(url);
     }
-    // Stopped (and its thread joined) when this function returns, after the
-    // loop has ended and before the registry is dropped.
-    let _memory = super::memory_watch::MemoryWatcher::start();
+    // Stopped (and its thread joined) once the loop has ended, before the
+    // registry is dropped.
+    let memory = super::memory_watch::MemoryWatcher::start();
 
     let looped = run_message_loop();
+    drop(memory);
     super::teardown::restore(&super::teardown::policy());
 
     let mut failure = looped.err();
+    // The loop has ended: work queued after it is not delivered, so the
+    // errors collected are all there are (re-review 2, finding 3).
+    super::context::discard_postponed();
     registry.with(|registry| {
         let recorded = registry
             .error

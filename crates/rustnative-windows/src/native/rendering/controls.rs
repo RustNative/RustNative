@@ -239,8 +239,8 @@ pub(crate) fn needs_replacement(registry: &NativeObjectRegistry, node: &TreeNode
 pub(crate) fn update_text(registry: &NativeObjectRegistry, node: &TreeNode) -> Result<bool, Error> {
     // The framework's own write: what the control sends about it (an
     // `EDIT`'s `EN_CHANGE`) is muted (`native::context::quietly`), never
-    // reported as the person's edit. Only the write itself: a mapper around
-    // it runs unmuted.
+    // reported as the person's edit. Only the write itself (and the text
+    // mappers around it, `mappers::apply`); a foreign factory runs unmuted.
     crate::native::context::quietly(|| update_text_quietly(registry, node))
 }
 

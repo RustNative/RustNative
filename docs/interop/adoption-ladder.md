@@ -64,7 +64,11 @@ host's. The root cannot outlive the closure, so it cannot be leaked past the
 borrow of the application. (Migration: `embed(parent, &mut app)` used to
 return the root, and `start_external(&mut app)` the `ExternalLoop`; a root
 leaked with `mem::forget` left windows pointing at a freed application.
-Move the code that held the root into the closure.) Where the framework would end the loop (its primary window
+Move the code that held the root into the closure. `ExternalLoop::error`
+and `EmbeddedRoot::error` now return `Option<Error>`, a copy, instead of
+`Option<&Error>`: a later failure, recorded by a message the host sent while
+the borrow was held, could free what it pointed at. Drop the `&`, or the
+`.cloned()`.) Where the framework would end the loop (its primary window
 closing, a native error) under a host's loop it records the request instead
 (`ExternalLoop::finished`, `ExternalLoop::error`) — posting `WM_QUIT` into a
 loop it does not own would end the host. The same machinery without a parent

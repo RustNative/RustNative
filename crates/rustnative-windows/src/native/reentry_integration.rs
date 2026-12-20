@@ -121,6 +121,111 @@ fn a_programmatic_text_write_is_never_reported_and_never_swallows_the_next_keyst
     assert!(typed[0].starts_with("text:") && typed[0].contains('x'), "{typed:?}");
 }
 
+/// Clears the registered mappers when a test ends, also when it fails.
+struct ClearMappers;
+
+impl Drop for ClearMappers {
+    fn drop(&mut self) {
+        crate::clear_mappers();
+    }
+}
+
+/// A text field whose value only a resize sets, and which records every
+/// edit reported to it without storing it: a mapper write reported as an
+/// edit shows up in the log instead of looping the field against itself.
+struct Shown {
+    props: FieldProps,
+    value: String,
+}
+
+impl Component for Shown {
+    type Props = FieldProps;
+    type Message = ();
+    fn new(props: FieldProps) -> Self {
+        Self { props, value: String::new() }
+    }
+    fn props(&self) -> &FieldProps {
+        &self.props
+    }
+    fn set_props(&mut self, props: FieldProps) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("root", [Node::text_input("field", self.value.clone())])
+    }
+    fn update(&mut self, event: Event) {
+        let mut log = self.props.log.borrow_mut();
+        match event {
+            Event::WindowResized { .. } => {
+                self.value = "programmatic".to_owned();
+                log.push("resized".to_owned());
+            }
+            Event::WindowStateChanged { .. } => log.push("state".to_owned()),
+            Event::TextChanged { value, .. } => log.push(format!("text:{value}")),
+            _ => {}
+        }
+    }
+}
+
+/// A text mapper writes the text itself, for the framework: what the control
+/// sends about that write is not the person's edit either, whether the
+/// mapper replaces the built-in one or extends it (re-review 2, finding 2).
+// L6-F21, U31
+#[test]
+fn a_text_mappers_write_is_never_reported_as_an_edit() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowTextW;
+    crate::clear_mappers();
+    let _clear = ClearMappers;
+    let write = |context: &crate::MapperContext<'_>, text: String| {
+        let text = super::util::wide(text);
+        // SAFETY: the mapper is handed a live control's `HWND`; `text`
+        // outlives the call.
+        unsafe {
+            SetWindowTextW(context.hwnd as HWND, text.as_ptr());
+        }
+    };
+    crate::register_mapper(
+        crate::MapperTarget::Key("field".into()),
+        crate::MappedProperty::Text,
+        crate::MapperMode::Replace,
+        move |context| write(context, format!("[{}]", context.node.text.as_deref().unwrap_or(""))),
+    );
+    crate::register_mapper(
+        crate::MapperTarget::Key("field".into()),
+        crate::MappedProperty::Text,
+        crate::MapperMode::Extend,
+        move |context| {
+            let text = super::util::window_text(context.hwnd as HWND);
+            write(context, format!("{text}!"));
+        },
+    );
+    let log = Log::default();
+    let mut application = Application::new(
+        Shown::new(FieldProps { log: log.clone() }),
+        Window::new("mapped", Size::new(320, 200)),
+    );
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let field = harness.expect_control(WindowId::PRIMARY, "field");
+    let shown = super::util::window_text(field);
+    assert!(shown.starts_with('[') && shown.ends_with("]!"), "both mappers wrote: {shown:?}");
+    assert!(
+        log.borrow().iter().all(|entry| !entry.starts_with("text:")),
+        "the mappers' writes at creation are not edits: {:?}",
+        log.borrow()
+    );
+    log.borrow_mut().clear();
+
+    let window = harness.hwnd(WindowId::PRIMARY);
+    harness.send(window, WM_SIZE, 0, size_lparam(300, 180));
+    assert_eq!(super::util::window_text(field), "[programmatic]!");
+    assert_eq!(
+        *log.borrow(),
+        ["resized", "state"],
+        "the mappers' writes on an update are not edits either"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Messages sent during a dispatch never re-enter it (Task 6.4)
 // ---------------------------------------------------------------------------
@@ -816,6 +921,65 @@ fn no_primary_window_left(what: &str) {
     );
 }
 
+/// Whether a run's loop dispatched its timer.
+static TICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The timer ends the run it fires in.
+unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
+    super::message_loop::guarded(
+        "test timer",
+        std::ptr::null_mut(),
+        || (),
+        || {
+            TICKED.store(true, std::sync::atomic::Ordering::SeqCst);
+            // SAFETY: a plain exit code.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage(0) };
+        },
+    );
+}
+
+/// A framework-owned run on this thread starts and reaches its loop: a
+/// `WM_QUIT` left queued would end it before its timer fires.
+fn a_run_reaches_its_loop(what: &str) {
+    use rustnative_core::Platform as _;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+    TICKED.store(false, std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: a thread timer (no window) whose callback is `tick`.
+    let timer = unsafe { SetTimer(std::ptr::null_mut(), 0, 20, Some(tick)) };
+    assert_ne!(timer, 0, "SetTimer");
+    let props = CountProps { clicks: Rc::default() };
+    let mut application = Application::new(Counter::new(props), counter_window("next"));
+    let ran = crate::WindowsPlatform::new().run(&mut application);
+    // SAFETY: the thread timer made above.
+    unsafe { KillTimer(std::ptr::null_mut(), timer) };
+    assert!(ran.is_ok(), "{what}: {ran:?}");
+    assert!(
+        TICKED.load(std::sync::atomic::Ordering::SeqCst),
+        "{what}: the next run ended before its loop dispatched anything"
+    );
+}
+
+/// Started from inside one of the backend's own callbacks, a run is refused,
+/// and the work that callback postponed still arrives once it is done
+/// (re-review 2, finding 4).
+// L6-F21
+#[test]
+fn a_run_started_inside_a_callback_is_refused_and_leaves_its_queue_alone() {
+    use rustnative_core::Platform as _;
+    let _lock = super::harness::exclusive();
+    let props = CountProps { clicks: Rc::default() };
+    let mut application = Application::new(Counter::new(props), counter_window("inner"));
+    let arrived = Rc::new(Cell::new(false));
+    let refused = super::context::exclusive(|| {
+        let arrived = arrived.clone();
+        super::context::when_free("test", std::ptr::null_mut(), move || arrived.set(true));
+        crate::WindowsPlatform::new().run(&mut application)
+    })
+    .expect("nothing held the state");
+    assert!(matches!(refused, Err(crate::Error::Reentered)), "{refused:?}");
+    assert!(arrived.get(), "the refused run dropped the outer callback's queued work");
+}
+
 // L6-F21 (re-review 1, N1)
 #[test]
 fn a_run_or_guest_whose_first_render_panics_leaves_no_window_and_no_work_behind() {
@@ -827,12 +991,17 @@ fn a_run_or_guest_whose_first_render_panics_leaves_no_window_and_no_work_behind(
     assert!(failed.is_err(), "{failed:?}");
     drop(application);
     no_primary_window_left("run");
+    // Nothing queued during the failed start reached the application in
+    // its teardown, to panic again and end the next run (re-review 2,
+    // finding 3).
+    a_run_reaches_its_loop("after a failed run");
 
     let mut application = broken_application();
     let failed = crate::WindowsPlatform::new().with_external(&mut application, |_| ());
     assert!(failed.is_err(), "{failed:?}");
     drop(application);
     no_primary_window_left("guest");
+    a_run_reaches_its_loop("after a failed guest");
 
     // The thread runs on cleanly.
     let props = CountProps { clicks: Rc::default() };
@@ -853,4 +1022,5 @@ fn a_run_or_guest_whose_first_render_panics_leaves_no_window_and_no_work_behind(
         })
         .expect("a guest after the failed starts");
     assert!(primary.is_some());
+    a_run_reaches_its_loop("at the end");
 }
