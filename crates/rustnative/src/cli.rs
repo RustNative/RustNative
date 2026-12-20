@@ -715,6 +715,11 @@ impl Cli {
                 let mut changed = Vec::new();
                 for file in &files {
                     let formatted = crate::markup::format_file(file)?;
+                    // Nothing lexed from the file outlives `format_file`, so
+                    // proc-macro2's per-thread source map may forget it: a
+                    // project of many files costs one file's map, not all
+                    // of them (L2-F26).
+                    crate::markup::forget_lexed_text();
                     let current = std::fs::read_to_string(file).map_err(|cause| Error::Io {
                         what: format!("read {}", file.display()),
                         cause,

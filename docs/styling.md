@@ -308,6 +308,15 @@ including backends not yet written. That is why properties arrive by family
 with their tests, and why a family no host realizes beyond the browser is not
 added for the browser alone.
 
+## Migration notes
+
+- A broken `rustnative.toml` is a compile error in the style macros
+  (`classes!`, `styles!`) and in `rustnative_build::compile_styles` (U32,
+  U34; L2-F8): a file that does not parse, a `style` that is not a table,
+  bad `targets`, or a missing or non-string `file`. Before, each was read
+  as "no manifest" and the defaults applied silently. Fix the manifest the
+  error names; there is nothing to rewrite.
+
 ## Where each piece is specified
 
 - `PLAN.md` 2.2 (decorate the box), 2.14 (the five rules and the three ranges),

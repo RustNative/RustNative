@@ -150,8 +150,12 @@ fn main() {
     let _ = terminal.take_written();
     let typed = "the quick brown fox jumps over the lazy dog";
     terminal.type_text(typed);
+    // A take that left bytes out would understate the figure (U32 fix
+    // round 1): refuse it instead.
+    let (written, dropped) = terminal.take_written_counted();
+    assert_eq!(dropped, 0, "typing wrote more than the harness keeps between takes");
     #[allow(clippy::cast_precision_loss, reason = "a byte count")]
-    let per_key = terminal.take_written().len() as f64 / typed.chars().count() as f64;
+    let per_key = written.len() as f64 / typed.chars().count() as f64;
 
     let frames: Vec<Duration> = (0..30)
         .map(|_| {

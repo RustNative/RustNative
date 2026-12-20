@@ -434,8 +434,8 @@ impl Component for Catalogue {
                 Contrast::Standard => Contrast::High,
                 Contrast::High => Contrast::Standard,
             };
-        } else if let Some(index) = (0..self.previews.len())
-            .find(|index| target == NodeId::from_key(&format!("preview-{index}")))
+        } else if let Some(index) =
+            (0..self.previews.len()).find(|index| target.is_key(&format!("preview-{index}")))
         {
             self.selected = index;
         }

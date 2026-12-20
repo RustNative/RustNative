@@ -29,10 +29,13 @@
 //! "never collides" guarantee its teeth, even for an id that outlived its
 //! key), and that interning is a call into thread-local state rather than
 //! a pure function of the bytes. The table itself is bounded by the keys
-//! that are live: mounted component trees hold theirs, and a sweep drops
-//! the rest (see `KeyInterner`), so an application whose keys come from
-//! data (`row-{id}`) or change every frame costs what is on screen, not
-//! everything it ever showed (U32).
+//! that are live: a key interned outside a component's render is kept for
+//! the life of the thread (whoever asked may keep the id: a menu item, a
+//! prebuilt node, a comparison in `update`), mounted component trees hold
+//! the keys their nodes use, and a sweep drops the keys only a render made
+//! once no tree holds them (see `KeyInterner`), so an application whose
+//! rendered keys come from data (`row-{id}`) or change every frame costs
+//! what is on screen, not everything it ever showed (U32).
 //!
 //! # Why component-scoped, not globally unique
 //!
@@ -84,16 +87,28 @@ thread_local! {
 /// - **An id is never given to a second key.** The counter only moves
 ///   forward, so an id that outlived its key refers to nothing rather than
 ///   to someone else's node.
-/// - **The table is bounded by the live keys (U32).** A key a mounted
-///   component tree holds ([`KeyHolds`]) stays, as does every key interned
-///   since the last sweep; any other is dropped by the next sweep, which
-///   runs after a commit once the table has doubled since the last one. So
-///   keys made from data (`row-{id}`, a frame counter) cost what is on
-///   screen, not everything that ever was. A key that comes back after it
-///   was dropped gets a new id: its node is new to every backend, as a node
-///   that left the tree and came back is anyway. A `NodeId` kept in
-///   application state for a key that is not mounted can go stale the same
-///   way — keep the key and call `NodeId::from_key` when it is needed.
+/// - **An id handed to code outside a render never goes stale (U32 fix
+///   round 1).** A key interned while no component is rendering is
+///   *pinned*: kept for the life of the thread, because the caller may
+///   keep the id (a [`crate::MenuItem`], a prebuilt [`crate::Node`], the
+///   `target == NodeId::from_key("save")` an `update` compares against).
+///   Pinning is sticky: a key a render made and someone outside a render
+///   then asks for is pinned from then on. Such keys are the application's
+///   own vocabulary, so they are bounded by its code, not its data.
+/// - **Keys only renders made are bounded by what is mounted (U32).** A key
+///   a mounted component tree holds ([`KeyHolds`]) stays, as does every key
+///   interned in the last two commits; any other unpinned key is dropped by
+///   the next sweep, which runs after a commit once the table has doubled
+///   since the last one. So rendered keys made from data (`row-{id}`, a
+///   frame counter) cost what is on screen, not everything that ever was.
+///   Such a key that comes back after it was dropped gets a new id: its
+///   node is new to every backend, as a node that left the tree and came
+///   back is anyway. Only an id a render obtained and smuggled out (into a
+///   `RefCell`, say) or an event's target kept after its node unmounted can
+///   go stale this way: keep the key ([`NodeId::local_key`]) instead.
+/// - **Lookups never grow it.** [`NodeId::lookup_key`] and
+///   [`NodeId::is_key`] read the table without adding to it, for a key that
+///   may name no node.
 struct KeyInterner {
     ids: HashMap<Rc<str>, u64>,
     /// Every interned key by id — what lets a diagnostic (a golden file,
@@ -105,6 +120,9 @@ struct KeyInterner {
     epoch: u64,
     /// The size at which the next commit sweeps.
     sweep_at: usize,
+    /// How many component renders are running on this thread (nested
+    /// children render inside their parent's render).
+    rendering: u32,
 }
 
 struct KeyEntry {
@@ -113,6 +131,8 @@ struct KeyEntry {
     holds: u32,
     /// The epoch it was last interned in.
     seen: u64,
+    /// Interned at least once outside a render: kept for good.
+    pinned: bool,
 }
 
 /// The table never sweeps below this many keys: a sweep costs the table,
@@ -127,6 +147,7 @@ impl KeyInterner {
             next: 0,
             epoch: 0,
             sweep_at: SWEEP_FLOOR,
+            rendering: 0,
         }
     }
 
@@ -137,9 +158,11 @@ impl KeyInterner {
     /// could act on a `Result` here"
     )]
     fn intern(&mut self, key: &str) -> u64 {
+        let pinned = self.rendering == 0;
         if let Some(&id) = self.ids.get(key) {
             if let Some(entry) = self.entries.get_mut(&id) {
                 entry.seen = self.epoch;
+                entry.pinned |= pinned;
             }
             return id;
         }
@@ -153,8 +176,12 @@ impl KeyInterner {
         );
         let key: Rc<str> = key.into();
         self.ids.insert(Rc::clone(&key), id);
-        self.entries.insert(id, KeyEntry { key, holds: 0, seen: self.epoch });
+        self.entries.insert(id, KeyEntry { key, holds: 0, seen: self.epoch, pinned });
         id
+    }
+
+    fn lookup(&self, key: &str) -> Option<u64> {
+        self.ids.get(key).copied()
     }
 
     fn key(&self, id: u64) -> Option<&str> {
@@ -174,10 +201,11 @@ impl KeyInterner {
     }
 
     /// Ends a commit. Once the table has doubled since the last sweep,
-    /// drops every key no tree holds and nobody interned during this commit
-    /// or the one before (a key made for a node about to mount): amortized,
-    /// a key costs O(1) here however many come and go, and the table stays
-    /// within twice the live keys or [`SWEEP_FLOOR`], plus one commit's.
+    /// drops every key that is not pinned, that no tree holds, and that
+    /// nobody interned during this commit or the one before (a key made for
+    /// a node about to mount): amortized, a key costs O(1) here however
+    /// many come and go, and the table stays within twice the live and
+    /// pinned keys or [`SWEEP_FLOOR`], plus one commit's.
     fn commit(&mut self) {
         let epoch = self.epoch;
         self.epoch += 1;
@@ -186,13 +214,41 @@ impl KeyInterner {
         }
         let ids = &mut self.ids;
         self.entries.retain(|_, entry| {
-            let keep = entry.holds > 0 || entry.seen + 1 >= epoch;
+            let keep = entry.pinned || entry.holds > 0 || entry.seen + 1 >= epoch;
             if !keep {
                 ids.remove(&entry.key);
             }
             keep
         });
         self.sweep_at = (self.entries.len() * 2).max(SWEEP_FLOOR);
+        // `retain` keeps the peak's buckets; give back what the next
+        // sweep's threshold does not need (F-8).
+        self.entries.shrink_to(self.sweep_at);
+        self.ids.shrink_to(self.sweep_at);
+    }
+}
+
+/// Marks the span of one component render on this thread: a key interned
+/// while one is alive is a rendered key, reclaimable once no tree holds it;
+/// any other is pinned (see `KeyInterner`). The tree makes one around each
+/// component's render.
+pub(crate) struct Rendering(());
+
+impl Rendering {
+    pub(crate) fn enter() -> Self {
+        KEY_INTERNER.with(|interner| interner.borrow_mut().rendering += 1);
+        Self(())
+    }
+}
+
+impl Drop for Rendering {
+    fn drop(&mut self) {
+        KEY_INTERNER
+            .try_with(|interner| {
+                let mut interner = interner.borrow_mut();
+                interner.rendering = interner.rendering.saturating_sub(1);
+            })
+            .unwrap_or_default();
     }
 }
 
@@ -252,10 +308,69 @@ impl NodeId {
     /// table rather than a hash, and therefore has no collision risk at all
     /// for distinct inputs, no matter how many keys an application uses over
     /// its lifetime.
+    ///
+    /// # Stability
+    ///
+    /// On one thread, the same key gives the same id for as long as any
+    /// holder outside a render could have it: a key asked for outside a
+    /// component's render (when a window's [`crate::MenuBar`] is built, a
+    /// [`crate::Node`] is prebuilt, or `update` compares an event's target
+    /// with `NodeId::from_key("save")`) keeps its id for the life of the
+    /// thread. A key that only renders ever asked for keeps its id while a
+    /// node with it is mounted, and for two commits after; once it has been
+    /// gone longer it may be forgotten, and asking again gives a new id.
+    /// So keep keys, not ids, for a node a render made: an event's target
+    /// remembered after its node unmounted, or an id carried out of a render
+    /// through a `RefCell`, can go stale (U32; see the migration notes in
+    /// `docs/components.md`).
+    ///
+    /// ```
+    /// use rustnative_core::NodeId;
+    ///
+    /// // Asked for outside a render: the same id for the life of the thread.
+    /// let quit = NodeId::from_key("file.quit");
+    /// assert_eq!(quit, NodeId::from_key("file.quit"));
+    /// ```
     #[must_use]
     pub fn from_key(key: &str) -> Self {
         let interned = KEY_INTERNER.with(|interner| interner.borrow_mut().intern(key));
         Self(u128::from(interned))
+    }
+
+    /// The id `key` has on this thread, if it has one, without interning
+    /// it: for a key from outside (a client's event, a test harness query)
+    /// that may name no node. A key no node was ever made with has no id,
+    /// and looking it up costs the table nothing.
+    ///
+    /// ```
+    /// use rustnative_core::NodeId;
+    ///
+    /// let save = NodeId::from_key("save");
+    /// assert_eq!(NodeId::lookup_key("save"), Some(save));
+    /// assert_eq!(NodeId::lookup_key("never-made-anywhere"), None);
+    /// ```
+    #[must_use]
+    pub fn lookup_key(key: &str) -> Option<Self> {
+        KEY_INTERNER
+            .with(|interner| interner.borrow().lookup(key))
+            .map(|interned| Self(u128::from(interned)))
+    }
+
+    /// Whether this is the id `key` has on this thread — what `update`
+    /// compares an event's target with — without interning `key`, so a
+    /// comparison against data-made keys (`format!("row-{id}")`) does not
+    /// pin each one (see [`Self::from_key`]'s stability rules).
+    ///
+    /// ```
+    /// use rustnative_core::NodeId;
+    ///
+    /// let target = NodeId::from_key("row-7");
+    /// assert!(target.is_key("row-7"));
+    /// assert!(!target.is_key("row-8"));
+    /// ```
+    #[must_use]
+    pub fn is_key(self, key: &str) -> bool {
+        Self::lookup_key(key) == Some(self)
     }
 
     /// How many keys this thread's interner holds now — bounded by the
@@ -500,7 +615,6 @@ mod tests {
     fn the_key_table_stays_bounded_while_every_frame_has_new_keys() {
         let mut tree = crate::ComponentTree::new(<Churn as crate::component::Component>::new(()));
         let title = NodeId::from_key("title");
-        let first = NodeId::from_key("item-0-0");
         for _ in 0..20_000 {
             tree.dispatch(crate::Event::Click { target: title });
         }
@@ -513,15 +627,58 @@ mod tests {
         // A mounted key keeps its id and its name through every sweep.
         assert_eq!(NodeId::from_key("title"), title);
         assert_eq!(title.local_key().as_deref(), Some("title"));
-        // A key long gone was dropped, and coming back it gets a new id:
-        // an id is never given to a second key.
-        assert_eq!(first.local_key(), None);
-        assert_ne!(NodeId::from_key("item-0-0"), first);
+        // A key only a render made, long gone, was dropped.
+        assert_eq!(NodeId::lookup_key("item-5-3"), None);
         drop(tree);
+    }
+
+    /// Runs `churn` frames of [`Churn`] on a fresh tree: enough new
+    /// rendered keys for many sweeps.
+    fn churn(frames: u32) {
+        let mut tree = crate::ComponentTree::new(<Churn as crate::component::Component>::new(()));
+        let title = NodeId::from_key("title");
+        for _ in 0..frames {
+            tree.dispatch(crate::Event::Click { target: title });
+        }
+    }
+
+    // U32 fix round 1, H1: a menu bar's ids are interned when the window is
+    // built, outside any tree, and were swept once keyed lists churned, so
+    // `item == NodeId::from_key("file.quit")` stopped matching.
+    #[test]
+    fn a_menu_item_keeps_its_identity_while_rendered_keys_churn() {
+        let quit = crate::MenuItem::action("file.quit", "Quit");
+        churn(2_000);
+        assert_eq!(quit.id(), NodeId::from_key("file.quit"));
+        assert_eq!(quit.id().local_key().as_deref(), Some("file.quit"));
+    }
+
+    #[test]
+    fn a_prebuilt_node_keeps_its_identity_while_rendered_keys_churn() {
+        let later = crate::Node::label("later", "Shown later");
+        let first = NodeId::from_key("item-0-0");
+        churn(2_000);
+        assert_eq!(later.id(), NodeId::from_key("later"));
+        // Asked for outside a render, so kept although only renders mount it.
+        assert_eq!(first, NodeId::from_key("item-0-0"));
+        assert_eq!(first.local_key().as_deref(), Some("item-0-0"));
+    }
+
+    #[test]
+    fn a_rendered_key_asked_for_outside_a_render_is_kept_from_then_on() {
+        let rendered = {
+            let _rendering = Rendering::enter();
+            NodeId::from_key("rendered-then-asked")
+        };
+        let asked = NodeId::from_key("rendered-then-asked");
+        assert_eq!(rendered, asked);
+        churn(2_000);
+        assert_eq!(NodeId::lookup_key("rendered-then-asked"), Some(asked));
     }
 
     #[test]
     fn a_held_key_survives_sweeps_and_a_released_one_goes() {
+        let rendering = Rendering::enter();
         let mut holds = KeyHolds::default();
         let held = NodeId::from_key("held");
         holds.hold(held);
@@ -540,6 +697,37 @@ mod tests {
             KeyHolds::sweep();
         }
         assert_eq!(held.local_key(), None, "dropping the holds releases them");
+        drop(rendering);
+    }
+
+    // U32 fix round 1: looking a key up (as `update` comparing a target
+    // with data-made keys does) never adds it, with or without commits.
+    #[test]
+    fn looking_keys_up_never_grows_the_table() {
+        let before = NodeId::interned_keys();
+        for n in 0..50_000 {
+            assert_eq!(NodeId::lookup_key(&format!("nobody-{n}")), None);
+            assert!(!NodeId::from_key("title").is_key(&format!("nobody-{n}")));
+        }
+        assert!(NodeId::interned_keys() <= before + 1, "{} keys", NodeId::interned_keys());
+    }
+
+    // F-8: a sweep gives back the buckets of a past peak.
+    #[test]
+    fn a_sweep_gives_back_the_capacity_of_a_past_peak() {
+        let mut interner = KeyInterner::new();
+        interner.rendering = 1;
+        for n in 0..100_000 {
+            interner.intern(&format!("peak-{n}"));
+        }
+        interner.commit();
+        interner.commit();
+        // Due now, whatever the threshold the peak set.
+        interner.sweep_at = 0;
+        interner.commit();
+        assert_eq!(interner.entries.len(), 0);
+        assert!(interner.ids.capacity() <= 4 * SWEEP_FLOOR, "{}", interner.ids.capacity());
+        assert!(interner.entries.capacity() <= 4 * SWEEP_FLOOR, "{}", interner.entries.capacity());
     }
 
     #[test]

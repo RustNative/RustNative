@@ -1913,9 +1913,13 @@ impl ComponentTree {
             self.services.catalogues().cloned(),
             self.services.locale_service(),
         );
+        // Keys this render interns are rendered keys, reclaimable once no
+        // tree holds them; any other is pinned (`crate::identity`, U32).
+        let rendering = crate::identity::Rendering::enter();
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             entry.component.render(self, id, generation, task_scope)
         }));
+        drop(rendering);
         let mut node = match rendered {
             Ok(node) => node,
             Err(payload) => {

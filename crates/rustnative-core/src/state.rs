@@ -81,7 +81,37 @@ thread_local! {
     /// tell in one comparison whether any selection might be stale.
     static EPOCH: Cell<u64> = const { Cell::new(0) };
     /// Every store made with [`Store::inspectable`], for the inspector.
-    static REGISTRY: RefCell<Vec<Weak<dyn Inspectable>>> = const { RefCell::new(Vec::new()) };
+    static REGISTRY: RefCell<Registry> =
+        const { RefCell::new(Registry { stores: Vec::new(), prune_at: Registry::FLOOR }) };
+}
+
+/// The inspectable stores, as `Weak`s (a dead one still holds its store's
+/// allocation, so the dead are pruned).
+struct Registry {
+    stores: Vec<Weak<dyn Inspectable>>,
+    /// The length at which the next push prunes: twice the live stores
+    /// the last prune left, so the list stays within twice the live stores
+    /// (or [`Self::FLOOR`]) at amortized O(1) a push, and a past peak gives
+    /// its room back (U32 fix round 1, review F-8: pruning at capacity kept
+    /// a peak's dead stores for good).
+    prune_at: usize,
+}
+
+impl Registry {
+    const FLOOR: usize = 16;
+
+    fn prune(&mut self) {
+        self.stores.retain(|store| store.strong_count() > 0);
+        self.prune_at = (self.stores.len() * 2).max(Self::FLOOR);
+        self.stores.shrink_to(self.prune_at);
+    }
+
+    fn push(&mut self, store: Weak<dyn Inspectable>) {
+        if self.stores.len() >= self.prune_at {
+            self.prune();
+        }
+        self.stores.push(store);
+    }
 }
 
 /// The number of store updates made on this thread so far.
@@ -132,8 +162,8 @@ pub struct StoreSnapshot {
 pub fn inspect_stores() -> Vec<StoreSnapshot> {
     REGISTRY.with(|registry| {
         let mut registry = registry.borrow_mut();
-        registry.retain(|store| store.strong_count() > 0);
-        registry.iter().filter_map(Weak::upgrade).map(|store| store.describe()).collect()
+        registry.prune();
+        registry.stores.iter().filter_map(Weak::upgrade).map(|store| store.describe()).collect()
     })
 }
 
@@ -196,16 +226,7 @@ impl<T: 'static> Store<T> {
             snapshot: Some(|value| serde_json::to_value(value).unwrap_or_default()),
         });
         let weak: Weak<dyn Inspectable> = Rc::downgrade(&inner) as Weak<dyn Inspectable>;
-        REGISTRY.with(|registry| {
-            let mut registry = registry.borrow_mut();
-            // Before the list would grow, drop the stores that are gone (a
-            // dead `Weak` still holds its store's allocation): the list
-            // stays within twice the live stores, at amortized O(1) a push.
-            if registry.len() == registry.capacity() {
-                registry.retain(|store| store.strong_count() > 0);
-            }
-            registry.push(weak);
-        });
+        REGISTRY.with(|registry| registry.borrow_mut().push(weak));
         Self { inner }
     }
 
@@ -417,8 +438,27 @@ mod tests {
             drop(Store::inspectable("passing", round));
         }
         let kept = Store::inspectable("kept", 1_u32);
-        let registered = REGISTRY.with(|registry| registry.borrow().len());
+        let registered = REGISTRY.with(|registry| registry.borrow().stores.len());
         assert!(registered <= 64, "{registered} entries for one live store");
+        drop(kept);
+    }
+
+    // U32 fix round 1 (review F-8): pruning only when the list was full kept
+    // a peak's room, and the dead stores filling it, for good.
+    #[test]
+    fn the_inspector_registry_gives_back_a_past_peak() {
+        let peak: Vec<_> = (0..10_000_u32).map(|n| Store::inspectable("peak", n)).collect();
+        drop(peak);
+        for round in 0..30_000_u32 {
+            drop(Store::inspectable("passing", round));
+        }
+        let kept = Store::inspectable("kept", 1_u32);
+        let (len, capacity) = REGISTRY.with(|registry| {
+            let registry = registry.borrow();
+            (registry.stores.len(), registry.stores.capacity())
+        });
+        assert!(len <= 2 * Registry::FLOOR, "{len} entries for one live store");
+        assert!(capacity <= 4 * Registry::FLOOR, "{capacity} slots for one live store");
         drop(kept);
     }
 }

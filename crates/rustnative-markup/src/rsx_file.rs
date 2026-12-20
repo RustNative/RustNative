@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use syn::parse::{ParseStream, Parser};
 
 use crate::ast::{first_component, rust_expressions};
-use crate::parse::MAX_DEPTH;
+use crate::parse::MAX_GROUP_DEPTH;
 
 /// Where a `.rsx` file lives, so its `mod` declarations can be resolved.
 #[derive(Debug, Clone)]
@@ -182,17 +182,24 @@ pub fn compile(source: &str, options: &CompileOptions) -> Result<RsxOutput, Vec<
     on_own_thread(|| compile_here(source, options))
 }
 
+/// The stack [`on_own_thread`] gives its work: [`crate::MAX_DEPTH`] is measured
+/// to fit 2 MiB, and a build script or editor gains nothing by running
+/// close to that (U32 fix round 1, M3). Address space, not memory: pages
+/// are committed only as they are touched.
+const WORK_STACK: usize = 16 << 20;
+
 /// Runs `work` on a thread of its own, so the source map `proc_macro2`
 /// keeps per thread for the text it lexed (it never forgets a file) is
 /// freed with the thread: an editor that recompiles a file on every
-/// keystroke does not grow by the file each time (L2-F26). Runs it here if
-/// no thread can be started.
+/// keystroke does not grow by the file each time (L2-F26). The thread has
+/// [`WORK_STACK`]. Runs it here if no thread can be started.
 pub(crate) fn on_own_thread<R: Send>(work: impl FnOnce() -> R + Send) -> R {
     let mut work = Some(work);
     let mut result = None;
     std::thread::scope(|scope| {
         let spawned = std::thread::Builder::new()
             .name("rustnative-markup".to_owned())
+            .stack_size(WORK_STACK)
             .spawn_scoped(scope, || work.take().map(|work| work()));
         if let Ok(handle) = spawned {
             match handle.join() {
@@ -214,6 +221,12 @@ fn compile_here(source: &str, options: &CompileOptions) -> Result<RsxOutput, Vec
         let start = error.span().start();
         vec![RsxError { line: start.line, column: start.column + 1, message: error.to_string() }]
     })?;
+    // Bounded before anything reads it: `syn` buffers a stream by recursing
+    // once per group (L2-F39).
+    if let Err(error) = crate::parse::shallow(&tokens) {
+        let (line, column) = position(error.span());
+        return Err(vec![RsxError { line, column, message: error.to_string() }]);
+    }
     let mut scanner =
         Scanner { options, source, sites: Vec::new(), edits: Vec::new(), errors: Vec::new() };
     scanner.scan(tokens, &FnContext::None, 0);
@@ -285,15 +298,37 @@ impl Scanner<'_> {
     /// deep: every element in it is a site, and the Rust inside an element
     /// is scanned in turn.
     fn scan(&mut self, stream: TokenStream, context: &FnContext, depth: usize) {
-        let tokens: Vec<TokenTree> = stream.into_iter().collect();
-        if depth > MAX_DEPTH {
+        let scanned = (|input: ParseStream<'_>| self.scan_in(input, context, depth)).parse2(stream);
+        if let Err(error) = scanned {
+            self.error(error.span(), error.to_string());
+        }
+    }
+
+    /// [`Self::scan`] over one group's content, read by one `ParseStream`
+    /// for the whole stream: a group is entered in place and an element is
+    /// parsed where it stands, so nothing after it is copied and a group
+    /// costs its own tokens however many elements it holds (L2-F24; U32
+    /// fix round 1, M5).
+    fn scan_in(
+        &mut self,
+        input: ParseStream<'_>,
+        context: &FnContext,
+        depth: usize,
+    ) -> syn::Result<()> {
+        // The group's own trees, for looking around a token; a nested
+        // group is shared, not copied.
+        let tokens: Vec<TokenTree> = input.fork().parse::<TokenStream>()?.into_iter().collect();
+        if depth > MAX_GROUP_DEPTH {
             if let Some(first) = tokens.first() {
                 self.error(
                     first.span(),
-                    format!("nested too deeply: more than {MAX_DEPTH} levels of groups and markup"),
+                    format!(
+                        "nested too deeply: more than {MAX_GROUP_DEPTH} levels of groups and markup"
+                    ),
                 );
             }
-            return;
+            input.parse::<TokenStream>()?;
+            return Ok(());
         }
         let mut prev = Prev::Start;
         // The function whose signature was just read: its body's index in
@@ -310,7 +345,8 @@ impl Scanner<'_> {
                     Some(TokenTree::Punct(p)) if p.as_char() == '<' && p.spacing() == Spacing::Joint
                 );
                 if punct.as_char() == '<' && prev != Prev::Other && !shift {
-                    if let Some(consumed) = self.element_at(&tokens[index..], context, depth) {
+                    if let Some(consumed) = self.element_at(input, &tokens[index..], context, depth)
+                    {
                         index += consumed.max(1);
                         prev = Prev::Other;
                         continue;
@@ -329,8 +365,10 @@ impl Scanner<'_> {
                             context.clone()
                         }
                     };
-                    self.scan(group.stream(), &inner_context, depth + 1);
+                    self.scan_group(input, group, &inner_context, depth + 1)?;
                     prev = Prev::Other;
+                    index += 1;
+                    continue;
                 }
                 TokenTree::Ident(ident) => {
                     let name = ident.to_string();
@@ -357,42 +395,83 @@ impl Scanner<'_> {
                 }
                 TokenTree::Literal(_) => prev = Prev::Other,
             }
+            input.step(|cursor| match cursor.token_tree() {
+                Some((_, next)) => Ok(((), next)),
+                None => Err(cursor.error("the scan lost its place")),
+            })?;
             index += 1;
         }
+        Ok(())
     }
 
-    /// The element starting at `tokens[0]` (a `<` in expression-start
-    /// position), recorded as a site, with the Rust inside it scanned;
-    /// returns the tokens it occupies, or `None` when this `<` does not
-    /// begin an element. A malformed element is an error, and the rest of
-    /// the group is skipped.
+    /// Enters the group next in `input` and scans its content.
+    fn scan_group(
+        &mut self,
+        input: ParseStream<'_>,
+        group: &proc_macro2::Group,
+        context: &FnContext,
+        depth: usize,
+    ) -> syn::Result<()> {
+        let inside;
+        match group.delimiter() {
+            Delimiter::Brace => {
+                syn::braced!(inside in input);
+            }
+            Delimiter::Parenthesis => {
+                syn::parenthesized!(inside in input);
+            }
+            Delimiter::Bracket => {
+                syn::bracketed!(inside in input);
+            }
+            // Never made by lexing text; scanned on its own if it comes.
+            Delimiter::None => {
+                input.step(|cursor| match cursor.token_tree() {
+                    Some((_, next)) => Ok(((), next)),
+                    None => Err(cursor.error("the scan lost its place")),
+                })?;
+                self.scan(group.stream(), context, depth);
+                return Ok(());
+            }
+        }
+        self.scan_in(&inside, context, depth)
+    }
+
+    /// The element starting at `tokens[0]`, next in `input` (a `<` in
+    /// expression-start position), recorded as a site, with the Rust inside
+    /// it scanned; returns the tokens it occupies, or `None` (and `input`
+    /// untouched) when this `<` does not begin an element. A malformed
+    /// element is an error, and the rest of the group is skipped.
     ///
     /// The element is read by the macro's own parser (L2-F5): there is one
     /// grammar, so where an element ends here is where `rsx!` will find it
     /// ending.
     fn element_at(
         &mut self,
+        input: ParseStream<'_>,
         tokens: &[TokenTree],
         context: &FnContext,
         depth: usize,
     ) -> Option<usize> {
-        if !starts_element(tokens) {
+        if !starts_element(tokens) || is_qualified_path(input) {
             return None;
         }
-        // ponytail: the rest of the group is copied for each element in it
-        // (O(n·k) for k sibling elements); a cursor-based scan if a file's
-        // groups ever hold thousands of elements.
-        let rest: TokenStream = tokens.iter().cloned().collect();
-        if is_qualified_path(rest.clone()) {
-            return None;
-        }
-        let (element, consumed) = match crate::parse::scan_leading_element(rest) {
-            Ok(found) => found,
+        let before = input.cursor();
+        // The site's budget starts afresh, as `rsx!`'s does for the wrapped
+        // site: the Rust around it is plain Rust, bounded by `depth`.
+        let element = match crate::parse::scan_element(input) {
+            Ok(element) => element,
             Err(error) => {
                 self.error(error.span(), error.to_string());
+                drop(input.parse::<TokenStream>());
                 return Some(tokens.len());
             }
         };
+        let (after, mut cursor, mut consumed) = (input.cursor(), before, 0);
+        while cursor != after {
+            let Some((_, next)) = cursor.token_tree() else { break };
+            cursor = next;
+            consumed += 1;
+        }
         let site_context = first_component(&element).and_then(|component| match context {
             FnContext::One(name) => Some(name.clone()),
             FnContext::None => {
@@ -480,12 +559,12 @@ impl Scanner<'_> {
                 .collect::<Vec<_>>()
                 .join("/");
             let location = Literal::string(&format!("/rsx/{relative}"));
+            // Only the `;` is replaced, so a declaration split over lines
+            // keeps every line where it was (U32 fix round 1).
             self.edits.push(Edit {
-                start: keyword.span().byte_range().start,
+                start: semi.span().byte_range().start,
                 end: semi.span().byte_range().end,
-                replacement: format!(
-                    "mod {module} {{ include!(concat!(env!(\"OUT_DIR\"), {location})); }}"
-                ),
+                replacement: format!(" {{ include!(concat!(env!(\"OUT_DIR\"), {location})); }}"),
             });
         } else {
             // `#[path = "…"]` before the whole item, visibility included:
@@ -561,15 +640,10 @@ fn starts_element(tokens: &[TokenTree]) -> bool {
     }
 }
 
-/// `<T>::item` or `<T as Trait>::item`: whether the tokens begin a
-/// qualified path, by `syn`'s own reading of one (L2-F5).
-fn is_qualified_path(tokens: TokenStream) -> bool {
-    let parser = |input: ParseStream<'_>| {
-        let path = input.parse::<syn::ExprPath>()?;
-        let _rest: TokenStream = input.parse()?;
-        Ok(path.qself.is_some())
-    };
-    parser.parse2(tokens).unwrap_or(false)
+/// `<T>::item` or `<T as Trait>::item`: whether `input` begins a
+/// qualified path, by `syn`'s own reading of one (L2-F5), read on a fork.
+fn is_qualified_path(input: ParseStream<'_>) -> bool {
+    input.fork().parse::<syn::ExprPath>().is_ok_and(|path| path.qself.is_some())
 }
 
 fn classify_punct(
@@ -663,6 +737,7 @@ fn context_parameter(signature: &syn::Signature) -> FnContext {
 #[allow(clippy::string_slice, reason = "tests slice at offsets they checked")]
 mod tests {
     use super::*;
+    use crate::parse::MAX_DEPTH;
 
     fn options() -> CompileOptions {
         CompileOptions {
@@ -774,6 +849,47 @@ mod tests {
             .expect("spawns")
             .join()
             .expect("no panic, no overflow");
+    }
+
+    // U32 fix round 1, M3: the `.rsx` compiler's own passes at the deepest
+    // markup the budget allows fit a 2 MiB stack too (it gives itself
+    // more), and one level more is an error, for every construct.
+    #[test]
+    fn the_deepest_markup_allowed_compiles_on_a_small_stack() {
+        use crate::parse::tests::{KINDS, deepest, nested};
+        for kind in KINDS {
+            on_small_stack(move || {
+                let file = |n| format!("fn f() -> Node {{ {} }}\n", nested(kind, n));
+                compile_here(&file(deepest(kind)), &options())
+                    .unwrap_or_else(|errors| panic!("{kind}: {errors:?}"));
+                let errors = compile_here(&file(deepest(kind) + 1), &options())
+                    .expect_err(&format!("{kind} one level past the budget"));
+                assert!(errors[0].message.contains("nested too deeply"), "{kind}: {errors:?}");
+            });
+        }
+    }
+
+    // U32 fix round 1 (review F-10): the rewrite of a `mod` declaration split
+    // over lines removed its newlines, so every later line moved.
+    #[test]
+    fn a_module_declaration_split_over_lines_keeps_every_line() {
+        let src = std::env::temp_dir()
+            .join(format!("rustnative-rsx-split-mod-{}", std::process::id()))
+            .join("src");
+        std::fs::create_dir_all(src.join("screen")).expect("dirs");
+        std::fs::write(src.join("screen/child.rsx"), "").expect("write");
+        let options = CompileOptions {
+            source_path: src.join("screen.rsx"),
+            src_root: src.clone(),
+            wrapper: None,
+        };
+        let source =
+            "pub mod\n    child\n    ;\nfn f() -> Node { <Label key=\"l\" text=\"x\" /> }\n";
+        let code = compile(source, &options).expect("compiles").code;
+        assert_eq!(code.lines().count(), source.lines().count(), "{code}");
+        assert!(code.lines().nth(3).is_some_and(|line| line.contains("rsx!(<Label")), "{code}");
+        assert_rust(&code);
+        drop(std::fs::remove_dir_all(src.parent().expect("a parent")));
     }
 
     /// The lowered file is Rust: with every site wrapped, `syn` reads it.

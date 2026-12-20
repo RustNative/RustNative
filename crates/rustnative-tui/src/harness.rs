@@ -71,6 +71,8 @@ struct State {
     signals: Vec<Signal>,
     woken: bool,
     written: Vec<u8>,
+    /// Bytes trimmed from the front of `written` since the last take.
+    dropped: usize,
     name: String,
 }
 
@@ -97,6 +99,7 @@ impl SyntheticTerminal {
                 signals: Vec::new(),
                 woken: false,
                 written: Vec::new(),
+                dropped: 0,
                 name: "synthetic".to_owned(),
             })),
         }
@@ -126,14 +129,27 @@ impl SyntheticTerminal {
 
     /// Takes the bytes written since the last call — at most the last
     /// [`WRITTEN_LIMIT`] of them: a session that runs for hours without
-    /// asking keeps a window of its output, not all of it (U32).
+    /// asking keeps a window of its output, not all of it (U32). See
+    /// [`Self::take_written_counted`] for how many were left out.
     #[must_use]
     pub fn take_written(&self) -> Vec<u8> {
-        let mut written = std::mem::take(&mut self.state.lock().written);
+        self.take_written_counted().0
+    }
+
+    /// [`Self::take_written`], and how many bytes written before what it
+    /// returns were left out to keep within [`WRITTEN_LIMIT`]: zero unless
+    /// the take spans more than that, so a measure of the output (bytes a
+    /// key, say) can refuse a truncated take rather than understate it.
+    #[must_use]
+    pub fn take_written_counted(&self) -> (Vec<u8>, usize) {
+        let mut state = self.state.lock();
+        let mut written = std::mem::take(&mut state.written);
+        let mut dropped = std::mem::take(&mut state.dropped);
         if let Some(excess) = written.len().checked_sub(WRITTEN_LIMIT) {
             written.drain(..excess);
+            dropped += excess;
         }
-        written
+        (written, dropped)
     }
 }
 
@@ -151,6 +167,7 @@ impl Terminal for SyntheticTerminal {
         if state.written.len() > 2 * WRITTEN_LIMIT {
             let excess = state.written.len() - WRITTEN_LIMIT;
             state.written.drain(..excess);
+            state.dropped += excess;
         }
         state.emulator.feed(bytes);
         let replies = state.emulator.take_replies();
@@ -545,9 +562,16 @@ impl TuiHarness {
         self.session.stats()
     }
 
-    /// Bytes written since the last call.
+    /// Bytes written since the last call (at most the last
+    /// [`WRITTEN_LIMIT`]; see [`SyntheticTerminal::take_written`]).
     pub fn take_written(&mut self) -> Vec<u8> {
         self.terminal.take_written()
+    }
+
+    /// [`Self::take_written`], and how many bytes before it were left out
+    /// (see [`SyntheticTerminal::take_written_counted`]).
+    pub fn take_written_counted(&mut self) -> (Vec<u8>, usize) {
+        self.terminal.take_written_counted()
     }
 
     /// A stable description of the screen for a golden file: the text, and
@@ -623,8 +647,11 @@ mod tests {
             terminal.write(&chunk).expect("an in-memory write succeeds");
         }
         assert!(terminal.state.lock().written.len() <= 2 * WRITTEN_LIMIT);
-        assert_eq!(terminal.take_written().len(), WRITTEN_LIMIT);
+        let (kept, dropped) = terminal.take_written_counted();
+        assert_eq!(kept.len(), WRITTEN_LIMIT);
+        // U32 fix round 1 (review F-9): what was left out is told, not silent.
+        assert_eq!(dropped, 2 * WRITTEN_LIMIT, "3 MiB written, 1 MiB kept");
         terminal.write(b"after").expect("an in-memory write succeeds");
-        assert_eq!(terminal.take_written(), b"after", "a take starts the window again");
+        assert_eq!(terminal.take_written_counted(), (b"after".to_vec(), 0), "a take starts again");
     }
 }

@@ -17,7 +17,7 @@ use std::str::FromStr;
 use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
 use rustnative_markup::format::{comments, format_markup_within};
-use rustnative_markup::{CompileOptions, Markup, compile, lower};
+use rustnative_markup::{CompileOptions, Markup, compile, lower, parse_markup};
 
 use crate::error::{Error, Result};
 
@@ -54,40 +54,54 @@ pub fn macro_sites(source: &str, name: &str) -> Result<Vec<MacroSite>> {
     Ok(sites)
 }
 
+/// Collects the calls of macro `name` in `tokens`, at any depth. A loop
+/// over pending groups, not a recursion: a file nested deeper than any
+/// stack is walked like any other (U32 fix round 1, M4); a call's body is
+/// left to [`parse_markup`], which bounds it.
 fn find_sites(tokens: TokenStream, name: &str, sites: &mut Vec<MacroSite>) {
-    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    for (index, token) in tokens.iter().enumerate() {
-        if let TokenTree::Group(group) = token {
+    let mut pending = vec![tokens];
+    while let Some(stream) = pending.pop() {
+        let tokens: Vec<TokenTree> = stream.into_iter().collect();
+        for (index, token) in tokens.iter().enumerate() {
+            let TokenTree::Group(group) = token else { continue };
             let is_call = index >= 2
                 && matches!(&tokens[index - 1], TokenTree::Punct(p) if p.as_char() == '!')
                 && matches!(&tokens[index - 2], TokenTree::Ident(ident) if ident == name);
-            if is_call {
-                // Walk back over a leading path (`::rustnative_core::rsx!`).
-                let mut first = index - 2;
-                while first >= 2
-                    && matches!(&tokens[first - 1], TokenTree::Punct(p) if p.as_char() == ':')
-                    && matches!(&tokens[first - 2], TokenTree::Punct(p) if p.as_char() == ':')
-                {
-                    if first >= 3 && matches!(&tokens[first - 3], TokenTree::Ident(_)) {
-                        first -= 3;
-                    } else {
-                        first -= 2;
-                        break;
-                    }
-                }
-                let start_span = tokens[first].span();
-                sites.push(MacroSite {
-                    start: start_span.byte_range().start,
-                    end: group.span_close().byte_range().end,
-                    body_start: group.span_open().byte_range().end,
-                    body: group.stream(),
-                    line: start_span.start().line,
-                });
+            if !is_call {
+                pending.push(group.stream());
                 continue;
             }
-            find_sites(group.stream(), name, sites);
+            // Walk back over a leading path (`::rustnative_core::rsx!`).
+            let mut first = index - 2;
+            while first >= 2
+                && matches!(&tokens[first - 1], TokenTree::Punct(p) if p.as_char() == ':')
+                && matches!(&tokens[first - 2], TokenTree::Punct(p) if p.as_char() == ':')
+            {
+                if first >= 3 && matches!(&tokens[first - 3], TokenTree::Ident(_)) {
+                    first -= 3;
+                } else {
+                    first -= 2;
+                    break;
+                }
+            }
+            let start_span = tokens[first].span();
+            sites.push(MacroSite {
+                start: start_span.byte_range().start,
+                end: group.span_close().byte_range().end,
+                body_start: group.span_open().byte_range().end,
+                body: group.stream(),
+                line: start_span.start().line,
+            });
         }
     }
+}
+
+/// Lets proc-macro2 forget the text this thread has lexed (its span
+/// source map keeps every file otherwise, L2-F26). Every span made before
+/// it becomes invalid, so the caller must hold none: call it between whole
+/// operations, as `rustnative fmt` does between files.
+pub fn forget_lexed_text() {
+    proc_macro2::extra::invalidate_current_thread_spans();
 }
 
 /// Pretty-prints an expression.
@@ -119,7 +133,7 @@ pub fn expand_file(path: &Path) -> Result<String> {
     let lowered_source = if is_rsx(path) { compile_rsx(path, &source, None)? } else { source };
     let mut out = String::new();
     for site in macro_sites(&lowered_source, "rsx")? {
-        let markup = syn::parse2::<Markup>(site.body)
+        let markup = parse_markup(site.body)
             .map_err(|error| Error::Usage(format!("{}:{}: {error}", path.display(), site.line)))?;
         let lowered = lower(&markup)
             .map_err(|error| Error::Usage(format!("{}:{}: {error}", path.display(), site.line)))?;
@@ -312,7 +326,7 @@ fn format_macro_calls(source: &str, name: &str, unwrap: bool) -> Result<String> 
     let mut out = String::with_capacity(source.len());
     let mut cursor = 0;
     for site in sites {
-        let markup = syn::parse2::<Markup>(site.body.clone())
+        let markup = parse_markup(site.body.clone())
             .map_err(|error| Error::Usage(format!("line {}: {error}", site.line)))?;
         let line_start = source[..site.start].rfind('\n').map_or(0, |index| index + 1);
         let indent = source[line_start..site.start].chars().take_while(|c| *c == ' ').count();
@@ -419,6 +433,52 @@ fn rustfmt(source: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // L2-F26, the CLI part: `rustnative fmt` lets proc-macro2 forget each
+    // file once it is formatted, so a run over a project keeps one file's
+    // source map, not every file's.
+    #[test]
+    fn forgetting_lexed_text_clears_this_threads_source_map() {
+        let earlier = TokenStream::from_str("before").expect("lexes").into_iter().next();
+        let earlier = earlier.expect("one token").span();
+        assert_eq!(earlier.start().line, 1);
+        forget_lexed_text();
+        let forgotten = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| earlier.start()));
+        assert!(forgotten.is_err(), "the source map still holds the text");
+        assert_eq!(
+            TokenStream::from_str("after")
+                .expect("lexes")
+                .into_iter()
+                .next()
+                .map(|t| t.span().start().line),
+            Some(1),
+            "lexing goes on as before"
+        );
+    }
+
+    // U32 fix round 1, M4: a file nested past any stack is walked, and its
+    // markup goes through the bounded parser.
+    #[test]
+    fn markup_nested_past_the_bound_is_an_error_for_fmt_and_expand() {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| {
+                let depth = 10_000;
+                let deep_rust =
+                    format!("fn f() -> u8 {{ {}1{} }}\n", "(".repeat(depth), ")".repeat(depth));
+                assert!(macro_sites(&deep_rust, "rsx").expect("lexes").is_empty());
+                let deep_markup = format!(
+                    "fn f() -> Node {{ rsx! {{ <Label key=\"l\" text={{{}1{}}} /> }} }}\n",
+                    "(".repeat(depth),
+                    ")".repeat(depth)
+                );
+                let error = format_macro_calls(&deep_markup, "rsx", false).expect_err("too deep");
+                assert!(error.to_string().contains("nested too deeply"), "{error}");
+            })
+            .expect("spawns")
+            .join()
+            .expect("no overflow");
+    }
 
     fn scratch(name: &str, contents: &str) -> PathBuf {
         let directory =
@@ -645,11 +705,10 @@ mod tests {
         let mut cursor = 0;
         for site in macro_sites(&code, "rsx").expect("lexes") {
             out.push_str(code.get(cursor..site.start).unwrap_or_default());
-            let lowered =
-                syn::parse2::<Markup>(site.body).and_then(|markup| lower(&markup)).map_or_else(
-                    |error| format!("compile_error!({:?})", error.to_string()),
-                    |tokens| tokens.to_string(),
-                );
+            let lowered = parse_markup(site.body).and_then(|markup| lower(&markup)).map_or_else(
+                |error| format!("compile_error!({:?})", error.to_string()),
+                |tokens| tokens.to_string(),
+            );
             out.push_str(&lowered);
             cursor = site.end;
         }

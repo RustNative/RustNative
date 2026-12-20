@@ -283,7 +283,7 @@ impl Component for RadioGroup {
     fn update(&mut self, event: Event) {
         if let Event::Toggled { target, on: true } = event {
             if let Some(index) = (0..self.props.options.len())
-                .find(|index| target == NodeId::from_key(&format!("option-{index}")))
+                .find(|index| target.is_key(&format!("option-{index}")))
             {
                 self.props.selected.set(index);
             }
@@ -893,7 +893,7 @@ impl Component for ListView {
                         ListRow::Item(index) => Some(*index),
                         ListRow::Header(_) => None,
                     })
-                    .find(|index| target == NodeId::from_key(&format!("item-{index}")))
+                    .find(|index| target.is_key(&format!("item-{index}")))
                 {
                     self.behaviour.click(index, rustnative_core::KeyModifiers::default());
                     self.props.selected.set(Some(index));
@@ -1155,7 +1155,7 @@ impl Component for DataTable {
             Event::VisibleRangeChanged { range, .. } => self.range = range,
             Event::Click { target } => {
                 if let Some(column) = (0..self.props.columns.len())
-                    .find(|column| target == NodeId::from_key(&format!("header-{column}")))
+                    .find(|column| target.is_key(&format!("header-{column}")))
                 {
                     self.props.sort.update(move |sort| {
                         *sort = match *sort {
@@ -1285,7 +1285,7 @@ impl Component for TreeView {
                     .nav
                     .visible()
                     .into_iter()
-                    .find(|(item, _)| target == NodeId::from_key(&format!("node-{}", item.id)))
+                    .find(|(item, _)| target.is_key(&format!("node-{}", item.id)))
                     .map(|(item, _)| item.id.clone())
                 {
                     self.nav.toggle(&id);
@@ -1445,7 +1445,7 @@ impl Component for AdaptiveNavigation {
     fn update(&mut self, event: Event) {
         if let Event::Click { target } = event {
             if let Some(index) = (0..self.props.destinations.len())
-                .find(|index| target == NodeId::from_key(&format!("destination-{index}")))
+                .find(|index| target.is_key(&format!("destination-{index}")))
             {
                 self.props.selected.set(index);
             }

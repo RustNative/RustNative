@@ -23,6 +23,26 @@ use rustnative_style::{ANDROID, LINUX, StyleSupport, StyleValue, Vocabulary, WIN
 /// elements names its context first: `rsx! { in context, <Screen key="s" /> }`.
 /// See `rustnative-core`'s documentation for the grammar, and a `.rsx` file
 /// for the same grammar with no wrapper.
+///
+/// # Evaluation order
+///
+/// Every attribute value and braced child is evaluated exactly once, in
+/// the order written, before the node is built (since U32; before, the
+/// layout attributes ran first, then the constructor's arguments, then the
+/// modifiers). A closure that is only part of a value (`Some(|x| …)`,
+/// `Box::new(|x| …)`) is evaluated before the builder sees it, so it no
+/// longer takes its parameter types from the attribute: annotate them
+/// (`Some(|x: u32| …)`). A closure that is the whole value is passed in
+/// place and still infers.
+///
+/// # Nesting
+///
+/// Markup nests within a budget of `rustnative_markup::MAX_DEPTH`: each
+/// element, fragment, and `if`/`match`/`for` level costs 1, and each
+/// bracket of the Rust inside markup costs
+/// `rustnative_markup::parse::RUST_GROUP_COST`. Past it, the markup is the
+/// error "markup is nested too deeply" (since U32), never a stack overflow
+/// in the compiler.
 #[proc_macro]
 pub fn rsx(input: TokenStream) -> TokenStream {
     match rustnative_markup::expand(input.into()) {

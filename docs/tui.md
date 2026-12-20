@@ -367,6 +367,19 @@ backend as a child on a real pty (Linux, macOS) or ConPTY (Windows);
 `examples/tui-demo/tests/conhost.rs` (ignored by default: it opens a window)
 drives a real conhost window.
 
+`take_written()` returns the bytes the session wrote since the last take,
+at most the last `WRITTEN_LIMIT` (1 MiB), so a harness driven for hours
+keeps a window of its output, not all of it. `take_written_counted()` also
+says how many bytes before that window were left out; a measure of the
+output (`examples/tui-bench`'s bytes a keystroke) uses it and refuses a
+truncated take.
+
+### Migration notes
+
+- `take_written` keeps at most the last `WRITTEN_LIMIT` bytes between two
+  takes (U32). A test that took once after more than 1 MiB of output now
+  gets the tail: take more often, or check `take_written_counted().1`.
+
 ## Performance
 
 `budgets/tui.toml`, measured by `rustnative bench --target tui`

@@ -12,8 +12,12 @@ name: Soak
 # and the build (cold when the last run failed: the cache is saved only on
 # success) has to fit in that too.
 #
-# Until U32 bounds the data-keyed caches, the churn scenarios fail, so every
-# run fails and no release tag can be published: that is the true state.
+# Threads are judged by their floor as well as their slope: the count
+# fails only when its slope is over the limit and its minimum over the
+# last few minutes is above its minimum over the first judged minutes, so
+# pool workers coming and going pass and one leaked thread that stays
+# fails. The churn scenarios plateau since U32 bounded the data-keyed
+# caches (node keys, the inspector registry, the terminal harness's output).
 on:
   schedule:
     - cron: '0 1 * * 0'

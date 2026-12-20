@@ -63,11 +63,27 @@ use std::process::ExitCode;
 use clap::Parser as _;
 
 fn main() -> ExitCode {
-    match cli::Cli::parse().run() {
+    let run = || match cli::Cli::parse().run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::from(error.exit_code())
         }
+    };
+    // Markup's nesting bound (`rustnative_markup::MAX_DEPTH`) is measured
+    // to fit a 2 MiB stack in a debug build, and `fmt`, `expand` and the
+    // language server parse markup and pretty-print its expansion; a
+    // Windows main thread has 1 MiB. So the command runs on a thread with
+    // room to spare (U32 fix round 1, M3), or here if none can be started.
+    let spawned = std::thread::Builder::new()
+        .name("rustnative".to_owned())
+        .stack_size(COMMAND_STACK)
+        .spawn(run);
+    match spawned {
+        Ok(command) => command.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Err(_) => run(),
     }
 }
+
+/// The stack the command runs on (see `main`).
+const COMMAND_STACK: usize = 16 << 20;

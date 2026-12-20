@@ -12,9 +12,9 @@
 //! The verdict is a slope per measure: the least-squares fit over the last
 //! 80 % of the samples (the first 20 % are warm-up), as a percentage of the
 //! measure's mean per hour. A slope over `--max-slope-pct-per-hour`
-//! (for threads, only when the fit also rises by more than
-//! [`THREAD_JITTER`] over the judged samples: the system's pool workers
-//! come and go), a scenario that exits, never finishes a first round, or stops finishing
+//! (for threads, only when their floor rose too — see [`floor_rise`]: the
+//! system's pool workers come and go, a leaked thread stays), a scenario
+//! that exits, never finishes a first round, or stops finishing
 //! rounds, or a process that cannot be read [`MISSES`] times in a row,
 //! fails the run (exit 1). A sample that cannot be read is skipped.
 
@@ -134,23 +134,29 @@ fn slope_pct_per_hour(points: &[(f64, f64)]) -> Option<f64> {
     Some(covariance / spread / mean_value * 100.0)
 }
 
-/// How far the thread count's fit may rise over the judged samples
-/// whatever its slope: a count of 2 or 3 that alternates as the system's
-/// pool workers come and go is not a leak, though its slope can be steep.
-const THREAD_JITTER: f64 = 1.0;
+/// The longest the windows [`floor_rise`] compares may be: short enough
+/// that a thread leaked a few minutes before the end of an hour's run is
+/// seen, long enough that the 2↔3 alternation of the system's pool workers
+/// (runs of up to a minute or two) never fills one.
+const FLOOR_WINDOW_HOURS: f64 = 4.0 / 60.0;
 
-/// How far the least-squares fit of `points` rises (in their own unit)
-/// from the first to the last judged point; zero when it has no slope.
-fn fitted_rise(points: &[(f64, f64)]) -> f64 {
-    let tail = &points[points.len() / 5..];
-    let (Some(first), Some(last)) = (tail.first(), tail.last()) else { return 0.0 };
-    let count = f64::from(u32::try_from(tail.len()).unwrap_or(u32::MAX));
-    let mean_time = tail.iter().map(|point| point.0).sum::<f64>() / count;
-    let mean_value = tail.iter().map(|point| point.1).sum::<f64>() / count;
-    let spread: f64 = tail.iter().map(|point| (point.0 - mean_time).powi(2)).sum();
-    let covariance: f64 =
-        tail.iter().map(|point| (point.0 - mean_time) * (point.1 - mean_value)).sum();
-    if spread == 0.0 { 0.0 } else { covariance / spread * (last.0 - first.0) }
+/// How far the floor of `points` (`(hours, count)`) rose over the judged
+/// samples: the minimum over the last window less the minimum over the
+/// first, each window a fifth of the judged span and at most
+/// [`FLOOR_WINDOW_HOURS`]. A pool worker that comes and goes leaves the
+/// floor where it was, however steep its slope; a thread that leaked and
+/// stayed raises it, wherever in the run it leaked (U32 fix round 1: a fit's
+/// rise missed a leak near either end of the run).
+fn floor_rise(points: &[(f64, f64)]) -> f64 {
+    let judged = &points[points.len() / 5..];
+    let (Some(first), Some(last)) = (judged.first(), judged.last()) else { return 0.0 };
+    let window = ((last.0 - first.0) / 5.0).min(FLOOR_WINDOW_HOURS);
+    let floor = |points: &mut dyn Iterator<Item = &(f64, f64)>| {
+        points.map(|point| point.1).fold(f64::INFINITY, f64::min)
+    };
+    let lead = floor(&mut judged.iter().take_while(|point| point.0 <= first.0 + window));
+    let trail = floor(&mut judged.iter().rev().take_while(|point| point.0 >= last.0 - window));
+    trail - lead
 }
 
 /// Each measure's slope, and whether it is within `max`.
@@ -161,8 +167,9 @@ fn judge(samples: &[Sample], max: f64) -> Vec<(&'static str, Option<f64>, bool)>
             let points: Vec<(f64, f64)> =
                 samples.iter().map(|sample| (sample.seconds / 3600.0, read(sample))).collect();
             let slope = slope_pct_per_hour(&points);
+            // Counts are whole: a rise under one is no rise.
             let within = slope.is_none_or(|slope| slope <= max)
-                || (*name == "threads" && fitted_rise(&points) <= THREAD_JITTER);
+                || (*name == "threads" && floor_rise(&points) < 0.5);
             (*name, slope, within)
         })
         .collect()
@@ -471,6 +478,61 @@ mod tests {
         let piling = with_threads(|step| 2.0 + f64::from(step / 5));
         let error = verdict(Scenario::TuiChurn, &piling, 5.0).unwrap_err();
         assert!(error.to_string().ends_with(": threads grew faster than 5 %/h"), "{error}");
+    }
+
+    /// An hour sampled every 10 s, as the Windows release soak runs, with
+    /// `threads(seconds)` threads.
+    fn an_hour(threads: impl Fn(f64) -> f64) -> Vec<Sample> {
+        (0..360)
+            .map(|step| {
+                let seconds = f64::from(step) * 10.0;
+                let mut sample = sample(seconds, 100.0);
+                sample.usage.threads = threads(seconds);
+                sample
+            })
+            .collect()
+    }
+
+    // U32 fix round 1, F-7: passing a thread count whose fit rose by at
+    // most one let one leaked thread through when it leaked near either
+    // end of the run.
+    #[test]
+    fn one_thread_leaked_and_kept_fails_wherever_in_the_hour_it_leaked() {
+        for minute in [15.0, 20.0, 30.0, 45.0, 50.0, 55.0] {
+            let leaked = an_hour(|seconds| if seconds >= minute * 60.0 { 4.0 } else { 3.0 });
+            let error = verdict(Scenario::Server, &leaked, 5.0)
+                .expect_err(&format!("a thread leaked at {minute} min"));
+            assert!(error.to_string().ends_with(": threads grew faster than 5 %/h"), "{error}");
+        }
+    }
+
+    #[test]
+    fn pool_workers_alternating_between_two_and_three_pass_for_an_hour() {
+        // Mostly 2 for the first half, mostly 3 (runs of 60 s between single
+        // 2s) for the second, ending on a 100 s run of 3: steep by slope,
+        // but the floor stays at 2. Then an hour of 3s dipping to 2 now and
+        // then.
+        let step = |seconds: f64| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "test data"
+            )]
+            let step = (seconds / 10.0) as u32;
+            step
+        };
+        let flickering = an_hour(|seconds| match step(seconds) {
+            350.. => 3.0,
+            step @ 200.. if step % 9 < 6 => 3.0,
+            step @ ..200 if step % 37 < 4 => 3.0,
+            _ => 2.0,
+        });
+        let judged = judge(&flickering, 5.0);
+        let threads = judged.iter().find(|(name, ..)| *name == "threads").unwrap();
+        assert!(threads.1.unwrap() > 5.0, "steep by slope: {threads:?}");
+        verdict(Scenario::Server, &flickering, 5.0).unwrap();
+        let dipping = an_hour(|seconds| if step(seconds) % 50 == 7 { 2.0 } else { 3.0 });
+        verdict(Scenario::Server, &dipping, 5.0).unwrap();
     }
 
     /// A process that prints a finished round every 50 ms, as soak-app does.

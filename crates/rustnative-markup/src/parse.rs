@@ -15,11 +15,35 @@ use syn::{Expr, Ident, Lit, Pat, Path, Token, braced};
 
 use crate::ast::{Attr, AttrValue, Child, Element, ElseBranch, IfChild, Markup, MatchArm};
 
-/// How deep elements, fragments, and `if`/`match`/`for` children may nest
-/// (L2-F6). Every pass over the tree (parse, lowering, formatting, the
-/// `.rsx` compiler) recurses once per level, so a bound on the parse bounds
-/// them all; 256 levels stay well inside a 2 MiB thread stack.
-pub const MAX_DEPTH: usize = 256;
+/// How deep markup may nest, as a budget (L2-F6; U32 fix round 1, M3).
+///
+/// Each element, fragment, and `if`/`match`/`for` child costs 1 where it
+/// opens; each bracket (`(…)`, `[…]`, `{…}`) of the Rust inside markup
+/// (an attribute value, a braced child, a condition, a guard, a pattern)
+/// costs [`RUST_GROUP_COST`], counted from the level the Rust stands at.
+/// `syn` recurses several frames per bracket it parses, so a bracket costs
+/// a few markup levels' worth of stack. Every pass over the tree (parse,
+/// lowering, formatting, the `.rsx` compiler) recurses at most once per
+/// unit, and markup at the full budget — of any construct, or any mix —
+/// parses, lowers, and formats on a 2 MiB thread stack in an unoptimized
+/// build, with a third of it to spare (the tests check each construct at
+/// the bound; a nested `if` costs about 9 KiB of stack, a bracket `syn`
+/// parses about 22 KiB). Past it, the markup is an error, never a stack
+/// overflow. It was 256 nested levels of any kind until U32's fix round
+/// 1, which overflowed that stack for `if` children and for Rust brackets.
+pub const MAX_DEPTH: usize = 160;
+
+/// What one bracket of the Rust inside markup costs against [`MAX_DEPTH`]
+/// (see there).
+pub const RUST_GROUP_COST: usize = 3;
+
+/// How deep the token groups of a whole input (a `rsx!` body, a `.rsx`
+/// file) may nest, checked without recursion before anything recurses over
+/// them (`syn` buffers a stream one frame per group, a few hundred bytes
+/// each). Looser than [`MAX_DEPTH`], which bounds markup and the Rust in
+/// it: a `match` child opens two groups a level, and a `.rsx` file's plain
+/// Rust is only scanned.
+pub(crate) const MAX_GROUP_DEPTH: usize = 4 * MAX_DEPTH;
 
 /// How the parse reads the Rust inside markup.
 #[derive(Debug, Clone, Copy)]
@@ -44,41 +68,116 @@ impl Mode {
         }
         Ok(Self { depth: self.depth + 1, ..self })
     }
+
+    /// An error at `span` unless Rust whose brackets nest `groups` deep
+    /// fits the budget at this level.
+    fn fits_rust(self, groups: usize, span: Span) -> syn::Result<()> {
+        if self.depth + groups * RUST_GROUP_COST > MAX_DEPTH {
+            return Err(syn::Error::new(
+                span,
+                format!(
+                    "markup is nested too deeply: the Rust here nests {groups} brackets deep at \
+                     markup level {}, past the budget of {MAX_DEPTH} (a bracket counts \
+                     {RUST_GROUP_COST} levels)",
+                    self.depth
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// How deep `tokens`' groups nest (no recursion).
+fn group_depth(tokens: &TokenStream) -> usize {
+    let mut deepest = 0;
+    let mut pending: Vec<(TokenStream, usize)> = vec![(tokens.clone(), 0)];
+    while let Some((stream, depth)) = pending.pop() {
+        deepest = deepest.max(depth);
+        for token in stream {
+            if let TokenTree::Group(group) = token {
+                pending.push((group.stream(), depth + 1));
+            }
+        }
+    }
+    deepest
+}
+
+/// The Rust at the start of `input` that `rule` reads, bounded by the
+/// budget before `rule` recurses over it: its extent is found flat
+/// ([`extent`]), its brackets counted, and only then is it parsed — kept
+/// as written in the `.rsx` compiler's mode (`Expr::Verbatim`), or by
+/// `rule` otherwise.
+fn bounded_rust<T>(
+    input: ParseStream<'_>,
+    mode: Mode,
+    rule: fn(ParseStream<'_>) -> syn::Result<T>,
+    verbatim: fn(TokenStream) -> T,
+) -> syn::Result<T> {
+    let span = input.span();
+    let tokens = extent(input, rule)?;
+    mode.fits_rust(group_depth(&tokens), span)?;
+    if mode.verbatim {
+        return Ok(verbatim(tokens));
+    }
+    whole(tokens, rule)
+}
+
+/// `rule` over all of `tokens`.
+fn whole<T>(tokens: TokenStream, rule: fn(ParseStream<'_>) -> syn::Result<T>) -> syn::Result<T> {
+    (|input: ParseStream<'_>| {
+        let parsed = rule(input)?;
+        if !input.is_empty() {
+            return Err(input.error("unexpected token"));
+        }
+        Ok(parsed)
+    })
+    .parse2(tokens)
+}
+
+/// A pattern (a `match` arm's, a `for`'s), bounded like any Rust in markup.
+fn bounded_pat(input: ParseStream<'_>, mode: Mode) -> syn::Result<Pat> {
+    bounded_rust(
+        input,
+        Mode { verbatim: false, ..mode },
+        Pat::parse_multi_with_leading_vert,
+        |_| Pat::Verbatim(TokenStream::new()),
+    )
 }
 
 const PARSED: Mode = Mode { verbatim: false, depth: 0 };
 
-impl Parse for Markup {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let context = if input.peek(Token![in]) {
-            input.parse::<Token![in]>()?;
-            let context = input.parse::<Expr>()?;
-            input.parse::<Token![,]>().map_err(|error| {
-                syn::Error::new(
-                    error.span(),
-                    "expected `,` after the component context: `in context, <Element …/>`",
-                )
-            })?;
-            Some(context)
-        } else {
-            None
-        };
-        if input.peek(Token![<]) && input.peek2(Token![>]) {
-            return Err(input.error(
-                "a markup expression evaluates to one `Node`, so its root must be an element, not a fragment",
-            ));
-        }
-        if !input.peek(Token![<]) {
-            return Err(input.error("expected an element: `<Column key=\"…\">…</Column>`"));
-        }
-        let root = parse_element(input, PARSED)?;
-        if !input.is_empty() {
-            return Err(input.error(
-                "a markup expression has exactly one root element; wrap several in a container",
-            ));
-        }
-        Ok(Self { context, root })
+/// A whole markup expression. Private, and reached only through
+/// [`parse_markup`], which bounds the tokens' nesting first: a public
+/// `Parse` impl let callers skip that bound (U32 fix round 1, M4).
+fn markup(input: ParseStream<'_>) -> syn::Result<Markup> {
+    let context = if input.peek(Token![in]) {
+        input.parse::<Token![in]>()?;
+        let context = input.parse::<Expr>()?;
+        input.parse::<Token![,]>().map_err(|error| {
+            syn::Error::new(
+                error.span(),
+                "expected `,` after the component context: `in context, <Element …/>`",
+            )
+        })?;
+        Some(context)
+    } else {
+        None
+    };
+    if input.peek(Token![<]) && input.peek2(Token![>]) {
+        return Err(input.error(
+            "a markup expression evaluates to one `Node`, so its root must be an element, not a fragment",
+        ));
     }
+    if !input.peek(Token![<]) {
+        return Err(input.error("expected an element: `<Column key=\"…\">…</Column>`"));
+    }
+    let root = parse_element(input, PARSED)?;
+    if !input.is_empty() {
+        return Err(input.error(
+            "a markup expression has exactly one root element; wrap several in a container",
+        ));
+    }
+    Ok(Markup { context, root })
 }
 
 /// Parses one markup expression (what `rsx!` receives).
@@ -89,10 +188,10 @@ impl Parse for Markup {
 /// offending token.
 pub fn parse_markup(tokens: TokenStream) -> syn::Result<Markup> {
     shallow(&tokens)?;
-    syn::parse2(tokens)
+    markup.parse2(tokens)
 }
 
-/// An error when `tokens` nest groups more than [`MAX_DEPTH`] deep. `syn`
+/// An error when `tokens` nest groups more than [`MAX_GROUP_DEPTH`] deep. `syn`
 /// recurses once per group just to read tokens, so this is checked first,
 /// without recursion (L2-F6).
 pub(crate) fn shallow(tokens: &TokenStream) -> syn::Result<()> {
@@ -100,10 +199,12 @@ pub(crate) fn shallow(tokens: &TokenStream) -> syn::Result<()> {
     while let Some((stream, depth)) = pending.pop() {
         for token in stream {
             if let TokenTree::Group(group) = token {
-                if depth >= MAX_DEPTH {
+                if depth >= MAX_GROUP_DEPTH {
                     return Err(syn::Error::new(
                         group.span_open(),
-                        format!("markup is nested too deeply: more than {MAX_DEPTH} levels"),
+                        format!(
+                            "markup is nested too deeply: groups nest more than {MAX_GROUP_DEPTH} deep"
+                        ),
                     ));
                 }
                 pending.push((group.stream(), depth + 1));
@@ -129,18 +230,12 @@ pub fn parse_leading_element(tokens: TokenStream) -> syn::Result<(Element, Token
     parser.parse2(tokens)
 }
 
-/// The `.rsx` compiler's view of the element at the start of `tokens`: the
-/// same grammar, with every Rust expression kept as written
-/// (`Expr::Verbatim`), and how many top-level token trees it occupies.
-pub(crate) fn scan_leading_element(tokens: TokenStream) -> syn::Result<(Element, usize)> {
-    shallow(&tokens)?;
-    let total = tokens.clone().into_iter().count();
-    let parser = |input: ParseStream<'_>| {
-        let element = parse_element(input, Mode { verbatim: true, depth: 0 })?;
-        let rest: TokenStream = input.parse()?;
-        Ok((element, total - rest.into_iter().count()))
-    };
-    parser.parse2(tokens)
+/// The `.rsx` compiler's view of the element next in `input`: the same
+/// grammar, with every Rust expression kept as written (`Expr::Verbatim`),
+/// read in place so the rest of the stream is never copied (U32 fix round
+/// 1, M5). The caller has bounded the stream's group nesting.
+pub(crate) fn scan_element(input: ParseStream<'_>) -> syn::Result<Element> {
+    parse_element(input, Mode { verbatim: true, depth: 0 })
 }
 
 // The functions a nesting level passes through (`parse_element`,
@@ -389,7 +484,7 @@ fn parse_match(input: ParseStream<'_>, mode: Mode) -> syn::Result<Child> {
 /// A match arm's pattern and guard, and its `=>`.
 #[inline(never)]
 fn parse_arm_head(input: ParseStream<'_>, mode: Mode) -> syn::Result<(Pat, Option<Expr>)> {
-    let pat = Pat::parse_multi_with_leading_vert(input)?;
+    let pat = bounded_pat(input, mode)?;
     let guard = if input.peek(Token![if]) {
         input.parse::<Token![if]>()?;
         Some(rust_guard(input, mode)?)
@@ -418,7 +513,7 @@ fn parse_for(input: ParseStream<'_>, mode: Mode) -> syn::Result<Child> {
 /// `pattern in expression`, up to the body.
 #[inline(never)]
 fn parse_for_head(input: ParseStream<'_>, mode: Mode) -> syn::Result<(Pat, Expr)> {
-    let pat = Pat::parse_multi_with_leading_vert(input)?;
+    let pat = bounded_pat(input, mode)?;
     input.parse::<Token![in]>()?;
     Ok((pat, rust_until_body(input, mode)?))
 }
@@ -456,18 +551,26 @@ fn braced_children(input: ParseStream<'_>, mode: Mode) -> syn::Result<Vec<Child>
     parse_children_to_end(&content, mode)
 }
 
+/// The whole content of an attribute's or a child's braces, at `mode`'s
+/// level; the braces themselves are one bracket.
 fn parse_whole_expr(input: ParseStream<'_>, mode: Mode) -> syn::Result<Expr> {
     if input.is_empty() {
         return Err(input.error("expected an expression inside the braces"));
     }
+    let span = input.span();
+    let tokens: TokenStream = input.parse()?;
+    mode.fits_rust(1 + group_depth(&tokens), span)?;
     if mode.verbatim {
-        return Ok(Expr::Verbatim(input.parse()?));
+        return Ok(Expr::Verbatim(tokens));
     }
-    let expr = input.parse::<Expr>()?;
-    if !input.is_empty() {
-        return Err(input.error("expected one expression inside the braces"));
-    }
-    Ok(expr)
+    (|input: ParseStream<'_>| {
+        let expr = input.parse::<Expr>()?;
+        if !input.is_empty() {
+            return Err(input.error("expected one expression inside the braces"));
+        }
+        Ok(expr)
+    })
+    .parse2(tokens)
 }
 
 #[inline(never)]
@@ -479,20 +582,16 @@ fn condition(input: ParseStream<'_>, mode: Mode) -> syn::Result<Expr> {
 /// expression of a `for`: Rust up to the body's brace, by `syn`'s own rule
 /// for where such an expression ends (L2-F5).
 fn rust_until_body(input: ParseStream<'_>, mode: Mode) -> syn::Result<Expr> {
-    if mode.verbatim {
-        verbatim_extent(input, Expr::parse_without_eager_brace)
-    } else {
-        Expr::parse_without_eager_brace(input)
-    }
+    bounded_rust(input, mode, Expr::parse_without_eager_brace, Expr::Verbatim)
 }
 
 /// A match arm's guard, which runs to its `=>`.
 fn rust_guard(input: ParseStream<'_>, mode: Mode) -> syn::Result<Expr> {
-    if mode.verbatim { verbatim_extent(input, Expr::parse) } else { input.parse() }
+    bounded_rust(input, mode, Expr::parse, Expr::Verbatim)
 }
 
-/// The Rust expression at the start of `input`, kept as written, its
-/// extent found by `rule` — the very parse the macro applies to it once
+/// The extent of the Rust at the start of `input`, as written, found by
+/// `rule` — the very parse the macro applies to it once
 /// the `.rsx` compiler has wrapped any markup inside it.
 ///
 /// The Rust may hold markup the compiler has not wrapped yet, which `syn`
@@ -501,19 +600,57 @@ fn rust_guard(input: ParseStream<'_>, mode: Mode) -> syn::Result<Expr> {
 /// depends on the tokens at its own level — which group is the closure's
 /// body, which is the `if`'s — never on what is inside a group, so the
 /// copy ends where the wrapped original will.
-fn verbatim_extent(
+///
+/// The copy grows a stretch at a time, each stretch ending after a brace
+/// group or before a `=>` (where such an expression can end), and `rule`
+/// stops at the first stretch it does not read to the end: an `if` among
+/// many siblings costs its own condition, not everything after it (U32 fix
+/// round 1, M5).
+fn extent<T>(
     input: ParseStream<'_>,
-    rule: fn(ParseStream<'_>) -> syn::Result<Expr>,
-) -> syn::Result<Expr> {
-    let rest: Vec<TokenTree> = input.fork().parse::<TokenStream>()?.into_iter().collect();
-    let placeholders: TokenStream = rest.iter().map(placeholder).collect();
-    let total = rest.len();
-    let consumed = (|stream: ParseStream<'_>| {
-        rule(stream)?;
-        let after: TokenStream = stream.parse()?;
-        Ok(total - after.into_iter().count())
-    })
-    .parse2(placeholders)?;
+    rule: fn(ParseStream<'_>) -> syn::Result<T>,
+) -> syn::Result<TokenStream> {
+    let mut copy: Vec<TokenTree> = Vec::new();
+    let mut cursor = input.cursor();
+    let consumed = loop {
+        let mut before_arrow = false;
+        let mut at_end = true;
+        while let Some((tree, next)) = cursor.token_tree() {
+            if let TokenTree::Punct(punct) = &tree {
+                let arrow = punct.as_char() == '='
+                    && punct.spacing() == proc_macro2::Spacing::Joint
+                    && next.punct().is_some_and(|(after, _)| after.as_char() == '>');
+                if arrow && !copy.is_empty() {
+                    before_arrow = true;
+                    at_end = false;
+                    break;
+                }
+            }
+            let brace =
+                matches!(&tree, TokenTree::Group(group) if group.delimiter() == Delimiter::Brace);
+            copy.push(placeholder(&tree));
+            cursor = next;
+            if brace {
+                at_end = false;
+                break;
+            }
+        }
+        let total = copy.len();
+        let read = (|stream: ParseStream<'_>| {
+            rule(stream)?;
+            let after: TokenStream = stream.parse()?;
+            Ok(total - after.into_iter().count())
+        })
+        .parse2(copy.iter().cloned().collect());
+        match read {
+            Ok(consumed) if consumed < total || before_arrow || at_end => break consumed,
+            // Nothing after a `=>` can mend an expression before it.
+            Err(error) if at_end || before_arrow => return Err(error),
+            // Read to the end of a stretch that the expression may go on
+            // past, or refused where more tokens may mend it: read on.
+            Ok(_) | Err(_) => {}
+        }
+    };
     let taken = input.step(|cursor| {
         let mut cursor = *cursor;
         let mut taken = Vec::with_capacity(consumed);
@@ -524,7 +661,7 @@ fn verbatim_extent(
         }
         Ok((taken, cursor))
     })?;
-    Ok(Expr::Verbatim(taken.into_iter().collect()))
+    Ok(taken.into_iter().collect())
 }
 
 /// `token`, with a group's content replaced by a placeholder that is valid
@@ -547,7 +684,7 @@ pub(crate) fn path_string(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{format_markup, lower};
 
@@ -594,20 +731,92 @@ mod tests {
         });
     }
 
-    // The deepest markup the bound allows parses, lowers, and formats on
-    // the same small stack: the bound on the parse bounds every pass.
+    /// Markup nesting `kind` `n` deep inside one element, and the deepest
+    /// `n` the budget allows for it (U32 fix round 1, M3).
+    pub(crate) fn nested(kind: &str, n: usize) -> String {
+        let leaf = "<Label key=\"l\" text=\"x\" />";
+        let around = |open: &str, close: &str| {
+            format!("<Column key=\"c\">{}{leaf}{}</Column>", open.repeat(n), close.repeat(n))
+        };
+        let rust = |open: &str, close: &str| {
+            format!("<Label key=\"l\" text={{{}1{}}} />", open.repeat(n), close.repeat(n))
+        };
+        match kind {
+            "element" => {
+                format!("{}{leaf}{}", "<Column key=\"c\">".repeat(n - 1), "</Column>".repeat(n - 1))
+            }
+            "if" => around("if c {", "}"),
+            "else-if" => format!(
+                "<Column key=\"c\">if c {{}}{} else {{ {leaf} }}</Column>",
+                " else if c {}".repeat(n - 1)
+            ),
+            "for" => around("for x in y {", "}"),
+            "match" => around("match m { _ => {", "}}"),
+            "fragment" => around("<>", "</>"),
+            "blocks" => rust("{", "}"),
+            "parens" => rust("(", ")"),
+            "brackets" => rust("[", "]"),
+            "condition" => format!(
+                "<Column key=\"c\">if {}c{} {{ {leaf} }}</Column>",
+                "(".repeat(n),
+                ")".repeat(n)
+            ),
+            "pattern" => format!(
+                "<Column key=\"c\">match m {{ {}x{} => {leaf} }}</Column>",
+                "(".repeat(n),
+                ")".repeat(n)
+            ),
+            _ => unreachable!("{kind}"),
+        }
+    }
+
+    pub(crate) const KINDS: [&str; 11] = [
+        "element",
+        "if",
+        "else-if",
+        "for",
+        "match",
+        "fragment",
+        "blocks",
+        "parens",
+        "brackets",
+        "condition",
+        "pattern",
+    ];
+
+    pub(crate) fn deepest(kind: &str) -> usize {
+        match kind {
+            // The element itself is a level.
+            "element" => MAX_DEPTH,
+            // The column, then `n` levels, then the label.
+            "if" | "else-if" | "for" | "match" | "fragment" => MAX_DEPTH - 2,
+            // The label, then its braces and `n` brackets inside them.
+            "blocks" | "parens" | "brackets" => (MAX_DEPTH - 1) / RUST_GROUP_COST - 1,
+            // The column and the `if`/`match`, then `n` brackets.
+            "condition" | "pattern" => (MAX_DEPTH - 2) / RUST_GROUP_COST,
+            _ => unreachable!("{kind}"),
+        }
+    }
+
+    // The deepest markup the budget allows, of every construct, parses,
+    // lowers, and formats on the same small stack, and one level more is
+    // an error: the bound on the parse bounds every pass (L2-F6; U32 fix
+    // round 1, M3 — Rust brackets inside markup and nested `if` children
+    // within the old bound overflowed this stack).
     #[test]
     fn the_deepest_markup_allowed_parses_lowers_and_formats_on_a_small_stack() {
-        on_small_stack(|| {
-            let depth = MAX_DEPTH;
-            let source = format!(
-                "{}<Label key=\"l\" text=\"x\" />{}",
-                "<Column key=\"c\">".repeat(depth - 1),
-                "</Column>".repeat(depth - 1)
-            );
-            let markup = parse_markup(source.parse().expect("tokenizes")).expect("parses");
-            lower(&markup).expect("lowers");
-            assert!(format_markup(&markup, &source, 0).contains("<Label"));
-        });
+        for kind in KINDS {
+            on_small_stack(move || {
+                let source = nested(kind, deepest(kind));
+                let markup = parse_markup(source.parse().expect("tokenizes"))
+                    .unwrap_or_else(|error| panic!("{kind}: {error}"));
+                lower(&markup).unwrap_or_else(|error| panic!("{kind}: {error}"));
+                assert!(format_markup(&markup, &source, 0).contains("<Label"), "{kind}");
+                let source = nested(kind, deepest(kind) + 1);
+                let error = parse_markup(source.parse().expect("tokenizes"))
+                    .expect_err(&format!("{kind} one level past the budget"));
+                assert!(error.to_string().contains("nested too deeply"), "{kind}: {error}");
+            });
+        }
     }
 }

@@ -226,6 +226,36 @@ renders every script (`TextProfile::full()`).
   changes.
 - `DataTable` sorts every number before any text. Before, it compared
   mixed cells as text, which is not a total order and could panic (L8-F11).
+- `rsx!` and `.rsx` markup evaluate every attribute value and braced
+  child once, in the order written, before the node is built (U32, L2-F38).
+  Before, layout attributes ran first, then constructor arguments, then
+  modifiers. A closure nested inside a value (`Some(|x| …)`,
+  `Box::new(|x| …)`) no longer takes its parameter types from the
+  attribute and fails with E0282: annotate the parameters. No codemod: the
+  order a program relied on cannot be read from its source.
+- Markup nests within a budget (`rustnative_markup::MAX_DEPTH`): each
+  element, fragment, or `if`/`match`/`for` level costs 1, each bracket of
+  the Rust inside markup costs `RUST_GROUP_COST`. Deeper markup is the
+  error "markup is nested too deeply" (U32, L2-F6), where it used to
+  overflow the compiler's or a build script's stack. The budget is 160
+  (U32 fix round 1; it was 256 levels of any kind, which did not fit the
+  stack for nested `if`s): split deeper markup into components.
+- `rustnative_markup::Markup` no longer implements `syn::parse::Parse`:
+  call `rustnative_markup::parse_markup`, which bounds the nesting first
+  (U32 fix round 1).
+- The `.rsx` build removes lowered output whose `.rsx` source was deleted
+  or renamed, so a `rsx_mod!` or `mod` that still names it fails to build
+  instead of compiling the stale copy (U32, L2-F35).
+- Node identity: `NodeId::from_key` gives the same id for a key for as long
+  as anyone outside a render may hold it. A key asked for outside a
+  component's render (a `MenuBar`, a prebuilt `Node`, an `update` that
+  compares a target with `NodeId::from_key("save")`) keeps its id for the
+  life of the thread. A key that only renders made keeps its id while a
+  node with it is mounted; once it has been gone for more than two commits
+  it may be forgotten, and asking again gives a new id (U32). So keep keys,
+  not ids, for nodes a render made: remember an event's target by
+  `target.local_key()`, and compare with `target.is_key("row-7")`, which
+  does not intern. `NodeId::interned_keys()` reports the table's size.
 
 ## Further reading
 
