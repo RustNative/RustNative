@@ -111,6 +111,12 @@ impl Route {
 
     /// Matches `path` (a URL path, optionally followed by `?query` or
     /// `#fragment`, which are ignored), returning the captured parameters.
+    ///
+    /// A captured segment is one segment, whatever its escapes say: a
+    /// path whose parameter (or any segment a rest parameter captures)
+    /// decodes to `.`, `..`, or something holding a `/`, a `\`, or a
+    /// control character does not match, so a parameter used as a file
+    /// name or a lookup key cannot climb or split (`L3-F39`).
     #[must_use]
     pub fn matches(&self, path: &str) -> Option<RouteParams> {
         let path = path.split(['?', '#']).next().unwrap_or_default();
@@ -124,11 +130,15 @@ impl Route {
                     }
                 }
                 Segment::Param(name) => {
-                    params.insert(name.clone(), decode(parts.get(index)?));
+                    params.insert(name.clone(), segment_value(parts.get(index)?)?);
                 }
                 Segment::Rest(name) => {
                     let rest = parts.get(index..).unwrap_or_default();
-                    let rest = rest.iter().map(|part| decode(part)).collect::<Vec<_>>().join("/");
+                    let rest = rest
+                        .iter()
+                        .map(|part| segment_value(part))
+                        .collect::<Option<Vec<_>>>()?
+                        .join("/");
                     params.insert(name.clone(), rest);
                     return Some(RouteParams { params });
                 }
@@ -138,8 +148,10 @@ impl Route {
     }
 
     /// Builds the path this route matches with `params` filled in,
-    /// percent-encoding each value; `None` if a parameter is missing (or a
-    /// single-segment parameter is empty, which could not match).
+    /// percent-encoding each value; `None` if a parameter is missing, a
+    /// single-segment parameter is empty, or a value (a rest parameter's
+    /// part) is `.`, `..`, or holds a `/`, `\`, or control character —
+    /// what [`Self::matches`] refuses to capture (`L3-F39`).
     ///
     /// ```
     /// use rustnative_core::Route;
@@ -162,13 +174,17 @@ impl Route {
                     path.push_str(&encode(literal));
                 }
                 Segment::Param(name) => {
-                    let value = lookup(name).filter(|value| !value.is_empty())?;
+                    let value =
+                        lookup(name).filter(|value| !value.is_empty() && is_one_segment(value))?;
                     path.push('/');
                     path.push_str(&encode(value));
                 }
                 Segment::Rest(name) => {
                     let value = lookup(name)?;
                     for part in value.split('/').filter(|part| !part.is_empty()) {
+                        if !is_one_segment(part) {
+                            return None;
+                        }
                         path.push('/');
                         path.push_str(&encode(part));
                     }
@@ -209,6 +225,12 @@ impl RouteParams {
 
 /// A named set of routes, matched in the order they were added.
 ///
+/// A route is internal unless it was added with [`Router::link`]: a deep
+/// link — a URL any web page or other application can open — resolves
+/// only against linked routes ([`Router::resolve_link`]), so a screen the
+/// application reaches only through its own navigation cannot be opened
+/// from outside (`L3-F39`).
+///
 /// # Example
 ///
 /// ```
@@ -227,6 +249,8 @@ impl RouteParams {
 #[derive(Debug, Clone, Default)]
 pub struct Router {
     routes: Vec<(String, Route)>,
+    /// The routes a deep link may open.
+    links: Vec<(String, Route)>,
     /// Per-locale patterns of localized routes (`C41-2`): name → (locale,
     /// pattern).
     localized: Vec<(String, Vec<(String, Route)>)>,
@@ -246,6 +270,30 @@ impl Router {
     /// The pattern's [`RouteError`].
     pub fn route(mut self, name: impl Into<String>, pattern: &str) -> Result<Self, RouteError> {
         self.routes.push((name.into(), Route::parse(pattern)?));
+        Ok(self)
+    }
+
+    /// Adds a route named `name` that a deep link may open as well
+    /// ([`Self::resolve_link`]).
+    ///
+    /// ```
+    /// use rustnative_core::Router;
+    ///
+    /// let router = Router::new().link("item", "/items/:id")?.route("admin", "/admin")?;
+    /// assert_eq!(router.resolve_link("myapp://open/items/7").map(|(name, _)| name), Some("item"));
+    /// assert_eq!(router.resolve_link("myapp://open/admin"), None, "internal");
+    /// assert_eq!(router.resolve("/admin").map(|(name, _)| name), Some("admin"));
+    /// # Ok::<(), rustnative_core::RouteError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The pattern's [`RouteError`].
+    pub fn link(mut self, name: impl Into<String>, pattern: &str) -> Result<Self, RouteError> {
+        let name = name.into();
+        let route = Route::parse(pattern)?;
+        self.routes.push((name.clone(), route.clone()));
+        self.links.push((name, route));
         Ok(self)
     }
 
@@ -315,6 +363,17 @@ impl Router {
             .find_map(|(name, route)| route.matches(path).map(|params| (name.as_str(), params)))
     }
 
+    /// The first route added with [`Self::link`] that the path of deep
+    /// link `url` ([`url_path`]) matches, and what it captured; an
+    /// internal route never matches here.
+    #[must_use]
+    pub fn resolve_link(&self, url: &str) -> Option<(&str, RouteParams)> {
+        let path = url_path(url);
+        self.links
+            .iter()
+            .find_map(|(name, route)| route.matches(path).map(|params| (name.as_str(), params)))
+    }
+
     /// The route named `name`, to build a path with.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Route> {
@@ -323,7 +382,8 @@ impl Router {
 }
 
 /// The path of a URL: `app://host/users/7?x=1` gives `/users/7?x=1`, and a
-/// bare path is returned unchanged. What a deep link is routed by.
+/// bare path is returned unchanged. What a deep link is routed by — with
+/// [`Router::resolve_link`], which considers linked routes only.
 #[must_use]
 pub fn url_path(url: &str) -> &str {
     let Some((_, rest)) = url.split_once("://") else {
@@ -336,17 +396,36 @@ fn split(path: &str) -> impl Iterator<Item = &str> {
     path.split('/').filter(|part| !part.is_empty())
 }
 
-/// Percent-decodes `part`; malformed escapes are kept literally, and bytes
-/// that do not form UTF-8 are replaced rather than rejected.
+/// One captured segment, decoded, or `None` when it would not stay one
+/// segment: `.`, `..`, or a `/`, `\`, or control character once decoded.
+fn segment_value(part: &str) -> Option<String> {
+    let value = decode(part);
+    is_one_segment(&value).then_some(value)
+}
+
+/// Whether `value` stays one path segment: not `.` or `..`, and no `/`,
+/// `\`, or control character.
+fn is_one_segment(value: &str) -> bool {
+    value != "." && value != ".." && !value.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+}
+
+/// Percent-decodes `part`; malformed escapes (a `%` not followed by two
+/// hexadecimal digits) are kept literally, and bytes that do not form UTF-8
+/// are replaced rather than rejected.
 fn decode(part: &str) -> String {
     let bytes = part.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%' {
-            let hex = bytes.get(index + 1..index + 3).and_then(|pair| {
-                std::str::from_utf8(pair).ok().and_then(|pair| u8::from_str_radix(pair, 16).ok())
-            });
+            let hex = bytes
+                .get(index + 1..index + 3)
+                .filter(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+                .and_then(|pair| {
+                    std::str::from_utf8(pair)
+                        .ok()
+                        .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                });
             if let Some(byte) = hex {
                 out.push(byte);
                 index += 3;
@@ -447,5 +526,51 @@ mod tests {
         assert_eq!(url_path("myapp://open/users/7?x=1"), "/users/7?x=1");
         assert_eq!(url_path("myapp://open"), "/");
         assert_eq!(url_path("/already/a/path"), "/already/a/path");
+    }
+
+    // L3-F39
+    #[test]
+    fn a_parameter_cannot_carry_a_separator_or_a_dot_segment() {
+        let route = Route::parse("/files/:name").unwrap();
+        for path in [
+            "/files/%2e%2e",
+            "/files/..",
+            "/files/.",
+            "/files/a%2Fb",
+            "/files/a%5Cb",
+            "/files/a%00",
+        ] {
+            assert!(route.matches(path).is_none(), "{path} matched");
+        }
+        let rest = Route::parse("/docs/*path").unwrap();
+        for path in ["/docs/a/%2e%2e/b", "/docs/a/../b", "/docs/a%2Fb"] {
+            assert!(rest.matches(path).is_none(), "{path} matched");
+        }
+        assert_eq!(rest.matches("/docs/a/b.txt").unwrap().get("path"), Some("a/b.txt"));
+    }
+
+    // L3-F39
+    #[test]
+    fn a_deep_link_opens_only_a_linked_route() {
+        let router = Router::new()
+            .link("item", "/items/:id")
+            .unwrap()
+            .route("wipe", "/settings/wipe")
+            .unwrap()
+            .route("fallback", "/*path")
+            .unwrap();
+        let link = |url| router.resolve_link(url).map(|(name, _)| name);
+        assert_eq!(link("myapp://open/items/7"), Some("item"));
+        assert_eq!(link("myapp://open/settings/wipe"), None, "internal, though it exists");
+        assert_eq!(link("myapp://anything/nope"), None, "the internal fallback is not reached");
+        assert_eq!(router.resolve("/settings/wipe").map(|(name, _)| name), Some("wipe"));
+    }
+
+    // L3-F39
+    #[test]
+    fn only_two_hex_digits_form_an_escape() {
+        let route = Route::parse("/:x").unwrap();
+        assert_eq!(route.matches("/%+1").unwrap().get("x"), Some("%+1"));
+        assert_eq!(route.matches("/%-1").unwrap().get("x"), Some("%-1"));
     }
 }

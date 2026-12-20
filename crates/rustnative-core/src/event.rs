@@ -368,7 +368,9 @@ pub enum Event {
     /// handed it by a second launch while already running.
     ///
     /// Delivered to the primary window's root component; route it with
-    /// [`crate::Router`] (see [`crate::url_path`]).
+    /// [`crate::Router::resolve_link`], which opens only the routes the
+    /// application declared reachable from outside — any web page or other
+    /// application can send one.
     DeepLink {
         /// The URL, exactly as received.
         url: String,

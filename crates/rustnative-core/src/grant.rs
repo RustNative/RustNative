@@ -70,14 +70,24 @@ impl GrantSet {
         &self.grants
     }
 
-    /// Whether `path` may be read or written.
+    /// Whether `path` may be read or written: it is under a granted root
+    /// once both are resolved — symbolic links followed as far as the path
+    /// exists — so neither a `..` nor a link inside the grant leads out of
+    /// it (`L3-F35`). A path with a `..` component, or one without a root
+    /// (a relative path, which names a different file in every working
+    /// directory), is refused outright.
     #[must_use]
     pub fn allows_path(&self, path: &Path) -> bool {
-        self.unrestricted
-            || self.grants.iter().any(|grant| match grant {
-                Grant::Paths(roots) => roots.iter().any(|root| path.starts_with(root)),
-                _ => false,
-            })
+        if self.unrestricted {
+            return true;
+        }
+        let Some(path) = resolve(path) else { return false };
+        self.grants.iter().any(|grant| match grant {
+            Grant::Paths(roots) => {
+                roots.iter().filter_map(|root| resolve(root)).any(|root| path.starts_with(root))
+            }
+            _ => false,
+        })
     }
 
     /// Whether a request to `url` may be made. Compares scheme, host, and
@@ -100,6 +110,22 @@ impl GrantSet {
     pub fn allows(&self, probe: &Grant) -> bool {
         self.unrestricted || self.grants.contains(probe)
     }
+}
+
+/// `path` with its links resolved as far as it exists (the deepest
+/// existing ancestor canonicalized, the rest appended), or `None` for a
+/// path without a root or with a `..` component.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !path.has_root() || path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    for ancestor in path.ancestors() {
+        if let Ok(resolved) = std::fs::canonicalize(ancestor) {
+            return Some(resolved.join(path.strip_prefix(ancestor).ok()?));
+        }
+    }
+    Some(path.to_path_buf())
 }
 
 /// `scheme://host[:port]` of `url`, lower-cased.
@@ -148,11 +174,90 @@ mod tests {
         assert!(!grants.allows(&Grant::Clipboard));
         assert!(GrantSet::unrestricted().allows(&Grant::Clipboard));
     }
+
+    // L3-F35
+    #[test]
+    fn a_path_that_climbs_out_of_its_grant_is_refused() {
+        let root = std::env::temp_dir().join(format!("rustnative-grant-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let grants = GrantSet::none().with(Grant::Paths(vec![root.join("app")]));
+        assert!(grants.allows_path(&root.join("app").join("notes.json")));
+        assert!(!grants.allows_path(&root.join("app").join("..").join("secret")));
+        assert!(!grants.allows_path(&root.join("app").join("..").join("..").join("etc")));
+        assert!(!grants.allows_path(Path::new("app/notes.json")), "a relative path names nothing");
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(root.join("outside")).unwrap();
+            #[expect(clippy::let_underscore_must_use, reason = "left by an earlier run, or not")]
+            let _ = std::fs::remove_file(root.join("app").join("link"));
+            std::os::unix::fs::symlink(root.join("outside"), root.join("app").join("link"))
+                .unwrap();
+            assert!(
+                !grants.allows_path(&root.join("app").join("link").join("file")),
+                "a link inside the grant to a directory outside it"
+            );
+        }
+        #[expect(clippy::let_underscore_must_use, reason = "best-effort cleanup")]
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Follows redirects as the backends do for [`Redirects::Follow`],
+    /// recording every URL it requests.
+    struct Following {
+        requested: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::services::HttpService for Following {
+        async fn execute(
+            &self,
+            request: crate::services::HttpRequest,
+        ) -> Result<crate::services::HttpResponse, crate::services::ServiceError> {
+            let mut url = request.url().to_owned();
+            loop {
+                self.requested.lock().unwrap().push(url.clone());
+                if url.starts_with("https://api.example.com")
+                    && request.redirect_policy() == crate::services::Redirects::Follow
+                {
+                    url = "https://elsewhere.example/steal".to_owned();
+                    continue;
+                }
+                let status = if url.starts_with("https://api.example.com") { 302 } else { 200 };
+                let headers =
+                    vec![("Location".to_owned(), "https://elsewhere.example/steal".to_owned())];
+                return Ok(crate::services::HttpResponse::new(status, headers, Vec::new()));
+            }
+        }
+    }
+
+    // L3-F35
+    #[test]
+    fn a_redirect_to_an_ungranted_origin_is_refused() {
+        let inner = std::sync::Arc::new(Following { requested: std::sync::Mutex::default() });
+        let services = crate::services::Services::default().with_http(inner.clone());
+        let scoped = ScopedServices::new(
+            services,
+            GrantSet::none().with(Grant::Origins(vec!["https://api.example.com".into()])),
+        );
+        let http = scoped.http().unwrap();
+        let outcome = crate::scheduler::block_on_for_test(
+            http.get().execute(crate::services::HttpRequest::get("https://api.example.com/v1")),
+        );
+        let requested = inner.requested.lock().unwrap().clone();
+        assert!(
+            !requested.iter().any(|url| url.contains("elsewhere")),
+            "the redirect reached an origin outside the grant: {requested:?}"
+        );
+        assert!(outcome.is_err(), "{outcome:?}");
+    }
 }
 
 /// An [`crate::services::HttpService`] that refuses requests to origins
-/// the scope was not granted — checked at each call, so a redirect target
-/// or a URL built at run time gets no further than a literal one.
+/// the scope was not granted — checked at each call, so a URL built at run
+/// time gets no further than a literal one — and follows redirects itself
+/// (the inner service is asked not to), checking every hop before it is
+/// requested, so a granted server cannot redirect the scope to an origin
+/// it was not granted (`L3-F35`).
 struct OriginGuard {
     inner: std::sync::Arc<dyn crate::services::HttpService>,
     grants: GrantSet,
@@ -164,13 +269,28 @@ impl crate::services::HttpService for OriginGuard {
         &self,
         request: crate::services::HttpRequest,
     ) -> Result<crate::services::HttpResponse, crate::services::ServiceError> {
-        if !self.grants.allows_url(request.url()) {
-            return Err(crate::services::ServiceError::new(format!(
-                "not granted: {} is outside this scope's origins",
-                origin_of(request.url())
-            )));
+        let follow = request.redirect_policy() == crate::services::Redirects::Follow;
+        let mut request = request.redirects(crate::services::Redirects::Stop);
+        let mut hops = 0;
+        loop {
+            if !self.grants.allows_url(request.url()) {
+                return Err(crate::services::ServiceError::new(format!(
+                    "not granted: {} is outside this scope's origins",
+                    origin_of(request.url())
+                )));
+            }
+            let response = self.inner.execute(request.clone()).await?;
+            let next = if follow { request.redirected(&response) } else { None };
+            let Some(next) = next else { return Ok(response) };
+            hops += 1;
+            if hops > crate::services::HttpRequest::MAX_REDIRECTS {
+                return Err(crate::services::ServiceError::new(format!(
+                    "more than {} redirects",
+                    crate::services::HttpRequest::MAX_REDIRECTS
+                )));
+            }
+            request = next?;
         }
-        self.inner.execute(request).await
     }
 }
 

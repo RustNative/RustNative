@@ -1745,10 +1745,12 @@ mod routes {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
 
-        /// Any parameter values — spaces, slashes, `%`, `?`, `#`, non-ASCII
-        /// — survive building a path and matching it back: encoding and
-        /// decoding are inverses, so a deep link built by one part of an
-        /// application routes correctly in another.
+        /// Any parameter value that stays one segment — spaces, `%`, `?`,
+        /// `#`, non-ASCII — survives building a path and matching it back:
+        /// encoding and decoding are inverses, so a deep link built by one
+        /// part of an application routes correctly in another. A value
+        /// that would not stay one segment (a `/` or `\\`, `.`, `..`) is
+        /// refused by `build`, as `matches` refuses to capture it (`L3-F39`).
         #[test]
         fn a_built_path_matches_back_to_its_parameters(
             user in r"\PC{1,12}",
@@ -1756,6 +1758,12 @@ mod routes {
         ) {
             let route = Route::parse("/users/:user/files/*rest").unwrap();
             let rest = rest.into_iter().filter(|part| !part.contains('/')).collect::<Vec<_>>().join("/");
+            let one_segment = |value: &str| value != "." && value != ".." && !value.contains(['/', '\\']);
+            let rest = rest.split('/').filter(|part| one_segment(part)).collect::<Vec<_>>().join("/");
+            if !one_segment(&user) {
+                prop_assert_eq!(route.build(&[("user", &user), ("rest", &rest)]), None);
+                return Ok(());
+            }
             let path = route.build(&[("user", &user), ("rest", &rest)]).expect("every parameter given");
             let matched = route.matches(&path).expect("a built path matches its own route");
             prop_assert_eq!(matched.get("user"), Some(user.as_str()));

@@ -9,6 +9,7 @@
 mod file_state;
 mod hosted;
 mod memory;
+mod redirect;
 mod url_policy;
 
 pub use file_state::FileStateStore;
