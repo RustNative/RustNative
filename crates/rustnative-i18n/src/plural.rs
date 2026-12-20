@@ -76,9 +76,14 @@ pub(crate) struct Operands {
     /// The integer part is 10^18 or more: it equals no value a rule names.
     big: bool,
     v: u64,
+    /// `f` and `t` modulo 10^18, and whether either has a significant
+    /// digit before its last 18: then it equals no value a rule names, and
+    /// `n` is not whole.
     f: u64,
+    f_big: bool,
     w: u64,
     t: u64,
+    t_big: bool,
     e: u64,
 }
 
@@ -96,7 +101,17 @@ impl Operands {
     /// A whole number.
     pub(crate) const fn integer(n: i64) -> Self {
         let magnitude = n.unsigned_abs();
-        Self { i: magnitude % SPAN, big: magnitude >= SPAN, v: 0, f: 0, w: 0, t: 0, e: 0 }
+        Self {
+            i: magnitude % SPAN,
+            big: magnitude >= SPAN,
+            v: 0,
+            f: 0,
+            f_big: false,
+            w: 0,
+            t: 0,
+            t_big: false,
+            e: 0,
+        }
     }
 
     /// The number written `text`: `-12`, `1.50`, or CLDR's compact
@@ -118,13 +133,17 @@ impl Operands {
         let zeros = "0".repeat(shift.saturating_sub(moved.len()).min(64));
         let (i, big) = digits_value(&format!("{whole}{moved}{zeros}"));
         let trimmed = fraction.trim_end_matches('0');
+        let (f, f_big) = digits_value(fraction);
+        let (t, t_big) = digits_value(trimmed);
         Some(Self {
             i,
             big,
             v: u64::try_from(fraction.len()).unwrap_or(u64::MAX),
-            f: digits_value(fraction).0,
+            f,
+            f_big,
             w: u64::try_from(trimmed.len()).unwrap_or(u64::MAX),
-            t: digits_value(trimmed).0,
+            t,
+            t_big,
             e: exponent,
         })
     }
@@ -156,12 +175,12 @@ impl Relation {
         // `n` equals a listed (whole) value only when its fraction is zero;
         // `n` and `i` equal none when they are too big, unless taken modulo.
         let (value, whole, sized) = match self.operand {
-            Operand::N => (number.i, number.f == 0, !number.big),
+            Operand::N => (number.i, number.f == 0 && !number.f_big, !number.big),
             Operand::I => (number.i, true, !number.big),
             Operand::V => (number.v, true, true),
             Operand::W => (number.w, true, true),
-            Operand::F => (number.f, true, true),
-            Operand::T => (number.t, true, true),
+            Operand::F => (number.f, true, !number.f_big),
+            Operand::T => (number.t, true, !number.t_big),
             Operand::E => (number.e, true, true),
         };
         let (value, comparable) = match self.modulus {
@@ -427,5 +446,7 @@ mod tests {
         assert_eq!((parsed.i, parsed.v, parsed.f, parsed.w, parsed.t), (1, 2, 50, 1, 5));
         assert!(Operands::parse("1.").is_some() && Operands::parse(".5").is_none());
         assert!(Operands::parse("NaN").is_none() && Operands::parse("inf").is_none());
+        let parsed = Operands::parse("0.5000000000000000000").unwrap();
+        assert!(parsed.f_big && !parsed.t_big && parsed.t == 5, "{parsed:?}");
     }
 }

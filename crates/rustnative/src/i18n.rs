@@ -86,7 +86,11 @@ fn uses_in(text: &str) -> Vec<(String, usize)> {
     for (marker, quoted) in [("messages::", false), ("Message::new(\"", true)] {
         let mut from = 0;
         while let Some(at) = text[from..].find(marker) {
-            let start = from + at + marker.len();
+            let mut start = from + at + marker.len();
+            // A keyword message is called by its raw name (`r#type`).
+            if !quoted && text[start..].starts_with("r#") {
+                start += 2;
+            }
             let end = start
                 + text[start..]
                     .find(
@@ -95,7 +99,7 @@ fn uses_in(text: &str) -> Vec<(String, usize)> {
                         },
                     )
                     .unwrap_or(text.len() - start);
-            let name = text[start..end].trim_start_matches("r#").to_owned();
+            let name = text[start..end].to_owned();
             let called = quoted || text[end..].starts_with('(');
             if called && !name.is_empty() && name != "catalogues" {
                 found.push((name, line_of(text, start)));
@@ -167,12 +171,20 @@ fn all_uses(root: &Path, known: &BTreeSet<String>) -> Result<BTreeMap<String, Ve
 fn entry_text(text: &str, message: &rustnative_i18n::Message) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let start = message.line - 1;
+    // As `rustnative_i18n::parse` reads it: indented lines and a closing
+    // `}`, across blank lines followed by one.
     let mut end = start + 1;
-    while end < lines.len()
-        && !lines[end].trim().is_empty()
-        && (lines[end].starts_with(char::is_whitespace) || lines[end].trim() == "}")
-    {
-        end += 1;
+    loop {
+        let mut ahead = end;
+        while lines.get(ahead).is_some_and(|line| line.trim().is_empty()) {
+            ahead += 1;
+        }
+        match lines.get(ahead) {
+            Some(line) if line.starts_with(char::is_whitespace) || line.trim() == "}" => {
+                end = ahead + 1;
+            }
+            _ => break,
+        }
     }
     lines[start..end].join("\n")
 }
@@ -396,6 +408,13 @@ mod tests {
     }
 
     #[test]
+    fn a_keyword_message_is_found_by_its_raw_name() {
+        // Review M11: `type = …` is called as `messages::r#type()`.
+        let text = "let a = messages::r#type();\nlet b = messages::r#match(1);\n";
+        assert_eq!(uses_in(text), [("type".to_owned(), 1), ("match".to_owned(), 2)]);
+    }
+
+    #[test]
     fn an_entry_is_copied_with_its_selector() {
         let text = "# c\ninbox = { $n ->\n    [one] One\n   *[other] Many\n}\nnext = Next\n";
         let bundle = rustnative_i18n::parse(text).unwrap();
@@ -404,5 +423,12 @@ mod tests {
             "inbox = { $n ->\n    [one] One\n   *[other] Many\n}"
         );
         assert_eq!(entry_text(text, &bundle.messages["next"]), "next = Next");
+        let text = "gap = { $n ->\n    [one] One\n\n   *[other] Many\n}\n\nnext = Next\n";
+        let bundle = rustnative_i18n::parse(text).unwrap();
+        assert_eq!(
+            entry_text(text, &bundle.messages["gap"]),
+            "gap = { $n ->\n    [one] One\n\n   *[other] Many\n}",
+            "a blank line inside a message is part of it"
+        );
     }
 }

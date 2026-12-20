@@ -2511,6 +2511,9 @@ dependencies = [
 [[package]]
 name = "rustnative-i18n"
 version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+]
 
 [[package]]
 name = "rustnative-interop"

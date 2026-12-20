@@ -14,3 +14,7 @@ include = ["src/**", "data/**", "Cargo.toml", "VENDORED.md"]
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Checks the vendored CLDR files against the digests `VENDORED.md` records.
+sha2 = "0.10"

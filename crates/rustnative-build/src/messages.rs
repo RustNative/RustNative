@@ -6,8 +6,10 @@
 //! - `catalogues()`: every locale's file, embedded and parsed once — what
 //!   the application hands to `Services::with_catalogues`;
 //! - one function per message, taking exactly the message's variables.
-//!   Numeric selectors (plurals) take `i64`, everything else
-//!   `impl Into<String>`. A missing or extra argument is therefore a
+//!   Numeric selectors (plurals) take `i64`, text selectors
+//!   `impl Into<String>`, and a variable that is only shown
+//!   `impl Into<Arg>`: a number, which the platform's `LocaleService`
+//!   writes (`1,234`), or text. A missing or extra argument is therefore a
 //!   compile error, in a builder call and in a markup attribute alike.
 //!
 //! The source locale is `rustnative.toml`'s `[i18n] source` (default
@@ -21,7 +23,9 @@
 //! translation lacks, is a warning.
 //!
 //! Keywords become raw identifiers (`r#type`); `self`, `Self`, `super`, and
-//! `crate`, which cannot be raw, get a trailing `_` (`self_`). A
+//! `crate`, which cannot be raw, get a trailing `_` (`self_`). A function
+//! whose name or parameters are not snake case (`Hello`, `$Name`) expects
+//! `non_snake_case`, so an application built with `-D warnings` compiles. A
 //! translator's comment becomes the function's documentation as a `text`
 //! block, so nothing in it is compiled or run as a doctest.
 //!
@@ -79,6 +83,14 @@ fn function_name(id: &str) -> String {
     } else {
         name
     }
+}
+
+/// Whether rustc's `non_snake_case` lint accepts identifier `name` (raw or
+/// not): no upper-case letter, and no `__` once leading and trailing `_`
+/// are set aside.
+fn is_snake_case(name: &str) -> bool {
+    let name = name.trim_start_matches("r#").trim_matches('_');
+    !name.contains("__") && !name.chars().any(char::is_uppercase)
 }
 
 /// The source bundle's messages whose functions, or one function's
@@ -200,24 +212,42 @@ pub fn catalogues() -> ::std::sync::Arc<::rustnative_core::i18n::Catalogues> {{
     };
     for (id, message) in &reference.messages {
         let variables = message.variables();
+        let selectors = message.selectors();
+        // A plural selector takes a count; a text selector, text; a
+        // variable only shown, a number (written by the host's
+        // `LocaleService`) or text.
         let parameters: Vec<String> = variables
             .iter()
             .map(|(name, numeric)| {
-                let name = function_name(name);
-                if *numeric { format!("{name}: i64") } else { format!("{name}: impl Into<String>") }
+                let parameter = function_name(name);
+                match (numeric, selectors.contains_key(name)) {
+                    (true, _) => format!("{parameter}: i64"),
+                    (false, true) => format!("{parameter}: impl Into<String>"),
+                    (false, false) => {
+                        format!("{parameter}: impl Into<::rustnative_core::i18n::Arg>")
+                    }
+                }
             })
             .collect();
         let arguments: String = variables
             .iter()
             .map(|(name, numeric)| {
                 let parameter = function_name(name);
-                if *numeric {
-                    format!(".arg({name:?}, {parameter})")
-                } else {
+                if !numeric && selectors.contains_key(name) {
                     format!(".arg({name:?}, {parameter}.into())")
+                } else {
+                    format!(".arg({name:?}, {parameter})")
                 }
             })
             .collect();
+        let snake = std::iter::once(id)
+            .chain(variables.keys())
+            .all(|name| is_snake_case(&function_name(name)));
+        let lint = if snake {
+            ""
+        } else {
+            "#[expect(non_snake_case, reason = \"the name is the catalogue's\")]\n"
+        };
         let doc = match &message.comment {
             Some(comment) => doc_attribute(comment),
             None => format!("#[doc = {:?}]", format!("`{id}` in locales/{source}.ftl.")),
@@ -230,7 +260,7 @@ pub fn catalogues() -> ::std::sync::Arc<::rustnative_core::i18n::Catalogues> {{
             out,
             "{doc}
 #[must_use]
-pub fn {}({}) -> ::rustnative_core::i18n::Message {{
+{lint}pub fn {}({}) -> ::rustnative_core::i18n::Message {{
     ::rustnative_core::i18n::Message::new({id:?}){arguments}
 }}
 ",
@@ -331,10 +361,12 @@ mod tests {
         );
         assert!(code.contains("pub fn inbox_count(count: i64)"), "{code}");
         assert!(
-            code.contains("pub fn invited(gender: impl Into<String>, name: impl Into<String>)"),
-            "{code}"
+            code.contains(
+                "pub fn invited(gender: impl Into<String>, name: impl Into<::rustnative_core::i18n::Arg>)"
+            ),
+            "M8: a displayed variable takes a number or text: {code}"
         );
-        assert!(code.contains(".arg(\"gender\", gender.into()).arg(\"name\", name.into())"));
+        assert!(code.contains(".arg(\"gender\", gender.into()).arg(\"name\", name)"), "{code}");
         assert!(code.contains("pub fn r#type()"), "a keyword is escaped");
         assert!(code.contains("include_str!(\"/p/locales/en.ftl\")"));
     }
@@ -393,6 +425,7 @@ mod tests {
     pub struct Arg;
     impl From<i64> for Arg { fn from(_: i64) -> Self { Self } }
     impl From<String> for Arg { fn from(_: String) -> Self { Self } }
+    impl From<&str> for Arg { fn from(_: &str) -> Self { Self } }
     pub struct Message;
     impl Message {
         pub fn new(_: &str) -> Self { Self }
@@ -401,11 +434,7 @@ mod tests {
 }
 ";
         let crate_root = folder.join("lib.rs");
-        std::fs::write(
-            &crate_root,
-            format!("#![deny(warnings)]\n#![allow(non_snake_case)]\n{stand_in}\n{code}"),
-        )
-        .unwrap();
+        std::fs::write(&crate_root, format!("#![deny(warnings)]\n{stand_in}\n{code}")).unwrap();
         Ok((folder, crate_root))
     }
 
@@ -502,6 +531,24 @@ mod tests {
             source.push_str(&line);
         }
         let (folder, crate_root) = build("keywords", &[("en", &source)]).unwrap();
+        compiles(&folder, &crate_root).unwrap();
+    }
+
+    #[test]
+    fn names_that_are_not_snake_case_compile_under_deny_warnings() {
+        // L2-F17 (review I3): `non_snake_case` is a warning, so an
+        // application built with `-D warnings` failed inside `messages.rs`.
+        // The harness allows nothing: each function says so itself, and
+        // only where rustc would warn (an unneeded `expect` is a warning
+        // too).
+        let source = "Hello = Hi { $Name }\nSelf = Me\nself = me\nsnake = { $Name }\nUpper = { $lower }\nplain = { $x } { $count ->\n    [one] One\n   *[other] Many\n}\ndouble--dash = Dash\ntrailing- = T\n";
+        let (folder, crate_root) = build("snake", &[("en", source)]).unwrap();
+        let code = std::fs::read_to_string(&crate_root).unwrap();
+        assert!(!code.contains("allow("), "the harness allows nothing");
+        // M8: a displayed variable takes a number (shown by the host's
+        // `LocaleService`) or text.
+        let uses = "pub fn uses() -> [i18n::Message; 3] {\n    [snake(3), snake(\"Ada\"), plain(2, 1.5_f64.to_string())]\n}\n";
+        std::fs::write(&crate_root, code + uses).unwrap();
         compiles(&folder, &crate_root).unwrap();
     }
 

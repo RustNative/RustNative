@@ -29,14 +29,21 @@
 //! about = About { -brand } { "{" }beta{ "}" }
 //! ```
 //!
-//! - **Messages** (`name = pattern`) may continue on indented lines; each
-//!   continuation line loses its indentation.
+//! - **Messages** (`name = pattern`) may continue on indented lines, and
+//!   across blank lines followed by one. As in Fluent, the lines lose only
+//!   their common indentation: `a =`, `    one`, `        two` is
+//!   `one`, `    two`.
+//! - **Comments**: a `#` comment directly above a message is its
+//!   translator's context; `##` and `###` comments describe the file and
+//!   attach to nothing.
 //! - **Placeables** are `{ $variable }`, `{ -term }`, and string literals
 //!   (`{ "{" }`, with `\"`, `\\`, `\uXXXX`, and `\UXXXXXX` escapes).
-//! - **Selectors** are `{ $variable -> … }`, and may nest. A numeric
-//!   argument selects an exact number (`[0]`) first, then its plural
-//!   category (`[one]`, `[few]`, …) by the locale's CLDR cardinal rules. A
-//!   text argument selects by its text, which is how grammatical gender is
+//! - **Selectors** are `{ $variable -> … }`, and may nest. A selector
+//!   whose keys are all plural categories or numbers (`[0]`, `[-1.5]`),
+//!   with at least one besides `other`, selects by number: an exact number
+//!   first, then the plural category (`[one]`, `[few]`, …) by the locale's
+//!   CLDR cardinal rules. Any other selector (`[feminine]`, `[inf]`, or
+//!   `*[other]` alone) selects by text, which is how grammatical gender is
 //!   expressed. The `*` variant is the default.
 //! - **Terms** (`-name = …`) are shared text messages can reference. A
 //!   term's value is text and other terms; a term a locale lacks is taken
@@ -57,20 +64,30 @@
 //! - a translation that reads a variable its source message is never
 //!   given, or selects on one differently (by plural category where the
 //!   source passes text, or the reverse);
-//! - a term no catalogue in the chain defines, a cycle of terms, or a
-//!   message whose text, with its terms, is longer than 64 KiB.
+//! - a term no catalogue in the chain defines, a cycle of terms, a term or
+//!   message whose text, with its terms written out, is longer than 64 KiB,
+//!   or a catalogue whose messages come to more than 8 MiB that way in all.
+//!
+//! Terms are written out only while a message is formatted, so a file's
+//! memory follows its size however its terms multiply, and checking it
+//! takes time in proportion to its size.
 //!
 //! # Resolution
 //!
 //! Locale tags are matched without regard to case or separator (`pt-br`,
 //! `pt_BR`). A locale falls back to less specific tags of the same script,
-//! then to the source: `zh-Hant-TW` → `zh-Hant` → source, never to `zh`
-//! (written in Simplified). `zh-TW`, `zh-HK`, and `zh-MO` are Traditional.
+//! then to the source: `zh-Hant-TW` → `zh-TW` → `zh-Hant` → source, never to
+//! `zh` (written in Simplified). Which script a language, or a language in
+//! a region, is written in by default comes from CLDR's likely subtags
+//! (`zh-TW` is Traditional, `sr` Cyrillic, `ha-Latn-NG` is plain `ha`); see
+//! `VENDORED.md`. Only an alphabetic four-letter subtag is a script
+//! (`de-1996` is German with a variant).
 //!
-//! A variable's value is isolated from the text around it with U+2068 FIRST
-//! STRONG ISOLATE … U+2069 POP DIRECTIONAL ISOLATE, as Fluent does, so a
-//! left-to-right name does not reorder a right-to-left sentence (or the
-//! reverse). A pattern that is only the variable is not isolated.
+//! A variable's value, and a selector's chosen variant, is isolated from the
+//! text around it with U+2068 FIRST STRONG ISOLATE … U+2069 POP DIRECTIONAL
+//! ISOLATE, as Fluent does, so a left-to-right name does not reorder a
+//! right-to-left sentence (or the reverse). A placeable that is the whole
+//! pattern is not isolated.
 //!
 //! ```
 //! use rustnative_i18n::{Arg, Catalogues};
@@ -97,8 +114,18 @@ pub use plural::{PluralCategory, plural_categories, plural_category};
 /// How deep placeables may nest in selectors, and terms in terms.
 const MAX_DEPTH: usize = 32;
 
-/// The longest text a message may produce from its own text and terms.
+/// The longest text a message or term may produce from its own text and
+/// terms.
 const MAX_EXPANSION: usize = 64 * 1024;
+
+/// The most text one catalogue's messages may produce, every variant
+/// counted, with their terms written out.
+const MAX_TOTAL_EXPANSION: usize = 8 * 1024 * 1024;
+
+/// CLDR's likely script for each language (`ha Latn`), and for each
+/// language in a region whose likely script differs (`zh_TW Hant`),
+/// derived from the vendored `data/likelySubtags.xml` (the tests check it).
+const DEFAULT_SCRIPTS: &str = include_str!("default-scripts.txt");
 
 /// U+2068 FIRST STRONG ISOLATE and U+2069 POP DIRECTIONAL ISOLATE.
 const ISOLATE: (char, char) = ('\u{2068}', '\u{2069}');
@@ -110,7 +137,8 @@ pub enum Arg {
     Number(i64),
     /// A decimal number shown with this many fraction digits: selects
     /// plural categories by CLDR's rules for them (in English `1` is `one`,
-    /// `1.0` is `other`).
+    /// `1.0` is `other`). It is rounded to its digits first, and the plural
+    /// rules and the host's formatter are both given the rounded value.
     Decimal(f64, u8),
     /// Text: selects by its value (grammatical gender, and anything else).
     Text(String),
@@ -204,12 +232,25 @@ pub struct Message {
     pub line: usize,
 }
 
+/// Whether `key` is a number literal as Fluent writes them: `-?[0-9]+`,
+/// optionally `.[0-9]+` (not `inf`, `NaN`, or `1e3`).
+fn is_number(key: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let unsigned = key.strip_prefix('-').unwrap_or(key);
+    match unsigned.split_once('.') {
+        Some((whole, fraction)) => digits(whole) && digits(fraction),
+        None => digits(unsigned),
+    }
+}
+
 /// Whether a selector's variants select by plural category: every key is
-/// a category or a number (`[feminine] … *[other]` selects on text).
+/// a category or a number, and one is not `other` (`[feminine] …
+/// *[other]`, `[inf]`, and `*[other]` alone select on text).
 fn is_plural(variants: &[Variant]) -> bool {
-    variants.iter().all(|variant| {
-        PluralCategory::parse(&variant.key).is_some() || variant.key.parse::<f64>().is_ok()
-    })
+    variants.iter().any(|variant| variant.key != "other")
+        && variants
+            .iter()
+            .all(|variant| PluralCategory::parse(&variant.key).is_some() || is_number(&variant.key))
 }
 
 /// Calls `visit` for every element of `pattern`, variants' included.
@@ -243,7 +284,8 @@ impl Message {
     }
 
     /// Every variable it selects on, and whether by plural category.
-    fn selectors(&self) -> BTreeMap<String, bool> {
+    #[must_use]
+    pub fn selectors(&self) -> BTreeMap<String, bool> {
         let mut selectors = BTreeMap::new();
         walk(&self.pattern, &mut |element| {
             if let Element::Select { selector, variants, .. } = element {
@@ -288,8 +330,8 @@ fn is_identifier(text: &str) -> bool {
         })
 }
 
-/// A message's value, read by recursive descent. Each continuation line has
-/// lost its indentation, so a line's first character follows a `\n`.
+/// A message's value, read by recursive descent: its first line's text
+/// after `=`, then its continuation lines as written.
 struct Parser<'a> {
     text: &'a str,
     at: usize,
@@ -308,6 +350,9 @@ impl Parser<'_> {
     fn bump(&mut self) -> Option<char> {
         let character = self.peek()?;
         self.at += character.len_utf8();
+        if character == '\n' {
+            self.line += 1;
+        }
         Some(character)
     }
 
@@ -337,6 +382,11 @@ impl Parser<'_> {
     fn pattern(&mut self, depth: usize, in_variant: bool) -> Result<Vec<Element>, ParseError> {
         let mut out = Vec::new();
         let mut literal = String::new();
+        // Where each continuation line of this pattern starts (the element
+        // its text becomes, and the offset in it), and the least
+        // indentation among them: Fluent removes only that much.
+        let mut starts: Vec<(usize, usize)> = Vec::new();
+        let mut indent = usize::MAX;
         loop {
             match self.peek() {
                 None => break,
@@ -348,21 +398,31 @@ impl Parser<'_> {
                 Some('}') => {
                     return self.error("a `}` closes nothing: write `{ \"}\" }` for the character");
                 }
-                Some('\n') => match self.rest().chars().nth(1) {
-                    Some('[' | '*' | '}') if in_variant => break,
-                    Some('[' | '*') => {
-                        return self.error(
-                            "a line starting `[` or `*[` is a variant, which belongs inside `{ $variable -> … }`",
-                        );
+                Some('\n') => {
+                    let next = self.rest().get(1..).unwrap_or_default();
+                    let text = next.trim_start_matches([' ', '\t']);
+                    match text.chars().next() {
+                        Some('[' | '*' | '}') if in_variant => break,
+                        Some('[' | '*') => {
+                            self.bump();
+                            return self.error(
+                                "a line starting `[` or `*[` is a variant, which belongs inside `{ $variable -> … }`",
+                            );
+                        }
+                        Some('.') => {
+                            self.bump();
+                            return self.error("attributes (`.name = …`) are not in this subset");
+                        }
+                        // A blank line: kept, and not counted for indentation.
+                        Some('\n') | None => {}
+                        Some(_) => {
+                            indent = indent.min(next.len() - text.len());
+                            starts.push((out.len(), literal.len() + 1));
+                        }
                     }
-                    Some('.') => {
-                        return self.error("attributes (`.name = …`) are not in this subset");
-                    }
-                    _ => {
-                        literal.push('\n');
-                        self.bump();
-                    }
-                },
+                    literal.push('\n');
+                    self.bump();
+                }
                 Some(character) => {
                     literal.push(character);
                     self.bump();
@@ -371,6 +431,14 @@ impl Parser<'_> {
         }
         if !literal.is_empty() {
             out.push(Element::Text(literal));
+        }
+        // Latest first, so the offsets of earlier lines in one text hold.
+        for (element, offset) in starts.into_iter().rev() {
+            if let Some(Element::Text(text)) = out.get_mut(element) {
+                let line = text.get(offset..).unwrap_or_default();
+                let spaces = line.len() - line.trim_start_matches([' ', '\t']).len();
+                text.replace_range(offset..offset + spaces.min(indent), "");
+            }
         }
         Ok(out)
     }
@@ -591,8 +659,14 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
             comment.clear();
             continue;
         }
+        if trimmed_line.starts_with("##") {
+            // A group or resource comment describes the file, not the
+            // message below it.
+            comment.clear();
+            continue;
+        }
         if let Some(text) = trimmed_line.strip_prefix('#') {
-            comment.push(text.trim_start_matches('#').trim().to_owned());
+            comment.push(text.trim().to_owned());
             continue;
         }
         if line.starts_with(char::is_whitespace) {
@@ -610,17 +684,21 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
             continue;
         };
         // The value continues on indented lines (and a selector's closing
-        // `}` on its own line), each without its indentation.
-        let mut value: Vec<&str> = Vec::new();
-        if !first.trim().is_empty() {
-            value.push(first.trim());
-        }
-        while index < lines.len()
-            && (lines[index].starts_with(char::is_whitespace) || lines[index].trim() == "}")
-            && !lines[index].trim().is_empty()
-        {
-            value.push(lines[index].trim());
-            index += 1;
+        // `}` on its own line), across blank lines followed by one; the
+        // parser removes their common indentation.
+        let mut value: Vec<&str> = vec![first.trim()];
+        loop {
+            let mut ahead = index;
+            while lines.get(ahead).is_some_and(|line| line.trim().is_empty()) {
+                ahead += 1;
+            }
+            let Some(next) = lines.get(ahead) else { break };
+            if !(next.starts_with(char::is_whitespace) || next.trim() == "}") {
+                break;
+            }
+            value.extend(std::iter::repeat_n("", ahead - index));
+            value.push(next.trim_end());
+            index = ahead + 1;
         }
         let name = name.trim();
         let (is_term, id) = name.strip_prefix('-').map_or((false, name), |id| (true, id));
@@ -697,24 +775,15 @@ pub fn normalize_locale(tag: &str) -> String {
     out.join("-")
 }
 
-/// The script a region implies for a language (Taiwan writes Chinese in
-/// Traditional characters).
-fn implied_script(language: &str, region: &str) -> Option<&'static str> {
-    (language == "zh" && matches!(region, "TW" | "HK" | "MO")).then_some("Hant")
-}
-
-/// The script a bare language tag is written in, for languages commonly
-/// written in more than one.
-// ponytail: the multi-script languages shipped most often; for a language
-// not listed, a tag naming a script never falls back to the bare language.
-fn default_script(language: &str) -> Option<&'static str> {
-    Some(match language {
-        "zh" => "Hans",
-        "sr" | "mn" => "Cyrl",
-        "uz" | "az" | "bs" | "ms" => "Latn",
-        "pa" => "Guru",
-        _ => return None,
-    })
+/// CLDR's likely script for `tag`: a language (`ha`), or a language in a
+/// region (`zh_TW`) where that differs from the language's.
+fn likely_script(tag: &str) -> Option<&'static str> {
+    static TABLE: std::sync::OnceLock<BTreeMap<&'static str, &'static str>> =
+        std::sync::OnceLock::new();
+    TABLE
+        .get_or_init(|| DEFAULT_SCRIPTS.lines().filter_map(|line| line.split_once(' ')).collect())
+        .get(tag)
+        .copied()
 }
 
 /// The tags that answer for `locale`, most specific first, without
@@ -724,20 +793,27 @@ fn candidates(locale: &str) -> Vec<String> {
     let mut parts = tag.split('-');
     let language = parts.next().unwrap_or_default().to_owned();
     let (mut script, mut region) = (None, None);
+    let alphabetic = |part: &str| part.bytes().all(|byte| byte.is_ascii_alphabetic());
+    // Up to the first singleton (`-u-…`); a variant (`1996`) is neither.
     for part in parts.take_while(|part| part.len() > 1) {
-        if part.len() == 4 && script.is_none() && region.is_none() {
+        if part.len() == 4 && alphabetic(part) && script.is_none() && region.is_none() {
             script = Some(part);
-        } else if part.len() <= 3 && region.is_none() {
+        } else if region.is_none()
+            && ((part.len() == 2 && alphabetic(part))
+                || (part.len() == 3 && part.bytes().all(|byte| byte.is_ascii_digit())))
+        {
             region = Some(part);
         }
     }
-    let implied = region.and_then(|region| implied_script(&language, region));
+    let default = likely_script(&language);
+    // The script the region implies, where it differs from the language's.
+    let implied = region.and_then(|region| likely_script(&format!("{language}_{region}")));
     let wanted = script.or(implied);
     let mut out = vec![tag.clone()];
     match (wanted, region) {
         (Some(script), Some(region)) => {
             out.push(format!("{language}-{script}-{region}"));
-            if implied == Some(script) {
+            if implied.or(default) == Some(script) {
                 out.push(format!("{language}-{region}"));
             }
             out.push(format!("{language}-{script}"));
@@ -746,7 +822,7 @@ fn candidates(locale: &str) -> Vec<String> {
         (None, Some(region)) => out.push(format!("{language}-{region}")),
         (None, None) => {}
     }
-    if wanted.is_none() || wanted == default_script(&language) {
+    if wanted.is_none() || wanted == default {
         out.push(language);
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -759,8 +835,6 @@ fn candidates(locale: &str) -> Vec<String> {
 pub struct Catalogues {
     source: String,
     bundles: BTreeMap<String, Bundle>,
-    /// Each locale's terms, resolved through its fallback chain to text.
-    terms: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// A text shown in place of a missing message: its key, bracketed, so it is
@@ -781,13 +855,14 @@ fn term_references(pattern: &[Element]) -> Vec<&str> {
     found
 }
 
-/// The text `pattern` holds and its terms add, every variant counted.
-fn static_length(pattern: &[Element], terms: &BTreeMap<String, String>) -> usize {
+/// The text `pattern` holds and its terms add, every variant counted;
+/// `terms` holds each term's length written out.
+fn static_length(pattern: &[Element], terms: &BTreeMap<String, usize>) -> usize {
     let mut length = 0_usize;
     walk(pattern, &mut |element| match element {
         Element::Text(text) => length = length.saturating_add(text.len()),
         Element::Term(name) => {
-            length = length.saturating_add(terms.get(name).map_or(0, String::len));
+            length = length.saturating_add(terms.get(name).copied().unwrap_or(0));
         }
         Element::Variable(_) | Element::Select { .. } => {}
     });
@@ -836,12 +911,7 @@ impl Catalogues {
                 errors.push(format!("two catalogues are for the locale `{tag}`"));
             }
         }
-        let mut catalogues = Self {
-            source: normalize_locale(source_locale),
-            bundles: keyed,
-            terms: BTreeMap::new(),
-        };
-        catalogues.resolve_terms(&mut errors);
+        let catalogues = Self { source: normalize_locale(source_locale), bundles: keyed };
         catalogues.check(&mut errors);
         if errors.is_empty() { Ok(catalogues) } else { Err(errors) }
     }
@@ -891,41 +961,45 @@ impl Catalogues {
             .collect()
     }
 
-    /// Resolves every locale's terms to text through its chain.
-    fn resolve_terms(&mut self, errors: &mut Vec<String>) {
-        let mut resolved = BTreeMap::new();
-        for (locale, bundle) in &self.bundles {
-            let chain = self.chain(locale);
-            let mut terms: BTreeMap<String, String> = BTreeMap::new();
-            let mut names: Vec<&str> = bundle.terms.keys().map(String::as_str).collect();
-            for message in bundle.messages.values() {
-                names.extend(term_references(&message.pattern));
-            }
-            for name in names {
-                if let Err(problem) = resolve(&chain, name, &mut terms, &mut Vec::new()) {
-                    let problem = format!("{locale}.ftl: {problem}");
-                    if !errors.contains(&problem) {
-                        errors.push(problem);
-                    }
+    /// The lengths of `locale`'s terms written out through its chain;
+    /// what is wrong with them goes to `errors`.
+    fn term_lengths(
+        &self,
+        locale: &str,
+        bundle: &Bundle,
+        errors: &mut Vec<String>,
+    ) -> BTreeMap<String, usize> {
+        let chain = self.chain(locale);
+        let mut lengths = BTreeMap::new();
+        let mut names: Vec<&str> = bundle.terms.keys().map(String::as_str).collect();
+        for message in bundle.messages.values() {
+            names.extend(term_references(&message.pattern));
+        }
+        for name in names {
+            if let Err(problem) = term_length(&chain, name, &mut lengths, &mut Vec::new()) {
+                let problem = format!("{locale}.ftl: {problem}");
+                if !errors.contains(&problem) {
+                    errors.push(problem);
                 }
             }
-            resolved.insert(locale.clone(), terms);
         }
-        self.terms = resolved;
+        lengths
     }
 
-    /// Plural completeness, the translations against the source, and
-    /// message size.
+    /// Terms, plural completeness, the translations against the source,
+    /// and message sizes.
     fn check(&self, errors: &mut Vec<String>) {
         let reference = self.bundles.get(&self.source);
-        let empty = BTreeMap::new();
         for (locale, bundle) in &self.bundles {
-            let terms = self.terms.get(locale).unwrap_or(&empty);
+            let terms = self.term_lengths(locale, bundle, errors);
+            let mut total = 0_usize;
             for (id, message) in &bundle.messages {
                 let at = format!("{locale}.ftl:{}: `{id}`", message.line);
-                if static_length(&message.pattern, terms) > MAX_EXPANSION {
+                let length = static_length(&message.pattern, &terms);
+                total = total.saturating_add(length);
+                if length > MAX_EXPANSION {
                     errors.push(format!(
-                        "{at} is longer than {MAX_EXPANSION} bytes with its terms expanded"
+                        "{at} is longer than {MAX_EXPANSION} bytes with its terms written out"
                     ));
                 }
                 walk(&message.pattern, &mut |element| {
@@ -981,6 +1055,11 @@ impl Catalogues {
                     }
                 }
             }
+            if total > MAX_TOTAL_EXPANSION {
+                errors.push(format!(
+                    "{locale}.ftl: its messages come to more than {MAX_TOTAL_EXPANSION} bytes in all with their terms written out"
+                ));
+            }
         }
     }
 
@@ -1017,7 +1096,8 @@ impl Catalogues {
         for (tag, bundle) in self.chain(locale) {
             if let Some(message) = bundle.messages.get(id) {
                 let mut out = String::new();
-                let writer = Writer { locale: tag, terms: self.terms.get(tag), args, number };
+                let terms = self.chain(tag);
+                let writer = Writer { locale: tag, terms: &terms, args, number };
                 writer.pattern(&mut out, &message.pattern);
                 return out;
             }
@@ -1026,15 +1106,16 @@ impl Catalogues {
     }
 }
 
-/// Resolves term `name` through `chain` into `terms`.
-fn resolve(
+/// The length of term `name` written out through `chain`, remembered in
+/// `lengths`: its text is never built.
+fn term_length(
     chain: &[(&str, &Bundle)],
     name: &str,
-    terms: &mut BTreeMap<String, String>,
+    lengths: &mut BTreeMap<String, usize>,
     stack: &mut Vec<String>,
-) -> Result<(), String> {
-    if terms.contains_key(name) {
-        return Ok(());
+) -> Result<usize, String> {
+    if let Some(length) = lengths.get(name) {
+        return Ok(*length);
     }
     if stack.iter().any(|seen| seen == name) {
         return Err(format!("the terms `-{}` refer to each other in a cycle", stack.join("`, `-")));
@@ -1052,31 +1133,39 @@ fn resolve(
         });
     };
     stack.push(name.to_owned());
-    let mut text = String::new();
+    let mut length = 0_usize;
     for element in pattern {
         match element {
-            Element::Text(part) => text.push_str(part),
+            Element::Text(part) => length = length.saturating_add(part.len()),
             Element::Term(inner) => {
-                resolve(chain, inner, terms, stack)?;
-                text.push_str(terms.get(inner.as_str()).map_or("", String::as_str));
+                length = length.saturating_add(term_length(chain, inner, lengths, stack)?);
             }
             // `parse` refuses these in a term.
             Element::Variable(_) | Element::Select { .. } => {}
         }
-        if text.len() > MAX_EXPANSION {
+        if length > MAX_EXPANSION {
             stack.pop();
             return Err(format!("`-{name}` expands to more than {MAX_EXPANSION} bytes"));
         }
     }
     stack.pop();
-    terms.insert(name.to_owned(), text);
-    Ok(())
+    lengths.insert(name.to_owned(), length);
+    Ok(length)
+}
+
+/// `value` rounded to `digits` fraction digits, as written and as read
+/// back: what the plural rules and the host's formatter both see.
+fn rounded(value: f64, digits: u8) -> (String, f64) {
+    let written = format!("{value:.*}", usize::from(digits));
+    let read = written.parse().unwrap_or(value);
+    (written, read)
 }
 
 /// What formatting one message needs.
 struct Writer<'a> {
     locale: &'a str,
-    terms: Option<&'a BTreeMap<String, String>>,
+    /// The bundles a term is looked up in, in order.
+    terms: &'a [(&'a str, &'a Bundle)],
     args: &'a [(&'a str, Arg)],
     number: Option<&'a dyn Fn(f64, u8) -> String>,
 }
@@ -1096,7 +1185,9 @@ impl Writer<'_> {
                 let value = *value as f64;
                 number(value, 0)
             }
-            (Arg::Decimal(value, digits), Some(number)) => number(*value, *digits),
+            (Arg::Decimal(value, digits), Some(number)) => {
+                number(rounded(*value, *digits).1, *digits)
+            }
             _ => value.to_string(),
         }
     }
@@ -1110,20 +1201,25 @@ impl Writer<'_> {
                 .iter()
                 .position(|variant| variant.key.parse::<i64>().ok() == Some(*number))
                 .or_else(|| category(plural_category(self.locale, *number))),
-            Arg::Decimal(value, digits) => variants
-                .iter()
-                .position(|variant| variant.key.parse::<f64>().ok() == Some(*value))
-                .or_else(|| {
-                    let written = format!("{value:.*}", usize::from(*digits));
-                    let operands = plural::Operands::parse(&written)?;
-                    category(plural::category_of(self.locale, &operands))
-                }),
+            Arg::Decimal(value, digits) => {
+                let (written, value) = rounded(*value, *digits);
+                variants
+                    .iter()
+                    .position(|variant| {
+                        is_number(&variant.key) && variant.key.parse::<f64>().ok() == Some(value)
+                    })
+                    .or_else(|| {
+                        let operands = plural::Operands::parse(&written)?;
+                        category(plural::category_of(self.locale, &operands))
+                    })
+            }
             Arg::Text(text) => variants.iter().position(|variant| variant.key == *text),
         }
     }
 
     fn pattern(&self, out: &mut String, pattern: &[Element]) {
-        // Fluent isolates a placeable unless it is the whole pattern.
+        // Fluent isolates a variable or select placeable unless it is the
+        // whole pattern; a term is not isolated.
         let isolate = pattern.len() > 1;
         for element in pattern {
             match element {
@@ -1137,16 +1233,36 @@ impl Writer<'_> {
                     Some(value) => out.push_str(&self.text(value)),
                     None => out.extend(["{$", name.as_str(), "}"]),
                 },
-                Element::Term(name) => match self.terms.and_then(|terms| terms.get(name)) {
-                    Some(text) => out.push_str(text),
-                    None => out.extend(["{-", name.as_str(), "}"]),
-                },
+                Element::Term(name) => self.term(out, name, 0),
                 Element::Select { selector, variants, default } => {
                     let chosen = self.choose(variants, self.argument(selector)).unwrap_or(*default);
                     if let Some(variant) = variants.get(chosen) {
+                        if isolate {
+                            out.push(ISOLATE.0);
+                        }
                         self.pattern(out, &variant.pattern);
+                        if isolate {
+                            out.push(ISOLATE.1);
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    /// Writes term `name`, `depth` terms deep. The catalogues' check has
+    /// refused cycles, terms none defines, and text past the size limits.
+    fn term(&self, out: &mut String, name: &str, depth: usize) {
+        let found = self.terms.iter().find_map(|(_, bundle)| bundle.terms.get(name));
+        let Some(pattern) = found.filter(|_| depth < MAX_DEPTH) else {
+            out.extend(["{-", name, "}"]);
+            return;
+        };
+        for element in pattern {
+            match element {
+                Element::Text(text) => out.push_str(text),
+                Element::Term(inner) => self.term(out, inner, depth + 1),
+                Element::Variable(_) | Element::Select { .. } => {}
             }
         }
     }
@@ -1230,7 +1346,9 @@ mod tests {
         assert_eq!(normalize_locale("de-u-co-phonebk"), "de-u-co-phonebk");
         assert_eq!(candidates("pt-br"), ["pt-BR", "pt"]);
         assert_eq!(candidates("zh-Hant-TW"), ["zh-Hant-TW", "zh-TW", "zh-Hant"]);
-        assert_eq!(candidates("zh-Hans-CN"), ["zh-Hans-CN", "zh-Hans", "zh"]);
+        assert_eq!(candidates("zh-Hans-CN"), ["zh-Hans-CN", "zh-CN", "zh-Hans", "zh"]);
+        assert_eq!(candidates("de-1996"), ["de-1996", "de"]);
+        assert_eq!(candidates("ha-Latn-NG"), ["ha-Latn-NG", "ha-NG", "ha-Latn", "ha"]);
         assert_eq!(candidates("sr-Latn"), ["sr-Latn"]);
         assert_eq!(candidates("de-u-co-phonebk"), ["de-u-co-phonebk", "de"]);
     }
