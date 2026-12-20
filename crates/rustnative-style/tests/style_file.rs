@@ -57,11 +57,17 @@ fn a_comment_opener_inside_a_string_is_text() {
 fn a_stray_parenthesis_or_quote_stays_in_its_own_statement() {
     for source in [
         "@theme {\n  --x: 4px);\n}\n@utility card {\n  padding: 1rem;\n}\n",
-        "@theme {\n  --font-x: \"Inter;\n}\n@utility card {\n  padding: 1rem;\n}\n",
         "@theme {\n  --font-x: \"a\\\"b; c\";\n}\n@utility card {\n  padding: 1rem;\n}\n",
     ] {
         assert_eq!(utilities(source), ["card"], "{source}");
     }
+    // A string left open ends at its line, so the rest of the file is still
+    // read, and it is an error rather than a silent recovery (fix round 2):
+    // the one error is the string's.
+    let source = "@theme {\n  --font-x: \"Inter;\n}\n@utility card {\n  padding: 1rem;\n}\n";
+    let errors = sheet::parse(source).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(&source[errors[0].range.clone()], "\"Inter;");
 }
 
 // L1-F6
@@ -132,4 +138,34 @@ fn a_quoted_semicolon_stays_in_its_declaration() {
     let lowered = Vocabulary::defaults().resolve_declarations_sourced(text).unwrap();
     let sources: Vec<&str> = lowered.iter().map(|(_, range)| &text[range.clone()]).collect();
     assert_eq!(sources, ["font-family: \"A;B\", serif", "padding-top: 4px"]);
+}
+
+// An open quote does not swallow the declarations after it (`L1-F5`), in a
+// declaration block or in the style file, and outside a string `\'` is an
+// escape that opens none. `styles!` is held by the compile-fail case
+// `style_ui/unclosed_string.rs` and by `conformance/tests/provenance.rs`.
+#[test]
+fn an_open_quote_is_an_error_at_every_entry_point() {
+    let vocabulary = Vocabulary::defaults();
+    for text in ["font-family: Foo's; color: red", "font-family: \"unterminated; color: red"] {
+        let errors = vocabulary.resolve_declarations_sourced(text).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains("never closed")
+                && text[e.range.clone()].starts_with(['\'', '"'])),
+            "{text}: {errors:?}"
+        );
+        let file = format!("@utility probe {{ {text}; }}\n");
+        let errors = sheet::parse(&file).unwrap_err();
+        assert!(errors.iter().any(|e| e.message.contains("never closed")), "{file}: {errors:?}");
+    }
+    let text = r"font-family: Foo\'s; padding-top: 4px";
+    let lowered = vocabulary.resolve_declarations_sourced(text).unwrap();
+    let sources: Vec<&str> = lowered.iter().map(|(_, range)| &text[range.clone()]).collect();
+    assert_eq!(sources, [r"font-family: Foo\'s", "padding-top: 4px"]);
+    let file = format!("@utility probe {{ {text}; }}");
+    let Some(Item::Utility { items, .. }) = sheet::parse(&file).unwrap().items.into_iter().next()
+    else {
+        panic!("{file} defines a utility");
+    };
+    assert_eq!(items.len(), 2, "{file}: {items:?}");
 }

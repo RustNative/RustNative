@@ -12,8 +12,9 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::color::{self, ParsedColor, split_top_level};
+use crate::color::{self, ParsedColor};
 use crate::model::{Fixed, Keyword, Length, ShadowLayer, StyleValue, ValueKind};
+use crate::scan::split_top_level;
 use crate::sheet::StyleError;
 
 /// How deeply `calc()`, its parentheses, and `color-mix()` may nest.
@@ -493,14 +494,14 @@ fn shadow(spans: &Spans, text: &str) -> Result<Vec<ShadowLayer>, StyleError> {
     if text.trim().eq_ignore_ascii_case("none") {
         return Ok(Vec::new());
     }
-    split_top_level(text, ',')
+    split_top_level(text, b',')
         .into_iter()
         .map(|layer| {
             let mut inset = false;
             let mut lengths = Vec::new();
             let mut color = None;
             for part in
-                split_top_level(layer.trim(), ' ').into_iter().filter(|part| !part.is_empty())
+                split_top_level(layer.trim(), b' ').into_iter().filter(|part| !part.is_empty())
             {
                 if part.eq_ignore_ascii_case("inset") {
                     inset = true;

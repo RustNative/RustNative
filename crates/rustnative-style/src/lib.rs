@@ -82,6 +82,7 @@ pub mod capability;
 pub mod color;
 pub mod design_tokens;
 pub mod model;
+mod scan;
 pub mod sheet;
 mod token_table;
 #[cfg(feature = "tokens")]

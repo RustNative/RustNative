@@ -14,11 +14,11 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use crate::color::split_top_level;
 use crate::model::{
     Color, Condition, ConditionalDeclaration, Declaration, Direction, Fixed, Keyword, Length,
     Pointer, Scheme, State, StyleProperty, StyleValue, ValueKind,
 };
+use crate::scan::{split_scanned, split_top_level};
 use crate::sheet::{self, Item, StyleError, UtilityItem};
 use crate::token_table::TokenTable;
 use crate::value::{parse_value, token_kind, type_token};
@@ -413,7 +413,8 @@ impl Vocabulary {
     ///
     /// # Errors
     ///
-    /// One error per declaration that does not lower, with its range.
+    /// One error per declaration that does not lower, with its range, and
+    /// one for a string or comment that is never closed.
     pub fn resolve_declarations(
         &self,
         input: &str,
@@ -426,8 +427,8 @@ impl Vocabulary {
     }
 
     /// [`Self::resolve_declarations`], with the range in `input` of the
-    /// declaration each lowered one came from. A `;` inside a quoted string
-    /// or parentheses does not end a declaration.
+    /// declaration each lowered one came from. A `;` inside a quoted string,
+    /// brackets or a comment, or escaped (`\;`), does not end a declaration.
     ///
     /// # Errors
     ///
@@ -439,7 +440,11 @@ impl Vocabulary {
         let mut out = Vec::new();
         let mut errors = Vec::new();
         let mut offset = 0;
-        for part in split_top_level(input, ';') {
+        // The crate's one scan splits here (`scan.rs`): a string left open
+        // is an error, not the rest of the block.
+        let (parts, scan) = split_scanned(input, b';');
+        errors.extend(scan.error());
+        for part in parts {
             let start = offset + (part.len() - part.trim_start().len());
             let range = start..start + part.trim().len();
             offset += part.len() + 1;
@@ -473,7 +478,7 @@ impl Vocabulary {
         let boxed =
             |properties: [StyleProperty; 4]| -> Result<Vec<ConditionalDeclaration>, String> {
                 let values: Vec<&str> =
-                    split_top_level(value, ' ').into_iter().filter(|v| !v.is_empty()).collect();
+                    split_top_level(value, b' ').into_iter().filter(|v| !v.is_empty()).collect();
                 // top, end, bottom, start
                 let [top, end, bottom, start] = match values.as_slice() {
                     [all] => [*all; 4],
@@ -492,7 +497,7 @@ impl Vocabulary {
                     second: StyleProperty|
          -> Result<Vec<ConditionalDeclaration>, String> {
             let values: Vec<&str> =
-                split_top_level(value, ' ').into_iter().filter(|v| !v.is_empty()).collect();
+                split_top_level(value, b' ').into_iter().filter(|v| !v.is_empty()).collect();
             let (a, b) = match values.as_slice() {
                 [both] => (*both, *both),
                 [a, b] => (*a, *b),
@@ -636,7 +641,7 @@ impl Vocabulary {
                 "`{class}`: `!important` has nothing to be important over — there is no cascade"
             ));
         }
-        let parts = split_top_level(class, ':');
+        let parts = split_top_level(class, b':');
         let (utility, variants) = parts.split_last().ok_or_else(|| "an empty class".to_owned())?;
         let mut condition = Condition::ALWAYS;
         for variant in variants {
@@ -989,7 +994,7 @@ impl Vocabulary {
         value: &str,
     ) -> Result<Vec<ConditionalDeclaration>, String> {
         // `bg-sky-500/50`: an opacity modifier after the last `/` outside brackets.
-        let (color, modifier) = match split_top_level(value, '/').as_slice() {
+        let (color, modifier) = match split_top_level(value, b'/').as_slice() {
             [color, modifier] => (*color, Some(*modifier)),
             [color] => (*color, None),
             _ => return Err(unknown_class(utility, self)),

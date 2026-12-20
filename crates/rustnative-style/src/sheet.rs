@@ -17,6 +17,8 @@
 
 use std::ops::Range;
 
+use crate::scan::Scan;
+
 /// A diagnostic in a style source, with the byte range it points at: a
 /// style file's, a class string's, or a value's (`value::parse_value`,
 /// `color::parse_color`, `value::parse_shadow`).
@@ -151,48 +153,16 @@ pub fn parse(source: &str) -> Result<Sheet, Vec<StyleError>> {
 /// Replaces `/* … */` with spaces, keeping every byte offset, and says
 /// where a comment that is never closed starts (`L1-F4`): the rest of the
 /// file is that comment, and the error covers it, rather than everything
-/// after it vanishing without a word. A `/*` inside a quoted string is
-/// text, not a comment; a string ends at its closing quote (a backslash
-/// escapes the next character) or at the end of its line.
-#[allow(
-    clippy::string_slice,
-    reason = "every index is a `char_indices` index, or one past an ASCII `/*` or `*/`"
-)]
+/// after it vanishing without a word. Comments are found by the crate's one
+/// scan (`scan.rs`), so a `/*` inside a quoted string is text.
 fn blank_comments(source: &str) -> (String, Option<StyleError>) {
+    let mut scan = Scan::new(source, 0);
+    scan.by_ref().for_each(drop);
     let mut out = String::with_capacity(source.len());
-    let mut unclosed = None;
-    let mut quote: Option<char> = None;
-    let mut characters = source.char_indices();
-    while let Some((index, character)) = characters.next() {
-        if let Some(open) = quote {
-            out.push(character);
-            if character == '\\' {
-                if let Some((_, escaped)) = characters.next() {
-                    out.push(escaped);
-                }
-            } else if character == open || character == '\n' {
-                quote = None;
-            }
-            continue;
-        }
-        if matches!(character, '"' | '\'') {
-            quote = Some(character);
-            out.push(character);
-            continue;
-        }
-        if character != '/' || !source[index + 1..].starts_with('*') {
-            out.push(character);
-            continue;
-        }
-        let end = source[index + 2..].find("*/").map(|end| index + 2 + end + 2);
-        if end.is_none() {
-            unclosed = Some(StyleError::new(
-                "this comment is never closed (`*/`): everything after it would be ignored",
-                index..source.len(),
-            ));
-        }
-        let end = end.unwrap_or(source.len());
-        for blanked in source[index..end].chars() {
+    let mut kept = 0;
+    for comment in &scan.comments {
+        out.push_str(source.get(kept..comment.start).unwrap_or_default());
+        for blanked in source.get(comment.clone()).unwrap_or_default().chars() {
             if blanked == '\n' {
                 out.push('\n');
             } else {
@@ -200,11 +170,15 @@ fn blank_comments(source: &str) -> (String, Option<StyleError>) {
                 out.extend(std::iter::repeat_n(' ', blanked.len_utf8()));
             }
         }
-        // Skip what was blanked: the comment's characters after its `/`.
-        while characters.clone().next().is_some_and(|(next, _)| next < end) {
-            characters.next();
-        }
+        kept = comment.end;
     }
+    out.push_str(source.get(kept..).unwrap_or_default());
+    let unclosed = scan.unclosed_comment.clone().map(|range| {
+        StyleError::new(
+            "this comment is never closed (`*/`): everything after it would be ignored",
+            range,
+        )
+    });
     (out, unclosed)
 }
 
@@ -226,52 +200,35 @@ impl Parser<'_> {
     }
 
     /// The end of the statement or block starting here: the index just past
-    /// a top-level `;`, or past the `}` matching the first top-level `{`.
-    /// Quotes and parentheses are respected (`L1-F5`): a string ends at its
-    /// closing quote (a backslash escapes the next character) or at the end
-    /// of its line, and a `)` with nothing open is text, so neither can make
-    /// the rest of the file one statement.
-    fn statement_end(&self) -> (usize, Option<usize>) {
-        let bytes = self.text.as_bytes();
-        let mut depth = 0_i32;
+    /// a top-level `;`, or past the `}` matching the first top-level `{`,
+    /// found by the crate's one scan (`scan.rs`, `L1-F5`): a `;` in a
+    /// string, after a `\`, or in brackets ends nothing, and a `)` with
+    /// nothing open is text. A string left open ends at its line and is
+    /// the error returned, so it cannot make the rest of the file one
+    /// statement unnoticed.
+    fn statement_end(&self) -> (usize, Option<usize>, Option<StyleError>) {
         let mut brace: Option<usize> = None;
         let mut braces = 0_i32;
-        let mut quote: Option<u8> = None;
-        let mut index = self.position;
-        while index < bytes.len() {
-            let byte = bytes[index];
-            if let Some(open) = quote {
-                if byte == b'\\' {
-                    // A continuation byte is never ASCII, so stepping over
-                    // one byte of a multi-byte character misreads nothing.
-                    index += 1;
-                } else if byte == open || byte == b'\n' {
-                    quote = None;
-                }
-            } else {
-                match byte {
-                    b'"' | b'\'' => quote = Some(byte),
-                    b'(' => depth += 1,
-                    b')' => depth = (depth - 1).max(0),
-                    b';' if depth == 0 && braces == 0 => return (index + 1, None),
-                    b'{' if depth == 0 => {
-                        if braces == 0 {
-                            brace = Some(index);
-                        }
-                        braces += 1;
+        let mut scan = Scan::new(self.text, self.position);
+        while let Some((index, byte, depth)) = scan.next() {
+            match byte {
+                b';' if depth == 0 && braces == 0 => return (index + 1, None, scan.error()),
+                b'{' if depth == 0 => {
+                    if braces == 0 {
+                        brace = Some(index);
                     }
-                    b'}' if depth == 0 => {
-                        braces -= 1;
-                        if braces == 0 {
-                            return (index + 1, brace);
-                        }
-                    }
-                    _ => {}
+                    braces += 1;
                 }
+                b'}' if depth == 0 => {
+                    braces -= 1;
+                    if braces == 0 {
+                        return (index + 1, brace, scan.error());
+                    }
+                }
+                _ => {}
             }
-            index += 1;
         }
-        (bytes.len(), brace)
+        (self.text.len(), brace, scan.error())
     }
 
     #[allow(
@@ -281,8 +238,10 @@ impl Parser<'_> {
     )]
     fn top_level(&mut self) -> Option<Item> {
         let start = self.position;
-        let (end, brace) = self.statement_end();
+        let (end, brace, unclosed) = self.statement_end();
         self.position = end;
+        // The statements inside a block are this scan's too: reported once.
+        self.errors.extend(unclosed);
         // A block that runs off the end of the file (half-typed in an
         // editor) is an error, not a block.
         if let Some(open) = brace {
@@ -521,7 +480,7 @@ fn statements(text: &str, open: usize, close: usize) -> Vec<(&str, Range<usize>)
             break;
         }
         let start = parser.position;
-        let (end, _) = parser.statement_end();
+        let (end, _, _) = parser.statement_end();
         parser.position = end;
         out.push((&text[start..end], start..end));
     }

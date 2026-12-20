@@ -9,6 +9,7 @@
 //! terminal) reduces it further by its own documented rule.
 
 use crate::model::{Color, round_to_i32};
+use crate::scan::split_top_level;
 use crate::sheet::StyleError;
 use crate::value::{Spans, finite};
 
@@ -249,48 +250,11 @@ pub fn to_linear(color: Color) -> [f64; 3] {
     [decode(color.red), decode(color.green), decode(color.blue)]
 }
 
-/// Splits `text` on `separator` outside parentheses, brackets, and quoted
-/// strings (with `\` escaping inside a string) — so `"A;B"` or `"A, B"`
-/// stays one part (`L1-F5`'s shape, for declaration blocks and value
-/// lists).
-#[allow(clippy::string_slice, reason = "every index comes from `char_indices`")]
-pub(crate) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut depth = 0_i32;
-    let mut start = 0;
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for (index, character) in text.char_indices() {
-        if let Some(open) = quote {
-            if escaped {
-                escaped = false;
-            } else if character == '\\' {
-                escaped = true;
-            } else if character == open {
-                quote = None;
-            }
-            continue;
-        }
-        match character {
-            '"' | '\'' => quote = Some(character),
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            c if c == separator && depth == 0 => {
-                parts.push(&text[start..index]);
-                start = index + c.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    parts.push(&text[start..]);
-    parts
-}
-
 /// `color-mix(in <space>, <colour> [<p>%], <colour> [<p>%])`, in `oklab`
 /// or `srgb`, with premultiplied alpha as CSS Color 5 specifies. A
 /// percentage is `0%`–`100%` (`L1-F11`).
 fn color_mix(spans: &Spans, arguments: &str, depth: usize) -> Result<ParsedColor, StyleError> {
-    let parts = split_top_level(arguments, ',');
+    let parts = split_top_level(arguments, b',');
     let [space, first, second] = parts.as_slice() else {
         return Err(spans
             .error(arguments, format!("`color-mix({arguments})` needs a space and two colours")));

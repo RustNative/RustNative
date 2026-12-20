@@ -1,0 +1,11 @@
+error: this string is never closed: close its quote (or write `\'` for a quote that is text), or everything after it on the line would be part of it
+ --> tests/style_ui/unclosed_string.rs:5:21
+  |
+5 |     let _ = styles!("font-family: Foo's; color: red");
+  |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this string is never closed: close its quote (or write `\'` for a quote that is text), or everything after it on the line would be part of it
+ --> tests/style_ui/unclosed_string.rs:6:21
+  |
+6 |     let _ = styles!("font-family: \"unterminated; color: red");
+  |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
