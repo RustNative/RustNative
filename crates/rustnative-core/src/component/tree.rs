@@ -1875,7 +1875,11 @@ impl ComponentTree {
         // is reading the locale (`crate::i18n`).
         let locale = self.env_at(Some(id), &crate::environment::keys::LOCALE);
         let depth = crate::i18n::depth();
-        crate::i18n::enter(locale, self.services.catalogues().cloned());
+        crate::i18n::enter(
+            locale,
+            self.services.catalogues().cloned(),
+            self.services.locale_service(),
+        );
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             entry.component.render(self, id, generation, task_scope)
         }));

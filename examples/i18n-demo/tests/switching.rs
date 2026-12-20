@@ -29,28 +29,32 @@ fn shown(app: &HeadlessApp, key: &str) -> String {
 #[test]
 fn switching_locale_changes_every_message_at_runtime() {
     let mut app = launch();
-    assert_eq!(shown(&app, "count"), "You have 3 messages.");
+    assert_eq!(shown(&app, "count"), "You have \u{2068}3\u{2069} messages.");
     app.click(&Query::key("locale-pl")).unwrap();
     assert_eq!(shown(&app, "title"), "Skrzynka odbiorcza");
-    assert_eq!(shown(&app, "count"), "Masz 3 wiadomości.");
+    assert_eq!(shown(&app, "count"), "Masz \u{2068}3\u{2069} wiadomości.");
     for _ in 0..2 {
         app.click(&Query::key("more")).unwrap();
     }
-    assert_eq!(shown(&app, "count"), "Masz 5 wiadomości.", "few, then many");
+    assert_eq!(shown(&app, "count"), "Masz \u{2068}5\u{2069} wiadomości.", "few, then many");
     app.click(&Query::key("locale-en")).unwrap();
-    assert_eq!(shown(&app, "count"), "You have 5 messages.", "the state survives the switch");
+    assert_eq!(
+        shown(&app, "count"),
+        "You have \u{2068}5\u{2069} messages.",
+        "the state survives the switch"
+    );
 }
 
 #[test]
 fn arabic_takes_its_six_plural_forms_and_mirrors() {
     let mut app = launch();
     app.click(&Query::key("locale-ar")).unwrap();
-    assert_eq!(shown(&app, "count"), "لديك 3 رسائل.", "few");
+    assert_eq!(shown(&app, "count"), "لديك \u{2068}3\u{2069} رسائل.", "few");
     for _ in 0..3 {
         app.click(&Query::key("fewer")).unwrap();
     }
     assert_eq!(shown(&app, "count"), "صندوق الوارد فارغ.", "zero");
-    assert_eq!(shown(&app, "invited"), "دعتك Ada إلى فريقها.", "the feminine form");
+    assert_eq!(shown(&app, "invited"), "دعتك \u{2068}Ada\u{2069} إلى فريقها.", "the feminine form");
     let snapshot = app.realized().snapshot();
     let screen =
         snapshot.nodes().find(|node| node.id.local_key().as_deref() == Some("screen")).unwrap();

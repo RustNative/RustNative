@@ -1,6 +1,6 @@
 //! Message catalogues (`PLAN.md` Milestone 46): a documented subset of
-//! Fluent, CLDR plural rules for the shipped locales, and resolution with
-//! arguments, plural categories, and grammatical gender.
+//! Fluent, CLDR plural rules for every language CLDR covers, and resolution
+//! with arguments, plural categories, and grammatical gender.
 //!
 //! Platform-free, and free of the framework: `rustnative-core` resolves
 //! messages through it, `rustnative-build` generates typed message functions
@@ -20,32 +20,68 @@
 //!    *[other] You have { $count } messages.
 //! }
 //! invited = { $gender ->
-//!     [feminine] { $name } invited you to her team.
-//!     [masculine] { $name } invited you to his team.
+//!     [feminine] { $count ->
+//!         [one] { $name } invited you.
+//!        *[other] { $name } invited { $count } people.
+//!     }
 //!    *[other] { $name } invited you to their team.
 //! }
-//! about = About { -brand }
+//! about = About { -brand } { "{" }beta{ "}" }
 //! ```
 //!
-//! - **Messages** (`name = pattern`) may continue on indented lines.
-//! - **Placeables** are `{ $variable }` and `{ -term }`.
-//! - **Selectors** are `{ $variable -> … }`. A numeric argument selects an
-//!   exact number (`[0]`) first, then its plural category (`[one]`, `[few]`,
-//!   …) by the locale's CLDR cardinal rules. A text argument selects by its
-//!   text, which is how grammatical gender is expressed. The `*` variant is
-//!   the default.
-//! - **Terms** (`-name = …`) are shared text messages can reference.
+//! - **Messages** (`name = pattern`) may continue on indented lines; each
+//!   continuation line loses its indentation.
+//! - **Placeables** are `{ $variable }`, `{ -term }`, and string literals
+//!   (`{ "{" }`, with `\"`, `\\`, `\uXXXX`, and `\UXXXXXX` escapes).
+//! - **Selectors** are `{ $variable -> … }`, and may nest. A numeric
+//!   argument selects an exact number (`[0]`) first, then its plural
+//!   category (`[one]`, `[few]`, …) by the locale's CLDR cardinal rules. A
+//!   text argument selects by its text, which is how grammatical gender is
+//!   expressed. The `*` variant is the default.
+//! - **Terms** (`-name = …`) are shared text messages can reference. A
+//!   term's value is text and other terms; a term a locale lacks is taken
+//!   from the locales it falls back to.
+//!
+//! Anything else Fluent has (functions, message references, attributes,
+//! term arguments) is an error that names the construct.
+//!
+//! # What a catalogue must satisfy
+//!
+//! [`Catalogues::parse`] and [`Catalogues::with_file`] — the build and a
+//! running application's live edit alike — refuse catalogues that would
+//! show the wrong text:
+//!
+//! - a plural selector that lacks a category its locale uses (Polish needs
+//!   `one`, `few`, `many`, and `other`), or in a language CLDR has no
+//!   plural rules for;
+//! - a translation that reads a variable its source message is never
+//!   given, or selects on one differently (by plural category where the
+//!   source passes text, or the reverse);
+//! - a term no catalogue in the chain defines, a cycle of terms, or a
+//!   message whose text, with its terms, is longer than 64 KiB.
+//!
+//! # Resolution
+//!
+//! Locale tags are matched without regard to case or separator (`pt-br`,
+//! `pt_BR`). A locale falls back to less specific tags of the same script,
+//! then to the source: `zh-Hant-TW` → `zh-Hant` → source, never to `zh`
+//! (written in Simplified). `zh-TW`, `zh-HK`, and `zh-MO` are Traditional.
+//!
+//! A variable's value is isolated from the text around it with U+2068 FIRST
+//! STRONG ISOLATE … U+2069 POP DIRECTIONAL ISOLATE, as Fluent does, so a
+//! left-to-right name does not reorder a right-to-left sentence (or the
+//! reverse). A pattern that is only the variable is not isolated.
 //!
 //! ```
 //! use rustnative_i18n::{Arg, Catalogues};
 //!
 //! let catalogues = Catalogues::parse("en", &[
 //!     ("en", "inbox = { $n ->\n    [one] One message\n   *[other] { $n } messages\n}\n"),
-//!     ("pl", "inbox = { $n ->\n    [one] Jedna wiadomość\n    [few] { $n } wiadomości\n   *[many] { $n } wiadomości\n}\n"),
+//!     ("pl", "inbox = { $n ->\n    [one] Jedna wiadomość\n    [few] { $n } wiadomości\n    [many] { $n } wiadomości\n   *[other] { $n } wiadomości\n}\n"),
 //! ]).unwrap();
 //! assert_eq!(catalogues.format("en", "inbox", &[("n", Arg::Number(1))]), "One message");
-//! assert_eq!(catalogues.format("en", "inbox", &[("n", Arg::Number(5))]), "5 messages");
-//! assert_eq!(catalogues.format("pl", "inbox", &[("n", Arg::Number(3))]), "3 wiadomości");
+//! assert_eq!(catalogues.format("en", "inbox", &[("n", Arg::Number(5))]), "\u{2068}5\u{2069} messages");
+//! assert_eq!(catalogues.format("pl", "inbox", &[("n", Arg::Number(3))]), "\u{2068}3\u{2069} wiadomości");
 //! ```
 
 #![forbid(unsafe_code)]
@@ -53,17 +89,29 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fmt::Write as _;
 
 mod plural;
 
-pub use plural::{PluralCategory, plural_category};
+pub use plural::{PluralCategory, plural_categories, plural_category};
+
+/// How deep placeables may nest in selectors, and terms in terms.
+const MAX_DEPTH: usize = 32;
+
+/// The longest text a message may produce from its own text and terms.
+const MAX_EXPANSION: usize = 64 * 1024;
+
+/// U+2068 FIRST STRONG ISOLATE and U+2069 POP DIRECTIONAL ISOLATE.
+const ISOLATE: (char, char) = ('\u{2068}', '\u{2069}');
 
 /// An argument to a message.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Arg {
-    /// A number: selects plural categories.
+    /// A whole number: selects plural categories.
     Number(i64),
+    /// A decimal number shown with this many fraction digits: selects
+    /// plural categories by CLDR's rules for them (in English `1` is `one`,
+    /// `1.0` is `other`).
+    Decimal(f64, u8),
     /// Text: selects by its value (grammatical gender, and anything else).
     Text(String),
 }
@@ -72,6 +120,7 @@ impl fmt::Display for Arg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Number(value) => write!(f, "{value}"),
+            Self::Decimal(value, digits) => write!(f, "{value:.*}", usize::from(*digits)),
             Self::Text(value) => f.write_str(value),
         }
     }
@@ -155,37 +204,53 @@ pub struct Message {
     pub line: usize,
 }
 
+/// Whether a selector's variants select by plural category: every key is
+/// a category or a number (`[feminine] … *[other]` selects on text).
+fn is_plural(variants: &[Variant]) -> bool {
+    variants.iter().all(|variant| {
+        PluralCategory::parse(&variant.key).is_some() || variant.key.parse::<f64>().is_ok()
+    })
+}
+
+/// Calls `visit` for every element of `pattern`, variants' included.
+fn walk<'a>(pattern: &'a [Element], visit: &mut impl FnMut(&'a Element)) {
+    for element in pattern {
+        visit(element);
+        if let Element::Select { variants, .. } = element {
+            for variant in variants {
+                walk(&variant.pattern, visit);
+            }
+        }
+    }
+}
+
 impl Message {
     /// Every variable it reads, and whether each selects plural categories
     /// (is a selector whose keys are all plural categories or numbers).
     #[must_use]
     pub fn variables(&self) -> BTreeMap<String, bool> {
-        fn walk(pattern: &[Element], into: &mut BTreeMap<String, bool>) {
-            for element in pattern {
-                match element {
-                    Element::Variable(name) => {
-                        into.entry(name.clone()).or_insert(false);
-                    }
-                    Element::Select { selector, variants, .. } => {
-                        // Plural when every key is a plural category or a
-                        // number: `[feminine] … *[other]` selects on text.
-                        let numeric = variants.iter().all(|variant| {
-                            PluralCategory::parse(&variant.key).is_some()
-                                || variant.key.parse::<i64>().is_ok()
-                        });
-                        let entry = into.entry(selector.clone()).or_insert(false);
-                        *entry |= numeric;
-                        for variant in variants {
-                            walk(&variant.pattern, into);
-                        }
-                    }
-                    Element::Text(_) | Element::Term(_) => {}
-                }
-            }
-        }
         let mut variables = BTreeMap::new();
-        walk(&self.pattern, &mut variables);
+        walk(&self.pattern, &mut |element| match element {
+            Element::Variable(name) => {
+                variables.entry(name.clone()).or_insert(false);
+            }
+            Element::Select { selector, variants, .. } => {
+                *variables.entry(selector.clone()).or_insert(false) |= is_plural(variants);
+            }
+            Element::Text(_) | Element::Term(_) => {}
+        });
         variables
+    }
+
+    /// Every variable it selects on, and whether by plural category.
+    fn selectors(&self) -> BTreeMap<String, bool> {
+        let mut selectors = BTreeMap::new();
+        walk(&self.pattern, &mut |element| {
+            if let Element::Select { selector, variants, .. } = element {
+                *selectors.entry(selector.clone()).or_insert(false) |= is_plural(variants);
+            }
+        });
+        selectors
     }
 }
 
@@ -223,118 +288,285 @@ fn is_identifier(text: &str) -> bool {
         })
 }
 
-/// Parses a pattern's text (placeables and selectors included).
-#[allow(
-    clippy::string_slice,
-    reason = "`open` is a `find` of an ASCII `{`, `close` a `char_indices` position"
-)]
-fn parse_pattern(text: &str, line: usize) -> Result<Vec<Element>, ParseError> {
-    let error = |message: String| ParseError { line, message };
-    let mut out = Vec::new();
-    let mut literal = String::new();
-    let mut rest = text;
-    while let Some(open) = rest.find('{') {
-        literal.push_str(&rest[..open]);
-        rest = &rest[open + 1..];
-        // The matching `}`, counting nesting (a selector's variants hold
-        // placeables).
-        let mut depth = 1;
-        let mut close = None;
-        for (index, character) in rest.char_indices() {
-            match character {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        close = Some(index);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let close = close.ok_or_else(|| error("a `{` is never closed".into()))?;
-        let inside = rest[..close].trim();
-        rest = &rest[close + 1..];
-        if !literal.is_empty() {
-            out.push(Element::Text(std::mem::take(&mut literal)));
-        }
-        if let Some((selector, variants)) = inside.split_once("->") {
-            let selector = selector.trim().strip_prefix('$').ok_or_else(|| {
-                error(format!(
-                    "`{}` cannot be selected on: a selector is a `$variable`",
-                    selector.trim()
-                ))
-            })?;
-            out.push(parse_select(selector, variants, line)?);
-        } else if let Some(variable) = inside.strip_prefix('$') {
-            if !is_identifier(variable) {
-                return Err(error(format!("`${variable}` is not a variable name")));
-            }
-            out.push(Element::Variable(variable.to_owned()));
-        } else if let Some(term) = inside.strip_prefix('-') {
-            out.push(Element::Term(term.to_owned()));
-        } else if let Some(quoted) =
-            inside.strip_prefix('"').and_then(|text| text.strip_suffix('"'))
-        {
-            literal.push_str(quoted);
-        } else {
-            return Err(error(format!(
-                "`{{ {inside} }}` is not a placeable this subset has: use `{{ $variable }}`, `{{ -term }}`, or `{{ $variable -> … }}`"
-            )));
-        }
-    }
-    literal.push_str(rest);
-    if !literal.is_empty() {
-        out.push(Element::Text(literal));
-    }
-    Ok(out)
+/// A message's value, read by recursive descent. Each continuation line has
+/// lost its indentation, so a line's first character follows a `\n`.
+struct Parser<'a> {
+    text: &'a str,
+    at: usize,
+    line: usize,
 }
 
-fn parse_select(selector: &str, body: &str, line: usize) -> Result<Element, ParseError> {
-    let error = |message: String| ParseError { line, message };
-    let mut variants = Vec::new();
-    let mut default = None;
-    // Each variant starts at `[` (or `*[`) at the start of a line.
-    let mut current: Option<(String, bool, String)> = None;
-    let mut finish = |current: Option<(String, bool, String)>,
-                      variants: &mut Vec<Variant>|
-     -> Result<(), ParseError> {
-        if let Some((key, is_default, text)) = current {
+impl Parser<'_> {
+    fn rest(&self) -> &str {
+        self.text.get(self.at..).unwrap_or_default()
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let character = self.peek()?;
+        self.at += character.len_utf8();
+        Some(character)
+    }
+
+    fn error<T>(&self, message: impl Into<String>) -> Result<T, ParseError> {
+        Err(ParseError { line: self.line, message: message.into() })
+    }
+
+    fn skip_blank(&mut self) {
+        while self.peek().is_some_and(char::is_whitespace) {
+            self.bump();
+        }
+    }
+
+    fn identifier(&mut self) -> String {
+        let start = self.at;
+        while self.peek().is_some_and(|c| {
+            c.is_ascii_alphabetic()
+                || (self.at > start && (c.is_ascii_digit() || c == '-' || c == '_'))
+        }) {
+            self.bump();
+        }
+        self.text.get(start..self.at).unwrap_or_default().to_owned()
+    }
+
+    /// Text and placeables, up to the end — or, in a variant, up to the
+    /// line that starts the next variant or closes the selector.
+    fn pattern(&mut self, depth: usize, in_variant: bool) -> Result<Vec<Element>, ParseError> {
+        let mut out = Vec::new();
+        let mut literal = String::new();
+        loop {
+            match self.peek() {
+                None => break,
+                Some('{') => {
+                    self.bump();
+                    self.placeable(depth + 1, &mut out, &mut literal)?;
+                }
+                Some('}') if in_variant => break,
+                Some('}') => {
+                    return self.error("a `}` closes nothing: write `{ \"}\" }` for the character");
+                }
+                Some('\n') => match self.rest().chars().nth(1) {
+                    Some('[' | '*' | '}') if in_variant => break,
+                    Some('[' | '*') => {
+                        return self.error(
+                            "a line starting `[` or `*[` is a variant, which belongs inside `{ $variable -> … }`",
+                        );
+                    }
+                    Some('.') => {
+                        return self.error("attributes (`.name = …`) are not in this subset");
+                    }
+                    _ => {
+                        literal.push('\n');
+                        self.bump();
+                    }
+                },
+                Some(character) => {
+                    literal.push(character);
+                    self.bump();
+                }
+            }
+        }
+        if !literal.is_empty() {
+            out.push(Element::Text(literal));
+        }
+        Ok(out)
+    }
+
+    /// After a `{`: one placeable, through its `}`.
+    fn placeable(
+        &mut self,
+        depth: usize,
+        out: &mut Vec<Element>,
+        literal: &mut String,
+    ) -> Result<(), ParseError> {
+        if depth > MAX_DEPTH {
+            return self.error(format!("placeables are nested too deeply (over {MAX_DEPTH})"));
+        }
+        self.skip_blank();
+        let flush = |out: &mut Vec<Element>, literal: &mut String, element: Element| {
+            if !literal.is_empty() {
+                out.push(Element::Text(std::mem::take(literal)));
+            }
+            out.push(element);
+        };
+        match self.peek() {
+            Some('"') => {
+                let text = self.string()?;
+                self.skip_blank();
+                if self.rest().starts_with("->") {
+                    return self.error("selecting on a string literal is not in this subset");
+                }
+                self.close()?;
+                literal.push_str(&text);
+            }
+            Some('$') => {
+                self.bump();
+                let name = self.identifier();
+                if name.is_empty() {
+                    return self.error("`$` is not followed by a variable name");
+                }
+                self.skip_blank();
+                if self.rest().starts_with("->") {
+                    self.at += 2;
+                    let select = self.select(&name, depth)?;
+                    flush(out, literal, select);
+                } else {
+                    self.close()?;
+                    flush(out, literal, Element::Variable(name));
+                }
+            }
+            Some('-') => {
+                self.bump();
+                let name = self.identifier();
+                if name.is_empty() {
+                    return self.error("`-` is not followed by a term name");
+                }
+                self.skip_blank();
+                if self.peek() == Some('(') {
+                    return self.error("term arguments (`-term(…)`) are not in this subset");
+                }
+                if self.peek() == Some('.') {
+                    return self
+                        .error("term attributes (`-term.attribute`) are not in this subset");
+                }
+                if self.rest().starts_with("->") {
+                    return self.error("selecting on a term is not in this subset");
+                }
+                self.close()?;
+                flush(out, literal, Element::Term(name));
+            }
+            Some(c) if c.is_ascii_alphabetic() => {
+                let name = self.identifier();
+                self.skip_blank();
+                return if self.peek() == Some('(') {
+                    self.error(format!("functions (`{name}(…)`) are not in this subset"))
+                } else {
+                    self.error(format!(
+                        "message references (`{{ {name} }}`) are not in this subset: use a term (`{{ -{name} }}`)"
+                    ))
+                };
+            }
+            None => return self.error("a `{` is never closed"),
+            Some(_) => {
+                let shown: String = self.rest().chars().take_while(|c| *c != '}').collect();
+                return self.error(format!(
+                    "`{{ {} }}` is not a placeable this subset has: use `{{ $variable }}`, `{{ -term }}`, `{{ \"text\" }}`, or `{{ $variable -> … }}`",
+                    shown.trim()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) -> Result<(), ParseError> {
+        self.skip_blank();
+        match self.bump() {
+            Some('}') => Ok(()),
+            None => self.error("a `{` is never closed"),
+            Some(found) => self.error(format!("`{found}` where the placeable's `}}` belongs")),
+        }
+    }
+
+    /// A string literal, from its opening `"`.
+    fn string(&mut self) -> Result<String, ParseError> {
+        self.bump();
+        let mut text = String::new();
+        loop {
+            match self.bump() {
+                Some('"') => return Ok(text),
+                Some('\\') => match self.bump() {
+                    Some(escaped @ ('"' | '\\')) => text.push(escaped),
+                    Some(kind @ ('u' | 'U')) => {
+                        let length = if kind == 'u' { 4 } else { 6 };
+                        let digits: String = self.rest().chars().take(length).collect();
+                        let character = (digits.len() == length)
+                            .then(|| u32::from_str_radix(&digits, 16).ok())
+                            .flatten()
+                            .and_then(char::from_u32);
+                        let Some(character) = character else {
+                            return self.error(format!("`\\{kind}{digits}` is not a character"));
+                        };
+                        self.at += length;
+                        text.push(character);
+                    }
+                    _ => {
+                        return self.error(
+                            "a string literal escapes only `\\\"`, `\\\\`, `\\u`, and `\\U`",
+                        );
+                    }
+                },
+                Some('\n') | None => return self.error("a string literal is never closed"),
+                Some(character) => text.push(character),
+            }
+        }
+    }
+
+    /// After `$selector ->`: the variants, through the closing `}`.
+    fn select(&mut self, selector: &str, depth: usize) -> Result<Element, ParseError> {
+        let mut variants: Vec<Variant> = Vec::new();
+        let mut default = None;
+        loop {
+            self.skip_blank();
+            let is_default = match self.peek() {
+                Some('}') => {
+                    self.bump();
+                    break;
+                }
+                None => return self.error(format!("`{{ ${selector} -> …` is never closed")),
+                Some('*') => {
+                    self.bump();
+                    true
+                }
+                Some('[') => false,
+                Some(_) => {
+                    let line: String = self.rest().chars().take_while(|c| *c != '\n').collect();
+                    return self.error(format!("`{line}` is not a variant (`[key] text`)"));
+                }
+            };
+            if self.bump() != Some('[') {
+                return self.error("`*` is not followed by a variant's `[key]`");
+            }
+            let line: String = self.rest().chars().take_while(|c| *c != '\n').collect();
+            let Some(length) = line.find(']') else {
+                return self.error("a variant's `[` is never closed");
+            };
+            let key = line.get(..length).unwrap_or_default().trim().to_owned();
+            self.at += length + 1;
+            if key.is_empty() {
+                return self.error(format!("`${selector}` has a variant with an empty key"));
+            }
+            if variants.iter().any(|variant| variant.key == key) {
+                return self.error(format!("`${selector}` has two `[{key}]` variants"));
+            }
             if is_default {
                 if default.is_some() {
-                    return Err(error(format!("`{selector}` has two default (`*`) variants")));
+                    return self.error(format!("`${selector}` has two default (`*`) variants"));
                 }
                 default = Some(variants.len());
             }
-            variants.push(Variant { key, pattern: parse_pattern(text.trim(), line)? });
+            let pattern = trimmed(self.pattern(depth, true)?);
+            variants.push(Variant { key, pattern });
         }
-        Ok(())
-    };
-    for raw in body.lines() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let (is_default, after) =
-            trimmed.strip_prefix('*').map_or((false, trimmed), |after| (true, after));
-        if let Some(after) = after.strip_prefix('[') {
-            let (key, text) = after
-                .split_once(']')
-                .ok_or_else(|| error(format!("`[{after}` is never closed")))?;
-            finish(current.take(), &mut variants)?;
-            current = Some((key.trim().to_owned(), is_default, text.to_owned()));
-        } else if let Some((_, _, text)) = current.as_mut() {
-            text.push('\n');
-            text.push_str(trimmed);
-        } else {
-            return Err(error(format!("`{trimmed}` is not a variant (`[key] text`)")));
-        }
+        let Some(default) = default else {
+            return self.error(format!("`${selector}` has no default (`*`) variant"));
+        };
+        Ok(Element::Select { selector: selector.to_owned(), variants, default })
     }
-    finish(current.take(), &mut variants)?;
-    let default =
-        default.ok_or_else(|| error(format!("`{selector}` has no default (`*`) variant")))?;
-    Ok(Element::Select { selector: selector.to_owned(), variants, default })
+}
+
+/// `pattern` without whitespace at its start and end.
+fn trimmed(mut pattern: Vec<Element>) -> Vec<Element> {
+    if let Some(Element::Text(text)) = pattern.first_mut() {
+        *text = text.trim_start().to_owned();
+    }
+    if let Some(Element::Text(text)) = pattern.last_mut() {
+        *text = text.trim_end().to_owned();
+    }
+    pattern.retain(|element| !matches!(element, Element::Text(text) if text.is_empty()));
+    pattern
 }
 
 /// Parses one locale's file.
@@ -343,6 +575,8 @@ fn parse_select(selector: &str, body: &str, line: usize) -> Result<Element, Pars
 ///
 /// Every construct outside the subset, with its line.
 pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
+    // Notepad writes UTF-8 with a byte-order mark.
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut bundle = Bundle::default();
     let mut errors = Vec::new();
     let mut comment: Vec<String> = Vec::new();
@@ -352,12 +586,12 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
         let line = lines[index];
         let number = index + 1;
         index += 1;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+        let trimmed_line = line.trim();
+        if trimmed_line.is_empty() {
             comment.clear();
             continue;
         }
-        if let Some(text) = trimmed.strip_prefix('#') {
+        if let Some(text) = trimmed_line.strip_prefix('#') {
             comment.push(text.trim_start_matches('#').trim().to_owned());
             continue;
         }
@@ -371,19 +605,21 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
         let Some((name, first)) = line.split_once('=') else {
             errors.push(ParseError {
                 line: number,
-                message: format!("`{trimmed}` is not `name = text`"),
+                message: format!("`{trimmed_line}` is not `name = text`"),
             });
             continue;
         };
         // The value continues on indented lines (and a selector's closing
-        // `}` on its own line).
-        let mut value = first.trim().to_owned();
+        // `}` on its own line), each without its indentation.
+        let mut value: Vec<&str> = Vec::new();
+        if !first.trim().is_empty() {
+            value.push(first.trim());
+        }
         while index < lines.len()
             && (lines[index].starts_with(char::is_whitespace) || lines[index].trim() == "}")
             && !lines[index].trim().is_empty()
         {
-            value.push('\n');
-            value.push_str(lines[index]);
+            value.push(lines[index].trim());
             index += 1;
         }
         let name = name.trim();
@@ -393,20 +629,34 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
                 line: number,
                 message: format!("`{name}` is not a message name"),
             });
+            comment.clear();
             continue;
         }
-        match parse_pattern(&value, number) {
+        let text = value.join("\n");
+        let mut parser = Parser { text: &text, at: 0, line: number };
+        let pattern = parser.pattern(0, false).map(trimmed);
+        let defined =
+            if is_term { bundle.terms.contains_key(id) } else { bundle.messages.contains_key(id) };
+        if defined {
+            errors.push(ParseError { line: number, message: format!("`{name}` is defined twice") });
+        }
+        match pattern {
             Ok(pattern) if is_term => {
+                if pattern
+                    .iter()
+                    .any(|element| !matches!(element, Element::Text(_) | Element::Term(_)))
+                {
+                    errors.push(ParseError {
+                        line: number,
+                        message: format!(
+                            "`{name}`: a term's value is text and `{{ -term }}` references in this subset"
+                        ),
+                    });
+                }
                 bundle.terms.insert(id.to_owned(), pattern);
             }
             Ok(pattern) => {
                 let context = (!comment.is_empty()).then(|| comment.join("\n"));
-                if bundle.messages.contains_key(id) {
-                    errors.push(ParseError {
-                        line: number,
-                        message: format!("`{id}` is defined twice"),
-                    });
-                }
                 bundle.messages.insert(
                     id.to_owned(),
                     Message { id: id.to_owned(), pattern, comment: context, line: number },
@@ -419,11 +669,98 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
     if errors.is_empty() { Ok(bundle) } else { Err(errors) }
 }
 
+/// `tag` in canonical case, separated by `-`: `pt_br` → `pt-BR`,
+/// `zh-hant-tw` → `zh-Hant-TW`.
+#[must_use]
+pub fn normalize_locale(tag: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut extension = false;
+    for (index, part) in tag.split(['-', '_']).filter(|part| !part.is_empty()).enumerate() {
+        extension |= index > 0 && part.len() == 1;
+        let alphabetic = part.bytes().all(|byte| byte.is_ascii_alphabetic());
+        out.push(if index == 0 || extension {
+            part.to_ascii_lowercase()
+        } else if part.len() == 4 && alphabetic {
+            let lower = part.to_ascii_lowercase();
+            let mut characters = lower.chars();
+            characters.next().map_or(String::new(), |first| {
+                first.to_ascii_uppercase().to_string() + characters.as_str()
+            })
+        } else if (part.len() == 2 && alphabetic)
+            || (part.len() == 3 && part.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            part.to_ascii_uppercase()
+        } else {
+            part.to_ascii_lowercase()
+        });
+    }
+    out.join("-")
+}
+
+/// The script a region implies for a language (Taiwan writes Chinese in
+/// Traditional characters).
+fn implied_script(language: &str, region: &str) -> Option<&'static str> {
+    (language == "zh" && matches!(region, "TW" | "HK" | "MO")).then_some("Hant")
+}
+
+/// The script a bare language tag is written in, for languages commonly
+/// written in more than one.
+// ponytail: the multi-script languages shipped most often; for a language
+// not listed, a tag naming a script never falls back to the bare language.
+fn default_script(language: &str) -> Option<&'static str> {
+    Some(match language {
+        "zh" => "Hans",
+        "sr" | "mn" => "Cyrl",
+        "uz" | "az" | "bs" | "ms" => "Latn",
+        "pa" => "Guru",
+        _ => return None,
+    })
+}
+
+/// The tags that answer for `locale`, most specific first, without
+/// crossing a script.
+fn candidates(locale: &str) -> Vec<String> {
+    let tag = normalize_locale(locale);
+    let mut parts = tag.split('-');
+    let language = parts.next().unwrap_or_default().to_owned();
+    let (mut script, mut region) = (None, None);
+    for part in parts.take_while(|part| part.len() > 1) {
+        if part.len() == 4 && script.is_none() && region.is_none() {
+            script = Some(part);
+        } else if part.len() <= 3 && region.is_none() {
+            region = Some(part);
+        }
+    }
+    let implied = region.and_then(|region| implied_script(&language, region));
+    let wanted = script.or(implied);
+    let mut out = vec![tag.clone()];
+    match (wanted, region) {
+        (Some(script), Some(region)) => {
+            out.push(format!("{language}-{script}-{region}"));
+            if implied == Some(script) {
+                out.push(format!("{language}-{region}"));
+            }
+            out.push(format!("{language}-{script}"));
+        }
+        (Some(script), None) => out.push(format!("{language}-{script}")),
+        (None, Some(region)) => out.push(format!("{language}-{region}")),
+        (None, None) => {}
+    }
+    if wanted.is_none() || wanted == default_script(&language) {
+        out.push(language);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    out.retain(|candidate| seen.insert(candidate.clone()));
+    out
+}
+
 /// Every locale's bundle, and which locale is the source.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Catalogues {
     source: String,
     bundles: BTreeMap<String, Bundle>,
+    /// Each locale's terms, resolved through its fallback chain to text.
+    terms: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// A text shown in place of a missing message: its key, bracketed, so it is
@@ -433,31 +770,80 @@ pub fn missing(id: &str) -> String {
     format!("⟦{id}⟧")
 }
 
+/// Every term `pattern` references.
+fn term_references(pattern: &[Element]) -> Vec<&str> {
+    let mut found = Vec::new();
+    walk(pattern, &mut |element| {
+        if let Element::Term(name) = element {
+            found.push(name.as_str());
+        }
+    });
+    found
+}
+
+/// The text `pattern` holds and its terms add, every variant counted.
+fn static_length(pattern: &[Element], terms: &BTreeMap<String, String>) -> usize {
+    let mut length = 0_usize;
+    walk(pattern, &mut |element| match element {
+        Element::Text(text) => length = length.saturating_add(text.len()),
+        Element::Term(name) => {
+            length = length.saturating_add(terms.get(name).map_or(0, String::len));
+        }
+        Element::Variable(_) | Element::Select { .. } => {}
+    });
+    length
+}
+
 impl Catalogues {
     /// Parses each `(locale, source)`; `source_locale` is the one messages
     /// are written in first and fall back to.
     ///
     /// # Errors
     ///
-    /// Each file's errors, prefixed with its locale.
+    /// Each file's errors, prefixed with its locale, and what
+    /// [`Catalogues::from_bundles`] refuses.
     pub fn parse(source_locale: &str, files: &[(&str, &str)]) -> Result<Self, Vec<String>> {
-        let mut bundles = BTreeMap::new();
+        let mut bundles = Vec::new();
         let mut errors = Vec::new();
         for (locale, text) in files {
             match parse(text) {
-                Ok(bundle) => {
-                    bundles.insert((*locale).to_owned(), bundle);
-                }
+                Ok(bundle) => bundles.push(((*locale).to_owned(), bundle)),
                 Err(found) => {
                     errors.extend(found.iter().map(|error| format!("{locale}.ftl {error}")));
                 }
             }
         }
-        if errors.is_empty() {
-            Ok(Self { source: source_locale.to_owned(), bundles })
-        } else {
-            Err(errors)
+        if errors.is_empty() { Self::from_bundles(source_locale, bundles) } else { Err(errors) }
+    }
+
+    /// Catalogues of parsed bundles, `(locale, bundle)`; `source_locale` is
+    /// the one messages are written in first and fall back to.
+    ///
+    /// # Errors
+    ///
+    /// Everything the crate documentation's "What a catalogue must
+    /// satisfy" lists, each with its locale and line; and two bundles for
+    /// one locale (`pt-br` and `pt-BR`).
+    pub fn from_bundles(
+        source_locale: &str,
+        bundles: impl IntoIterator<Item = (String, Bundle)>,
+    ) -> Result<Self, Vec<String>> {
+        let mut errors = Vec::new();
+        let mut keyed = BTreeMap::new();
+        for (locale, bundle) in bundles {
+            let tag = normalize_locale(&locale);
+            if keyed.insert(tag.clone(), bundle).is_some() {
+                errors.push(format!("two catalogues are for the locale `{tag}`"));
+            }
         }
+        let mut catalogues = Self {
+            source: normalize_locale(source_locale),
+            bundles: keyed,
+            terms: BTreeMap::new(),
+        };
+        catalogues.resolve_terms(&mut errors);
+        catalogues.check(&mut errors);
+        if errors.is_empty() { Ok(catalogues) } else { Err(errors) }
     }
 
     /// These catalogues with `locale`'s file replaced by `source` — a
@@ -465,14 +851,14 @@ impl Catalogues {
     ///
     /// # Errors
     ///
-    /// The file's errors.
+    /// The file's errors, and what [`Catalogues::from_bundles`] refuses.
     pub fn with_file(&self, locale: &str, source: &str) -> Result<Self, Vec<String>> {
         let bundle = parse(source).map_err(|errors| {
             errors.iter().map(|error| format!("{locale}.ftl {error}")).collect::<Vec<_>>()
         })?;
-        let mut replaced = self.clone();
-        replaced.bundles.insert(locale.to_owned(), bundle);
-        Ok(replaced)
+        let mut bundles = self.bundles.clone();
+        bundles.insert(normalize_locale(locale), bundle);
+        Self::from_bundles(&self.source, bundles)
     }
 
     /// The source locale.
@@ -481,7 +867,7 @@ impl Catalogues {
         &self.source
     }
 
-    /// The locales with a bundle.
+    /// The locales with a bundle, normalized (`pt-BR`).
     pub fn locales(&self) -> impl Iterator<Item = &str> {
         self.bundles.keys().map(String::as_str)
     }
@@ -489,27 +875,150 @@ impl Catalogues {
     /// One locale's bundle.
     #[must_use]
     pub fn bundle(&self, locale: &str) -> Option<&Bundle> {
-        self.bundles.get(locale)
+        self.bundles.get(&normalize_locale(locale))
     }
 
-    /// The bundle that answers for `locale`: its own, its language's
-    /// (`pl` for `pl-PL`), then the source's.
-    fn chain<'a>(&'a self, locale: &str) -> impl Iterator<Item = (&'a str, &'a Bundle)> {
-        let language = locale.split(['-', '_']).next().unwrap_or(locale).to_ascii_lowercase();
-        [locale.to_owned(), language, self.source.clone()]
-            .into_iter()
-            .filter_map(move |tag| self.bundles.get_key_value(tag.as_str()))
+    /// The bundles that answer for `locale`, in order: its own, less
+    /// specific tags of the same script, then the source's.
+    fn chain(&self, locale: &str) -> Vec<(&str, &Bundle)> {
+        let mut tags = candidates(locale);
+        if !tags.contains(&self.source) {
+            tags.push(self.source.clone());
+        }
+        tags.iter()
+            .filter_map(|tag| self.bundles.get_key_value(tag.as_str()))
             .map(|(tag, bundle)| (tag.as_str(), bundle))
+            .collect()
+    }
+
+    /// Resolves every locale's terms to text through its chain.
+    fn resolve_terms(&mut self, errors: &mut Vec<String>) {
+        let mut resolved = BTreeMap::new();
+        for (locale, bundle) in &self.bundles {
+            let chain = self.chain(locale);
+            let mut terms: BTreeMap<String, String> = BTreeMap::new();
+            let mut names: Vec<&str> = bundle.terms.keys().map(String::as_str).collect();
+            for message in bundle.messages.values() {
+                names.extend(term_references(&message.pattern));
+            }
+            for name in names {
+                if let Err(problem) = resolve(&chain, name, &mut terms, &mut Vec::new()) {
+                    let problem = format!("{locale}.ftl: {problem}");
+                    if !errors.contains(&problem) {
+                        errors.push(problem);
+                    }
+                }
+            }
+            resolved.insert(locale.clone(), terms);
+        }
+        self.terms = resolved;
+    }
+
+    /// Plural completeness, the translations against the source, and
+    /// message size.
+    fn check(&self, errors: &mut Vec<String>) {
+        let reference = self.bundles.get(&self.source);
+        let empty = BTreeMap::new();
+        for (locale, bundle) in &self.bundles {
+            let terms = self.terms.get(locale).unwrap_or(&empty);
+            for (id, message) in &bundle.messages {
+                let at = format!("{locale}.ftl:{}: `{id}`", message.line);
+                if static_length(&message.pattern, terms) > MAX_EXPANSION {
+                    errors.push(format!(
+                        "{at} is longer than {MAX_EXPANSION} bytes with its terms expanded"
+                    ));
+                }
+                walk(&message.pattern, &mut |element| {
+                    let Element::Select { selector, variants, .. } = element else { return };
+                    if !is_plural(variants) {
+                        return;
+                    }
+                    let Some(categories) = plural_categories(locale) else {
+                        errors.push(format!(
+                            "{at} selects on `${selector}` by plural category, but CLDR has no plural rules for `{locale}`"
+                        ));
+                        return;
+                    };
+                    let lacking: Vec<String> = categories
+                        .iter()
+                        .map(|category| category.name())
+                        .filter(|name| !variants.iter().any(|variant| variant.key == *name))
+                        .map(|name| format!("[{name}]"))
+                        .collect();
+                    if !lacking.is_empty() {
+                        errors.push(format!(
+                            "{at} selects on `${selector}` without the {locale} plural categories {}",
+                            lacking.join(", ")
+                        ));
+                    }
+                });
+                let Some(original) = reference
+                    .filter(|_| *locale != self.source)
+                    .and_then(|reference| reference.messages.get(id))
+                else {
+                    continue;
+                };
+                let passed = original.variables();
+                for variable in message.variables().keys() {
+                    if !passed.contains_key(variable) {
+                        errors.push(format!(
+                            "{at} reads `${variable}`, which {}.ftl's `{id}` is never given",
+                            self.source
+                        ));
+                    }
+                }
+                for (selector, plural) in message.selectors() {
+                    match passed.get(&selector) {
+                        Some(true) if !plural => errors.push(format!(
+                            "{at} selects on `${selector}` by text, but {}.ftl passes it as a number",
+                            self.source
+                        )),
+                        Some(false) if plural => errors.push(format!(
+                            "{at} selects on `${selector}` by plural category, but {}.ftl passes it as text",
+                            self.source
+                        )),
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 
     /// Formats message `id` for `locale` with `args`. A missing message is
-    /// shown as its key (`⟦id⟧`); a missing argument as `{$name}`.
+    /// shown as its key (`⟦id⟧`); a missing argument as `{$name}`. Numbers
+    /// are written with ASCII digits; [`Catalogues::format_with`] lets the
+    /// host write them.
     #[must_use]
     pub fn format(&self, locale: &str, id: &str, args: &[(&str, Arg)]) -> String {
+        self.write(locale, id, args, None)
+    }
+
+    /// [`Catalogues::format`], with each number argument written by
+    /// `number(value, fraction_digits)` — the host's locale-aware
+    /// formatting.
+    #[must_use]
+    pub fn format_with(
+        &self,
+        locale: &str,
+        id: &str,
+        args: &[(&str, Arg)],
+        number: &dyn Fn(f64, u8) -> String,
+    ) -> String {
+        self.write(locale, id, args, Some(number))
+    }
+
+    fn write(
+        &self,
+        locale: &str,
+        id: &str,
+        args: &[(&str, Arg)],
+        number: Option<&dyn Fn(f64, u8) -> String>,
+    ) -> String {
         for (tag, bundle) in self.chain(locale) {
             if let Some(message) = bundle.messages.get(id) {
                 let mut out = String::new();
-                write_pattern(&mut out, &message.pattern, tag, bundle, args, 0);
+                let writer = Writer { locale: tag, terms: self.terms.get(tag), args, number };
+                writer.pattern(&mut out, &message.pattern);
                 return out;
             }
         }
@@ -517,57 +1026,127 @@ impl Catalogues {
     }
 }
 
-fn write_pattern(
-    out: &mut String,
-    pattern: &[Element],
-    locale: &str,
-    bundle: &Bundle,
-    args: &[(&str, Arg)],
-    depth: usize,
-) {
-    let argument = |name: &str| args.iter().find(|(arg, _)| *arg == name).map(|(_, value)| value);
+/// Resolves term `name` through `chain` into `terms`.
+fn resolve(
+    chain: &[(&str, &Bundle)],
+    name: &str,
+    terms: &mut BTreeMap<String, String>,
+    stack: &mut Vec<String>,
+) -> Result<(), String> {
+    if terms.contains_key(name) {
+        return Ok(());
+    }
+    if stack.iter().any(|seen| seen == name) {
+        return Err(format!("the terms `-{}` refer to each other in a cycle", stack.join("`, `-")));
+    }
+    if stack.len() >= MAX_DEPTH {
+        return Err(format!("`-{name}` is reached through more than {MAX_DEPTH} nested terms"));
+    }
+    let Some(pattern) = chain.iter().find_map(|(_, bundle)| bundle.terms.get(name)) else {
+        let tags: Vec<&str> = chain.iter().map(|(tag, _)| *tag).collect();
+        return Err(match stack.last() {
+            Some(user) => {
+                format!("`-{user}` uses `-{name}`, which none of {} defines", tags.join(", "))
+            }
+            None => format!("`-{name}` is used, but none of {} defines it", tags.join(", ")),
+        });
+    };
+    stack.push(name.to_owned());
+    let mut text = String::new();
     for element in pattern {
         match element {
-            Element::Text(text) => out.push_str(text),
-            Element::Variable(name) => match argument(name) {
-                Some(value) => out.push_str(&value.to_string()),
-                None => {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "formatting into a `String` cannot fail"
-                    )]
-                    let _ = write!(out, "{{${name}}}");
-                }
-            },
-            Element::Term(name) => match bundle.terms.get(name) {
-                // Terms may reference terms; a cycle stops.
-                Some(term) if depth < 8 => {
-                    write_pattern(out, term, locale, bundle, args, depth + 1);
-                }
-                _ => {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "formatting into a `String` cannot fail"
-                    )]
-                    let _ = write!(out, "{{-{name}}}");
-                }
-            },
-            Element::Select { selector, variants, default } => {
-                let chosen = match argument(selector) {
-                    Some(Arg::Number(number)) => variants
-                        .iter()
-                        .position(|variant| variant.key.parse::<i64>().ok() == Some(*number))
-                        .or_else(|| {
-                            let category = plural_category(locale, *number).name();
-                            variants.iter().position(|variant| variant.key == category)
-                        }),
-                    Some(Arg::Text(text)) => {
-                        variants.iter().position(|variant| variant.key == *text)
+            Element::Text(part) => text.push_str(part),
+            Element::Term(inner) => {
+                resolve(chain, inner, terms, stack)?;
+                text.push_str(terms.get(inner.as_str()).map_or("", String::as_str));
+            }
+            // `parse` refuses these in a term.
+            Element::Variable(_) | Element::Select { .. } => {}
+        }
+        if text.len() > MAX_EXPANSION {
+            stack.pop();
+            return Err(format!("`-{name}` expands to more than {MAX_EXPANSION} bytes"));
+        }
+    }
+    stack.pop();
+    terms.insert(name.to_owned(), text);
+    Ok(())
+}
+
+/// What formatting one message needs.
+struct Writer<'a> {
+    locale: &'a str,
+    terms: Option<&'a BTreeMap<String, String>>,
+    args: &'a [(&'a str, Arg)],
+    number: Option<&'a dyn Fn(f64, u8) -> String>,
+}
+
+impl Writer<'_> {
+    fn argument(&self, name: &str) -> Option<&Arg> {
+        self.args.iter().find(|(arg, _)| *arg == name).map(|(_, value)| value)
+    }
+
+    fn text(&self, value: &Arg) -> String {
+        match (value, self.number) {
+            (Arg::Number(value), Some(number)) => {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "the host formats an f64; a count past 2^53 is not shown digit-exact"
+                )]
+                let value = *value as f64;
+                number(value, 0)
+            }
+            (Arg::Decimal(value, digits), Some(number)) => number(*value, *digits),
+            _ => value.to_string(),
+        }
+    }
+
+    fn choose(&self, variants: &[Variant], argument: Option<&Arg>) -> Option<usize> {
+        let category = |category: PluralCategory| {
+            variants.iter().position(|variant| variant.key == category.name())
+        };
+        match argument? {
+            Arg::Number(number) => variants
+                .iter()
+                .position(|variant| variant.key.parse::<i64>().ok() == Some(*number))
+                .or_else(|| category(plural_category(self.locale, *number))),
+            Arg::Decimal(value, digits) => variants
+                .iter()
+                .position(|variant| variant.key.parse::<f64>().ok() == Some(*value))
+                .or_else(|| {
+                    let written = format!("{value:.*}", usize::from(*digits));
+                    let operands = plural::Operands::parse(&written)?;
+                    category(plural::category_of(self.locale, &operands))
+                }),
+            Arg::Text(text) => variants.iter().position(|variant| variant.key == *text),
+        }
+    }
+
+    fn pattern(&self, out: &mut String, pattern: &[Element]) {
+        // Fluent isolates a placeable unless it is the whole pattern.
+        let isolate = pattern.len() > 1;
+        for element in pattern {
+            match element {
+                Element::Text(text) => out.push_str(text),
+                Element::Variable(name) => match self.argument(name) {
+                    Some(value) if isolate => {
+                        out.push(ISOLATE.0);
+                        out.push_str(&self.text(value));
+                        out.push(ISOLATE.1);
                     }
-                    None => None,
+                    Some(value) => out.push_str(&self.text(value)),
+                    None => out.extend(["{$", name.as_str(), "}"]),
+                },
+                Element::Term(name) => match self.terms.and_then(|terms| terms.get(name)) {
+                    Some(text) => out.push_str(text),
+                    None => out.extend(["{-", name.as_str(), "}"]),
+                },
+                Element::Select { selector, variants, default } => {
+                    let chosen = self.choose(variants, self.argument(selector)).unwrap_or(*default);
+                    if let Some(variant) = variants.get(chosen) {
+                        self.pattern(out, &variant.pattern);
+                    }
                 }
-                .unwrap_or(*default);
-                write_pattern(out, &variants[chosen].pattern, locale, bundle, args, depth);
             }
         }
     }
@@ -580,6 +1159,10 @@ mod tests {
     const EN: &str = "# Shown on the inbox button.\ninbox = { $count ->\n    [0] Your inbox is empty.\n    [one] You have one message.\n   *[other] You have { $count } messages.\n}\ninvited = { $gender ->\n    [feminine] { $name } invited you to her team.\n    [masculine] { $name } invited you to his team.\n   *[other] { $name } invited you to their team.\n}\n-brand = RustNative\nabout = About { -brand }\n";
     const AR: &str = "inbox = { $count ->\n    [zero] لا رسائل\n    [one] رسالة واحدة\n    [two] رسالتان\n    [few] { $count } رسائل\n    [many] { $count } رسالة\n   *[other] { $count } رسالة\n}\n";
 
+    fn isolated(text: &str) -> String {
+        format!("\u{2068}{text}\u{2069}")
+    }
+
     #[test]
     fn plurals_numbers_and_gender_select_their_variants() {
         let catalogues = Catalogues::parse("en", &[("en", EN), ("ar", AR)]).unwrap();
@@ -590,17 +1173,21 @@ mod tests {
         assert_eq!(inbox("en", 1), "You have one message.");
         assert_eq!(
             inbox("en-GB", 7),
-            "You have 7 messages.",
+            format!("You have {} messages.", isolated("7")),
             "the language's bundle answers a region"
         );
         assert_eq!(inbox("ar", 2), "رسالتان");
-        assert_eq!(inbox("ar", 3), "3 رسائل");
-        assert_eq!(inbox("ar", 11), "11 رسالة");
+        assert_eq!(inbox("ar", 3), format!("{} رسائل", isolated("3")));
+        assert_eq!(inbox("ar", 11), format!("{} رسالة", isolated("11")));
         let invited = |gender: &str| {
             catalogues.format("en", "invited", &[("gender", gender.into()), ("name", "Ada".into())])
         };
-        assert_eq!(invited("feminine"), "Ada invited you to her team.");
-        assert_eq!(invited("nonbinary"), "Ada invited you to their team.", "the default");
+        assert_eq!(invited("feminine"), format!("{} invited you to her team.", isolated("Ada")));
+        assert_eq!(
+            invited("nonbinary"),
+            format!("{} invited you to their team.", isolated("Ada")),
+            "the default"
+        );
         assert_eq!(
             catalogues.format("ar", "about", &[]),
             "About RustNative",
@@ -628,5 +1215,23 @@ mod tests {
         assert!(errors[1].message.contains("no default"));
         assert!(parse("x = { $n").is_err());
         assert!(parse("a = 1\na = 2\n").is_err());
+    }
+
+    #[test]
+    fn continuation_lines_lose_their_indentation() {
+        let bundle = parse("a = One\n    two\n").unwrap();
+        assert_eq!(bundle.messages["a"].pattern, [Element::Text("One\ntwo".into())]);
+    }
+
+    #[test]
+    fn tags_are_normalized_and_fall_back_within_their_script() {
+        assert_eq!(normalize_locale("zh_hant_tw"), "zh-Hant-TW");
+        assert_eq!(normalize_locale("es-419"), "es-419");
+        assert_eq!(normalize_locale("de-u-co-phonebk"), "de-u-co-phonebk");
+        assert_eq!(candidates("pt-br"), ["pt-BR", "pt"]);
+        assert_eq!(candidates("zh-Hant-TW"), ["zh-Hant-TW", "zh-TW", "zh-Hant"]);
+        assert_eq!(candidates("zh-Hans-CN"), ["zh-Hans-CN", "zh-Hans", "zh"]);
+        assert_eq!(candidates("sr-Latn"), ["sr-Latn"]);
+        assert_eq!(candidates("de-u-co-phonebk"), ["de-u-co-phonebk", "de"]);
     }
 }

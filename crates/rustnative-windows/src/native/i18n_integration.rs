@@ -100,12 +100,16 @@ fn native_locale_switch_retexts_the_controls_that_exist_and_mirrors() {
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     let greeting = harness.expect_control(WindowId::PRIMARY, "greeting");
     assert_eq!(text(greeting), "Hello");
-    assert_eq!(text(harness.expect_control(WindowId::PRIMARY, "count")), "3 items");
+    assert_eq!(text(harness.expect_control(WindowId::PRIMARY, "count")), "\u{2068}3\u{2069} items");
 
     harness.click(WindowId::PRIMARY, "arabic");
     assert_eq!(harness.expect_control(WindowId::PRIMARY, "greeting"), greeting, "the same control");
     assert_eq!(text(greeting), "مرحبا");
-    assert_eq!(text(harness.expect_control(WindowId::PRIMARY, "count")), "3 عناصر", "Arabic's few");
+    assert_eq!(
+        text(harness.expect_control(WindowId::PRIMARY, "count")),
+        "\u{2068}3\u{2069} عناصر",
+        "Arabic's few"
+    );
     let stage = harness.expect_control(WindowId::PRIMARY, "stage");
     // SAFETY: a live window of the harness.
     let style = unsafe { GetWindowLongPtrW(stage, GWL_EXSTYLE) };

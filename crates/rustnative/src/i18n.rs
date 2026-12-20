@@ -107,13 +107,21 @@ fn uses_in(text: &str) -> Vec<(String, usize)> {
 }
 
 /// The catalogue identifier a use names: as written, or with `_` as `-`
-/// (a generated function's name) when that is what the catalogue has.
+/// (a generated function's name), or without the `_` a keyword that
+/// cannot be raw is given (`self_`), when that is what the catalogue has.
 fn identifier(name: &str, known: &BTreeSet<String>) -> String {
-    if known.contains(name) {
-        return name.to_owned();
+    let keyword =
+        name.strip_suffix('_').filter(|bare| matches!(*bare, "self" | "Self" | "super" | "crate"));
+    for candidate in [Some(name), keyword].into_iter().flatten() {
+        if known.contains(candidate) {
+            return candidate.to_owned();
+        }
+        let dashed = candidate.replace('_', "-");
+        if known.contains(&dashed) {
+            return dashed;
+        }
     }
-    let dashed = name.replace('_', "-");
-    if known.contains(&dashed) { dashed } else { name.to_owned() }
+    name.to_owned()
 }
 
 fn catalogue_path(root: &Path, locale: &str) -> PathBuf {
@@ -383,6 +391,8 @@ mod tests {
         let known = BTreeSet::from(["inbox-count".to_owned()]);
         assert_eq!(identifier("inbox_count", &known), "inbox-count");
         assert_eq!(identifier("unknown_one", &known), "unknown_one");
+        let keyword = BTreeSet::from(["self".to_owned()]);
+        assert_eq!(identifier("self_", &keyword), "self", "L2-F17: `self` becomes `self_`");
     }
 
     #[test]

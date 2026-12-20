@@ -117,3 +117,14 @@ impl Component for ReferenceScreen {
 
     fn update(&mut self, _: Event) {}
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_reference_strings_parse() {
+        // L2-F31: `catalogues()` falls back to an empty catalogue, which
+        // every backend would show alike (as keys); this keeps the strings
+        // a catalogue the screen really resolves.
+        assert!(super::Catalogues::parse("en", &[("en", super::STRINGS)]).is_ok());
+    }
+}

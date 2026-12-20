@@ -3,7 +3,8 @@ inbox-count = { $count ->
     [0] Skrzynka jest pusta.
     [one] Masz jedną wiadomość.
     [few] Masz { $count } wiadomości.
-   *[many] Masz { $count } wiadomości.
+    [many] Masz { $count } wiadomości.
+   *[other] Masz { $count } wiadomości.
 }
 invited = { $gender ->
     [feminine] { $name } zaprosiła cię do swojego zespołu.

@@ -45,13 +45,13 @@
 //!
 //! let catalogues = Catalogues::parse("en", &[
 //!     ("en", "inbox = { $n ->\n    [one] One message\n   *[other] { $n } messages\n}\n"),
-//!     ("pl", "inbox = { $n ->\n    [one] Jedna wiadomość\n    [few] { $n } wiadomości\n   *[many] { $n } wiadomości\n}\n"),
+//!     ("pl", "inbox = { $n ->\n    [one] Jedna wiadomość\n    [few] { $n } wiadomości\n    [many] { $n } wiadomości\n   *[other] { $n } wiadomości\n}\n"),
 //! ]).unwrap();
 //! let services = Services::default().with_catalogues(Arc::new(catalogues));
 //! let mut tree = ComponentTree::with_services(Inbox, services);
-//! assert_eq!(tree.view(), Node::label("count", "3 messages"));
+//! assert_eq!(tree.view(), Node::label("count", "\u{2068}3\u{2069} messages"));
 //! tree.set_environment(&keys::LOCALE, rustnative_core::Locale::new("pl"));
-//! assert_eq!(tree.view(), Node::label("count", "3 wiadomości"));
+//! assert_eq!(tree.view(), Node::label("count", "\u{2068}3\u{2069} wiadomości"));
 //! ```
 //!
 //! <!-- single-syntax: the example is about message resolution, which is the same in both syntaxes -->
@@ -102,20 +102,35 @@ impl Message {
         self.args.iter().map(|(name, value)| (name.as_ref(), value))
     }
 
-    /// This message's text in `locale`, from `catalogues`.
+    /// This message's text in `locale`, from `catalogues`, its numbers
+    /// written by the deterministic [`InvariantLocale`].
     #[must_use]
     pub fn format(&self, catalogues: &Catalogues, locale: &Locale) -> String {
+        self.format_with(catalogues, locale, &InvariantLocale)
+    }
+
+    /// This message's text in `locale`, from `catalogues`, its numbers
+    /// written by `service`: what a rendering component shows, with its
+    /// services' [`LocaleService`].
+    #[must_use]
+    pub fn format_with(
+        &self,
+        catalogues: &Catalogues,
+        locale: &Locale,
+        service: &dyn LocaleService,
+    ) -> String {
         if show_keys() {
             return rustnative_i18n::missing(&self.id);
         }
         let args: Vec<(&str, Arg)> =
             self.args.iter().map(|(name, value)| (name.as_ref(), value.clone())).collect();
+        let number = |value: f64, decimals: u8| service.format_number(locale, value, decimals);
         let tag = locale.tag();
         if tag == PSEUDO_LOCALE || tag == PSEUDO_RTL_LOCALE {
-            let source = catalogues.format(catalogues.source(), &self.id, &args);
+            let source = catalogues.format_with(catalogues.source(), &self.id, &args, &number);
             return crate::localization::pseudo_localize(&source);
         }
-        catalogues.format(tag, &self.id, &args)
+        catalogues.format_with(tag, &self.id, &args, &number)
     }
 }
 
@@ -123,11 +138,12 @@ fn show_keys() -> bool {
     std::env::var("RUSTNATIVE_I18N_SHOW_KEYS").is_ok_and(|value| value == "1")
 }
 
-/// The locale and catalogues a component renders with, and whether it used
-/// them.
+/// The locale, catalogues, and number formatting a component renders with,
+/// and whether it used them.
 struct Scope {
     locale: Locale,
     catalogues: Option<Arc<Catalogues>>,
+    service: Arc<dyn LocaleService>,
     read: Cell<bool>,
 }
 
@@ -136,9 +152,13 @@ thread_local! {
 }
 
 /// Called by the component tree around each component's render.
-pub(crate) fn enter(locale: Locale, catalogues: Option<Arc<Catalogues>>) {
+pub(crate) fn enter(
+    locale: Locale,
+    catalogues: Option<Arc<Catalogues>>,
+    service: Arc<dyn LocaleService>,
+) {
     SCOPES.with(|scopes| {
-        scopes.borrow_mut().push(Scope { locale, catalogues, read: Cell::new(false) });
+        scopes.borrow_mut().push(Scope { locale, catalogues, service, read: Cell::new(false) });
     });
 }
 
@@ -168,7 +188,9 @@ impl From<Message> for String {
                 Some(scope) => {
                     scope.read.set(true);
                     match &scope.catalogues {
-                        Some(catalogues) => message.format(catalogues, &scope.locale),
+                        Some(catalogues) => {
+                            message.format_with(catalogues, &scope.locale, scope.service.as_ref())
+                        }
                         None => rustnative_i18n::missing(&message.id),
                     }
                 }
