@@ -94,6 +94,21 @@ pub fn translate(module: &mut syn::ItemMod) -> Result<Translation, Vec<syn::Erro
     items::translate_module(module)
 }
 
+/// The files the style compilation read, as absolute paths.
+fn style_inputs() -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Some(root) = std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from) {
+        let config = root.join("rustnative.toml");
+        if config.is_file() {
+            paths.push(config);
+        }
+    }
+    if let Ok(Some(style)) = style::style_file() {
+        paths.push(style);
+    }
+    paths.into_iter().filter_map(|path| path.to_str().map(str::to_owned)).collect()
+}
+
 /// What `#[rustnative_web::client]` expands to.
 #[must_use]
 #[allow(
@@ -153,7 +168,16 @@ pub fn client(attribute: TokenStream, item: TokenStream) -> TokenStream {
         }
     });
     let module_const = format_ident!("__RUSTNATIVE_CLIENT_MODULE");
+    // The style file and the configuration naming it, read while compiling
+    // `classes!` and `styles!`: `include_bytes!` makes an edit to either
+    // rebuild this module (L7-F17).
+    let style_inputs = style_inputs().into_iter().map(|path| {
+        quote!(
+            const _: &[u8] = ::core::include_bytes!(#path);
+        )
+    });
     let generated = quote! {
+        #(#style_inputs)*
         #[doc(hidden)]
         pub static #module_const: ::rustnative_web::ClientModule = ::rustnative_web::ClientModule {
             name: #name,
