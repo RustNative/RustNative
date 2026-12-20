@@ -752,8 +752,15 @@ impl ComponentTree {
                 let parent = &self.above.get(&id)?.path;
                 below.strip_prefix(parent.as_slice()).map(<[usize]>::to_vec)
             });
-            let Some(within) = known.as_deref().and_then(|known| known.strip_prefix(path)) else {
-                continue;
+            // Placed elsewhere: handed to another child. Never placed (it
+            // was handed to a child that left it out until now): searched
+            // for within `child`'s output.
+            // ponytail: a child never placed costs a search of `child`'s
+            // output each time `child` renders; record a miss if that shows.
+            let within = match known.as_deref().map(|known| known.strip_prefix(path)) {
+                Some(Some(within)) => Some(within.to_vec()),
+                Some(None) => continue,
+                None => None,
             };
             let Some(own) = self.components.get(&other).and_then(|entry| entry.view.clone()) else {
                 continue;
@@ -761,8 +768,7 @@ impl ComponentTree {
             let Some(at) = node_at_mut(view, path) else { continue };
             // Its root as handed, which a render since may have changed:
             // what the other child's output still holds.
-            let Some(found) = replace_subtree(at, was, own, as_handed, Some(within.to_vec()))
-            else {
+            let Some(found) = replace_subtree(at, was, own, as_handed, within) else {
                 continue;
             };
             let mut full = path.to_vec();
