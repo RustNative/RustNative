@@ -7,10 +7,37 @@
 //! What travels: every node kind's content (text, values, tabs, controls,
 //! a foreign kind), keys, layout, container style, grids and virtual
 //! lists, the accessibility role, name, description, and focusability,
-//! and the disabled, hidden, opacity, item index, command, cursor, and
-//! shared-identity modifiers. What does not: a canvas's draw list (a
-//! drawing is the client's to make), and compiled style — the client's
-//! own theme styles what the server sends, as it styles everything else.
+//! input interest, and the disabled, hidden, opacity, item index, command,
+//! cursor, and shared-identity modifiers. What does not: a canvas's draw
+//! list (a drawing is the client's to make), and compiled style — the
+//! client's own theme styles what the server sends, as it styles
+//! everything else.
+//!
+//! A wire is untrusted in both directions (`L3.9.5`), so nothing read off
+//! one gains more than plain nodes would:
+//!
+//! - **Host content.** A `Foreign` kind becomes a foreign node only when
+//!   the receiver allows that kind ([`WireNode::into_node_allowing`]);
+//!   [`WireNode::into_node`] allows none, so a tree from a compromised
+//!   server cannot open a web view or the camera (`L3-F34`). A refused one
+//!   becomes an empty native surface.
+//! - **Commands.** A command name binds the node to a command this process
+//!   has declared ([`accept_commands`], and every command a component
+//!   declares); any other name is dropped rather than kept, so names off a
+//!   wire never fill a table (`L3-RP3`).
+//! - **Keys.** An event from a peer names its target by key; [`WireKeys`]
+//!   resolves it against the keys that peer was actually sent, and refuses
+//!   the rest without interning anything (`L3-F33`). [`key_of`] gives two
+//!   nodes two keys (`L3-RP10`).
+//!
+//! Migration (2026-12, `U37`): `wire::node_id` is gone — resolve a key
+//! with [`WireKeys::node`] over the tree that was sent, or build an
+//! identity with [`crate::NodeId::in_component`]; `into_node` turns a
+//! `Foreign` kind into an empty surface, so a receiver that hosts foreign
+//! content names the kinds with [`WireNode::into_node_allowing`]; a tree
+//! bound to a command reaches the receiver bound only if the receiver
+//! declared that command (or [`accept_commands`]); a root node whose key
+//! holds a `~` or starts with `#` travels with a leading `~`.
 //!
 //! ```
 //! use rustnative_core::wire::WireNode;
@@ -31,15 +58,15 @@
 //! assert_eq!(back, markup);
 //! ```
 
-use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::accessibility::{AccessibilityInfo, AccessibilityRole};
 use crate::command::CommandId;
 use crate::control::Control;
-use crate::input::Cursor;
+use crate::identity::NodeId;
+use crate::input::{Cursor, GesturePolicy, InputInterest};
 use crate::layout::{ColumnStyle, GridStyle, LayoutStyle, RowStyle};
 use crate::node::Node;
 use crate::virtualization::VirtualListStyle;
@@ -148,57 +175,180 @@ pub struct WireNode {
     /// Its shared identity's key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_id: Option<String>,
+    /// The advanced input it wants delivered (`L3-RP10`).
+    #[serde(default, skip_serializing_if = "WireInput::is_none")]
+    pub input: WireInput,
 }
 
 const fn one() -> f32 {
     1.0
 }
 
+/// A node's [`InputInterest`] as data: the input it wants delivered, and
+/// who wins a gesture conflict.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WireInput {
+    /// The kinds of input it wants, each named once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wants: Vec<WireWant>,
+    /// Who wins a gesture conflict.
+    #[serde(default)]
+    pub policy: WireGesturePolicy,
+}
+
+/// One kind of input a node can want delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireWant {
+    /// Pointer events.
+    Pointer,
+    /// Wheel and trackpad scrolling.
+    Wheel,
+    /// Recognized gestures.
+    Gestures,
+    /// Drops.
+    DropTarget,
+    /// Gamepad input.
+    Gamepad,
+}
+
+/// [`GesturePolicy`] as data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireGesturePolicy {
+    /// [`GesturePolicy::Exclusive`].
+    #[default]
+    Exclusive,
+    /// [`GesturePolicy::DeferToHost`].
+    DeferToHost,
+    /// [`GesturePolicy::Simultaneous`].
+    Simultaneous,
+}
+
+impl WireInput {
+    fn of(input: InputInterest) -> Self {
+        let wants = [
+            (input.wants_pointer(), WireWant::Pointer),
+            (input.wants_wheel(), WireWant::Wheel),
+            (input.wants_gestures(), WireWant::Gestures),
+            (input.wants_drop(), WireWant::DropTarget),
+            (input.wants_gamepad(), WireWant::Gamepad),
+        ]
+        .into_iter()
+        .filter_map(|(wanted, want)| wanted.then_some(want))
+        .collect();
+        let policy = match input.policy() {
+            GesturePolicy::Exclusive => WireGesturePolicy::Exclusive,
+            GesturePolicy::DeferToHost => WireGesturePolicy::DeferToHost,
+            GesturePolicy::Simultaneous => WireGesturePolicy::Simultaneous,
+        };
+        Self { wants, policy }
+    }
+
+    fn interest(&self) -> InputInterest {
+        let input = InputInterest::new().gesture_policy(match self.policy {
+            WireGesturePolicy::Exclusive => GesturePolicy::Exclusive,
+            WireGesturePolicy::DeferToHost => GesturePolicy::DeferToHost,
+            WireGesturePolicy::Simultaneous => GesturePolicy::Simultaneous,
+        });
+        self.wants.iter().fold(input, |input, want| match want {
+            WireWant::Pointer => input.pointer(),
+            WireWant::Wheel => input.wheel(),
+            WireWant::Gestures => input.gestures(),
+            WireWant::DropTarget => input.drop_target(),
+            WireWant::Gamepad => input.gamepad(),
+        })
+    }
+
+    fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A node's key on the wire: its local key, prefixed `owner~` when a
 /// component (not the root) owns it, so an event naming it finds the same
-/// node when it comes back (see [`node_id`]).
+/// node when it comes back (see [`WireKeys`]). Two nodes always get two
+/// keys: a local key that could be read as something else (one with a
+/// `~`, or one starting with `#`, the form of a node without a key) is
+/// escaped with a leading `~` (`L3-RP10`).
 #[must_use]
-pub fn key_of(id: crate::identity::NodeId) -> String {
-    let local = id.local_key().unwrap_or_else(|| format!("#{}", id.get()));
+pub fn key_of(id: NodeId) -> String {
+    let local = match id.local_key() {
+        Some(key) if key.contains('~') || key.starts_with('#') => format!("~{key}"),
+        Some(key) => key,
+        None => format!("#{}", id.get()),
+    };
     match id.owner() {
         Some(owner) => format!("{}~{local}", owner.get()),
         None => local,
     }
 }
 
-/// The node a wire key names ([`key_of`]'s inverse).
-#[must_use]
-pub fn node_id(key: &str) -> crate::identity::NodeId {
-    use crate::identity::{ComponentId, NodeId};
-    if let Some((owner, local)) = key.split_once('~') {
-        if let Ok(owner) = owner.parse::<u64>() {
-            return NodeId::scoped(ComponentId::from_raw(owner), NodeId::from_key(local));
-        }
-    }
-    NodeId::from_key(key)
+/// The keys of the nodes a peer was sent ([`key_of`]), and the nodes they
+/// name: what an event from that peer is resolved against (`L3-F33`).
+///
+/// A key the peer was not sent names nothing — it is neither parsed into
+/// an identity nor interned — so a peer can address exactly the nodes it
+/// was shown, and sending made-up keys costs the receiver nothing.
+///
+/// <!-- single-syntax: the example is about wire keys, which are the same for a tree from either syntax -->
+/// ```
+/// use rustnative_core::wire::{WireKeys, key_of};
+/// use rustnative_core::Node;
+///
+/// let button = Node::button("add", "Add");
+/// let add = button.id();
+/// let tree = Node::column("list", [button]);
+/// let keys = WireKeys::of(&tree);
+/// assert_eq!(keys.node(&key_of(add)), Some(add));
+/// assert_eq!(keys.node("7~approve"), None, "never sent");
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WireKeys {
+    nodes: HashMap<String, NodeId>,
 }
 
-/// A command id for a name read off the wire. Command ids are
-/// `&'static str`; each distinct name is kept once for the life of the
-/// process.
-fn command(name: &str) -> CommandId {
-    static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let mut names =
-        NAMES.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner);
-    let name = if let Some(existing) = names.get(name) {
-        *existing
-    } else {
-        // ponytail: a leaked name per distinct command, bounded by the
-        // commands an application declares; a server sending unbounded new
-        // names would grow it, so refuse more than a few thousand.
-        if names.len() > 4096 {
-            return CommandId::new("rustnative.wire.too-many-commands");
-        }
-        let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
-        names.insert(leaked);
-        leaked
-    };
-    CommandId::new(name)
+impl WireKeys {
+    /// The keys of `tree` and every node in it.
+    #[must_use]
+    pub fn of(tree: &Node) -> Self {
+        let mut nodes = HashMap::new();
+        tree.visit(&mut |node, _, _| {
+            nodes.insert(key_of(node.id()), node.id());
+        });
+        Self { nodes }
+    }
+
+    /// The node `key` names, if the peer was sent it.
+    #[must_use]
+    pub fn node(&self, key: &str) -> Option<NodeId> {
+        self.nodes.get(key).copied()
+    }
+
+    /// How many keys there are.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Whether there are none (nothing was sent yet).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+}
+
+/// Lets a tree read off a wire bind its nodes to `commands`. Every command
+/// a component declares is accepted when it is declared; this is for an
+/// application that receives server-rendered nodes bound to a command
+/// before anything has declared it.
+pub fn accept_commands(commands: &[CommandId]) {
+    crate::command::accept_off_wire(commands);
+}
+
+/// The command `name` read off a wire names, if this process accepts it.
+fn command(name: &str) -> Option<CommandId> {
+    crate::command::accepted_off_wire(name)
 }
 
 impl WireNode {
@@ -247,12 +397,23 @@ impl WireNode {
             command: node.command().map(|command| command.name().to_owned()),
             cursor: node.cursor(),
             shared_id: node.shared_id().map(key_of),
+            input: WireInput::of(node.input()),
         }
     }
 
-    /// The node this describes.
+    /// The node this describes, with no host content: a `Foreign` kind
+    /// becomes an empty native surface (see the [module documentation](self)).
     #[must_use]
     pub fn into_node(self) -> Node {
+        self.into_node_allowing(&[])
+    }
+
+    /// The node this describes, where a `Foreign` kind becomes a foreign
+    /// node only if `foreign` lists it: exactly, or by a listed prefix
+    /// ending in `*` (`"rustnative.web:https://docs.example.com/*"`). Every
+    /// other kind becomes an empty native surface.
+    #[must_use]
+    pub fn into_node_allowing(self, foreign: &[&str]) -> Node {
         let key = self.key.as_str();
         let layout = self.layout;
         let mut node = match self.content {
@@ -263,9 +424,19 @@ impl WireNode {
             WireKind::Control { control } => Node::control_with_layout(key, control, layout),
             WireKind::Canvas => Node::canvas(key, crate::graphics::DrawList::default(), layout),
             WireKind::Surface => Node::native_surface(key, layout),
-            WireKind::Foreign { foreign } => Node::foreign(key, foreign, layout),
+            WireKind::Foreign { foreign: kind } => {
+                let allowed = foreign.iter().any(|allowed| match allowed.strip_suffix('*') {
+                    Some(prefix) => kind.starts_with(prefix),
+                    None => *allowed == kind,
+                });
+                if allowed {
+                    Node::foreign(key, kind, layout)
+                } else {
+                    Node::native_surface(key, layout)
+                }
+            }
             WireKind::Column { style, grid, children } => {
-                let children = children.into_iter().map(Self::into_node);
+                let children = children.into_iter().map(|child| child.into_node_allowing(foreign));
                 match (grid, self.virtualization) {
                     (Some(grid), _) => Node::grid(key, grid, layout, children),
                     (None, Some(list)) => {
@@ -275,7 +446,7 @@ impl WireNode {
                 }
             }
             WireKind::Row { style, children } => {
-                let children = children.into_iter().map(Self::into_node);
+                let children = children.into_iter().map(|child| child.into_node_allowing(foreign));
                 match self.virtualization {
                     Some(list) => Node::virtual_list_with_layout(key, list, layout, children),
                     None => Node::row_with_layout(key, children, layout, style),
@@ -306,8 +477,8 @@ impl WireNode {
         if let Some(index) = self.item_index {
             node = node.with_item_index(index);
         }
-        if let Some(name) = self.command {
-            node = node.with_command(command(&name));
+        if let Some(command) = self.command.as_deref().and_then(command) {
+            node = node.with_command(command);
         }
         if let Some(cursor) = self.cursor {
             node = node.with_cursor(cursor);
@@ -315,6 +486,106 @@ impl WireNode {
         if let Some(shared) = self.shared_id {
             node = node.with_shared_id(shared);
         }
+        if !self.input.is_none() {
+            node = node.with_input(self.input.interest());
+        }
         node
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::InputInterest;
+    use crate::layout::LayoutStyle;
+
+    fn through_json(node: &Node) -> WireNode {
+        serde_json::from_str(&serde_json::to_string(&WireNode::from_node(node)).unwrap()).unwrap()
+    }
+
+    // L3-RP3
+    #[test]
+    fn junk_command_names_never_displace_a_real_one() {
+        accept_commands(&[CommandId::new("app.save")]);
+        let before = crate::command::accepted_count();
+        for index in 0..5_000 {
+            let junk = Node::button("junk", "x").with_command(CommandId::new("seed"));
+            let mut wire = WireNode::from_node(&junk);
+            wire.command = Some(format!("junk-{index}"));
+            drop(wire.into_node());
+        }
+        assert_eq!(crate::command::accepted_count(), before, "no name off the wire was kept");
+        let real = Node::button("save", "Save").with_command(CommandId::new("app.save"));
+        let back = through_json(&real).into_node();
+        assert_eq!(back.command().map(CommandId::name), Some("app.save"));
+        let undeclared = Node::button("x", "X").with_command(CommandId::new("app.never-declared"));
+        assert_eq!(through_json(&undeclared).into_node().command(), None);
+    }
+
+    // L3-RP10
+    #[test]
+    fn input_interest_survives_the_wire() {
+        let canvas =
+            Node::canvas("pad", crate::graphics::DrawList::default(), LayoutStyle::default())
+                .with_input(InputInterest::new().pointer().wheel().gamepad());
+        let back = through_json(&canvas).into_node();
+        assert_eq!(back.input(), canvas.input());
+        assert_eq!(back, canvas);
+    }
+
+    // L3-RP10 (P3)
+    #[test]
+    fn a_root_key_shaped_like_a_scoped_one_keeps_its_identity() {
+        let id = crate::identity::NodeId::from_key("12~total");
+        assert_eq!(id.owner(), None);
+        let scoped = crate::identity::NodeId::scoped(
+            crate::identity::ComponentId::from_raw(12),
+            crate::identity::NodeId::from_key("total"),
+        );
+        assert_ne!(key_of(id), key_of(scoped), "two nodes, two keys");
+        let hashed = crate::identity::NodeId::from_key("#3");
+        let tree = Node::column("12~total", [Node::label("#3", "")]);
+        let keys = WireKeys::of(&tree);
+        assert_eq!(keys.node(&key_of(id)), Some(id));
+        assert_eq!(keys.node(&key_of(hashed)), Some(hashed));
+        assert_eq!(keys.node("12~total"), None, "the scoped reading names nothing sent");
+    }
+
+    // L3-F34
+    #[test]
+    fn a_foreign_kind_from_a_wire_is_not_instantiated() {
+        for kind in ["rustnative.web:https://evil.example/", "rustnative.camera:0"] {
+            let wire = WireNode::from_node(&Node::foreign("host", kind, LayoutStyle::default()));
+            let node = wire.clone().into_node();
+            assert_eq!(node.foreign_kind(), None, "{kind} became host content");
+            assert_eq!(
+                wire.clone().into_node_allowing(&["rustnative.camera:1"]).foreign_kind(),
+                None
+            );
+            assert_eq!(wire.into_node_allowing(&[kind]).foreign_kind(), Some(kind), "allowed");
+        }
+        let docs = WireNode::from_node(&Node::foreign(
+            "help",
+            "rustnative.web:https://docs.example.com/a",
+            LayoutStyle::default(),
+        ));
+        assert!(
+            docs.into_node_allowing(&["rustnative.web:https://docs.example.com/*"])
+                .foreign_kind()
+                .is_some()
+        );
+    }
+
+    // L3-F33
+    #[test]
+    fn keys_a_peer_was_never_sent_intern_nothing() {
+        let tree = Node::column("form", [Node::button("approve", "Approve").disabled(true)]);
+        let keys = WireKeys::of(&tree);
+        let before = crate::identity::NodeId::interned_keys();
+        for index in 0..2_000 {
+            assert_eq!(keys.node(&format!("{index}~never-sent-{index}")), None);
+        }
+        let grown = crate::identity::NodeId::interned_keys() - before;
+        assert!(grown < 10, "a peer grew this thread's interner by {grown} keys");
     }
 }

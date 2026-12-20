@@ -63,9 +63,13 @@ use std::rc::Rc;
 /// intentional: a component's local key is the only part an application
 /// author has to reason about, while the runtime-assigned global identity is
 /// what backends and reconciliation actually key native/tree state by.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
+///
+/// A `NodeId` is neither serialized nor deserialized (`L3-F15`): its key
+/// half indexes this thread's interner, so the same number names a
+/// different key — or none — in another process or on another thread.
+/// What crosses a boundary is a key ([`crate::wire::key_of`], or a
+/// recording's `NodeRef`), resolved against the receiving side's tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(u128);
 
 thread_local! {
@@ -373,6 +377,12 @@ impl NodeId {
         Self::lookup_key(key) == Some(self)
     }
 
+    /// The identity whose raw value is `raw` ([`Self::get`]'s inverse), for
+    /// reading back one this process printed.
+    pub(crate) const fn from_raw_value(raw: u128) -> Self {
+        Self(raw)
+    }
+
     /// How many keys this thread's interner holds now — bounded by the
     /// keys mounted trees use plus those interned since the last sweep, for
     /// a long-lived server to watch.
@@ -399,6 +409,22 @@ impl NodeId {
     /// throughout this module.
     pub(crate) const fn scoped(owner: ComponentId, local: Self) -> Self {
         Self(((owner.0 as u128) << 64) | (local.0 & (u64::MAX as u128)))
+    }
+
+    /// The identity the component tree gives node `key` rendered by
+    /// `owner` — the bare key for the root component, the key scoped to
+    /// `owner` otherwise. For a renderer that must name a node before the
+    /// tree does (a server rendering a page's islands).
+    ///
+    /// ```
+    /// use rustnative_core::{ComponentId, NodeId};
+    ///
+    /// assert_eq!(NodeId::in_component(ComponentId::ROOT, "save"), NodeId::from_key("save"));
+    /// ```
+    #[must_use]
+    pub fn in_component(owner: ComponentId, key: &str) -> Self {
+        let local = Self::from_key(key);
+        if owner == ComponentId::ROOT { local } else { Self::scoped(owner, local) }
     }
 
     /// The key this node was created with — the component-local part of its
@@ -462,8 +488,10 @@ impl ComponentId {
         self.0
     }
 
-    /// The identity with raw value `raw`, as [`Self::get`] gave it (for a
-    /// node key that crossed the wire; see `crate::wire`).
+    /// The identity with raw value `raw`, as [`Self::get`] gave it — for
+    /// tests: a key off a wire is resolved against the keys sent
+    /// ([`crate::wire::WireKeys`]), never parsed back into an identity.
+    #[cfg(test)]
     pub(crate) const fn from_raw(raw: u64) -> Self {
         Self(raw)
     }
@@ -752,5 +780,48 @@ mod tests {
     fn window_id_allocator_panics_instead_of_wrapping_on_exhaustion() {
         let mut counter = u64::MAX;
         let _ = WindowId::next(&mut counter);
+    }
+
+    // L3-F15
+    #[test]
+    fn a_node_id_cannot_be_serialized_or_deserialized() {
+        use std::marker::PhantomData;
+        // Autoref specialization: the first method applies only when the
+        // bound holds.
+        struct Probe<T>(PhantomData<T>);
+        #[allow(dead_code, reason = "a probe pair: only the answer that applies is called")]
+        trait Serializable {
+            fn serializable(&self) -> bool {
+                true
+            }
+        }
+        impl<T: serde::Serialize> Serializable for Probe<T> {}
+        #[allow(dead_code, reason = "a probe pair: only the answer that applies is called")]
+        trait NotSerializable {
+            fn serializable(&self) -> bool {
+                false
+            }
+        }
+        impl<T> NotSerializable for &Probe<T> {}
+        struct Back<T>(PhantomData<T>);
+        #[allow(dead_code, reason = "a probe pair: only the answer that applies is called")]
+        trait Deserializable {
+            fn deserializable(&self) -> bool {
+                true
+            }
+        }
+        impl<T: serde::de::DeserializeOwned> Deserializable for Back<T> {}
+        #[allow(dead_code, reason = "a probe pair: only the answer that applies is called")]
+        trait NotDeserializable {
+            fn deserializable(&self) -> bool {
+                false
+            }
+        }
+        impl<T> NotDeserializable for &Back<T> {}
+        assert!(
+            !(&Probe::<NodeId>(PhantomData)).serializable(),
+            "a NodeId means nothing elsewhere"
+        );
+        assert!(!(&Back::<NodeId>(PhantomData)).deserializable());
     }
 }

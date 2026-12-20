@@ -256,7 +256,8 @@ fn a_scrolled_virtual_list_reaches_the_server_as_its_range() {
         "event": "visible_range_changed", "target": "rows", "first": 40, "last_exclusive": 62,
     }))
     .unwrap();
-    let event = wire.clone().into_event().unwrap();
+    let sent = rustnative_core::wire::WireKeys::of(&Node::column("rows", []));
+    let event = wire.clone().into_event(&sent).unwrap();
     assert_eq!(
         event,
         Event::VisibleRangeChanged {
@@ -292,12 +293,14 @@ fn a_virtual_elements_action_reaches_the_server() {
         "event": "accessibility_action", "target": "chart", "element": "q2", "action": "invoke",
     }))
     .unwrap();
-    let event = wire.clone().into_event().unwrap();
+    let sent = rustnative_core::wire::WireKeys::of(&Node::label("chart", ""));
+    let q2 = NodeId::from_key("q2");
+    let event = wire.clone().into_event(&sent).unwrap();
     assert_eq!(
         event,
         Event::AccessibilityAction {
             target: NodeId::from_key("chart"),
-            element: Some(NodeId::from_key("q2")),
+            element: Some(q2),
             action: AccessibleAction::Invoke,
         }
     );
@@ -306,7 +309,12 @@ fn a_virtual_elements_action_reaches_the_server() {
         "event": "accessibility_action", "target": "chart", "element": "q2", "action": "dance",
     }))
     .unwrap();
-    assert_eq!(unknown.into_event(), None, "an action this side does not know is dropped");
+    assert_eq!(unknown.into_event(&sent), None, "an action this side does not know is dropped");
+    let unseen: WireEvent = serde_json::from_value(json!({
+        "event": "accessibility_action", "target": "chart", "element": "never-a-key", "action": "invoke",
+    }))
+    .unwrap();
+    assert_eq!(unseen.into_event(&sent), None, "an element no node has names nothing");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -807,5 +815,62 @@ async fn a_foreign_or_tampered_seal_with_ones_own_id_is_refused() {
 fn an_oversized_wire_key_is_dropped() {
     use rustnative_sync::live::WireEvent;
     let event = WireEvent::Click { target: "k".repeat(64 * 1024) };
-    assert_eq!(event.into_event(), None);
+    assert_eq!(event.into_event(&rustnative_core::wire::WireKeys::default()), None);
+}
+
+// L3-F33: an event names a node the session sent, or nothing.
+#[test]
+fn an_event_for_a_key_the_session_never_sent_is_dropped() {
+    use rustnative_sync::live::WireEvent;
+    let sent =
+        rustnative_core::wire::WireKeys::of(&Node::column("form", [Node::button("save", "Save")]));
+    let before = NodeId::interned_keys();
+    for target in ["approve", "7~approve", "#12", "~save"] {
+        let event = WireEvent::Click { target: target.to_owned() };
+        assert_eq!(event.into_event(&sent), None, "{target}");
+        let key = WireEvent::KeyDown {
+            target: Some(target.to_owned()),
+            key: rustnative_core::KeyCode::Enter,
+            modifiers: rustnative_core::KeyModifiers::default(),
+        };
+        assert_eq!(key.into_event(&sent), None, "{target}");
+    }
+    assert_eq!(NodeId::interned_keys(), before, "nothing was interned");
+    let save = WireEvent::Click { target: "save".to_owned() };
+    assert_eq!(save.into_event(&sent), Some(Event::Click { target: NodeId::from_key("save") }));
+}
+
+// L3-F33: a peer that floods a session with events for targets it was
+// never sent grows nothing — resolving a key off the wire never interns
+// (or pins) it, so the thread's interner keeps its size.
+#[test]
+fn fifty_thousand_events_to_unknown_targets_leave_the_interner_as_it_was() {
+    use rustnative_sync::live::WireEvent;
+    let sent =
+        rustnative_core::wire::WireKeys::of(&Node::column("form", [Node::button("save", "Save")]));
+    let before = NodeId::interned_keys();
+    for index in 0..50_000 {
+        let unknown = format!("{index}~flood-{index}");
+        let event = match index % 4 {
+            0 => WireEvent::Click { target: unknown },
+            1 => WireEvent::KeyDown {
+                target: Some(unknown),
+                key: rustnative_core::KeyCode::Enter,
+                modifiers: rustnative_core::KeyModifiers::default(),
+            },
+            // A known node, an element no node was ever given.
+            2 => WireEvent::AccessibilityAction {
+                target: "save".to_owned(),
+                element: unknown,
+                action: "invoke".to_owned(),
+            },
+            _ => WireEvent::AccessibilityAction {
+                target: unknown.clone(),
+                element: unknown,
+                action: "invoke".to_owned(),
+            },
+        };
+        assert_eq!(event.into_event(&sent), None, "event {index}");
+    }
+    assert_eq!(NodeId::interned_keys(), before, "the flood interned keys");
 }

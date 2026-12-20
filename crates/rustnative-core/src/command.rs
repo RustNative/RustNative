@@ -32,6 +32,38 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::event::{KeyCode, KeyModifiers};
 use crate::identity::ComponentId;
 
+/// The command names this process accepts off a wire, each kept once for
+/// the life of the process: the commands its components have declared and
+/// the ones [`crate::wire::accept_commands`] named. A bounded set — the
+/// commands an application has — never names a peer sent (`L3-RP3`).
+fn accepted() -> std::sync::MutexGuard<'static, std::collections::HashSet<&'static str>> {
+    static NAMES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<&'static str>>> =
+        std::sync::OnceLock::new();
+    NAMES
+        .get_or_init(std::sync::Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Accepts `commands` as names a tree read off a wire may bind to.
+pub(crate) fn accept_off_wire(commands: &[CommandId]) {
+    let mut names = accepted();
+    for command in commands {
+        names.insert(command.name());
+    }
+}
+
+/// How many command names are accepted off a wire.
+#[cfg(test)]
+pub(crate) fn accepted_count() -> usize {
+    accepted().len()
+}
+
+/// The accepted command named `name`, if any.
+pub(crate) fn accepted_off_wire(name: &str) -> Option<CommandId> {
+    accepted().get(name).map(|name| CommandId::new(name))
+}
+
 /// A command's identity: a stable, namespaced name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CommandId(&'static str);
@@ -316,6 +348,8 @@ impl CommandRegistry {
         self.owned.entry(owner).or_default().push(id);
         self.unplaced.push(owner);
         if !self.first.contains_key(&id) {
+            // A declared command may be named by a tree read off a wire.
+            accept_off_wire(&[id]);
             self.first.insert(id, self.next);
             self.order.insert(self.next, id);
             self.next += 1;

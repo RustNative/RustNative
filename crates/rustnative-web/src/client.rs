@@ -655,11 +655,7 @@ struct RenderMarks {
 /// same scoping `ComponentTree` applies to every node a component renders.
 #[must_use]
 pub fn global_id(owner: ComponentId, key: &str) -> NodeId {
-    if owner == ComponentId::ROOT {
-        NodeId::from_key(key)
-    } else {
-        rustnative_core::wire::node_id(&format!("{}~{key}", owner.get()))
-    }
+    NodeId::in_component(owner, key)
 }
 
 /// What a page's interactive subtree needs in the browser.

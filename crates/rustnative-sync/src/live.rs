@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use rustnative_core::wire::{WireNode, node_id};
+use rustnative_core::wire::{WireKeys, WireNode};
 use rustnative_core::{Component, ComponentTree, Event, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -178,10 +178,13 @@ impl WireEvent {
         })
     }
 
-    /// The server-side event; `None` for an action this side does not know,
-    /// or a key or name longer than [`MAX_WIRE_KEY`].
+    /// The server-side event, its target resolved against `keys`, the keys
+    /// of the tree this session sent; `None` for a target it was not sent
+    /// (nothing is interned for one, `L3-F33`), an element no node has, an
+    /// action this side does not know, or a key or name longer than
+    /// [`MAX_WIRE_KEY`].
     #[must_use]
-    pub fn into_event(self) -> Option<Event> {
+    pub fn into_event(self, keys: &WireKeys) -> Option<Event> {
         let names: &[&str] = match &self {
             Self::Click { target }
             | Self::TextChanged { target, .. }
@@ -194,28 +197,34 @@ impl WireEvent {
         if names.iter().any(|name| name.len() > MAX_WIRE_KEY) {
             return None;
         }
+        let node = |target: &str| keys.node(target);
         Some(match self {
-            Self::Click { target } => Event::Click { target: node_id(&target) },
+            Self::Click { target } => Event::Click { target: node(&target)? },
             Self::TextChanged { target, value } => {
-                Event::TextChanged { target: node_id(&target), value }
+                Event::TextChanged { target: node(&target)?, value }
             }
-            Self::Toggled { target, on } => Event::Toggled { target: node_id(&target), on },
+            Self::Toggled { target, on } => Event::Toggled { target: node(&target)?, on },
             Self::ValueChanged { target, value } => {
-                Event::ValueChanged { target: node_id(&target), value }
+                Event::ValueChanged { target: node(&target)?, value }
             }
             Self::VisibleRangeChanged { target, first, last_exclusive } => {
                 Event::VisibleRangeChanged {
-                    target: node_id(&target),
+                    target: node(&target)?,
                     range: rustnative_core::VirtualRange { first, last_exclusive },
                 }
             }
             Self::KeyDown { target, key, modifiers } => {
-                Event::KeyDown { target: target.as_deref().map(node_id), key, modifiers }
+                let target = match target {
+                    Some(target) => Some(node(&target)?),
+                    None => None,
+                };
+                Event::KeyDown { target, key, modifiers }
             }
             Self::AccessibilityAction { target, element, action } => Event::AccessibilityAction {
-                target: node_id(&target),
-                // A virtual element's id is its key, unscoped.
-                element: Some(rustnative_core::NodeId::from_key(&element)),
+                target: node(&target)?,
+                // A virtual element's id is its key, unscoped; a key no
+                // node was ever given names no element.
+                element: Some(rustnative_core::NodeId::lookup_key(&element)?),
                 action: action_from_name(&action)?,
             },
         })
@@ -723,7 +732,7 @@ fn root_snapshot(tree: &ComponentTree) -> Option<Value> {
 /// Feeds a browser's host facts to the session's tree, as a native backend
 /// feeds its own: the window's size classes, the safe area, and the sizes of
 /// the nodes a component reads.
-fn apply_host(tree: &mut ComponentTree, facts: HostFacts) {
+fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts) {
     use rustnative_core::environment::{SizeClasses, keys};
     let (width, height) = facts.viewport;
     tree.set_environment(&keys::SIZE_CLASS, SizeClasses::of(width, height));
@@ -732,12 +741,9 @@ fn apply_host(tree: &mut ComponentTree, facts: HostFacts) {
         &keys::SAFE_AREA,
         rustnative_core::EdgeInsets::logical(top, end, bottom, start),
     );
-    tree.report_sizes(
-        facts
-            .sizes
-            .into_iter()
-            .map(|(key, width, height)| (node_id(&key), rustnative_core::Size::new(width, height))),
-    );
+    tree.report_sizes(facts.sizes.into_iter().filter_map(|(key, width, height)| {
+        Some((keys.node(&key)?, rustnative_core::Size::new(width, height)))
+    }));
 }
 
 /// One session's thread: owns the tree, applies events, pumps tasks, and
@@ -754,6 +760,11 @@ fn run_session<A: LiveApp>(
         reason = "a render error is kept in the tree's `last_render_error`, which the snapshot reports"
     )]
     let _ = tree.render();
+    // The keys of the tree last sent (at first, the one about to be): what
+    // an event from the client may name. Kept across a reconnect, so an
+    // event the client resends still finds its node.
+    let mut keyed = tree.view();
+    let mut keys = WireKeys::of(&keyed);
     let mut outbound: Option<async_mpsc::UnboundedSender<ServerFrame>> = None;
     let mut attached = 0;
     let mut browser: Option<(BrowserEncoding, Value)> = None;
@@ -770,7 +781,7 @@ fn run_session<A: LiveApp>(
                 if sequence > acknowledged {
                     // An action this side does not know is acknowledged and
                     // dropped, so the client stops resending it.
-                    match event.into_event() {
+                    match event.into_event(&keys) {
                         // A shortcut goes to its command, routed from focus;
                         // a key no command takes is an ordinary key event.
                         Some(Event::KeyDown { target, key, modifiers })
@@ -783,7 +794,7 @@ fn run_session<A: LiveApp>(
                     acknowledged = sequence;
                 }
             }
-            Ok(Command::Host(facts)) => apply_host(&mut tree, facts),
+            Ok(Command::Host(facts)) => apply_host(&mut tree, &keys, facts),
             Ok(Command::Attach(attachment, sender, encoding)) => {
                 attached = attachment;
                 outbound = Some(sender);
@@ -833,6 +844,10 @@ fn run_session<A: LiveApp>(
         // A browser resolves declarations itself: it gets the unresolved
         // view.
         let view = if browser.is_some() { tree.unresolved_view() } else { tree.view() };
+        if keyed != view {
+            keys = WireKeys::of(&view);
+            keyed = view.clone();
+        }
         if last.as_ref() != Some(&view) {
             if let Some(sender) = &outbound {
                 let snapshot = root_snapshot(&tree);
@@ -1874,12 +1889,18 @@ mod tests {
         let watched: Vec<String> =
             tree.watched_nodes().into_iter().map(rustnative_core::wire::key_of).collect();
         assert_eq!(watched, ["panel"], "the browser is told what to measure");
+        let keys = rustnative_core::wire::WireKeys::of(&tree.view());
         apply_host(
             &mut tree,
+            &keys,
             HostFacts {
                 viewport: (1280, 800),
                 safe_area: (24, 0, 0, 16),
-                sizes: vec![("panel".to_owned(), 1000, 300)],
+                sizes: vec![
+                    ("panel".to_owned(), 1000, 300),
+                    // A key the session never sent is not measured.
+                    ("7~never-sent".to_owned(), 5, 5),
+                ],
             },
         );
         assert_eq!(arrangement(&tree), "roomy", "the container decides by its own size");
