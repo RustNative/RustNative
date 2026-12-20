@@ -249,14 +249,30 @@ pub fn to_linear(color: Color) -> [f64; 3] {
     [decode(color.red), decode(color.green), decode(color.blue)]
 }
 
-/// Splits `text` on commas outside parentheses.
+/// Splits `text` on `separator` outside parentheses, brackets, and quoted
+/// strings (with `\` escaping inside a string) — so `"A;B"` or `"A, B"`
+/// stays one part (`L1-F5`'s shape, for declaration blocks and value
+/// lists).
 #[allow(clippy::string_slice, reason = "every index comes from `char_indices`")]
 pub(crate) fn split_top_level(text: &str, separator: char) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut depth = 0_i32;
     let mut start = 0;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
     for (index, character) in text.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == open {
+                quote = None;
+            }
+            continue;
+        }
         match character {
+            '"' | '\'' => quote = Some(character),
             '(' | '[' => depth += 1,
             ')' | ']' => depth -= 1,
             c if c == separator && depth == 0 => {
@@ -313,14 +329,25 @@ fn color_mix(spans: &Spans, arguments: &str, depth: usize) -> Result<ParsedColor
         (None, Some(p2)) => (1.0 - p2, p2),
         (None, None) => (0.5, 0.5),
     };
+    // CSS Color 5: the weights are normalised to sum to 100%, and a sum
+    // under 100% multiplies the result's alpha by it; a zero sum is invalid.
+    let total = p1 + p2;
+    if total <= 0.0 {
+        return Err(spans.error(
+            arguments,
+            format!("`color-mix({arguments})`: the two percentages cannot both be 0%"),
+        ));
+    }
+    let (p1, p2, alpha) = (p1 / total, p2 / total, total.min(1.0));
     let transparent = ParsedColor::Literal(Color::rgba(0, 0, 0, 0));
     match (first, second) {
         (ParsedColor::Token(name), other) if other == transparent => {
-            let percent = u8::try_from(round_to_i32(p1 * 100.0).clamp(0, 100)).unwrap_or(100);
+            let percent =
+                u8::try_from(round_to_i32(p1 * alpha * 100.0).clamp(0, 100)).unwrap_or(100);
             Ok(ParsedColor::Faded(name, percent))
         }
         (ParsedColor::Literal(a), ParsedColor::Literal(b)) => {
-            Ok(ParsedColor::Literal(mix(a, b, p1, p2, space_name == "oklab")))
+            Ok(ParsedColor::Literal(mix(a, b, p1, p2, alpha, space_name == "oklab")))
         }
         _ => Err(spans.error(
             arguments,
@@ -330,9 +357,9 @@ fn color_mix(spans: &Spans, arguments: &str, depth: usize) -> Result<ParsedColor
     }
 }
 
-fn mix(a: Color, b: Color, p1: f64, p2: f64, oklab: bool) -> Color {
-    let total = p1 + p2;
-    let (p1, p2) = if total > 0.0 { (p1 / total, p2 / total) } else { (0.5, 0.5) };
+/// `a` and `b` mixed with weights `p1` and `p2` (summing to 1), premultiplied,
+/// with the result's alpha multiplied by `multiplier` (CSS Color 5).
+fn mix(a: Color, b: Color, p1: f64, p2: f64, multiplier: f64, oklab: bool) -> Color {
     let (alpha_a, alpha_b) = (f64::from(a.alpha) / 255.0, f64::from(b.alpha) / 255.0);
     let alpha = alpha_a * p1 + alpha_b * p2;
     let space = |color: Color| {
@@ -350,6 +377,7 @@ fn mix(a: Color, b: Color, p1: f64, p2: f64, oklab: bool) -> Color {
             0.0
         }
     });
+    let alpha = alpha * multiplier;
     if oklab {
         from_linear(oklab_to_linear_srgb(mixed), alpha)
     } else {

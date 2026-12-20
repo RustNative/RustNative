@@ -166,6 +166,10 @@ pub fn value(value: &StyleValue, krate: &TokenStream) -> TokenStream {
 /// `sources` names the class or declaration each came from (one per
 /// declaration, or empty when unknown); `declared` says the set was
 /// written as declarations rather than classes.
+///
+/// # Panics
+///
+/// When `sources` is neither empty nor one per declaration.
 #[must_use]
 pub fn declaration_set(
     declarations: &[ConditionalDeclaration],
@@ -185,7 +189,14 @@ pub fn declaration_set(
             declaration: #path::Declaration { property: #property, value: #value },
         })
     });
-    let sources = if sources.len() == count { sources } else { &[] };
+    // One source per declaration, or none: anything else is a caller's
+    // bug, and silently dropping the provenance would hide it (`L1-F15`).
+    // In a proc macro this panic is a compile error.
+    assert!(
+        sources.is_empty() || sources.len() == count,
+        "{} sources for {count} declarations",
+        sources.len()
+    );
     let source_count = sources.len();
     let kind = if declared { quote!(Declarations) } else { quote!(Classes) };
     quote!({

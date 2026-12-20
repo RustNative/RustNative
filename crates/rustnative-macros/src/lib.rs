@@ -201,38 +201,28 @@ fn style_macro(input: proc_macro2::TokenStream, kind: Kind) -> proc_macro2::Toke
         }
     };
     let text = literal.value();
-    let resolve = |text: &str| match kind {
-        Kind::Classes => vocabulary.resolve_classes(text),
-        Kind::Declarations => vocabulary.resolve_declarations(text),
+    let resolved = match kind {
+        Kind::Classes => vocabulary.resolve_classes_sourced(&text),
+        Kind::Declarations => vocabulary.resolve_declarations_sourced(&text),
     };
-    let declarations = match resolve(&text) {
-        Ok(declarations) => declarations,
+    let resolved = match resolved {
+        Ok(resolved) => resolved,
         Err(problems) => {
             // `Literal::subspan` is unstable, so every problem points at the
             // string; each names the class (or declaration) it is about.
             return problems.iter().map(|problem| error(span, &problem.message)).collect();
         }
     };
-    // An unavailable property fails the build for the target whose
-    // backend cannot realize it, at the class that set it (2.14).
-    let pieces: Vec<String> = match kind {
-        Kind::Classes => text.split_whitespace().map(str::to_owned).collect(),
-        Kind::Declarations => text
-            .split(';')
-            .map(str::trim)
-            .filter(|piece| !piece.is_empty())
-            .map(str::to_owned)
-            .collect(),
-    };
     // Each declaration's provenance: the class (or declaration) it came
-    // from, for the inspector (`PLAN.md` Milestone 44, `C18-2`).
-    let sources: Vec<String> = pieces
+    // from, for the inspector (`PLAN.md` Milestone 44, `C18-2`) — one per
+    // declaration by construction, from the same split that lowered it
+    // (`L1-F15`).
+    // The resolver's ranges are of this text, at character boundaries.
+    let sources: Vec<String> = resolved
         .iter()
-        .flat_map(|piece| {
-            let count = resolve(piece).map_or(0, |declarations| declarations.len());
-            std::iter::repeat_n(piece.clone(), count)
-        })
+        .map(|(_, range)| text.get(range.clone()).unwrap_or_default().to_owned())
         .collect();
+    let declarations: Vec<_> = resolved.into_iter().map(|(declaration, _)| declaration).collect();
     // Which backends to check against. A project that declares its targets
     // (`[style] targets` in `rustnative.toml`) is checked against exactly
     // those, whatever machine compiles it — a server-rendered web project
@@ -244,10 +234,9 @@ fn style_macro(input: proc_macro2::TokenStream, kind: Kind) -> proc_macro2::Toke
         Ok(targets) => targets,
         Err(message) => return error(span, &message),
     };
-    let unavailable = pieces.iter().flat_map(|piece| {
-        let declarations = resolve(piece).unwrap_or_default();
+    let unavailable = declarations.iter().zip(&sources).flat_map(|(declaration, piece)| {
         let targets = &targets;
-        declarations.into_iter().flat_map(move |declaration| {
+        {
             let property = declaration.declaration.property;
             // "No shadow" is realized by every backend.
             let nothing = matches!(&declaration.declaration.value, StyleValue::Shadow(layers) if layers.is_empty());
@@ -266,7 +255,7 @@ fn style_macro(input: proc_macro2::TokenStream, kind: Kind) -> proc_macro2::Toke
                 }
                 _ => None,
             })
-        })
+        }
     });
     let unavailable: Vec<_> = unavailable.collect();
     let tracking = file.map(|path| {

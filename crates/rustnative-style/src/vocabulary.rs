@@ -22,6 +22,7 @@ use crate::model::{
 use crate::sheet::{self, Item, StyleError, UtilityItem};
 use crate::token_table::TokenTable;
 use crate::value::{parse_value, token_kind, type_token};
+use std::ops::Range;
 
 /// [`parse_value`], with its reason as the message the vocabulary composes
 /// into its own (the class or declaration carries the range).
@@ -76,7 +77,7 @@ pub struct Vocabulary {
     cleared: Vec<String>,
     /// Project tokens whose value is a reference, with where each is, to
     /// check once every token is known (`L1-F21`).
-    references: Vec<(String, std::ops::Range<usize>)>,
+    references: Vec<(String, Range<usize>)>,
 }
 
 static DEFAULTS: LazyLock<Vocabulary> = LazyLock::new(|| {
@@ -374,12 +375,35 @@ impl Vocabulary {
         &self,
         input: &str,
     ) -> Result<Vec<ConditionalDeclaration>, Vec<StyleError>> {
+        Ok(self
+            .resolve_classes_sourced(input)?
+            .into_iter()
+            .map(|(declaration, _)| declaration)
+            .collect())
+    }
+
+    /// [`Self::resolve_classes`], with the range in `input` of the class
+    /// each declaration came from — its provenance, by construction one per
+    /// declaration (`L1-F15`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve_classes`].
+    pub fn resolve_classes_sourced(
+        &self,
+        input: &str,
+    ) -> Result<Vec<(ConditionalDeclaration, Range<usize>)>, Vec<StyleError>> {
         let mut out = Vec::new();
         let mut errors = Vec::new();
         for (start, class) in words(input) {
+            let range = start..start + class.len();
             match self.class(class) {
-                Ok(mut declarations) => out.append(&mut declarations),
-                Err(message) => errors.push(StyleError::new(message, start..start + class.len())),
+                Ok(declarations) => {
+                    out.extend(
+                        declarations.into_iter().map(|declaration| (declaration, range.clone())),
+                    );
+                }
+                Err(message) => errors.push(StyleError::new(message, range)),
             }
         }
         if errors.is_empty() { Ok(out) } else { Err(errors) }
@@ -394,6 +418,24 @@ impl Vocabulary {
         &self,
         input: &str,
     ) -> Result<Vec<ConditionalDeclaration>, Vec<StyleError>> {
+        Ok(self
+            .resolve_declarations_sourced(input)?
+            .into_iter()
+            .map(|(declaration, _)| declaration)
+            .collect())
+    }
+
+    /// [`Self::resolve_declarations`], with the range in `input` of the
+    /// declaration each lowered one came from. A `;` inside a quoted string
+    /// or parentheses does not end a declaration.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve_declarations`].
+    pub fn resolve_declarations_sourced(
+        &self,
+        input: &str,
+    ) -> Result<Vec<(ConditionalDeclaration, Range<usize>)>, Vec<StyleError>> {
         let mut out = Vec::new();
         let mut errors = Vec::new();
         let mut offset = 0;
@@ -412,7 +454,11 @@ impl Vocabulary {
                 continue;
             };
             match self.declaration(name.trim(), value.trim()) {
-                Ok(mut declarations) => out.append(&mut declarations),
+                Ok(declarations) => {
+                    out.extend(
+                        declarations.into_iter().map(|declaration| (declaration, range.clone())),
+                    );
+                }
                 Err(message) => errors.push(StyleError::new(message, range)),
             }
         }

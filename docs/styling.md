@@ -49,8 +49,11 @@ all of a node's sets in one class. A state weighs most, as upstream's state
 selectors outweigh its media queries (`hover:bg-blue md:bg-red` is blue when
 hovered at `md`) and a native state style is painted over the node's own, so
 a state declaration also wins over a later set's stateless one.
-`crates/rustnative-web/tests/precedence.rs` checks every pair of variants,
-written both ways round, in a browser against the native resolver.
+`crates/rustnative-web/tests/precedence.rs` checks every pair of variants
+that can hold together — every variant `Vocabulary::variant_names` lists
+(states, breakpoints, scheme, direction, motion, pointer, custom variants),
+an arbitrary `min-[…]:`, and stacked variants across slots — written both
+ways round, in a browser against the native resolver.
 
 Where this differs from Tailwind CSS v4: two classes under the same condition
 are ordered by where they are written (upstream sorts them by property and

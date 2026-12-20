@@ -122,3 +122,14 @@ static ONE: [ConditionalDeclaration; 1] = [ConditionalDeclaration {
 fn sources_that_are_not_one_per_declaration_are_refused() {
     let _set = DeclarationSet::from_sources(&ONE, &["a", "b"], SetKind::Classes);
 }
+
+// L1-F15 / L1-F5 shape (fix round 1): a `;` inside a quoted value does not
+// end its declaration, and each lowered declaration knows the text it came
+// from.
+#[test]
+fn a_quoted_semicolon_stays_in_its_declaration() {
+    let text = "font-family: \"A;B\", serif; padding-top: 4px";
+    let lowered = Vocabulary::defaults().resolve_declarations_sourced(text).unwrap();
+    let sources: Vec<&str> = lowered.iter().map(|(_, range)| &text[range.clone()]).collect();
+    assert_eq!(sources, ["font-family: \"A;B\", serif", "padding-top: 4px"]);
+}

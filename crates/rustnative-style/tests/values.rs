@@ -92,3 +92,25 @@ fn arbitrary_font_values_and_underscores_say_what_they_are() {
     let message = refused("mx-auto");
     assert!(message.contains("automatic margin"), "{message}");
 }
+
+// L1-F11 (fix round 1): `color-mix` weights are normalised as CSS Color 5
+// says — a sum under 100% scales the alpha, a zero sum is invalid, and a
+// faded token's percentage is its normalised weight.
+#[test]
+fn color_mix_weights_follow_css_normalisation() {
+    use rustnative_style::Color;
+    use rustnative_style::color::{ParsedColor, parse_color};
+    assert_eq!(
+        parse_color("color-mix(in srgb, #f00 25%, #00f 25%)").unwrap(),
+        ParsedColor::Literal(Color::rgba(128, 0, 128, 128))
+    );
+    assert!(parse_color("color-mix(in srgb, #f00 0%, #00f 0%)").is_err());
+    assert_eq!(
+        parse_color("color-mix(in oklab, var(--color-blue-500) 80%, transparent 40%)").unwrap(),
+        ParsedColor::Faded("color-blue-500".to_owned(), 67)
+    );
+    assert_eq!(
+        parse_color("color-mix(in oklab, var(--color-blue-500) 25%, transparent)").unwrap(),
+        ParsedColor::Faded("color-blue-500".to_owned(), 25)
+    );
+}

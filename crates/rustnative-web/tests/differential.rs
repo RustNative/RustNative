@@ -59,6 +59,12 @@ fn texts() -> Vec<(ValueKind, &'static str, String)> {
         "oklch(50% 0.05 90 / 0.5)",
         "color-mix(in srgb, #ff0000 25%, #0000ff)",
         "color-mix(in srgb, red, blue)",
+        // CSS Color 5 normalisation: a sum under 100% scales the alpha, a
+        // sum over 100% is normalised, and both 0% is invalid.
+        "color-mix(in srgb, #ff0000 25%, #0000ff 25%)",
+        "color-mix(in srgb, #ff0000 80%, #0000ff 40%)",
+        "color-mix(in srgb, #ff0000 0%, #0000ff 0%)",
+        "color-mix(in oklab, #ff0000 30%, transparent 30%)",
         "transparent",
         "white",
         "black",
