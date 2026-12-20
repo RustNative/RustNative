@@ -25,11 +25,17 @@ rustnative bindgen counter.ril --lang rust     # the implementation shims
 The implementing crate's `build.rs` calls `rustnative_interop::generate_rust`,
 implements each service's trait, and calls `export_<library>!`. The shims
 contain every failure at the boundary — a panic, a call from the wrong thread,
-a stale handle, invalid UTF-8 — as a status code with a message, never a
-crash; an event handler that calls back into the instance raising it gets
-`BUSY` rather than a deadlock. A service whose every method is owner-affine
-may hold a `!Send` model (a component tree); one with an `[thread = any]`
-method must be `Send`.
+a stale or freed handle, invalid UTF-8 — as a status code with a message,
+never a crash. An event's handlers run once the call that raised it returns,
+so a handler may call back into the instance; `off_<event>` (in C#, disposing
+what `On<Event>` returned) removes one. `[thread = any]` calls from several
+threads wait their turn. A call that panics leaves its instance `POISONED`:
+every later call is refused until it is freed. Names any target language
+could not compile (its keywords, two names its binding would spell alike) are
+refused by the description's parser. A service whose every method is
+owner-affine may hold a `!Send` model (a component tree), and freeing it from
+another thread (a .NET finalizer) leaves the drop to its owner thread; one
+with an `[thread = any]` method must be `Send`.
 
 ## Rung 2: the host's loop
 

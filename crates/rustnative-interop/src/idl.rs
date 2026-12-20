@@ -25,9 +25,15 @@
 //! - **threading**: `[thread = owner]` (the default) — callable only on the
 //!   thread that created the instance, checked on every call;
 //!   `[thread = any]` — callable from any thread (the instance is
-//!   serialized by the handle table);
-//! - **events**: callbacks the host registers, invoked on the thread that
-//!   caused them.
+//!   serialized by the handle table: a call waits while another thread is
+//!   in one); `free` may be called from any thread;
+//! - **events**: callbacks the host registers (and unregisters), invoked
+//!   on the thread that raised them as soon as the call that raised them
+//!   returns, so a handler may call back into the instance;
+//! - **names**: every name must compile in every generated language, so
+//!   the keywords of C, C++, C#, and Rust are refused, as is the `rn_`
+//!   prefix (the generated code's own), and two names that the bindings
+//!   would spell alike ([`check_names`]).
 
 use std::fmt;
 
@@ -205,8 +211,156 @@ struct Parser {
 
 fn is_ident(name: &str) -> bool {
     let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The keywords of every language a binding is generated in — C (to C23),
+/// C++ (the header is `extern "C"` for it too), C#, and Rust (with its
+/// reserved words) — and `stdint.h`'s types (L5-F19): one word per line of
+/// `keywords.txt`, which is data rather than code.
+const KEYWORDS: &str = include_str!("keywords.txt");
+
+/// Whether `name` is one of [`KEYWORDS`].
+fn is_keyword(name: &str) -> bool {
+    KEYWORDS.lines().any(|line| !line.starts_with('#') && line.trim() == name)
+}
+
+/// The types the generated C# names unqualified: a service or parameter
+/// of the same name would shadow one.
+const CSHARP_TYPES: &[&str] = &[
+    "Action",
+    "ArgumentNullException",
+    "Array",
+    "CallingConvention",
+    "Delegate",
+    "DllImport",
+    "Encoding",
+    "Exception",
+    "GC",
+    "IDisposable",
+    "IntPtr",
+    "InteropException",
+    "List",
+    "Marshal",
+    "Native",
+    "Subscription",
+    "System",
+    "UnmanagedFunctionPointer",
+];
+
+/// What a declared name is, for [`reserved`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Declared {
+    Library,
+    Service,
+    Method,
+    Event,
+    Param,
+}
+
+/// Why `name`, declared as `kind`, cannot be used, if it cannot.
+fn reserved(name: &str, kind: Declared) -> Option<String> {
+    let keyword = is_keyword;
+    if keyword(name) || (kind == Declared::Service && keyword(&name.to_ascii_lowercase())) {
+        return Some(format!("`{name}` is a keyword in a language a binding is generated in"));
+    }
+    if matches!(kind, Declared::Service | Declared::Param) && CSHARP_TYPES.contains(&name) {
+        return Some(format!("`{name}` would hide a type the C# binding uses"));
+    }
+    // A C# method is called by name beside `Native.…`, `IntPtr.Zero`, and
+    // `GC.…` in its class.
+    if kind == Declared::Method && ["Native", "IntPtr", "GC"].contains(&pascal(name).as_str()) {
+        return Some(format!("`{name}` would hide a type the C# binding uses"));
+    }
+    if name.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("rn_")) {
+        return Some(format!("`{name}`: the `rn_` prefix is the generated code's own"));
+    }
+    None
+}
+
+/// `name` in `PascalCase`, as C# spells a method or event: `foo_bar` →
+/// `FooBar`.
+#[must_use]
+pub fn pascal(name: &str) -> String {
+    name.split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The first pair of names the bindings would spell alike, or `None` —
+/// L5-F19's collisions, each of which would fail to compile in one
+/// language: two C symbols the same (`Foo` + `bar_baz` and `Foo_bar` +
+/// `baz`), two type names the same (`Foo` + `FooEvents`), two services
+/// differing only in case (one Rust static and macro metavariable each),
+/// two members of a C# class spelled alike (`foo_bar` and `fooBar`, or a
+/// method `dispose` beside `Dispose`, or one named as its class).
+#[must_use]
+pub fn check_names(idl: &Idl) -> Option<String> {
+    fn first_repeat(names: Vec<String>) -> Option<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        names.into_iter().find(|name| !seen.insert(name.clone()))
+    }
+    let library = &idl.library;
+    let upper = library.to_ascii_uppercase();
+    let mut symbols: Vec<String> = [
+        "OK",
+        "PANICKED",
+        "WRONG_THREAD",
+        "INVALID_HANDLE",
+        "INVALID_ARGUMENT",
+        "BUSY",
+        "POISONED",
+        "H",
+    ]
+    .iter()
+    .map(|name| format!("{upper}_{name}"))
+    .chain([format!("{library}_last_error"), format!("{library}_string_free")])
+    .collect();
+    let mut types = vec![];
+    let mut services = vec![];
+    for service in &idl.services {
+        let name = &service.name;
+        services.push(name.to_ascii_lowercase());
+        types.extend([name.clone(), format!("{name}Events"), format!("{name}Instance")]);
+        let symbol = |member: &str| format!("{library}_{name}_{member}");
+        symbols.extend([format!("{library}_{name}"), symbol("new"), symbol("free")]);
+        let mut members = vec![name.clone(), "Dispose".to_owned(), "Finalize".to_owned()];
+        members.extend(
+            ["ToString", "Equals", "GetHashCode", "GetType", "MemberwiseClone", "ReferenceEquals"]
+                .map(str::to_owned),
+        );
+        for method in &service.methods {
+            symbols.push(symbol(&method.name));
+            members.push(pascal(&method.name));
+        }
+        for event in &service.events {
+            symbols.extend([
+                symbol(&format!("on_{}", event.name)),
+                symbol(&format!("off_{}", event.name)),
+                symbol(&format!("{}_fn", event.name)),
+            ]);
+            members.push(format!("On{}", pascal(&event.name)));
+            types.push(format!("{name}{}Fn", pascal(&event.name)));
+        }
+        if let Some(member) = first_repeat(members) {
+            return Some(format!("service `{name}` has two members C# spells `{member}`"));
+        }
+    }
+    if let Some(service) = first_repeat(services) {
+        return Some(format!("two services differ only in case: `{service}`"));
+    }
+    if let Some(name) = first_repeat(types) {
+        return Some(format!("two generated types are named `{name}`"));
+    }
+    first_repeat(symbols).map(|symbol| format!("two C names are `{symbol}`"))
 }
 
 impl Parser {
@@ -285,8 +439,19 @@ impl Parser {
                 self.position += 1;
                 Ok(name)
             }
-            _ => self.error(format!("expected {what}")),
+            _ => self.error(format!("expected {what} (a letter, then letters, digits, and `_`)")),
         }
+    }
+
+    /// A name the description declares: an identifier every target
+    /// language can use.
+    fn name(&mut self, what: &str, kind: Declared) -> Result<String, IdlError> {
+        let name = self.ident(what)?;
+        if let Some(problem) = reserved(&name, kind) {
+            self.position -= 1;
+            return self.error(problem);
+        }
+        Ok(name)
     }
 
     fn keyword(&mut self, keyword: &str) -> bool {
@@ -321,9 +486,9 @@ impl Parser {
         if !self.keyword("library") {
             return self.error("a description starts with `library <name>;`");
         }
-        let library = self.ident("the library name")?;
+        let library = self.name("the library name", Declared::Library)?;
         self.punct(';')?;
-        let mut services = Vec::new();
+        let mut idl = Idl { library, services: Vec::new() };
         loop {
             let doc = self.docs();
             if self.peek().is_none() {
@@ -332,14 +497,13 @@ impl Parser {
             if !self.keyword("service") {
                 return self.error("expected `service`");
             }
-            services.push(self.service(doc)?);
+            idl.services.push(self.service(doc)?);
+            if let Some(problem) = check_names(&idl) {
+                self.position -= 1;
+                return self.error(problem);
+            }
         }
-        let mut names: Vec<&str> = services.iter().map(|service| service.name.as_str()).collect();
-        names.sort_unstable();
-        if names.windows(2).any(|pair| pair[0] == pair[1]) {
-            return self.error("two services have the same name");
-        }
-        Ok(Idl { library, services })
+        Ok(idl)
     }
 
     fn threading(&mut self) -> Result<Option<Threading>, IdlError> {
@@ -368,7 +532,7 @@ impl Parser {
                     break;
                 }
             }
-            let name = self.ident("a parameter name")?;
+            let name = self.name("a parameter name", Declared::Param)?;
             self.punct(':')?;
             let ty = self.ty()?;
             if params.iter().any(|param: &Param| param.name == name) {
@@ -389,7 +553,7 @@ impl Parser {
     }
 
     fn service(&mut self, doc: Vec<String>) -> Result<Service, IdlError> {
-        let name = self.ident("the service name")?;
+        let name = self.name("the service name", Declared::Service)?;
         let threading = self.threading()?.unwrap_or_default();
         self.punct('{')?;
         let mut service = Service {
@@ -415,8 +579,11 @@ impl Parser {
                 service.constructor = self.params()?;
                 self.punct(';')?;
             } else if self.keyword("fn") {
-                let name = self.ident("a method name")?;
-                if name == "free" || name.starts_with("on_") {
+                let name = self.name("a method name", Declared::Method)?;
+                if ["free", "new"].contains(&name.as_str())
+                    || name.starts_with("on_")
+                    || name.starts_with("off_")
+                {
                     return self.error(format!("`{name}` is reserved for the generated binding"));
                 }
                 self.punct('(')?;
@@ -445,10 +612,13 @@ impl Parser {
                 }
                 service.methods.push(Method { name, receiver, params, returns, threading, doc });
             } else if self.keyword("event") {
-                let name = self.ident("an event name")?;
+                let name = self.name("an event name", Declared::Event)?;
                 self.punct('(')?;
                 let params = self.params()?;
                 self.punct(';')?;
+                if service.events.iter().any(|event| event.name == name) {
+                    return self.error(format!("event `{name}` is declared twice"));
+                }
                 service.events.push(Event { name, params, doc });
             } else {
                 return self.error("expected `new`, `fn`, `event`, or `}`");
@@ -490,5 +660,78 @@ mod tests {
         assert!(error.message.contains("not a type"), "{error}");
         let error = parse_idl("library x;\nservice S {\n    fn f(&self);\n}\n").unwrap_err();
         assert!(error.message.contains("no `new(…)`"), "{error}");
+    }
+
+    fn refusal(source: &str) -> String {
+        parse_idl(source).map_or_else(|error| error.message, |_| String::new())
+    }
+
+    // L5-F19: a name any target language cannot compile is refused here.
+    #[test]
+    fn names_every_binding_cannot_compile_are_refused() {
+        for (declaration, wanted) in [
+            ("fn f(&self, ref: u32);", "keyword"),
+            ("fn f(&self, match: u32);", "keyword"),
+            ("fn f(&self, default: u32);", "keyword"),
+            ("fn f(&self, object: u32);", "keyword"),
+            ("fn lock(&self);", "keyword"),
+            ("fn f(&self, rn_this: u32);", "`rn_`"),
+            ("fn f(&self, IntPtr: u32);", "C# binding"),
+            ("fn native(&self);", "C# binding"),
+            ("fn dispose(&self);", "Dispose"),
+            ("fn s(&self);", "`S`"),
+            ("fn foo_bar(&self);\n    fn fooBar(&self);", "FooBar"),
+            ("event e();\n    event e();", "declared twice"),
+            ("fn new(&self);", "keyword"),
+            ("fn off_e(&self);", "reserved"),
+            ("fn f(&self, _x: u32);", "expected a parameter name"),
+        ] {
+            let source = format!("library x;\nservice S {{\n    new();\n    {declaration}\n}}\n");
+            let message = refusal(&source);
+            assert!(message.contains(wanted), "{declaration}: {message:?}");
+        }
+        for (services, wanted) in [
+            ("service Foo { new(); }\nservice FOO { new(); }", "only in case"),
+            ("service Foo { new(); }\nservice FooEvents { new(); }", "FooEvents"),
+            (
+                "service Foo { new(); fn bar_baz(&self); }\nservice Foo_bar { new(); fn baz(&self); }",
+                "x_Foo_bar_baz",
+            ),
+            ("service Crate { new(); }", "keyword"),
+            ("service Array { new(); }", "C# binding"),
+        ] {
+            let message = refusal(&format!("library x;\n{services}\n"));
+            assert!(message.contains(wanted), "{services}: {message:?}");
+        }
+        assert_eq!(
+            refusal("library ok;\nservice Counter { new(); fn value(&self, value: u32); }"),
+            ""
+        );
+    }
+
+    // Task 2.3 (IDL): the parser is not recursive, so it has no depth to
+    // limit; it is total — any input is a description or an error.
+    #[test]
+    fn any_input_parses_or_is_refused_without_panicking() {
+        let pieces = [
+            "library", "service", "new", "fn", "event", "x", "S", "&", "mut", "self", "(", ")",
+            "{", "}", "[", "]", "thread", "=", "any", ";", ",", ":", "->", "u32", "string", "///",
+            "//", "\n", " ", "\u{e9}", "_",
+        ];
+        let mut seed = 0x9e37_79b9_u32;
+        for _ in 0..20_000 {
+            let length = (seed % 40) as usize;
+            let source: String = (0..length)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    pieces[seed as usize % pieces.len()]
+                })
+                .collect();
+            if let Ok(idl) = parse_idl(&source) {
+                assert!(check_names(&idl).is_none(), "{source:?}");
+            }
+        }
     }
 }

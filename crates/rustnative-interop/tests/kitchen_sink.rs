@@ -1,0 +1,406 @@
+//! Task 4.4 (L5d): the kitchen-sink description — every type, receiver,
+//! threading, and event shape — generated, snapshotted, compiled strictly,
+//! and driven through its C ABI the way a host would misuse it.
+//!
+//! The generated Rust is `snapshots/kitchen_sink.rs`, included here, so this
+//! file compiling under the workspace's `-D warnings` is the Rust binding's
+//! strict compile. `RUSTNATIVE_BLESS=1` rewrites the snapshots.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    unsafe_code,
+    reason = "a test of an FFI surface: it calls the exported functions as a C host does"
+)]
+
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+
+use rustnative_interop::runtime::status;
+
+mod sink {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    include!("snapshots/kitchen_sink.rs");
+
+    pub struct MixedImpl {
+        total: u64,
+    }
+
+    impl Mixed for MixedImpl {
+        fn new(_: bool, _: i32, count: u32, _: i64, _: u64, _: f64, _: &str) -> Self {
+            Self { total: u64::from(count) }
+        }
+        fn echo_bool(&self, value: bool) -> bool {
+            value
+        }
+        fn echo_i32(&self, value: i32) -> i32 {
+            value
+        }
+        fn echo_u32(&self, value: u32) -> u32 {
+            value
+        }
+        fn echo_i64(&self, value: i64) -> i64 {
+            value
+        }
+        fn echo_u64(&self, value: u64) -> u64 {
+            value
+        }
+        fn echo_f64(&self, value: f64) -> f64 {
+            value
+        }
+        fn echo_string(&self, value: &str) -> String {
+            value.to_owned()
+        }
+        fn bump(&mut self, _events: &MixedEvents) -> u64 {
+            self.total += 1;
+            self.total
+        }
+        fn total(&self) -> u64 {
+            self.total
+        }
+        fn fire(&mut self, label: &str, flag: bool, events: &MixedEvents) {
+            events.fired(label, flag, 7);
+            events.empty();
+        }
+        fn explode(&mut self, _events: &MixedEvents) {
+            self.total = u64::MAX;
+            panic!("half-changed");
+        }
+    }
+
+    /// Not `Send`: an owner-only service may hold anything.
+    pub struct LocalImpl {
+        name: Rc<RefCell<String>>,
+    }
+
+    impl Local for LocalImpl {
+        fn new() -> Self {
+            Self { name: Rc::new(RefCell::new("local".to_owned())) }
+        }
+        fn label(&self) -> String {
+            self.name.borrow().clone()
+        }
+        fn rename(&mut self, name: &str, events: &LocalEvents) {
+            name.clone_into(&mut *self.name.borrow_mut());
+            events.renamed(name);
+        }
+    }
+
+    export_sink!(MixedImpl, LocalImpl);
+}
+
+use sink::*;
+
+fn snapshots() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("snapshots")
+}
+
+fn kitchen_sink() -> rustnative_interop::Idl {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("kitchen_sink.ril");
+    rustnative_interop::parse_idl(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// L5d.3: every exported function contains a panic (`runtime::guard`, which
+/// is `catch_unwind`), except the two that cannot panic: `last_error` reads
+/// its slot with `try_with`, and `string_free` only frees a string the library
+/// returned.
+#[test]
+fn every_export_but_two_runs_under_the_unwind_guard() {
+    let shims = rustnative_interop::generate::rust(&kitchen_sink());
+    let mut unguarded = Vec::new();
+    let mut exports = 0;
+    for export in shims.split("extern \"C\" fn ").skip(1) {
+        let name: String =
+            export.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        let (_, body) = export.split_once("{\n").unwrap();
+        if name.starts_with("sink_") {
+            exports += 1;
+            if !body.trim_start().starts_with("::rustnative_interop::runtime::guard(") {
+                unguarded.push(name);
+            }
+        }
+    }
+    assert_eq!(exports, 25, "{shims}");
+    assert_eq!(unguarded, ["sink_last_error", "sink_string_free"]);
+}
+
+/// L5d.6: the ABI is snapshotted, so a change to it is a reviewed diff.
+#[test]
+fn the_generated_bindings_match_their_snapshots() {
+    let idl = kitchen_sink();
+    let bless = std::env::var("RUSTNATIVE_BLESS").is_ok_and(|value| value == "1");
+    for (file, text) in [
+        ("kitchen_sink.h", rustnative_interop::generate::c(&idl)),
+        ("kitchen_sink.cs", rustnative_interop::generate::csharp(&idl)),
+        ("kitchen_sink.rs", rustnative_interop::generate::rust(&idl)),
+    ] {
+        let path = snapshots().join(file);
+        if bless {
+            std::fs::write(&path, &text).unwrap();
+        }
+        let committed = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+        assert!(committed == text, "{file} changed: rerun with RUSTNATIVE_BLESS=1 and review");
+    }
+}
+
+fn new_mixed() -> u64 {
+    let label = CString::new("sink").unwrap();
+    let mut handle = 0;
+    // SAFETY: a valid string and out-pointer.
+    let code = unsafe { sink_Mixed_new(1, -2, 3, -4, 5, 6.5, label.as_ptr(), &raw mut handle) };
+    assert_eq!(code, status::OK);
+    handle
+}
+
+fn last_error() -> String {
+    // SAFETY: this thread's live message.
+    unsafe { CStr::from_ptr(sink_last_error()) }.to_string_lossy().into_owned()
+}
+
+#[test]
+fn every_type_round_trips_and_strings_are_owned_by_the_caller() {
+    let handle = new_mixed();
+    let (mut flag, mut small, mut count, mut big, mut huge, mut ratio) = (0, 0, 0, 0, 0, 0.0);
+    // SAFETY: valid out-pointers throughout.
+    unsafe {
+        assert_eq!(sink_Mixed_echo_bool(handle, 1, &raw mut flag), status::OK);
+        assert_eq!(sink_Mixed_echo_i32(handle, i32::MIN, &raw mut small), status::OK);
+        assert_eq!(sink_Mixed_echo_u32(handle, u32::MAX, &raw mut count), status::OK);
+        assert_eq!(sink_Mixed_echo_i64(handle, i64::MIN, &raw mut big), status::OK);
+        assert_eq!(sink_Mixed_echo_u64(handle, u64::MAX, &raw mut huge), status::OK);
+        assert_eq!(sink_Mixed_echo_f64(handle, -0.25, &raw mut ratio), status::OK);
+    }
+    assert_eq!((flag, small, count, big, huge), (1, i32::MIN, u32::MAX, i64::MIN, u64::MAX));
+    assert!((ratio + 0.25_f64).abs() < f64::EPSILON);
+    let text = CString::new("Zählwerk").unwrap();
+    let mut echoed: *mut c_char = std::ptr::null_mut();
+    // SAFETY: a valid string and out-pointer; the result is freed once.
+    unsafe {
+        assert_eq!(sink_Mixed_echo_string(handle, text.as_ptr(), &raw mut echoed), status::OK);
+        assert_eq!(CStr::from_ptr(echoed).to_str().unwrap(), "Zählwerk");
+        sink_string_free(echoed);
+        // Null and invalid UTF-8 are refused, never read as something else.
+        assert_eq!(
+            sink_Mixed_echo_string(handle, std::ptr::null(), &raw mut echoed),
+            status::INVALID_ARGUMENT
+        );
+        let invalid = [0xff_u8, 0];
+        assert_eq!(
+            sink_Mixed_echo_string(handle, invalid.as_ptr().cast(), &raw mut echoed),
+            status::INVALID_ARGUMENT
+        );
+        assert_eq!(sink_Mixed_total(handle, std::ptr::null_mut()), status::INVALID_ARGUMENT);
+    }
+    assert_eq!(sink_Mixed_free(handle), status::OK);
+}
+
+/// L5d.4: double-destroy and use-after-destroy are error codes.
+#[test]
+fn a_freed_handle_is_refused_every_time() {
+    let handle = new_mixed();
+    assert_eq!(sink_Mixed_free(handle), status::OK);
+    assert_eq!(sink_Mixed_free(handle), status::INVALID_HANDLE);
+    let mut total = 0;
+    // SAFETY: a valid out-pointer.
+    assert_eq!(unsafe { sink_Mixed_total(handle, &raw mut total) }, status::INVALID_HANDLE);
+    assert!(last_error().contains("not an instance"), "{}", last_error());
+    assert_eq!(sink_Mixed_free(0), status::INVALID_HANDLE);
+}
+
+/// L5d.7: owner-thread methods refuse other threads; `[thread = any]`
+/// methods from many threads are serialized, never `BUSY` (L5-F18).
+#[test]
+fn threads_follow_the_description() {
+    let handle = new_mixed();
+    let codes: Vec<(i32, i32)> = (0..8)
+        .map(|_| {
+            std::thread::spawn(move || {
+                let mut flag = 0;
+                // SAFETY: a valid out-pointer.
+                let wrong = unsafe { sink_Mixed_echo_bool(handle, 1, &raw mut flag) };
+                let mut worst = status::OK;
+                for _ in 0..2_000 {
+                    let mut total = 0;
+                    // SAFETY: a valid out-pointer.
+                    let code = unsafe { sink_Mixed_bump(handle, &raw mut total) };
+                    worst = worst.max(code);
+                }
+                (wrong, worst)
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    assert!(codes.iter().all(|&codes| codes == (status::WRONG_THREAD, status::OK)), "{codes:?}");
+    let mut total = 0;
+    // SAFETY: a valid out-pointer.
+    assert_eq!(unsafe { sink_Mixed_total(handle, &raw mut total) }, status::OK);
+    assert_eq!(total, 3 + 8 * 2_000);
+    // Freed from another thread: allowed, the value being `Send`.
+    assert_eq!(std::thread::spawn(move || sink_Mixed_free(handle)).join().unwrap(), status::OK);
+}
+
+static FIRED: AtomicU32 = AtomicU32::new(0);
+static READ_BACK: AtomicI32 = AtomicI32::new(-1);
+
+unsafe extern "C" fn on_fired(context: *mut c_void, label: *const c_char, flag: u8, count: u32) {
+    // SAFETY: the context is the handle this test registered with.
+    let handle = unsafe { *context.cast::<u64>() };
+    // SAFETY: the library passes a live NUL-terminated string.
+    let label = unsafe { CStr::from_ptr(label) }.to_str().unwrap();
+    assert_eq!((label, flag, count), ("bang", 1, 7));
+    // L5-F20: the handler reads the instance that raised the event.
+    let mut total = 0;
+    // SAFETY: a valid out-pointer.
+    READ_BACK.store(unsafe { sink_Mixed_total(handle, &raw mut total) }, Ordering::SeqCst);
+    FIRED.fetch_add(1, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn on_empty(_context: *mut c_void) {}
+
+/// L5-F20: a handler may call back into the instance; a handler can be
+/// removed; a panic poisons the instance rather than leaving it half-changed.
+#[test]
+fn events_run_after_the_call_and_can_be_removed_and_a_panic_poisons() {
+    let mut handle = new_mixed();
+    let context = (&raw mut handle).cast::<c_void>();
+    let label = CString::new("bang").unwrap();
+    assert_eq!(sink_Mixed_on_fired(handle, Some(on_fired), context), status::OK);
+    assert_eq!(sink_Mixed_on_empty(handle, Some(on_empty), context), status::OK);
+    assert_eq!(sink_Mixed_on_fired(handle, None, context), status::INVALID_ARGUMENT);
+    // SAFETY: a valid string.
+    assert_eq!(unsafe { sink_Mixed_fire(handle, label.as_ptr(), 1) }, status::OK);
+    assert_eq!((FIRED.load(Ordering::SeqCst), READ_BACK.load(Ordering::SeqCst)), (1, status::OK));
+    assert_eq!(sink_Mixed_off_fired(handle, Some(on_fired), context), status::OK);
+    assert_eq!(sink_Mixed_off_fired(handle, Some(on_fired), context), status::INVALID_ARGUMENT);
+    // SAFETY: a valid string.
+    assert_eq!(unsafe { sink_Mixed_fire(handle, label.as_ptr(), 1) }, status::OK);
+    assert_eq!(FIRED.load(Ordering::SeqCst), 1, "a removed handler is not called");
+
+    // SAFETY: no arguments to violate.
+    assert_eq!(unsafe { sink_Mixed_explode(handle) }, status::PANICKED);
+    assert!(last_error().contains("half-changed"), "{}", last_error());
+    let mut total = 0;
+    // SAFETY: a valid out-pointer.
+    assert_eq!(unsafe { sink_Mixed_total(handle, &raw mut total) }, status::POISONED);
+    assert_eq!(sink_Mixed_free(handle), status::OK);
+}
+
+/// An owner-only instance: other threads get `WRONG_THREAD` for calls, and
+/// a free from another thread (a .NET finalizer) ends the handle at once.
+#[test]
+fn an_owner_only_service_stays_on_its_thread() {
+    let mut handle = 0;
+    // SAFETY: a valid out-pointer.
+    assert_eq!(unsafe { sink_Local_new(&raw mut handle) }, status::OK);
+    let codes = std::thread::spawn(move || {
+        let mut label: *mut c_char = std::ptr::null_mut();
+        // SAFETY: a valid out-pointer.
+        (unsafe { sink_Local_label(handle, &raw mut label) }, sink_Local_free(handle))
+    })
+    .join()
+    .unwrap();
+    assert_eq!(codes, (status::WRONG_THREAD, status::OK));
+    let mut label: *mut c_char = std::ptr::null_mut();
+    // SAFETY: a valid out-pointer.
+    assert_eq!(unsafe { sink_Local_label(handle, &raw mut label) }, status::INVALID_HANDLE);
+    assert_eq!(sink_Local_free(handle), status::INVALID_HANDLE);
+}
+
+fn scratch(name: &str) -> PathBuf {
+    // Cargo's own scratch folder for integration tests (`target/tmp`).
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("interop-kitchen-sink").join(name);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::copy(snapshots().join("kitchen_sink.h"), directory.join("kitchen_sink.h")).unwrap();
+    std::fs::copy(snapshots().join("kitchen_sink.cs"), directory.join("kitchen_sink.cs")).unwrap();
+    std::fs::write(
+        directory.join("unit.c"),
+        "#include \"kitchen_sink.h\"\nint main(void) { return SINK_OK; }\n",
+    )
+    .unwrap();
+    directory
+}
+
+/// L5d.2: the header compiles warning-free as C11 and as C++ with MSVC.
+#[cfg(windows)]
+#[test]
+fn the_generated_header_compiles_strictly_with_msvc() {
+    let Some(compiler) = cc::windows_registry::find_tool("x86_64-pc-windows-msvc", "cl.exe") else {
+        eprintln!("skipped: MSVC (cl.exe) is not installed");
+        return;
+    };
+    let directory = scratch("msvc");
+    for language in [["/std:c11", "/TC"], ["/std:c++17", "/TP"]] {
+        let output = compiler
+            .to_command()
+            .current_dir(&directory)
+            .args(["/nologo", "/W4", "/WX", "/c", "/I."])
+            .args(language)
+            .arg("unit.c")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{language:?}:\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}
+
+/// L5d.2: the header compiles warning-free with the system C compiler, as
+/// C11 and C++, pedantic.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_generated_header_compiles_strictly_with_cc() {
+    let directory = scratch("cc");
+    for (compiler, language) in [("cc", "-std=c11"), ("c++", "-std=c++17")] {
+        let output = std::process::Command::new(compiler)
+            .current_dir(&directory)
+            .args(["-Wall", "-Wextra", "-Werror", "-pedantic", "-fsyntax-only", "-I."])
+            .arg(language)
+            .args(if compiler == "c++" { &["-x", "c++"][..] } else { &[][..] })
+            .arg("unit.c")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{compiler}:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// L5d.2: the C# binding compiles with warnings as errors — with the .NET
+/// Framework compiler every Windows machine has, and `dotnet` when present.
+#[cfg(windows)]
+#[test]
+fn the_generated_csharp_compiles_with_warnings_as_errors() {
+    let csc = Path::new(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+    if !csc.is_file() {
+        eprintln!("skipped: the .NET Framework compiler is not installed");
+        return;
+    }
+    let directory = scratch("csharp");
+    let output = std::process::Command::new(csc)
+        .current_dir(&directory)
+        .args([
+            "/nologo",
+            "/target:library",
+            "/warnaserror",
+            "/nowarn:1591",
+            "/doc:sink.xml",
+            "kitchen_sink.cs",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+}

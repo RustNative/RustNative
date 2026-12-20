@@ -22,6 +22,18 @@
 //! impl Counter for MyCounter { /* … */ }
 //! export_counter!(MyCounter);
 //! ```
+//!
+//! # Migration (layer solidity, U39)
+//!
+//! - The ABI gains `<library>_<Service>_off_<event>` and the status
+//!   `POISONED` (6); the C header's own parameter names start with `rn_`.
+//! - Events run after the call that raised them returns (a handler may
+//!   call back into the instance), and `free` may be called from any
+//!   thread; `[thread = any]` calls wait rather than return `BUSY`.
+//! - C#'s `On<Event>` returns an `IDisposable` that removes the handler,
+//!   and each class has a finalizer.
+//! - The parser refuses names a target language cannot compile, and the
+//!   `rn_` prefix: rename such a name in the `.ril` file.
 #![deny(missing_docs)]
 
 pub mod generate;

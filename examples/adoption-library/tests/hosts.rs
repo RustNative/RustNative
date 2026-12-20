@@ -122,6 +122,65 @@ fn a_c_program_drives_the_model_through_the_generated_header() {
     run(&directory.join("host"));
 }
 
+/// Task 4.4 (L5d.4, L5d.7): a C host that misuses the ABI — double and
+/// stale frees, use after free, a null out-pointer, a call and a free from
+/// a thread that does not own the instance — gets a status code for each.
+#[cfg(windows)]
+#[test]
+fn a_c_program_misusing_the_abi_gets_status_codes() {
+    let library = build_library();
+    let directory = scratch("misuse");
+    generate(&directory);
+    std::fs::copy(library.join("counter.dll"), directory.join("counter.dll")).unwrap();
+    let compiler = cc::windows_registry::find_tool("x86_64-pc-windows-msvc", "cl.exe")
+        .expect("MSVC (cl.exe) is installed — `rustnative doctor` reports it");
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("hosts").join("misuse.c");
+    let output = compiler
+        .to_command()
+        .current_dir(&directory)
+        .args(["/nologo", "/W4", "/WX", "/std:c11", "/I."])
+        .arg(&host)
+        .arg("/Fe:misuse.exe")
+        .arg(library.join("counter.dll.lib"))
+        .output()
+        .expect("cl runs");
+    assert!(
+        output.status.success(),
+        "the misuse host compiles warning-free:\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    run(&directory.join("misuse.exe"));
+}
+
+/// The same misuse host on Linux, under the address and undefined-behaviour
+/// sanitizers: every misuse is a status code and no
+/// sanitizer reports anything.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_c_program_misusing_the_abi_gets_status_codes() {
+    let library = build_library();
+    let directory = scratch("misuse");
+    generate(&directory);
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("hosts").join("misuse.c");
+    let output = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+        .current_dir(&directory)
+        .args(["-Wall", "-Wextra", "-Werror", "-pedantic", "-std=c11", "-g", "-I."])
+        .args(["-fsanitize=address,undefined", "-fno-sanitize-recover=all"])
+        .arg(&host)
+        .args(["-o", "misuse", "-pthread"])
+        .arg(format!("-L{}", library.display()))
+        .arg("-lcounter")
+        .arg(format!("-Wl,-rpath,{}", library.display()))
+        .output()
+        .expect("the C compiler runs (build-essential)");
+    assert!(
+        output.status.success(),
+        "the misuse host compiles warning-free:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    run(&directory.join("misuse"));
+}
+
 #[cfg(windows)]
 #[test]
 fn a_csharp_program_drives_the_model_through_the_generated_bindings() {

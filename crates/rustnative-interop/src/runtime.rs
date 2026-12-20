@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread::ThreadId;
 
 /// The codes every generated function returns.
@@ -27,9 +27,12 @@ pub mod status {
     pub const INVALID_HANDLE: i32 = 3;
     /// A null pointer where a value was required, or invalid UTF-8.
     pub const INVALID_ARGUMENT: i32 = 4;
-    /// The instance is in a call already (an event handler called back
-    /// into the instance that raised it).
+    /// The instance is in a call on this thread already: a host re-entered
+    /// it from inside a call. (A call from another thread waits instead.)
     pub const BUSY: i32 = 5;
+    /// An earlier call into the instance panicked, so its state may be
+    /// half-changed: every call but `free` is refused.
+    pub const POISONED: i32 = 6;
 }
 
 /// Which threads may call a method.
@@ -48,14 +51,18 @@ thread_local! {
 /// Records the message the library's `last_error` returns on this thread.
 pub fn set_last_error(message: &str) {
     let message = CString::new(message.replace('\0', " ")).unwrap_or_default();
-    LAST_ERROR.with(|slot| *slot.borrow_mut() = message);
+    // `try_with`: a call from a thread that is exiting must not panic
+    // across the boundary (L5d.3); its message is lost instead.
+    LAST_ERROR.try_with(|slot| *slot.borrow_mut() = message).unwrap_or(());
 }
 
 /// This thread's last error message, valid until the next failing call on
 /// this thread.
 #[must_use]
 pub fn last_error() -> *const c_char {
-    LAST_ERROR.with(|slot| slot.borrow().as_ptr())
+    // The one exported function not run under `guard`: nothing in it can
+    // panic (`try_with`, not `with`); on an exiting thread it is null.
+    LAST_ERROR.try_with(|slot| slot.borrow().as_ptr()).unwrap_or(std::ptr::null())
 }
 
 /// Runs a generated function's body, containing a panic and recording the
@@ -144,17 +151,101 @@ pub unsafe fn write<T>(out: *mut T, value: T) -> Result<(), (i32, String)> {
     Ok(())
 }
 
+/// Where an instance is: free to call, in a call on one thread, or kept
+/// but unusable because a call into it panicked (L5-F20).
+enum State<T> {
+    Idle(Box<T>),
+    InCall(ThreadId),
+    Poisoned(Box<T>),
+}
+
 struct Slot<T> {
-    value: Option<Box<T>>,
+    state: State<T>,
     owner: ThreadId,
 }
 
-/// Instances the host holds by handle. A call takes the instance out of
-/// the table for its duration, so an event handler that calls back into
-/// the same instance gets [`status::BUSY`] rather than a deadlock or an
-/// aliased `&mut`.
+/// A table entry that holds a [`Slot`].
+trait Entry<T> {
+    fn slot(&mut self) -> &mut Slot<T>;
+}
+
+impl<T> Entry<T> for Slot<T> {
+    fn slot(&mut self) -> &mut Slot<T> {
+        self
+    }
+}
+
+fn poisoned() -> (i32, String) {
+    fail(status::POISONED, "an earlier call into the instance panicked: free it")
+}
+
+fn reentrant() -> (i32, String) {
+    fail(status::BUSY, "the instance is in a call on this thread already")
+}
+
+fn stale(handle: u64) -> (i32, String) {
+    fail(status::INVALID_HANDLE, format!("{handle} is not an instance"))
+}
+
+fn wrong_thread() -> (i32, String) {
+    fail(status::WRONG_THREAD, "called from a thread that does not own the instance")
+}
+
+/// Takes the instance out of `slot` for a call on this thread, or says why
+/// not; `Ok(None)` when another thread is in a call.
+fn begin<T>(slot: &mut Slot<T>) -> Result<Option<Box<T>>, (i32, String)> {
+    let here = std::thread::current().id();
+    match std::mem::replace(&mut slot.state, State::InCall(here)) {
+        State::Idle(value) => Ok(Some(value)),
+        State::Poisoned(value) => {
+            slot.state = State::Poisoned(value);
+            Err(poisoned())
+        }
+        State::InCall(thread) => {
+            slot.state = State::InCall(thread);
+            if thread == here { Err(reentrant()) } else { Ok(None) }
+        }
+    }
+}
+
+/// Puts an instance back when its call ends — poisoned when the call
+/// panicked, so its possibly half-changed state is never used again — and
+/// wakes the threads waiting for it.
+struct Restore<'a, E: Entry<T>, T> {
+    slots: &'a Mutex<BTreeMap<u64, E>>,
+    idle: Option<&'a Condvar>,
+    handle: u64,
+    value: Option<Box<T>>,
+}
+
+impl<E: Entry<T>, T> Drop for Restore<'_, E, T> {
+    fn drop(&mut self) {
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(entry), Some(value)) = (slots.get_mut(&self.handle), self.value.take()) {
+            entry.slot().state =
+                if std::thread::panicking() { State::Poisoned(value) } else { State::Idle(value) };
+        }
+        drop(slots);
+        if let Some(idle) = self.idle {
+            idle.notify_all();
+        }
+    }
+}
+
+impl<E: Entry<T>, T> Restore<'_, E, T> {
+    fn call<R>(mut self, f: impl FnOnce(&mut T) -> R) -> Result<R, (i32, String)> {
+        self.value.as_deref_mut().map(f).ok_or_else(reentrant)
+    }
+}
+
+/// Instances the host holds by handle, for a service with a method any
+/// thread may call. A call has the instance to itself: a call from another
+/// thread waits until it is free (`[thread = any]` is serialized, L5-F18);
+/// a call from the thread already in a call gets [`status::BUSY`] rather
+/// than a deadlock or an aliased `&mut`.
 pub struct HandleTable<T> {
     slots: Mutex<BTreeMap<u64, Slot<T>>>,
+    idle: Condvar,
     next: AtomicU64,
 }
 
@@ -162,88 +253,72 @@ impl<T: Send> HandleTable<T> {
     /// An empty table (usable in a `static`).
     #[must_use]
     pub const fn new() -> Self {
-        Self { slots: Mutex::new(BTreeMap::new()), next: AtomicU64::new(1) }
+        Self { slots: Mutex::new(BTreeMap::new()), idle: Condvar::new(), next: AtomicU64::new(1) }
     }
 
     /// Adds an instance owned by the calling thread; returns its handle
-    /// (never 0).
+    /// (never 0, never reused).
     pub fn insert(&self, value: T) -> u64 {
         let handle = self.next.fetch_add(1, Ordering::Relaxed);
-        let slot = Slot { value: Some(Box::new(value)), owner: std::thread::current().id() };
+        let slot = Slot { state: State::Idle(Box::new(value)), owner: std::thread::current().id() };
         self.slots.lock().unwrap_or_else(PoisonError::into_inner).insert(handle, slot);
         handle
     }
 
-    fn check(slot: &Slot<T>, affinity: Affinity) -> Result<(), (i32, String)> {
-        if affinity == Affinity::Owner && slot.owner != std::thread::current().id() {
-            return Err(fail(
-                status::WRONG_THREAD,
-                "called from a thread that does not own the instance",
-            ));
+    /// Waits until no other thread is in a call on `handle`, then runs
+    /// `then` on its slot under the table's lock.
+    fn when_free<R>(
+        &self,
+        handle: u64,
+        affinity: Affinity,
+        then: impl Fn(&mut BTreeMap<u64, Slot<T>>) -> Result<Option<R>, (i32, String)>,
+    ) -> Result<R, (i32, String)> {
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let slot = slots.get(&handle).ok_or_else(|| stale(handle))?;
+            if affinity == Affinity::Owner && slot.owner != std::thread::current().id() {
+                return Err(wrong_thread());
+            }
+            if let Some(result) = then(&mut slots)? {
+                return Ok(result);
+            }
+            slots = self.idle.wait(slots).unwrap_or_else(PoisonError::into_inner);
         }
-        Ok(())
     }
 
     /// Calls `f` with the instance.
     ///
     /// # Errors
     ///
-    /// A stale handle, the wrong thread, or a call already in progress.
+    /// A stale handle, the wrong thread, a call already in progress on
+    /// this thread, or an instance an earlier call panicked in.
     pub fn with<R>(
         &self,
         handle: u64,
         affinity: Affinity,
         f: impl FnOnce(&mut T) -> R,
     ) -> Result<R, (i32, String)> {
-        // Put the instance back even if `f` panics.
-        struct Restore<'a, T> {
-            table: &'a HandleTable<T>,
-            handle: u64,
-            value: Option<Box<T>>,
-        }
-        impl<T> Drop for Restore<'_, T> {
-            fn drop(&mut self) {
-                let mut slots = self.table.slots.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(slot) = slots.get_mut(&self.handle) {
-                    slot.value = self.value.take();
-                }
-            }
-        }
-        let value = {
-            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-            let slot = slots.get_mut(&handle).ok_or_else(|| {
-                fail(status::INVALID_HANDLE, format!("{handle} is not an instance"))
-            })?;
-            Self::check(slot, affinity)?;
-            slot.value
-                .take()
-                .ok_or_else(|| fail(status::BUSY, "the instance is already in a call"))?
-        };
-        let mut restore = Restore { table: self, handle, value: Some(value) };
-        restore
-            .value
-            .as_deref_mut()
-            .map(f)
-            .ok_or_else(|| fail(status::BUSY, "the instance is already in a call"))
+        let value = self.when_free(handle, affinity, |slots| {
+            slots.get_mut(&handle).map_or_else(|| Err(stale(handle)), begin)
+        })?;
+        Restore { slots: &self.slots, idle: Some(&self.idle), handle, value: Some(value) }.call(f)
     }
 
-    /// Removes and drops an instance.
+    /// Removes and drops an instance — from any thread, its value being
+    /// `Send` — once no other thread is in a call on it.
     ///
     /// # Errors
     ///
-    /// A stale handle, the wrong thread, or a call in progress.
+    /// A stale handle, or a call in progress on this thread.
     pub fn remove(&self, handle: u64) -> Result<(), (i32, String)> {
-        let removed = {
-            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-            let slot = slots.get(&handle).ok_or_else(|| {
-                fail(status::INVALID_HANDLE, format!("{handle} is not an instance"))
-            })?;
-            Self::check(slot, Affinity::Owner)?;
-            if slot.value.is_none() {
-                return Err(fail(status::BUSY, "the instance is in a call"));
+        let removed = self.when_free(handle, Affinity::Any, |slots| {
+            let here = std::thread::current().id();
+            match slots.get(&handle).map(|slot| &slot.state) {
+                Some(State::InCall(thread)) if *thread == here => Err(reentrant()),
+                Some(State::InCall(_)) => Ok(None),
+                _ => Ok(slots.remove(&handle)),
             }
-            slots.remove(&handle)
-        };
+        })?;
         drop(removed);
         Ok(())
     }
@@ -255,21 +330,34 @@ impl<T: Send> Default for HandleTable<T> {
     }
 }
 
-/// A value only ever touched on the thread that created it.
+/// An [`OwnerTable`] entry.
 struct OwnerSlot<T> {
-    value: Option<Box<T>>,
-    owner: ThreadId,
+    slot: Slot<T>,
+    /// Freed from another thread: no longer an instance, and dropped by
+    /// its owner thread at that thread's next call into the table.
+    released: bool,
 }
 
-// SAFETY: an `OwnerSlot`'s value is read, written, and dropped only after
-// `OwnerTable` has checked that the current thread is `owner` (see
-// `OwnerTable::with` and `OwnerTable::remove`); other threads only move the
-// `Box` pointer within the map, never the value it points at.
+impl<T> Entry<T> for OwnerSlot<T> {
+    fn slot(&mut self) -> &mut Slot<T> {
+        &mut self.slot
+    }
+}
+
+// SAFETY: an `OwnerSlot`'s value is read, written, and dropped only on its
+// `owner` thread: `OwnerTable::take` checks the thread before handing the
+// value out, and `sweep` drops only released slots this thread owns. Other
+// threads only move the `Box` pointer within the map or set `released`,
+// never touching the value it points at.
 unsafe impl<T> Send for OwnerSlot<T> {}
 
 /// Instances of a service whose every method is `[thread = owner]`: the
 /// implementation need not be `Send` (it may hold a component tree, which
 /// is not), because nothing but its owner thread ever reaches it.
+///
+/// Freeing one from another thread (a .NET finalizer does) ends its handle
+/// at once; the value is dropped on its owner thread, at that thread's next
+/// call into this service — never, if that thread makes none.
 pub struct OwnerTable<T> {
     slots: Mutex<BTreeMap<u64, OwnerSlot<T>>>,
     next: AtomicU64,
@@ -282,73 +370,86 @@ impl<T> OwnerTable<T> {
         Self { slots: Mutex::new(BTreeMap::new()), next: AtomicU64::new(1) }
     }
 
-    /// Adds an instance owned by the calling thread; returns its handle.
-    pub fn insert(&self, value: T) -> u64 {
-        let handle = self.next.fetch_add(1, Ordering::Relaxed);
-        let slot = OwnerSlot { value: Some(Box::new(value)), owner: std::thread::current().id() };
-        self.slots.lock().unwrap_or_else(PoisonError::into_inner).insert(handle, slot);
-        handle
+    /// Drops the instances this thread owns that were freed from another.
+    fn sweep(&self) {
+        let here = std::thread::current().id();
+        let released: Vec<OwnerSlot<T>> = {
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let handles: Vec<u64> = slots
+                .iter()
+                .filter(|(_, entry)| entry.released && entry.slot.owner == here)
+                .map(|(handle, _)| *handle)
+                .collect();
+            handles.iter().filter_map(|handle| slots.remove(handle)).collect()
+        };
+        drop(released);
     }
 
-    fn take(&self, handle: u64, removing: bool) -> Result<Box<T>, (i32, String)> {
-        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        let slot = slots
-            .get_mut(&handle)
-            .ok_or_else(|| fail(status::INVALID_HANDLE, format!("{handle} is not an instance")))?;
-        if slot.owner != std::thread::current().id() {
-            return Err(fail(
-                status::WRONG_THREAD,
-                "called from a thread that does not own the instance",
-            ));
-        }
-        let value =
-            slot.value.take().ok_or_else(|| fail(status::BUSY, "the instance is in a call"))?;
-        if removing {
-            slots.remove(&handle);
-        }
-        Ok(value)
+    /// Adds an instance owned by the calling thread; returns its handle
+    /// (never 0, never reused).
+    pub fn insert(&self, value: T) -> u64 {
+        self.sweep();
+        let handle = self.next.fetch_add(1, Ordering::Relaxed);
+        let slot = Slot { state: State::Idle(Box::new(value)), owner: std::thread::current().id() };
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(handle, OwnerSlot { slot, released: false });
+        handle
     }
 
     /// Calls `f` with the instance, on its owner thread only.
     ///
     /// # Errors
     ///
-    /// A stale handle, the wrong thread, or a call already in progress.
+    /// A stale handle, the wrong thread, a call already in progress, or an
+    /// instance an earlier call panicked in.
     pub fn with<R>(
         &self,
         handle: u64,
         _affinity: Affinity,
         f: impl FnOnce(&mut T) -> R,
     ) -> Result<R, (i32, String)> {
-        struct Restore<'a, T> {
-            table: &'a OwnerTable<T>,
-            handle: u64,
-            value: Option<Box<T>>,
-        }
-        impl<T> Drop for Restore<'_, T> {
-            fn drop(&mut self) {
-                let mut slots = self.table.slots.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(slot) = slots.get_mut(&self.handle) {
-                    slot.value = self.value.take();
-                }
+        self.sweep();
+        let value = {
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = slots
+                .get_mut(&handle)
+                .filter(|entry| !entry.released)
+                .ok_or_else(|| stale(handle))?;
+            if entry.slot.owner != std::thread::current().id() {
+                return Err(wrong_thread());
             }
-        }
-        let value = self.take(handle, false)?;
-        let mut restore = Restore { table: self, handle, value: Some(value) };
-        restore
-            .value
-            .as_deref_mut()
-            .map(f)
-            .ok_or_else(|| fail(status::BUSY, "the instance is already in a call"))
+            // Only the owner thread calls, so another thread is never in one.
+            begin(&mut entry.slot)?.ok_or_else(reentrant)?
+        };
+        Restore { slots: &self.slots, idle: None, handle, value: Some(value) }.call(f)
     }
 
-    /// Removes and drops an instance, on its owner thread.
+    /// Removes an instance: dropped here on its owner thread, released for
+    /// its owner to drop when freed from another.
     ///
     /// # Errors
     ///
-    /// A stale handle, the wrong thread, or a call in progress.
+    /// A stale handle, or a call in progress.
     pub fn remove(&self, handle: u64) -> Result<(), (i32, String)> {
-        drop(self.take(handle, true)?);
+        self.sweep();
+        let removed = {
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = slots
+                .get_mut(&handle)
+                .filter(|entry| !entry.released)
+                .ok_or_else(|| stale(handle))?;
+            if matches!(entry.slot.state, State::InCall(_)) {
+                return Err(fail(status::BUSY, "the instance is in a call"));
+            }
+            if entry.slot.owner != std::thread::current().id() {
+                entry.released = true;
+                return Ok(());
+            }
+            slots.remove(&handle)
+        };
+        drop(removed);
         Ok(())
     }
 }
@@ -378,10 +479,11 @@ mod tests {
         // SAFETY: `last_error` points at this thread's live message.
         let message = unsafe { CStr::from_ptr(last_error()) }.to_str().unwrap().to_owned();
         assert!(message.contains("boom"), "{message}");
+        // L5-F20: the instance the panic may have half-changed is kept from
+        // every later call, and can still be freed.
         assert_eq!(
-            table.with(handle, Affinity::Owner, |value| *value),
-            Ok(6),
-            "restored after the panic"
+            table.with(handle, Affinity::Owner, |value| *value).unwrap_err().0,
+            status::POISONED
         );
         table.remove(handle).unwrap();
         assert_eq!(
@@ -404,5 +506,80 @@ mod tests {
         .join()
         .unwrap();
         assert_eq!(codes, (status::WRONG_THREAD, 1));
+    }
+
+    // L5-F18: `[thread = any]` calls from many threads wait their turn; none
+    // is refused.
+    #[test]
+    fn any_thread_calls_under_contention_are_serialized_never_busy() {
+        let table = std::sync::Arc::new(HandleTable::new());
+        let handle = table.insert(0_u64);
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let table = std::sync::Arc::clone(&table);
+                std::thread::spawn(move || {
+                    (0..10_000)
+                        .filter(|_| table.with(handle, Affinity::Any, |count| *count += 1).is_err())
+                        .count()
+                })
+            })
+            .collect();
+        let refused: usize = threads.into_iter().map(|thread| thread.join().unwrap()).sum();
+        assert_eq!(refused, 0);
+        assert_eq!(table.with(handle, Affinity::Any, |count| *count), Ok(80_000));
+        // Freeing waits for a call in progress on another thread, too.
+        let (entered, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let busy = std::sync::Arc::clone(&table);
+        let caller = std::thread::spawn(move || {
+            busy.with(handle, Affinity::Any, |_| {
+                entered.0.send(()).unwrap();
+                release.1.recv().unwrap();
+            })
+        });
+        entered.1.recv().unwrap();
+        let freer = std::sync::Arc::clone(&table);
+        let free = std::thread::spawn(move || freer.remove(handle));
+        release.0.send(()).unwrap();
+        assert_eq!(caller.join().unwrap(), Ok(()));
+        assert_eq!(free.join().unwrap(), Ok(()));
+        assert_eq!(table.remove(handle).unwrap_err().0, status::INVALID_HANDLE);
+    }
+
+    // L5-F20: an owner-only instance freed from another thread (a .NET
+    // finalizer) loses its handle at once and is dropped on its owner.
+    #[test]
+    fn an_owner_instance_freed_elsewhere_is_dropped_on_its_owner() {
+        struct Tracked(std::rc::Rc<std::cell::Cell<bool>>);
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+        let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
+        let table = std::sync::Arc::new(OwnerTable::new());
+        let handle = table.insert(Tracked(std::rc::Rc::clone(&dropped)));
+        let other = std::sync::Arc::clone(&table);
+        let codes = std::thread::spawn(move || {
+            (other.with(handle, Affinity::Owner, |_| ()).unwrap_err().0, other.remove(handle))
+        })
+        .join()
+        .unwrap();
+        assert_eq!(codes, (status::WRONG_THREAD, Ok(())));
+        assert!(!dropped.get(), "not dropped on the finalizer's thread");
+        assert_eq!(
+            table.with(handle, Affinity::Owner, |_| ()).unwrap_err().0,
+            status::INVALID_HANDLE
+        );
+        assert!(dropped.get(), "dropped at the owner's next call");
+        assert_eq!(table.remove(handle).unwrap_err().0, status::INVALID_HANDLE);
+    }
+
+    // L5d.3: the one export outside `guard` cannot panic.
+    #[test]
+    fn last_error_is_this_threads_message() {
+        set_last_error("one\0two");
+        // SAFETY: `last_error` points at this thread's live message.
+        let message = unsafe { CStr::from_ptr(last_error()) }.to_str().unwrap().to_owned();
+        assert_eq!(message, "one two");
     }
 }

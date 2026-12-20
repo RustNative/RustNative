@@ -1,0 +1,37 @@
+/// Every feature of the description language, for the generated bindings'
+/// strict compiles and the ABI misuse tests (Task 4.4). Docs hold */, &,
+/// <tags>, [links], `code`, and a trailing backslash \
+library sink;
+
+/// A service with methods any thread may call: a `HandleTable`. Its docs
+/// hold */ /* & <tags> [links] `code` and a trailing backslash \
+service Mixed [thread = owner] {
+    new(flag: bool, small: i32, count: u32, big: i64, huge: u64, ratio: f64, label: string);
+    /// Echoes a bool.
+    fn echo_bool(&self, value: bool) -> bool;
+    fn echo_i32(&self, value: i32) -> i32;
+    fn echo_u32(&self, value: u32) -> u32;
+    fn echo_i64(&self, value: i64) -> i64;
+    fn echo_u64(&self, value: u64) -> u64;
+    fn echo_f64(&self, value: f64) -> f64;
+    /// Echoes a string: src/**/*.rs.
+    fn echo_string(&self, value: string) -> string;
+    /// Adds one, from any thread.
+    fn bump(&mut self) -> u64 [thread = any];
+    fn total(&self) -> u64 [thread = any];
+    /// Raises `fired` and `empty`.
+    fn fire(&mut self, label: string, flag: bool);
+    /// Panics, which poisons the instance.
+    fn explode(&mut self);
+    /// Raised by `fire`.
+    event fired(label: string, flag: bool, count: u32);
+    event empty();
+}
+
+/// Owner-thread only: an `OwnerTable`, whose value need not be `Send`.
+service Local {
+    new();
+    fn label(&self) -> string;
+    fn rename(&mut self, name: string);
+    event renamed(name: string);
+}
