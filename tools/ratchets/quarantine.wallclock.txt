@@ -7,6 +7,8 @@
 # offline_browser.rs (U16): its one read is `pause`, through which every wait
 # goes: Edge and its service worker run on the wall clock, which a test can
 # only wait on, not advance.
+# instrument.rs (U38): the same, through its `pause`: it waits for a real
+# browser's console and for the browser's hard limit to kill it.
 # client_subset_generated.rs (U40): its reads are a two-minute watchdog on
 # a generated program run in Node or natively; no result depends on them, a
 # program that hangs fails instead of hanging the suite.
@@ -34,6 +36,7 @@
 1 crates/rustnative-sync/tests/replica.rs
 6 crates/rustnative-tui/tests/pty/mod.rs
 6 crates/rustnative-tui/tests/real_terminal.rs
+1 crates/rustnative-web-testing/tests/instrument.rs
 3 crates/rustnative-web/tests/client_subset_generated.rs
 1 crates/rustnative-windows/tests/observability.rs
 2 crates/rustnative/tests/deploy.rs

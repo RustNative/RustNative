@@ -54,18 +54,35 @@ tmux)
     keys Tab
     keys Space
     check "Space checked it" grep -q "2 of 4 done" <(pane)
-    tmux -L "$socket" resize-window -t demo -x 120 -y 34 2>/dev/null
+    # L4-F18: tmux keeps a pane's old content when its window grows, so
+    # text already on screen proves nothing. The Remove button ends the
+    # row a fill-width field stretches, so the demo redrew at the new
+    # width only if it moved right; the window's own width says the resize
+    # itself happened.
+    remove_column() { pane | awk '/Remove/ { print index($0, "Remove"); exit }'; }
+    before=$(remove_column)
+    check "tmux resized the window" tmux -L "$socket" resize-window -t demo -x 120 -y 34
     sleep 0.6
-    check "a resize is followed" grep -q "2 of 4 done" <(pane)
+    check "the window is 120 columns" test "$(tmux -L "$socket" display -p -t demo '#{window_width}')" = 120
+    after=$(remove_column)
+    check "a resize is followed (Remove moved from column ${before:-none} to ${after:-none})" \
+        test -n "$before" -a -n "$after" -a "${after:-0}" -gt "${before:-0}"
+    check "the state survived the resize" grep -q "2 of 4 done" <(pane)
     keys C-c
     sleep 0.6
     check "Ctrl+C gave the terminal back" test "$(tmux -L "$socket" display -p -t demo '#{alternate_on}')" = 0
     check "the shell's screen is back" grep -q "shell before" <(pane)
     check "the cursor is shown" test "$(tmux -L "$socket" display -p -t demo '#{cursor_flag}')" = 1
     check "mouse reporting is off" test "$(tmux -L "$socket" display -p -t demo '#{mouse_any_flag}#{mouse_button_flag}#{mouse_standard_flag}')" = 000
-    keys "stty -a > /tmp/rustnative-tui-stty.txt" Enter
+    # A file of this run's own, removed first, so an earlier run's cannot
+    # answer for this one (L4-F18).
+    stty_file="/tmp/rustnative-tui-stty.$$.txt"
+    rm -f "$stty_file"
+    keys "stty -a > $stty_file" Enter
+    sleep 0.4
     check "the terminal is in cooked mode" sh -c \
-        "grep -qw icanon /tmp/rustnative-tui-stty.txt && ! grep -q -- -icanon /tmp/rustnative-tui-stty.txt"
+        "test -s '$stty_file' && grep -qw icanon '$stty_file' && ! grep -q -- -icanon '$stty_file'"
+    rm -f "$stty_file"
     tmux -L "$socket" kill-server
     ;;
 ssh)

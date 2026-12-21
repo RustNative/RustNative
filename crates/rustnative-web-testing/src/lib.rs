@@ -10,8 +10,13 @@
 //! browser's accessibility tree, which is what assistive technology reads.
 //!
 //! A machine with no such browser gets `Ok(None)`, and a test prints that
-//! it was skipped rather than failing — `BUILD_STATUS.md` records where the
-//! browser suite last ran.
+//! it was skipped rather than failing — unless `RUSTNATIVE_BROWSER_REQUIRED`
+//! is set (CI sets it), when a missing browser fails. A browser that starts
+//! reports its version on standard error, and runs under a hard time limit
+//! (`RUSTNATIVE_BROWSER_TIMEOUT` seconds, ten minutes by default): past it,
+//! the browser is killed and every further step fails, so a hang is a
+//! failure rather than a slow pass. A single protocol call waits at most
+//! [`Browser::set_call_timeout`] (30 seconds by default).
 //!
 //! [`StaticServer`] serves fixed responses on a loopback port, for pages a
 //! test builds itself.
@@ -25,7 +30,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -145,13 +151,50 @@ fn node_in(
     found
 }
 
+/// How many unclaimed events a connection keeps; older ones are dropped,
+/// and counted ([`Page::console`] reports the count).
+const MAX_EVENTS: usize = 10_000;
+
+/// How long a single protocol call waits by default.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a browser may run by default before it is killed.
+const HARD_LIMIT: Duration = Duration::from_secs(600);
+
+/// Queues `event`, dropping (and counting) the oldest beyond `max`.
+fn push_bounded(events: &mut VecDeque<Value>, dropped: &mut u64, event: Value, max: usize) {
+    if events.len() >= max {
+        events.pop_front();
+        *dropped += 1;
+    }
+    events.push_back(event);
+}
+
 struct Connection {
     socket: WebSocket<TcpStream>,
     next: u64,
     events: VecDeque<Value>,
+    /// Events dropped because nobody claimed them (L4-F14).
+    dropped: u64,
+    call_timeout: Duration,
+    /// Set when the watchdog killed the browser at its hard limit.
+    expired: Arc<AtomicBool>,
 }
 
 impl Connection {
+    fn push_event(&mut self, event: Value) {
+        push_bounded(&mut self.events, &mut self.dropped, event, MAX_EVENTS);
+    }
+
+    fn expired(&self, what: &str) -> Result<()> {
+        if self.expired.load(Ordering::Acquire) {
+            return Err(Error::Timeout(format!(
+                "{what}: the browser ran past its hard time limit and was killed"
+            )));
+        }
+        Ok(())
+    }
+
     fn read(&mut self, deadline: Instant) -> Result<Option<Value>> {
         loop {
             match self.socket.read() {
@@ -177,6 +220,7 @@ impl Connection {
     }
 
     fn call(&mut self, session: Option<&str>, method: &str, params: &Value) -> Result<Value> {
+        self.expired(method)?;
         self.next += 1;
         let id = self.next;
         let mut command = json!({ "id": id, "method": method, "params": params });
@@ -186,10 +230,18 @@ impl Connection {
         self.socket
             .send(Message::Text(command.to_string()))
             .map_err(|error| Error::Socket(error.to_string()))?;
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + self.call_timeout;
         loop {
-            let Some(message) = self.read(deadline)? else {
-                return Err(Error::Timeout(format!("an answer to {method}")));
+            let message = match self.read(deadline) {
+                Ok(Some(message)) => message,
+                Ok(None) => {
+                    self.expired(method)?;
+                    return Err(Error::Timeout(format!("an answer to {method}")));
+                }
+                Err(error) => {
+                    self.expired(method)?;
+                    return Err(error);
+                }
             };
             if message.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(error) = message.get("error") {
@@ -197,11 +249,12 @@ impl Connection {
                 }
                 return Ok(message.get("result").cloned().unwrap_or(Value::Null));
             }
-            self.events.push_back(message);
+            self.push_event(message);
         }
     }
 
     fn wait_event(&mut self, session: &str, method: &str, timeout: Duration) -> Result<Value> {
+        self.expired(method)?;
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(index) = self.events.iter().position(|event| {
@@ -210,9 +263,16 @@ impl Connection {
             }) {
                 return Ok(self.events.remove(index).unwrap_or(Value::Null));
             }
-            match self.read(deadline)? {
-                Some(message) => self.events.push_back(message),
-                None => return Err(Error::Timeout(method.to_owned())),
+            match self.read(deadline) {
+                Ok(Some(message)) => self.push_event(message),
+                Ok(None) => {
+                    self.expired(method)?;
+                    return Err(Error::Timeout(method.to_owned()));
+                }
+                Err(error) => {
+                    self.expired(method)?;
+                    return Err(error);
+                }
             }
         }
     }
@@ -220,21 +280,68 @@ impl Connection {
     fn drain(&mut self) {
         let deadline = Instant::now();
         while let Ok(Some(message)) = self.read(deadline) {
-            self.events.push_back(message);
+            self.push_event(message);
         }
     }
 }
 
 /// A running headless browser.
 pub struct Browser {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     profile: PathBuf,
     connection: Arc<Mutex<Connection>>,
+    version: String,
+    /// When the watchdog kills the browser; moved by
+    /// [`Browser::set_hard_limit`].
+    deadline: Arc<Mutex<Instant>>,
+    /// Dropped to stop the watchdog.
+    stop: Option<mpsc::Sender<()>>,
 }
 
 impl std::fmt::Debug for Browser {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Browser").field("profile", &self.profile).finish_non_exhaustive()
+        f.debug_struct("Browser")
+            .field("profile", &self.profile)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The hard limit `RUSTNATIVE_BROWSER_TIMEOUT` sets, in seconds.
+fn hard_limit(setting: Option<std::ffi::OsString>) -> Duration {
+    match setting {
+        None => HARD_LIMIT,
+        Some(value) => {
+            let seconds = value.to_str().and_then(|text| text.trim().parse::<u64>().ok());
+            assert!(
+                seconds.is_some(),
+                "RUSTNATIVE_BROWSER_TIMEOUT is not a number of seconds: {value:?}"
+            );
+            Duration::from_secs(seconds.unwrap_or_default())
+        }
+    }
+}
+
+/// Kills `child` once `deadline` passes, unless `stop` is dropped first.
+fn watch(
+    child: &Mutex<Child>,
+    deadline: &Mutex<Instant>,
+    expired: &AtomicBool,
+    stop: &mpsc::Receiver<()>,
+) {
+    loop {
+        let due = *deadline.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        if now >= due {
+            expired.store(true, Ordering::Release);
+            eprintln!("the browser ran past its hard time limit: killing it");
+            best_effort(child.lock().unwrap_or_else(PoisonError::into_inner).kill());
+            return;
+        }
+        match stop.recv_timeout((due - now).min(Duration::from_millis(100))) {
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+        }
     }
 }
 
@@ -258,6 +365,12 @@ impl Browser {
         let required = std::env::var_os("RUSTNATIVE_BROWSER_REQUIRED").is_some();
         let found = browser_in(std::env::var_os("RUSTNATIVE_BROWSER"), BROWSERS, required);
         let Some(executable) = found else { return Ok(None) };
+        if !executable.is_file() {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("RUSTNATIVE_BROWSER names {}, which is not a file", executable.display()),
+            )));
+        }
         Self::launch_with(&executable, &[]).map(Some)
     }
 
@@ -298,11 +411,64 @@ impl Browser {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let child = command.spawn()?;
-        let port_file = profile.join("DevToolsActivePort");
+        let child = Arc::new(Mutex::new(command.spawn()?));
+        // From here on, the watchdog kills the browser at its hard limit
+        // whatever happens to this launch (L4.5).
+        let expired = Arc::new(AtomicBool::new(false));
+        let deadline = Arc::new(Mutex::new(
+            Instant::now() + hard_limit(std::env::var_os("RUSTNATIVE_BROWSER_TIMEOUT")),
+        ));
+        let (stop, stopped) = mpsc::channel();
+        {
+            let (child, deadline, expired) =
+                (Arc::clone(&child), Arc::clone(&deadline), Arc::clone(&expired));
+            std::thread::spawn(move || watch(&child, &deadline, &expired, &stopped));
+        }
+        let socket = match Self::connect(&expired, &profile.join("DevToolsActivePort")) {
+            Ok(socket) => socket,
+            Err(error) => {
+                // A browser that never answered is not left running.
+                drop(stop);
+                let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
+                best_effort(child.kill());
+                best_effort(child.wait());
+                best_effort(std::fs::remove_dir_all(&profile));
+                return Err(error);
+            }
+        };
+        let mut browser = Self {
+            child,
+            profile,
+            connection: Arc::new(Mutex::new(Connection {
+                socket,
+                next: 0,
+                events: VecDeque::new(),
+                dropped: 0,
+                call_timeout: CALL_TIMEOUT,
+                expired,
+            })),
+            version: String::new(),
+            deadline,
+            stop: Some(stop),
+        };
+        let version = browser.call_browser("Browser.getVersion")?;
+        browser.version = format!(
+            "{} (protocol {})",
+            version["product"].as_str().unwrap_or("an unknown browser"),
+            version["protocolVersion"].as_str().unwrap_or("unknown"),
+        );
+        eprintln!("browser: {} at {}", browser.version, executable.display());
+        Ok(browser)
+    }
+
+    /// Waits for the browser's `DevTools` endpoint and connects to it.
+    fn connect(expired: &AtomicBool, port_file: &Path) -> Result<WebSocket<TcpStream>> {
         let deadline = Instant::now() + Duration::from_secs(30);
         let (port, path) = loop {
-            if let Ok(text) = std::fs::read_to_string(&port_file) {
+            if expired.load(Ordering::Acquire) {
+                return Err(Error::Timeout("the browser's DevTools endpoint (hard limit)".into()));
+            }
+            if let Ok(text) = std::fs::read_to_string(port_file) {
                 let mut lines = text.lines();
                 if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
                     if let Ok(port) = port.trim().parse::<u16>() {
@@ -320,15 +486,33 @@ impl Browser {
         let (socket, _) = tungstenite::client(url.as_str(), stream)
             .map_err(|error| Error::Socket(error.to_string()))?;
         socket.get_ref().set_read_timeout(Some(Duration::from_millis(50)))?;
-        Ok(Self {
-            child,
-            profile,
-            connection: Arc::new(Mutex::new(Connection {
-                socket,
-                next: 0,
-                events: VecDeque::new(),
-            })),
-        })
+        Ok(socket)
+    }
+
+    fn call_browser(&self, method: &str) -> Result<Value> {
+        self.connection.lock().unwrap_or_else(PoisonError::into_inner).call(
+            None,
+            method,
+            &json!({}),
+        )
+    }
+
+    /// What browser this is: its product name and version, and the
+    /// protocol version it speaks — as reported at launch.
+    #[must_use]
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// Kills the browser `limit` from now, unless it is dropped first; every
+    /// step after that fails with [`Error::Timeout`].
+    pub fn set_hard_limit(&self, limit: Duration) {
+        *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now() + limit;
+    }
+
+    /// How long one protocol call waits for its answer.
+    pub fn set_call_timeout(&self, timeout: Duration) {
+        self.connection.lock().unwrap_or_else(PoisonError::into_inner).call_timeout = timeout;
     }
 
     /// Opens a new page (a tab) at `about:blank`.
@@ -347,7 +531,9 @@ impl Browser {
             &json!({ "targetId": target_id, "flatten": true }),
         )?;
         let session = attached["sessionId"].as_str().unwrap_or_default().to_owned();
-        for domain in ["Page.enable", "Runtime.enable", "Network.enable"] {
+        // `Log` carries what the browser itself reports — a Content Security
+        // Policy violation among it — which `Runtime` does not (L4-F19).
+        for domain in ["Page.enable", "Runtime.enable", "Network.enable", "Log.enable"] {
             connection.call(Some(&session), domain, &json!({}))?;
         }
         drop(connection);
@@ -362,27 +548,31 @@ impl Browser {
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        drop(self.stop.take());
         if let Ok(mut connection) = self.connection.lock() {
+            connection.call_timeout = Duration::from_secs(5);
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "closing the browser is best effort; the process is killed below anyway"
             )]
             let _ = connection.call(None, "Browser.close", &json!({}));
         }
+        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
+            if matches!(child.try_wait(), Ok(Some(_))) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
-        let _ = self.child.kill();
+        let _ = child.kill();
         #[expect(
             clippy::let_underscore_must_use,
             reason = "only reaps the child; its exit status is not needed here"
         )]
-        let _ = self.child.wait();
+        let _ = child.wait();
+        drop(child);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "`Drop` has no caller to tell; a profile left in the temporary folder is a stray, not a loss"
@@ -751,8 +941,11 @@ impl Page {
             })
     }
 
-    /// Messages the page logged to its console, and exceptions it threw,
-    /// since the last call.
+    /// Messages the page logged to its console, exceptions it threw, and
+    /// what the browser itself reported about the page (a blocked script or
+    /// style under the page's Content Security Policy, a failed load), since
+    /// the last call — and, if any unread event was dropped to keep the
+    /// queue bounded, a line saying how many.
     #[must_use]
     pub fn console(&self) -> Vec<String> {
         let mut messages: Vec<String> = self
@@ -794,6 +987,17 @@ impl Page {
                 .unwrap_or("an exception");
             format!("exception: {text}")
         }));
+        messages.extend(self.take_events("Log.entryAdded").iter().map(|event| {
+            let level = event.pointer("/params/entry/level").and_then(Value::as_str);
+            let text = event.pointer("/params/entry/text").and_then(Value::as_str);
+            format!("{}: {}", level.unwrap_or("log"), text.unwrap_or_default())
+        }));
+        let dropped = std::mem::take(
+            &mut self.connection.lock().unwrap_or_else(PoisonError::into_inner).dropped,
+        );
+        if dropped > 0 {
+            messages.push(format!("dropped: {dropped} DevTools events nobody read"));
+        }
         messages
     }
 
@@ -1016,34 +1220,85 @@ impl StaticServer {
     }
 }
 
+/// The longest request line or header line [`StaticServer`] reads.
+const MAX_LINE: u64 = 8 * 1024;
+/// The most header lines it reads in one request.
+const MAX_HEADERS: usize = 100;
+/// The largest request body it reads.
+const MAX_BODY: usize = 16 * 1024 * 1024;
+
+/// One line of at most [`MAX_LINE`] bytes, without its line break; `None`
+/// at the end of the stream, `Err` for a line that is too long (L4-F14).
+fn bounded_line(reader: &mut impl BufRead) -> std::result::Result<Option<String>, ()> {
+    let mut line = String::new();
+    match reader.take(MAX_LINE + 1).read_line(&mut line) {
+        Ok(0) | Err(_) => Ok(None),
+        Ok(_) if !line.ends_with('\n') => Err(()),
+        Ok(_) => Ok(Some(line.trim_end().to_owned())),
+    }
+}
+
+/// What a request's head says about its body: its length, or the status to
+/// refuse it with.
+fn body_length(headers: &[String]) -> std::result::Result<usize, u16> {
+    let mut length = 0;
+    for line in headers {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse::<usize>().map_err(|_| 400_u16)?;
+            }
+        }
+    }
+    if length > MAX_BODY {
+        return Err(413);
+    }
+    Ok(length)
+}
+
+/// Discards the outcome of a step whose failure changes nothing: killing a
+/// child that may have exited, reaping it, removing a stray profile, or
+/// answering a connection that is closed either way.
+fn best_effort<T>(_outcome: std::io::Result<T>) {}
+
+fn refuse(writer: &mut impl Write, status: u16) {
+    best_effort(write!(
+        writer,
+        "HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    ));
+}
+
 fn serve(stream: TcpStream, routes: &Routes) {
     let Ok(clone) = stream.try_clone() else { return };
     let mut reader = BufReader::new(clone);
     let mut writer = stream;
     loop {
-        let mut request_line = String::new();
-        if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
-            return;
-        }
+        let request_line = match bounded_line(&mut reader) {
+            Ok(Some(line)) => line,
+            Ok(None) => return,
+            Err(()) => return refuse(&mut writer, 414),
+        };
         let mut parts = request_line.split_whitespace();
         let method = parts.next().unwrap_or_default().to_owned();
         let target = parts.next().unwrap_or("/").to_owned();
-        let mut length = 0_usize;
+        let mut headers = Vec::new();
         loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                return;
-            }
-            let line = line.trim_end();
+            let line = match bounded_line(&mut reader) {
+                Ok(Some(line)) => line,
+                Ok(None) => return,
+                Err(()) => return refuse(&mut writer, 431),
+            };
             if line.is_empty() {
                 break;
             }
-            if let Some((name, value)) = line.split_once(':') {
-                if name.eq_ignore_ascii_case("content-length") {
-                    length = value.trim().parse().unwrap_or(0);
-                }
+            if headers.len() == MAX_HEADERS {
+                return refuse(&mut writer, 431);
             }
+            headers.push(line);
         }
+        let length = match body_length(&headers) {
+            Ok(length) => length,
+            Err(status) => return refuse(&mut writer, status),
+        };
         let mut body = vec![0; length];
         if reader.read_exact(&mut body).is_err() {
             return;
@@ -1104,7 +1359,67 @@ pub fn browser_or_skip(test: &str) -> Option<Browser> {
 
 #[cfg(test)]
 mod tests {
-    use super::{browser_in, node_in};
+    use std::collections::VecDeque;
+    use std::io::{Read as _, Write as _};
+    use std::time::Duration;
+
+    use super::{StaticServer, best_effort, browser_in, hard_limit, node_in, push_bounded};
+
+    /// What the server answers to `request`, up to its status line.
+    fn status_for(request: &[u8]) -> String {
+        let server = StaticServer::start().expect("a loopback port");
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(10))).expect("a read timeout");
+        // The server may close before it has read everything sent.
+        best_effort(stream.write_all(request));
+        let mut answer = String::new();
+        best_effort(stream.read_to_string(&mut answer));
+        answer.lines().next().unwrap_or_default().to_owned()
+    }
+
+    // L4-F14: a body length that is not a number was read as an empty body,
+    // and the rest of the request as the next one.
+    #[test]
+    fn a_content_length_that_is_not_a_number_is_refused() {
+        let status = status_for(b"POST /x HTTP/1.1\r\nContent-Length: ten\r\n\r\n0123456789");
+        assert!(status.starts_with("HTTP/1.1 400"), "{status}");
+    }
+
+    // L4-F14: a header line with no end was read for as long as it came.
+    #[test]
+    fn an_endless_header_line_is_refused() {
+        let mut request = b"GET /x HTTP/1.1\r\nX-Long: ".to_vec();
+        request.extend(std::iter::repeat_n(b'a', 64 * 1024));
+        assert!(status_for(&request).starts_with("HTTP/1.1 431"), "{}", status_for(&request));
+    }
+
+    #[test]
+    fn a_well_formed_request_is_still_served() {
+        assert!(status_for(b"GET /x HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404"));
+    }
+
+    // L4-F14: unclaimed events grew without bound for a whole test.
+    #[test]
+    fn unread_events_are_bounded_and_counted() {
+        let (mut events, mut dropped) = (VecDeque::new(), 0);
+        for index in 0..5 {
+            push_bounded(&mut events, &mut dropped, serde_json::json!(index), 3);
+        }
+        assert_eq!(events, [serde_json::json!(2), serde_json::json!(3), serde_json::json!(4)]);
+        assert_eq!(dropped, 2);
+    }
+
+    #[test]
+    fn the_hard_limit_is_read_in_seconds() {
+        assert_eq!(hard_limit(None), Duration::from_secs(600));
+        assert_eq!(hard_limit(Some("5".into())), Duration::from_secs(5));
+    }
+
+    #[test]
+    #[should_panic(expected = "RUSTNATIVE_BROWSER_TIMEOUT")]
+    fn a_hard_limit_that_is_not_a_number_fails() {
+        let _ = hard_limit(Some("soon".into()));
+    }
 
     // L11-F2/L4-F13: CI sets `RUSTNATIVE_BROWSER_REQUIRED` where a browser is
     // installed; every launch, not only `browser_or_skip`'s, then fails

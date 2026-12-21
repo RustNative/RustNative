@@ -1,0 +1,88 @@
+//! The browser instrument itself, checked against a real browser (L4.5,
+//! L4.9): it hears a Content Security Policy violation, reports what browser
+//! it drove, and kills a browser that runs past its hard limit.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a failed expectation in an integration test is the test failing"
+)]
+
+use std::time::Duration;
+
+use rustnative_web_testing::{Error, Page, Response, StaticServer, browser_or_skip};
+
+/// The one wall-clock read: the browser runs on the wall clock, which a test
+/// can only wait on, not advance.
+fn pause(milliseconds: u64) {
+    std::thread::sleep(Duration::from_millis(milliseconds));
+}
+
+/// Everything the page reports within `within`, until a line contains
+/// `wanted`.
+fn console_until(page: &Page, wanted: &str, within: Duration) -> Vec<String> {
+    let mut lines = Vec::new();
+    for _ in 0..within.as_millis().div_ceil(50) {
+        lines.extend(page.console());
+        if lines.iter().any(|line: &String| line.contains(wanted)) {
+            break;
+        }
+        pause(50);
+    }
+    lines
+}
+
+// L4-F19: the console read only `Runtime` events, and Chrome reports a CSP
+// violation through `Log`, so "no Content Security Policy line" could not
+// fail. Injected here: a policy that blocks the page's own script.
+#[test]
+fn a_content_security_policy_violation_reaches_the_console() {
+    let Some(browser) = browser_or_skip("a_content_security_policy_violation_reaches_the_console")
+    else {
+        return;
+    };
+    let server = StaticServer::start().unwrap();
+    let page_html = "<!doctype html><title>t</title><script>console.log('script ran')</script>";
+    server.set(
+        "/blocked",
+        Response::ok("text/html", page_html).header("content-security-policy", "script-src 'none'"),
+    );
+    server.set("/allowed", Response::ok("text/html", page_html));
+    let page = browser.page().unwrap();
+
+    page.goto(&server.url("/allowed")).unwrap();
+    let allowed = console_until(&page, "script ran", Duration::from_secs(5));
+    assert!(allowed.iter().any(|line| line.contains("script ran")), "control: {allowed:?}");
+    assert!(!allowed.iter().any(|line| line.contains("Content Security Policy")), "{allowed:?}");
+
+    page.goto(&server.url("/blocked")).unwrap();
+    let blocked = console_until(&page, "Content Security Policy", Duration::from_secs(5));
+    assert!(
+        blocked.iter().any(|line| line.contains("Content Security Policy")),
+        "the violation reached the console: {blocked:?}"
+    );
+    assert!(!blocked.iter().any(|line| line.contains("script ran")), "{blocked:?}");
+}
+
+#[test]
+fn the_browser_reports_what_it_is() {
+    let Some(browser) = browser_or_skip("the_browser_reports_what_it_is") else { return };
+    let version = browser.version();
+    assert!(version.contains('/') && version.contains("protocol"), "{version}");
+}
+
+// L4.5: a hang used to wait out a fixed 60 s per call, a slow pass rather
+// than a failure; past its hard limit the browser is killed and every step
+// fails, saying why.
+#[test]
+fn a_browser_past_its_hard_limit_is_killed() {
+    let Some(browser) = browser_or_skip("a_browser_past_its_hard_limit_is_killed") else { return };
+    let page = browser.page().unwrap();
+    assert_eq!(page.eval("1 + 1").unwrap(), serde_json::json!(2));
+    browser.set_hard_limit(Duration::from_millis(200));
+    pause(600);
+    match page.eval("1 + 1") {
+        Err(Error::Timeout(what)) => assert!(what.contains("hard time limit"), "{what}"),
+        other => panic!("a killed browser answered: {other:?}"),
+    }
+}
