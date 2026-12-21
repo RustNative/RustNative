@@ -680,8 +680,26 @@ impl HeadlessTree {
         let range = self.nodes.get(&id).map_or(Size::new(0, 0), |node| node.scroll_range);
         let clamped = clamp_scroll(offset, range);
         self.scroll.insert(id, clamped);
-        if let Some(node) = self.nodes.get_mut(&id) {
-            node.scroll = clamped;
+        let Some(node) = self.nodes.get_mut(&id) else { return clamped };
+        if node.scroll == clamped {
+            return clamped;
+        }
+        node.scroll = clamped;
+        // What the viewport holds moved: every descendant's window and
+        // visible rectangles follow, as a host's do, so hit testing and a
+        // node's centre answer for where it is now — not where it was
+        // before the scroll (Task 3.11 step 3 found them stale).
+        if let Some((_, direction, safe_area)) = self.placement {
+            let mut level = self.children.get(&Some(id)).cloned().unwrap_or_default();
+            while !level.is_empty() {
+                let mut next = Vec::new();
+                for child in level {
+                    if self.realize_node(child, direction, safe_area) {
+                        next.extend(self.children.get(&Some(child)).into_iter().flatten().copied());
+                    }
+                }
+                level = next;
+            }
         }
         clamped
     }
