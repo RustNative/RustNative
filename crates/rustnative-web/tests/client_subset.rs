@@ -637,7 +637,9 @@ import { pathToFileURL } from "node:url";
 const input = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const loaded = await import(pathToFileURL(input.module).href);
 const module = loaded.default(rn, input.fns);
-const state = input.state;
+// `update`, `message` and `init` return the state after the call (`*self = ..`).
+let state = input.state;
+const keep = (next) => { if (next !== undefined) state = next; };
 const realize = () => { const { element, sheet } = rn.realize(module.view(state), "i0-"); return { element, rules: sheet.entries() }; };
 const out = [];
 const step = (run) => {
@@ -655,7 +657,7 @@ const step = (run) => {
     else if (kind === "load") message = args[1](null);
     else if (NO_SERVICES[kind]) message = NO_SERVICES[kind](args);
     else continue;
-    module.message(state, message, new Proxy({}, { get: () => () => {} }));
+    keep(module.message(state, message, new Proxy({}, { get: () => () => {} })));
     replies.push({ state: JSON.parse(JSON.stringify(state)), view: realize() });
   }
   record.replies = replies;
@@ -692,8 +694,8 @@ function kindArgs(kind, args) {
     default: return args.filter((arg) => typeof arg !== "function");
   }
 }
-if (input.init && module.init) step((fx) => module.init(state, fx));
-for (const event of input.events) step((fx) => module.update(state, event, fx));
+if (input.init && module.init) step((fx) => keep(module.init(state, fx)));
+for (const event of input.events) step((fx) => keep(module.update(state, event, fx)));
 process.stdout.write(JSON.stringify(out));
 "#;
 

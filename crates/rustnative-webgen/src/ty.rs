@@ -70,6 +70,15 @@ pub enum Ty {
     #[default]
     Unit,
     Vec(Box<Ty>),
+    /// A fixed-size array `[T; N]`: a `Vec` in JavaScript, but `Copy` when
+    /// its element is (L7-F12).
+    Array(Box<Ty>),
+    /// `&mut T` where a value crosses a function boundary, sits in an
+    /// `Option`, or is an iterator's item: a cell (`{ $v }`) whose `$v`
+    /// reads and writes the place it borrows. A `&mut` held in a variable
+    /// is that place itself (see `Binding::mut_ref`). Shared references
+    /// are read as what they refer to.
+    Mut(Box<Ty>),
     Opt(Box<Ty>),
     Res(Box<Ty>, Box<Ty>),
     Tuple(Vec<Ty>),
@@ -147,6 +156,8 @@ impl fmt::Display for Ty {
             Self::Str => f.write_str("String"),
             Self::Unit => f.write_str("()"),
             Self::Vec(inner) => write!(f, "Vec<{inner}>"),
+            Self::Array(inner) => write!(f, "[{inner}; _]"),
+            Self::Mut(inner) => write!(f, "&mut {inner}"),
             Self::Opt(inner) => write!(f, "Option<{inner}>"),
             Self::Res(ok, err) => write!(f, "Result<{ok}, {err}>"),
             Self::Tuple(items) => {
@@ -167,14 +178,27 @@ impl Ty {
         matches!(self, Self::Int(_) | Self::Float(_))
     }
 
-    /// Whether this is, or holds, an `Option<()>`.
-    pub fn contains_unit_option(&self) -> bool {
+    /// Whether this is, or holds, an `Option` whose `Some` would be the
+    /// same JavaScript value as `None`: `Option<()>`, `Option<Option<T>>`,
+    /// or an `Option` of a type `nullable` says can be `null` (L7-F12).
+    pub fn collapsing_option(&self, nullable: &dyn Fn(&Ty) -> bool) -> bool {
         match self {
-            Self::Opt(inner) => **inner == Self::Unit || inner.contains_unit_option(),
-            Self::Vec(inner) | Self::Iter(inner) | Self::Fn(inner) => inner.contains_unit_option(),
-            Self::Res(ok, err) => ok.contains_unit_option() || err.contains_unit_option(),
-            Self::Tuple(items) => items.iter().any(Self::contains_unit_option),
+            Self::Opt(inner) => nullable(inner) || inner.collapsing_option(nullable),
+            Self::Vec(inner) | Self::Array(inner) | Self::Iter(inner) | Self::Fn(inner) | Self::Mut(inner) => {
+                inner.collapsing_option(nullable)
+            }
+            Self::Res(ok, err) => ok.collapsing_option(nullable) || err.collapsing_option(nullable),
+            Self::Tuple(items) => items.iter().any(|item| item.collapsing_option(nullable)),
             _ => false,
+        }
+    }
+
+    /// The vector an array is in JavaScript; every other type as it is.
+    #[must_use]
+    pub fn unarray(&self) -> Ty {
+        match self {
+            Self::Array(inner) => Self::Vec(inner.clone()),
+            other => other.clone(),
         }
     }
 
@@ -209,7 +233,7 @@ impl Ty {
     /// The element type of an iterable.
     pub fn element(&self) -> Option<Ty> {
         match self {
-            Self::Vec(inner) | Self::Iter(inner) => Some((**inner).clone()),
+            Self::Vec(inner) | Self::Array(inner) | Self::Iter(inner) => Some((**inner).clone()),
             Self::Opt(inner) => Some((**inner).clone()),
             Self::Str => Some(Self::Char),
             _ => None,
@@ -252,6 +276,9 @@ fn generic_args(segment: &syn::PathSegment) -> Vec<&syn::Type> {
 /// Reads a Rust type, given the names of the module's own types.
 pub fn read(ty: &syn::Type, local: &dyn Fn(&str) -> bool) -> Ty {
     match ty {
+        syn::Type::Reference(reference) if reference.mutability.is_some() => {
+            Ty::Mut(Box::new(read(&reference.elem, local)))
+        }
         syn::Type::Reference(reference) => read(&reference.elem, local),
         syn::Type::Paren(paren) => read(&paren.elem, local),
         syn::Type::Group(group) => read(&group.elem, local),
@@ -260,7 +287,7 @@ pub fn read(ty: &syn::Type, local: &dyn Fn(&str) -> bool) -> Ty {
             Ty::Tuple(tuple.elems.iter().map(|ty| read(ty, local)).collect())
         }
         syn::Type::Slice(slice) => Ty::Vec(Box::new(read(&slice.elem, local))),
-        syn::Type::Array(array) => Ty::Vec(Box::new(read(&array.elem, local))),
+        syn::Type::Array(array) => Ty::Array(Box::new(read(&array.elem, local))),
         syn::Type::Path(path) if path.qself.is_none() => {
             let Some(segment) = path.path.segments.last() else { return Ty::Opaque("?".into()) };
             let name = segment.ident.to_string();

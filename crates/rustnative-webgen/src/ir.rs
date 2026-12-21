@@ -25,30 +25,56 @@ pub struct V {
     pre: Vec<String>,
     pub js: String,
     pub ty: Ty,
+    /// Set when the value is a `&mut` borrow: the place it borrows, a
+    /// JavaScript expression that reads and writes the same location every
+    /// time it is evaluated (only constants, variables, and field and index
+    /// paths of them). `js` reads the place too.
+    pub mutref: Option<String>,
 }
 
 impl V {
     /// An expression with no statements before it.
     pub fn new(js: impl Into<String>, ty: Ty) -> Self {
-        Self { pre: Vec::new(), js: js.into(), ty }
+        Self { pre: Vec::new(), js: js.into(), ty, mutref: None }
+    }
+
+    /// A `&mut` borrow of `place` (see [`V::mutref`]).
+    pub fn borrow(place: impl Into<String>, ty: Ty) -> Self {
+        let place = place.into();
+        Self { pre: Vec::new(), js: place.clone(), ty, mutref: Some(place) }
+    }
+
+    /// The same borrow after `pre`.
+    #[must_use]
+    pub fn borrowing(self, place: String) -> Self {
+        Self { js: place.clone(), mutref: Some(place), ..self }
     }
 
     /// Statements `pre` (written here, not taken from another `V`), then
     /// `js`.
     pub fn with(pre: Vec<String>, js: impl Into<String>, ty: Ty) -> Self {
-        Self { pre, js: js.into(), ty }
+        Self { pre, js: js.into(), ty, mutref: None }
     }
 
-    /// The same statements, with the expression rewritten.
+    /// The same statements, with the expression rewritten (no longer a
+    /// borrow).
     #[must_use]
     pub fn map(self, f: impl FnOnce(&str) -> String) -> Self {
         let js = f(&self.js);
-        Self { js, ..self }
+        Self { js, mutref: None, ..self }
     }
 
     /// The same statements and expression, with another type.
     #[must_use]
     pub fn typed(self, ty: Ty) -> Self {
+        Self { ty, ..self }
+    }
+
+    /// The same value as a `Vec` (`vec![..]` is an array literal's
+    /// elements in a new vector).
+    #[must_use]
+    pub fn typed_vec(self) -> Self {
+        let ty = self.ty.unarray();
         Self { ty, ..self }
     }
 
@@ -203,7 +229,7 @@ impl Seq {
 
     /// The statements and an expression over the operands.
     pub fn finish(self, js: impl Into<String>, ty: Ty) -> V {
-        V { pre: self.pre, js: js.into(), ty }
+        V { pre: self.pre, js: js.into(), ty, mutref: None }
     }
 
     /// The statements, then `statement` (written from the operands as they
@@ -211,7 +237,7 @@ impl Seq {
     pub fn finish_statement(mut self, statement: impl FnOnce(&[String]) -> String) -> V {
         let statement = statement(&self.operands);
         self.pre.push(statement);
-        V { pre: self.pre, js: "undefined".into(), ty: Ty::Unit }
+        V { pre: self.pre, js: "undefined".into(), ty: Ty::Unit, mutref: None }
     }
 }
 
@@ -222,17 +248,5 @@ impl Cx<'_> {
             self.w.line(&statement, None);
         }
         v.js
-    }
-
-    /// Like [`Self::flush`], for an expression read more than once: one
-    /// that is not a simple read is read once, into a temporary.
-    pub fn flush_once(&mut self, v: V) -> String {
-        let js = self.flush(v);
-        if simple_read(&js) {
-            return js;
-        }
-        let temp = self.temp();
-        self.w.line(&format!("const {temp} = {js};"), None);
-        temp
     }
 }

@@ -1647,6 +1647,51 @@ pub mod rt {
         }
     }
 
+    /// An integer type's `abs_diff`, whose result is its unsigned type.
+    pub trait AbsDiff: Int {
+        /// The unsigned type of the difference.
+        type Output: Int;
+        /// `self.abs_diff(other)`.
+        fn abs_diff(self, other: Self) -> Self::Output;
+    }
+
+    macro_rules! abs_diff {
+        ($($type:ty => $output:ty),*) => {$(
+            impl AbsDiff for $type {
+                type Output = $output;
+                fn abs_diff(self, other: Self) -> $output { <$type>::abs_diff(self, other) }
+            }
+        )*};
+    }
+
+    abs_diff!(i8 => u8, i16 => u16, i32 => u32, i64 => u64, isize => usize,
+        u8 => u8, u16 => u16, u32 => u32, u64 => u64, usize => usize);
+
+    impl<A: Value> Checked<A>
+    where
+        A::Int: AbsDiff,
+    {
+        /// `a.abs_diff(b)`: an overflow beyond ±(2⁵³ − 1) (L7-F12).
+        #[track_caller]
+        #[must_use]
+        pub fn abs_diff<B: Value<Int = A::Int>>(self, b: B) -> <A::Int as AbsDiff>::Output {
+            safe(AbsDiff::abs_diff(self.0.get(), b.get()), "subtract")
+        }
+    }
+
+    impl<S: AsRef<str>> Checked<S> {
+        /// `text.parse::<T>()` of an integer: a value beyond ±(2⁵³ − 1) is
+        /// an overflow, as the browser cannot hold it exactly (L7-F12).
+        ///
+        /// # Errors
+        ///
+        /// What `str::parse` returns.
+        #[track_caller]
+        pub fn parse<T: std::str::FromStr + Int>(self) -> Result<T, T::Err> {
+            self.0.as_ref().parse::<T>().map(|value| safe(value, "parse"))
+        }
+    }
+
     impl<I: Iterator> Checked<I> {
         /// `iterator.sum()` of integers.
         #[track_caller]

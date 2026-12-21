@@ -196,17 +196,39 @@ impl Cx<'_> {
             }
             return self.fail(span, "a `let` without a value", "give it a value");
         };
-        let value = self.expr(&mut init.expr, declared.as_ref())?;
+        if let (Some(Ty::Mut(_)), _) | (_, syn::Expr::Reference(syn::ExprReference { mutability: Some(_), .. })) =
+            (&declared, bare(&init.expr))
+        {
+            // `let r = &mut place;`: `r` is that place (L7-F12).
+            let syn::Pat::Ident(pat_ident) = &pat else {
+                return self.fail(span, "a pattern bound to a `&mut`", "bind the `&mut` to a variable");
+            };
+            if init.diverge.is_some() {
+                return self.fail(span, "`let .. else` with a `&mut`", "bind the `&mut` to a variable");
+            }
+            let borrow = self.mut_place(&mut init.expr)?;
+            let place = borrow.mutref.clone().unwrap_or_default();
+            let ty = borrow.ty.clone();
+            self.flush(borrow);
+            self.alias_mut(&pat_ident.ident.to_string(), place, ty);
+            return Ok(());
+        }
+        let ref_mut = binds_ref_mut(&pat);
+        let genuine = matched_through_mut(self, &init.expr);
+        let value = if ref_mut {
+            // `ref mut` borrows the matched place itself (L7-F12).
+            self.stable_place(&mut init.expr)?
+        } else {
+            self.expr(&mut init.expr, declared.as_ref())?
+        };
         let ty = match &declared {
             Some(declared) => self.unify(declared, &value.ty),
             None => value.ty.clone(),
         };
-        let copied = self.copy_if_place(&init.expr, value);
-        let js = self.flush(copied);
         if let Some((_, diverge)) = &mut init.diverge {
             // `let PAT = value else { .. };`
-            let scrutinee = self.temp();
-            self.w.line(&format!("const {scrutinee} = {js};"), Some(span));
+            let (scrutinee, _, through_mut) = self.scrutinee(value, span);
+            let through_mut = through_mut && (genuine || !ref_mut);
             let (condition, bindings) = self.pattern(&pat, &scrutinee, &ty)?;
             self.w.open(
                 &format!("if (!({})) {{", condition.unwrap_or_else(|| "true".into())),
@@ -217,36 +239,32 @@ impl Cx<'_> {
             self.pop_scope();
             self.w.close("}");
             for (name, value, ty) in bindings {
-                let variable = self.bind(&name, ty);
-                self.w.line(&format!("let {variable} = {value};"), Some(span));
+                self.bind_pattern(&name, &value, ty, through_mut, Some(span));
             }
             return Ok(());
         }
         if let syn::Pat::Ident(pat_ident) = &pat {
-            if pat_ident.subpat.is_none() {
-                let variable = self.bind(&pat_ident.ident.to_string(), ty);
+            if pat_ident.subpat.is_none() && !ref_mut {
+                let name = pat_ident.ident.to_string();
+                if let Some(place) = value.mutref.clone() {
+                    // `let r = other_ref;`, `let x =` an unwrapped `v.get_mut(0)`
+                    self.flush(value);
+                    self.alias_mut(&name, place, ty);
+                    return Ok(());
+                }
+                let js = self.flush(value);
+                let variable = self.bind(&name, ty);
                 self.w.line(&format!("let {variable} = {js};"), Some(span));
                 return Ok(());
             }
         }
-        let scrutinee = self.temp();
-        self.w.line(&format!("const {scrutinee} = {js};"), Some(span));
+        let (scrutinee, _, through_mut) = self.scrutinee(value, span);
+        let through_mut = through_mut && (genuine || !ref_mut);
         let (_, bindings) = self.pattern(&pat, &scrutinee, &ty)?;
         for (name, value, ty) in bindings {
-            let variable = self.bind(&name, ty);
-            self.w.line(&format!("let {variable} = {value};"), Some(span));
+            self.bind_pattern(&name, &value, ty, through_mut, Some(span));
         }
         Ok(())
-    }
-
-    /// A value read from a place of a `Copy` type is a copy in Rust; in
-    /// JavaScript an object would be shared, so it is cloned.
-    pub fn copy_if_place(&self, expr: &syn::Expr, value: V) -> V {
-        let place = matches!(expr, syn::Expr::Path(_) | syn::Expr::Field(_) | syn::Expr::Index(_));
-        if place && !value.ty.is_primitive() && self.module.is_copy(&value.ty) {
-            return value.map(|js| format!("rn.clone({js})"));
-        }
-        value
     }
 
     /// An expression in statement position.
@@ -336,19 +354,186 @@ impl Cx<'_> {
 
     // ------------------------------------------------- expressions ----
 
-    #[allow(clippy::cognitive_complexity, reason = "one arm per expression kind")]
+    /// A by-value read of `expr`: a `Copy` value read from a place is a
+    /// copy, where JavaScript would share the object (L7-F12).
     pub fn expr(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
+        let value = self.expr_ref(expr, expect)?;
+        if value.mutref.is_none() && reads_place(expr) && self.module.copies(&value.ty) {
+            return Ok(value.map(|js| format!("rn.clone({js})")));
+        }
+        Ok(value)
+    }
+
+    /// `expr` without the copy a by-value read makes: for what is read
+    /// through (a field's base, a receiver, a scrutinee).
+    pub fn expr_ref(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let value = self.expr_any(expr, expect)?;
-        // `None` is `null`, and so is `()`: `Some(())` would read as `None`
-        // (L7-F12).
-        if value.ty.contains_unit_option() {
+        // `None` is `null`: `Some(x)` is `x`, so an `x` that can itself be
+        // `null` (`()`, an `Option`) would read as `None` (L7-F12).
+        if value.ty.collapsing_option(&|ty| self.module.nullable(ty)) {
             return self.fail(
                 expr.span(),
-                "an `Option<()>`",
-                "`Some(())` and `None` are the same value in JavaScript; use a `bool`",
+                &format!("an `{}`", value.ty),
+                "`Some(x)` is `x` in JavaScript, so an `Option` of `()` or of an `Option` would read `Some(None)` as `None`; use an enum",
+            );
+        }
+        if let Ty::Mut(inner) = value.ty.clone() {
+            // A `&mut` that is a value (a cell): the place it reads.
+            let mut seq = Seq::new();
+            let cell = seq.add_const(self, value);
+            let place = format!("{}.$v", seq.get(cell));
+            return Ok(seq.finish(place.clone(), *inner).borrowing(place));
+        }
+        if !mut_allowed(&value.ty) {
+            return self.fail(
+                expr.span(),
+                &format!("an `{}`", value.ty),
+                "a `&mut` is passed to a function, bound to a variable, or yielded by `iter_mut`; it is not stored",
             );
         }
         Ok(value)
+    }
+
+    /// `expr` as a `&mut` borrow: `&mut place`, a `&mut` variable, or a
+    /// value that is a `&mut` (`v.get_mut(0)`, unwrapped).
+    pub fn mut_place(&mut self, expr: &mut syn::Expr) -> R<V> {
+        match expr {
+            syn::Expr::Paren(inner) => self.mut_place(&mut inner.expr),
+            syn::Expr::Group(inner) => self.mut_place(&mut inner.expr),
+            syn::Expr::Reference(reference) if reference.mutability.is_some() => {
+                self.stable_place(&mut reference.expr)
+            }
+            other => {
+                let span = other.span();
+                let value = self.expr_ref(other, None)?;
+                if value.mutref.is_some() {
+                    return Ok(value);
+                }
+                self.fail(
+                    span,
+                    "writing through this",
+                    "the subset writes through `&mut place` and the variables, parameters and `iter_mut` items that hold one",
+                )
+            }
+        }
+    }
+
+    /// A place whose JavaScript reads and writes the same location however
+    /// often and whenever it is evaluated: an index is read once, here, and
+    /// checked here, as Rust checks it when it borrows.
+    pub fn stable_place(&mut self, expr: &mut syn::Expr) -> R<V> {
+        let span = expr.span();
+        match expr {
+            syn::Expr::Paren(inner) => self.stable_place(&mut inner.expr),
+            syn::Expr::Group(inner) => self.stable_place(&mut inner.expr),
+            syn::Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Deref(_)) => {
+                self.mut_place(&mut unary.expr)
+            }
+            syn::Expr::Path(path) if path.path.segments.len() == 1 && path.qself.is_none() => {
+                let name = path.path.segments[0].ident.to_string();
+                match self.lookup(&name) {
+                    Some(binding) => Ok(V::borrow(binding.js.clone(), binding.ty.clone())),
+                    None if self.module.consts.contains_key(&name) => {
+                        let value = self.expr(expr, None)?;
+                        self.spill_place(value)
+                    }
+                    None => self.fail(span, &format!("`{name}`"), "it is not a variable of this function"),
+                }
+            }
+            syn::Expr::Field(field) => {
+                let base = self.stable_place(&mut field.base)?;
+                let value = self.field(&base, &field.member, span)?;
+                let place = value.js.clone();
+                Ok(value.borrowing(place))
+            }
+            syn::Expr::Index(index) => {
+                let base = self.stable_place(&mut index.expr)?;
+                let Ty::Vec(element) = base.ty.unarray() else {
+                    return self.fail(span, "this index", "only a `Vec` or an array is indexed in the subset");
+                };
+                let position = self.expr(&mut index.index, Some(&Ty::Int(IntK::Usize)))?;
+                let mut seq = Seq::new();
+                let base = seq.place(self, base);
+                let position = seq.add(self, position);
+                let at = self.temp();
+                seq.statement(format!("const {at} = rn.idx({base}, {});", seq.get(position)));
+                let place = format!("{base}[{at}]");
+                Ok(seq.finish(place.clone(), *element).borrowing(place))
+            }
+            other => {
+                // A temporary: borrowed where it is made.
+                let value = self.expr(other, None)?;
+                self.spill_place(value)
+            }
+        }
+    }
+
+    /// `value` in a variable of its own, as a place.
+    fn spill_place(&mut self, value: V) -> R<V> {
+        let ty = value.ty.clone();
+        let mut seq = Seq::new();
+        let index = seq.add(self, value);
+        let temp = self.temp();
+        seq.statement(format!("let {temp} = {};", seq.get(index)));
+        Ok(seq.finish(temp.clone(), ty).borrowing(temp))
+    }
+
+    /// A cell (`{ $v }`) over `borrow`'s place, for a `&mut` parameter: the
+    /// cell itself when the place is one's `$v`.
+    pub fn cell(borrow: &V) -> String {
+        let place = borrow.mutref.clone().unwrap_or_else(|| borrow.js.clone());
+        if let Some(cell) = place.strip_suffix(".$v") {
+            if crate::ir::simple_read(cell) && !cell.contains('.') {
+                return cell.to_owned();
+            }
+        }
+        format!("{{ get $v() {{ return {place}; }}, set $v($n) {{ {place} = $n; }} }}")
+    }
+
+    /// Binds a pattern's binding: a `&mut` one (an `iter_mut` item, a
+    /// `get_mut` result) to the place its cell reads, one matched through a
+    /// `&mut` (`match self`) to its place, and any other to a copy when
+    /// its type is `Copy` (L7-F12).
+    pub fn bind_pattern(&mut self, name: &str, value: &str, ty: Ty, through_mut: bool, span: Option<Span>) {
+        match ty {
+            Ty::Mut(inner) => {
+                let cell = self.bind_cell(name, *inner);
+                self.w.line(&format!("const {cell} = {value};"), span);
+            }
+            ty if through_mut => self.alias_mut(name, value.to_owned(), ty),
+            ty => {
+                let read = if self.module.copies(&ty) { format!("rn.clone({value})") } else { value.to_owned() };
+                let variable = self.bind(name, ty);
+                self.w.line(&format!("let {variable} = {read};"), span);
+            }
+        }
+    }
+
+    /// A scrutinee: its JavaScript, read once, and whether it is matched
+    /// through a `&mut` (its bindings are then places in it).
+    pub fn scrutinee(&mut self, value: V, span: Span) -> (String, Ty, bool) {
+        let ty = value.ty.clone();
+        if let Some(place) = value.mutref.clone() {
+            self.flush(value);
+            return (place, ty, true);
+        }
+        let js = self.flush(value);
+        let scrutinee = self.temp();
+        self.w.line(&format!("const {scrutinee} = {js};"), Some(span));
+        (scrutinee, ty, false)
+    }
+
+    /// The scrutinee of `pat`: the matched place itself when `pat` binds
+    /// `ref mut` (its bindings then write into it), else its value.
+    fn scrutinee_of(&mut self, expr: &mut syn::Expr, pat: &syn::Pat, span: Span) -> R<(String, Ty, bool)> {
+        if !binds_ref_mut(pat) {
+            let value = self.expr_ref(expr, None)?;
+            return Ok(self.scrutinee(value, span));
+        }
+        let genuine = matched_through_mut(self, expr);
+        let value = self.stable_place(expr)?;
+        let (scrutinee, ty, through_mut) = self.scrutinee(value, span);
+        Ok((scrutinee, ty, through_mut && genuine))
     }
 
     fn expr_any(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
@@ -356,38 +541,52 @@ impl Cx<'_> {
         match expr {
             syn::Expr::Lit(literal) => self.literal(&literal.lit, expect),
             syn::Expr::Paren(inner) => {
-                let value = self.expr(&mut inner.expr, expect)?;
+                let value = self.expr_ref(&mut inner.expr, expect)?;
+                if value.mutref.is_some() {
+                    return Ok(value);
+                }
                 Ok(value.map(|js| format!("({js})")))
             }
-            syn::Expr::Group(inner) => self.expr(&mut inner.expr, expect),
-            syn::Expr::Reference(reference) => self.expr(&mut reference.expr, expect),
+            syn::Expr::Group(inner) => self.expr_ref(&mut inner.expr, expect),
+            // A `&mut` is a borrow of a place (L7-F12); a shared reference
+            // reads what it refers to, which nothing changes while it lives.
+            syn::Expr::Reference(reference) if reference.mutability.is_some() => {
+                self.stable_place(&mut reference.expr)
+            }
+            syn::Expr::Reference(reference) => self.expr_ref(&mut reference.expr, expect),
             syn::Expr::Path(path) => self.path_value(path, expect),
             syn::Expr::Unary(_) => self.unary(expr, expect),
             syn::Expr::Binary(_) => self.binary(expr, expect),
             syn::Expr::Assign(assign) => {
                 // Rust evaluates the assigned value, then the place.
+                if let syn::Expr::Path(path) = bare(&assign.left) {
+                    if let Some(ident) = path.path.get_ident() {
+                        if self.lookup(&ident.to_string()).is_some_and(|binding| binding.mut_ref) {
+                            return self.fail(span, "reassigning a `&mut` variable", "assign through it with `*`, or bind a new one");
+                        }
+                    }
+                }
                 let place = self.place(&mut assign.left)?;
                 let ty = place.ty.clone();
                 let value = self.expr(&mut assign.right, Some(&ty))?;
                 self.unify(&ty, &value.ty);
-                let value = self.copy_if_place(&assign.right, value);
                 let mut seq = Seq::new();
                 let value = seq.add(self, value);
                 let place = seq.place(self, place);
                 Ok(seq.finish_statement(|operands| format!("{place} = {};", operands[value])))
             }
             syn::Expr::Field(field) => {
-                let base = self.expr(&mut field.base, None)?;
+                let base = self.expr_ref(&mut field.base, None)?;
                 self.field(&base, &field.member, span)
             }
             syn::Expr::Index(index) => {
-                let base = self.expr(&mut index.expr, None)?;
+                let base = self.expr_ref(&mut index.expr, None)?;
                 if matches!(*index.index, syn::Expr::Range(_)) {
                     return self.fail(span, "slicing", "the subset indexes collections one element at a time");
                 }
                 let position = self.expr(&mut index.index, Some(&Ty::Int(IntK::Usize)))?;
                 let Some(element) = (match &base.ty {
-                    Ty::Vec(inner) => Some((**inner).clone()),
+                    Ty::Vec(inner) | Ty::Array(inner) => Some((**inner).clone()),
                     Ty::Str => None,
                     _ => None,
                 }) else {
@@ -452,8 +651,6 @@ impl Cx<'_> {
                 let mut types = Vec::new();
                 for (element, expected) in tuple.elems.iter_mut().zip(expected.into_iter().chain(std::iter::repeat(None))) {
                     let value = self.expr(element, expected.as_ref())?;
-                    // A `Copy` value put in a tuple is a copy (L7-F12).
-                    let value = self.copy_if_place(element, value);
                     types.push(value.ty.clone());
                     seq.add(self, value);
                 }
@@ -462,14 +659,13 @@ impl Cx<'_> {
             }
             syn::Expr::Array(array) => {
                 let element = match expect {
-                    Some(Ty::Vec(inner)) => Some((**inner).clone()),
+                    Some(Ty::Vec(inner) | Ty::Array(inner)) => Some((**inner).clone()),
                     _ => None,
                 };
                 let mut seq = Seq::new();
                 let mut ty = element.clone();
                 for item in &mut array.elems {
                     let value = self.expr(item, ty.as_ref())?;
-                    let value = self.copy_if_place(item, value);
                     ty = Some(match ty {
                         Some(existing) => self.unify(&existing, &value.ty),
                         None => value.ty.clone(),
@@ -477,7 +673,7 @@ impl Cx<'_> {
                     seq.add(self, value);
                 }
                 let js = format!("[{}]", seq.operands().join(", "));
-                Ok(seq.finish(js, Ty::Vec(Box::new(ty.unwrap_or(Ty::Opaque("_".into()))))))
+                Ok(seq.finish(js, Ty::Array(Box::new(ty.unwrap_or(Ty::Opaque("_".into()))))))
             }
             syn::Expr::Repeat(repeat) => {
                 let value = self.expr(&mut repeat.expr, None)?;
@@ -488,7 +684,7 @@ impl Cx<'_> {
                 let value = seq.add_once(self, value);
                 let count = seq.add(self, count);
                 let js = format!("Array.from({{ length: {} }}, () => rn.clone({}))", seq.get(count), seq.get(value));
-                Ok(seq.finish(js, Ty::Vec(Box::new(element))))
+                Ok(seq.finish(js, Ty::Array(Box::new(element))))
             }
             syn::Expr::Closure(closure) => self.closure(closure, expect),
             syn::Expr::Struct(_) => self.struct_literal(expr, expect),
@@ -581,7 +777,12 @@ impl Cx<'_> {
             syn::Lit::Bool(value) => {
                 Ok(V::new(if value.value { "true" } else { "false" }, Ty::Bool))
             }
-            other => self.fail(other.span(), "this literal", "byte strings are not client data"),
+            // `b'0'` is a `u8` (L7-F12).
+            syn::Lit::Byte(byte) => Ok(V::new(byte.value().to_string(), Ty::Int(IntK::U8))),
+            syn::Lit::ByteStr(_) | syn::Lit::CStr(_) => {
+                self.fail(literal.span(), "a byte or C string literal", "client data is text and numbers; write a `&str`, or a `Vec<u8>` of `b'..'` values")
+            }
+            other => self.fail(other.span(), "this literal", "the subset does not translate it"),
         }
     }
 
@@ -593,8 +794,9 @@ impl Cx<'_> {
         let span = expr.span();
         match expr {
             syn::Expr::Paren(inner) => self.place(&mut inner.expr),
+            // `*r = ..` writes the place `r` borrows (L7-F12).
             syn::Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Deref(_)) => {
-                self.place(&mut unary.expr)
+                self.mut_place(&mut unary.expr)
             }
             syn::Expr::Path(path) if path.path.segments.len() == 1 => {
                 let name = path.path.segments[0].ident.to_string();
@@ -613,7 +815,7 @@ impl Cx<'_> {
             }
             syn::Expr::Index(index) => {
                 let base = self.place(&mut index.expr)?;
-                let Ty::Vec(element) = base.ty.clone() else {
+                let Ty::Vec(element) = base.ty.unarray() else {
                     return self.fail(span, "this index", "only a `Vec` is indexed in the subset");
                 };
                 let position = self.expr(&mut index.index, Some(&Ty::Int(IntK::Usize)))?;
@@ -622,6 +824,14 @@ impl Cx<'_> {
                 let position = seq.add(self, position);
                 let js = format!("{base}[rn.idx({base}, {})]", seq.get(position));
                 Ok(seq.finish(js, *element))
+            }
+            syn::Expr::MethodCall(_) | syn::Expr::Call(_) => {
+                // A `&mut` a call returns (`v.get_mut(0)`, unwrapped).
+                let value = self.expr_ref(expr, None)?;
+                if value.mutref.is_some() {
+                    return Ok(value);
+                }
+                self.fail(span, "assigning to this", "assign to a variable, a field, or an element")
             }
             _ => {
                 self.fail(span, "assigning to this", "assign to a variable, a field, or an element")
@@ -695,7 +905,8 @@ impl Cx<'_> {
         let syn::Expr::Unary(unary) = expr else { return Err(()) };
         let span = unary.span();
         match unary.op {
-            syn::UnOp::Deref(_) => self.expr(&mut unary.expr, expect),
+            // `*r` reads what `r` refers to; a by-value read copies it.
+            syn::UnOp::Deref(_) => Ok(self.expr_ref(&mut unary.expr, expect)?.map(str::to_owned)),
             syn::UnOp::Not(_) => {
                 let value = self.expr(&mut unary.expr, Some(&Ty::Bool))?;
                 if value.ty != Ty::Bool {
@@ -771,9 +982,11 @@ impl Cx<'_> {
             B::AddAssign(_) | B::SubAssign(_) | B::MulAssign(_) | B::DivAssign(_) | B::RemAssign(_)
         );
         if compound {
-            // For numbers and strings Rust evaluates the right side, then
-            // the place.
-            let place = self.place(&mut binary.left)?;
+            // For numbers Rust evaluates the right side, then the place;
+            // `String += ..` is `AddAssign::add_assign(&mut place, ..)`, a
+            // call, which borrows the place first (L7-F12). The place is
+            // read once either way, its index into a constant.
+            let place = self.stable_place(&mut binary.left)?;
             let ty = place.ty.clone();
             let right = self.expr(&mut binary.right, Some(&ty))?;
             let ty = self.unify(&ty, &right.ty);
@@ -808,8 +1021,13 @@ impl Cx<'_> {
             }
             let kind_js = if let Ty::Int(kind) = &ty { self.kind_js(*kind) } else { String::new() };
             let mut seq = Seq::new();
-            let right = seq.add(self, right);
-            let place = seq.place(self, place);
+            let (place, right) = if ty == Ty::Str {
+                let place = seq.place(self, place);
+                (place, seq.add(self, right))
+            } else {
+                let right = seq.add(self, right);
+                (seq.place(self, place), right)
+            };
             return Ok(seq.finish_statement(|operands| {
                 let right = &operands[right];
                 match &ty {
@@ -1048,19 +1266,14 @@ impl Cx<'_> {
             }
             syn::Expr::Let(pattern) => {
                 let span = pattern.span();
-                let value = self.expr(&mut pattern.expr, None)?;
-                let ty = value.ty.clone();
-                let js = self.flush(value);
-                let scrutinee = self.temp();
-                self.w.line(&format!("const {scrutinee} = {js};"), Some(span));
+                let (scrutinee, ty, through_mut) = self.scrutinee_of(&mut pattern.expr, &pattern.pat, span)?;
                 let (test, bindings) = self.pattern(&pattern.pat, &scrutinee, &ty)?;
                 self.w.open(
                     &format!("if ({}) {{", test.unwrap_or_else(|| "true".into())),
                     Some(span),
                 );
                 for (name, value, ty) in bindings {
-                    let variable = self.bind(&name, ty);
-                    self.w.line(&format!("let {variable} = {value};"), None);
+                    self.bind_pattern(&name, &value, ty, through_mut, None);
                 }
                 Ok(1)
             }
@@ -1081,12 +1294,10 @@ impl Cx<'_> {
     ) -> R<Ty> {
         let syn::Expr::Match(match_expr) = expr else { return Err(()) };
         let span = match_expr.span();
-        let value = self.expr(&mut match_expr.expr, None)?;
-        let ty = value.ty.clone();
-        let js = self.flush(value);
-        let scrutinee = self.temp();
+        let arms: Vec<syn::Pat> = match_expr.arms.iter().map(|arm| arm.pat.clone()).collect();
+        let any = syn::Pat::Or(syn::PatOr { attrs: Vec::new(), leading_vert: None, cases: arms.into_iter().collect() });
+        let (scrutinee, ty, through_mut) = self.scrutinee_of(&mut match_expr.expr, &any, span)?;
         let label = format!("$m{}", self.temps);
-        self.w.line(&format!("const {scrutinee} = {js};"), Some(span));
         self.w.open(&format!("{label}: {{"), Some(span));
         let mut result = Ty::Unit;
         for arm in &mut match_expr.arms {
@@ -1104,8 +1315,7 @@ impl Cx<'_> {
                 Some(arm_span),
             );
             for (name, value, ty) in bindings {
-                let variable = self.bind(&name, ty);
-                self.w.line(&format!("let {variable} = {value};"), None);
+                self.bind_pattern(&name, &value, ty, through_mut, None);
             }
             let mut guard_open = false;
             if let Some((_, guard)) = &mut arm.guard {
@@ -1237,34 +1447,15 @@ impl Cx<'_> {
                         return Ok(Ty::Unit);
                     }
                 }
-                // `for x in v.iter_mut()` over primitives: `x` is `v[i]`.
-                if let syn::Expr::MethodCall(call) = &mut *looped.expr {
-                    if call.method == "iter_mut" {
-                        let receiver = self.expr(&mut call.receiver, None)?;
-                        if let (Ty::Vec(element), syn::Pat::Ident(pat)) =
-                            (&receiver.ty, &*looped.pat)
-                        {
-                            if element.is_primitive() {
-                                let element = (**element).clone();
-                                let array = self.flush_once(receiver);
-                                let index = self.temp();
-                                self.push_scope();
-                                self.alias(
-                                    &pat.ident.to_string(),
-                                    format!("{array}[{index}]"),
-                                    element,
-                                );
-                                self.w.open(&format!("{label}for (let {index} = 0; {index} < {array}.length; {index}++) {{"), Some(span));
-                                self.block_into(&mut looped.body, None, None);
-                                self.w.close("}");
-                                self.pop_scope();
-                                return Ok(Ty::Unit);
-                            }
-                        }
-                        return self.for_each(looped, receiver, &label, span);
+                let iterable = self.expr_ref(&mut looped.expr, None)?;
+                // `for x in &mut v`: `x` is a `&mut` to each element.
+                let iterable = match (&iterable.mutref, iterable.ty.unarray()) {
+                    (Some(place), Ty::Vec(element)) => {
+                        let place = place.clone();
+                        iterable.map(|_| format!("rn.itMut({place})")).typed(Ty::Iter(Box::new(Ty::Mut(element))))
                     }
-                }
-                let iterable = self.expr(&mut looped.expr, None)?;
+                    _ => iterable,
+                };
                 self.for_each(looped, iterable, &label, span)
             }
             _ => Err(()),
@@ -1291,8 +1482,7 @@ impl Cx<'_> {
         self.w.open(&format!("{label}for (const {item} of {js}) {{"), Some(span));
         let (_, bindings) = self.pattern(&looped.pat, &item, &element)?;
         for (name, value, ty) in bindings {
-            let variable = self.bind(&name, ty);
-            self.w.line(&format!("let {variable} = {value};"), None);
+            self.bind_pattern(&name, &value, ty, false, None);
         }
         self.block_into(&mut looped.body, None, None);
         self.w.close("}");
@@ -1328,6 +1518,13 @@ impl Cx<'_> {
         let mut names = Vec::new();
         let mut copies = Vec::new();
         for binding in captured {
+            if binding.mut_ref {
+                return self.fail(
+                    span,
+                    "a `move` closure capturing a `&mut`",
+                    "pass the `&mut` to the closure as a parameter, or drop the `move`",
+                );
+            }
             if !binding.js.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
                 return self.fail(
                     span,
@@ -1367,6 +1564,11 @@ impl Cx<'_> {
                 other => (other.clone(), ty),
             };
             match &pat {
+                // An `iter_mut` item: a cell, read and written through.
+                syn::Pat::Ident(ident) if matches!(ty, Ty::Mut(_)) => {
+                    let Ty::Mut(inner) = ty else { return Err(()) };
+                    names.push(self.bind_cell(&ident.ident.to_string(), *inner));
+                }
                 syn::Pat::Ident(ident) => names.push(self.bind(&ident.ident.to_string(), ty)),
                 syn::Pat::Wild(_) => names.push(self.temp()),
                 syn::Pat::Reference(reference) if matches!(&*reference.pat, syn::Pat::Ident(_)) => {
@@ -1385,8 +1587,7 @@ impl Cx<'_> {
             for (pat, argument, ty) in destructure {
                 if let Ok((_, bindings)) = cx.pattern(&pat, &argument, &ty) {
                     for (name, value, ty) in bindings {
-                        let variable = cx.bind(&name, ty);
-                        cx.w.line(&format!("let {variable} = {value};"), None);
+                        cx.bind_pattern(&name, &value, ty, false, None);
                     }
                 }
             }
@@ -1436,7 +1637,6 @@ impl Cx<'_> {
                     );
                 };
                 let value = self.expr(&mut field.expr, Some(ty))?;
-                let value = self.copy_if_place(&field.expr, value);
                 fields.push((member, seq.add(self, value)));
             }
             let base = match &mut literal.rest {
@@ -1488,7 +1688,6 @@ impl Cx<'_> {
                 let ty = shape.iter().find(|(name, _)| *name == member).map(|(_, ty)| ty.clone());
                 let value = self.expr(&mut field.expr, ty.as_ref())?;
                 // A `Copy` value put in a variant is a copy (L7-F12).
-                let value = self.copy_if_place(&field.expr, value);
                 fields.push((member, seq.add(self, value)));
             }
             let fields: Vec<String> = fields
@@ -1513,6 +1712,68 @@ fn tail_macro(block: &mut syn::Block) {
                 *last = syn::Stmt::Expr(expr, None);
             }
         }
+    }
+}
+
+/// Whether a value read from `expr` may be a place's own object: a
+/// variable, a field, an element, `*r`, or what a method returns
+/// (`o`, unwrapped). Any other expression makes a new value.
+/// Whether `pat` binds a name with `ref mut`.
+fn binds_ref_mut(pat: &syn::Pat) -> bool {
+    struct RefMut(bool);
+    impl<'ast> syn::visit::Visit<'ast> for RefMut {
+        fn visit_pat_ident(&mut self, ident: &'ast syn::PatIdent) {
+            self.0 |= ident.by_ref.is_some() && ident.mutability.is_some();
+            syn::visit::visit_pat_ident(self, ident);
+        }
+    }
+    let mut visitor = RefMut(false);
+    syn::visit::Visit::visit_pat(&mut visitor, pat);
+    visitor.0
+}
+
+/// Whether `expr` is a `&mut` (a `&mut place` or a variable holding one),
+/// so a pattern on it binds places by default.
+fn matched_through_mut(cx: &Cx<'_>, expr: &syn::Expr) -> bool {
+    match bare(expr) {
+        syn::Expr::Reference(reference) => reference.mutability.is_some(),
+        syn::Expr::Path(path) => path
+            .path
+            .get_ident()
+            .and_then(|ident| cx.lookup(&ident.to_string()))
+            .is_some_and(|binding| binding.mut_ref),
+        _ => false,
+    }
+}
+
+pub fn reads_place(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Paren(inner) => reads_place(&inner.expr),
+        syn::Expr::Group(inner) => reads_place(&inner.expr),
+        syn::Expr::Path(_) | syn::Expr::Field(_) | syn::Expr::Index(_) | syn::Expr::MethodCall(_) => true,
+        syn::Expr::Unary(unary) => matches!(unary.op, syn::UnOp::Deref(_)),
+        _ => false,
+    }
+}
+
+/// Whether `ty` holds a `&mut` only where the subset has one: an
+/// `Option`'s (`get_mut`) or an iterator's item (`iter_mut`).
+pub fn mut_allowed(ty: &Ty) -> bool {
+    fn none(ty: &Ty) -> bool {
+        match ty {
+            Ty::Mut(_) => false,
+            Ty::Vec(inner) | Ty::Array(inner) | Ty::Opt(inner) | Ty::Iter(inner) | Ty::Fn(inner) => none(inner),
+            Ty::Res(ok, err) => none(ok) && none(err),
+            Ty::Tuple(items) => items.iter().all(none),
+            _ => true,
+        }
+    }
+    match ty {
+        Ty::Opt(inner) | Ty::Iter(inner) => match &**inner {
+            Ty::Mut(target) => none(target),
+            other => none(other),
+        },
+        other => none(other),
     }
 }
 

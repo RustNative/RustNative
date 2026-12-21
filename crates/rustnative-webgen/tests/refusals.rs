@@ -209,6 +209,9 @@ refuses! {
     pat_slice_is_refused: { match self.text.as_str() { [..] => {} } } => "a slice pattern";
     pat_const_block_is_refused: { match self.count { const { 1 } => {} _ => {} } } => "this pattern";
     pat_macro_is_refused: { match self.count { m!() => {} _ => {} } } => "this pattern";
+    expr_try_block_is_refused: { let _v: Option<i32> = try { 1 }; } => "this expression";
+    expr_verbatim_is_refused: { let _v = become 1; } => "this expression";
+    pat_verbatim_is_refused: { match self.count { box _v => {} } } => "this pattern";
 }
 
 #[test]
@@ -245,16 +248,39 @@ fn an_option_of_unit_is_refused() {
 }
 
 #[test]
-fn a_short_circuiting_consumer_after_a_closure_adapter_is_refused() {
-    // L7-F12 (6): iterators are eager arrays, so `map` ran on every item.
+fn an_option_that_would_read_some_none_as_none_is_refused() {
+    // L7-F12: `Some(x)` is `x`, so `Some(None)` was `None`.
+    refused(quote! { let _ = (&event, &fx); let _o: Option<Option<i32>> = Some(None); }, "`Option<Option<i32>>`");
+    refused(quote! { let _ = (&event, &fx); let v: Vec<Option<i32>> = vec![None]; let _g = v.get(0); }, "`Option<Option<i32>>`");
+    refused(quote! { let _ = (&event, &fx); let _m = Some(1).map(|_| None::<i32>); }, "`Option<Option<i32>>`");
+    let errors = module_refusals(quote! { pub fn nested() -> Option<Option<i32>> { None } });
+    assert!(errors.iter().any(|error| error.contains("Option<Option<i32>>")), "{errors:?}");
+}
+
+#[test]
+fn a_mut_reference_is_refused_where_it_is_not_a_place() {
+    // L7-F12: a `&mut` is a cell over a place; it is not stored.
+    let errors = module_refusals(quote! { pub struct Holder<'a> { pub r: &'a mut i32 } });
+    assert!(errors.iter().any(|error| error.contains("&mut i32")), "{errors:?}");
+    let errors = module_refusals(quote! { pub fn pick(v: &mut Vec<i32>) -> &mut i32 { &mut v[0] } });
+    assert!(errors.iter().any(|error| error.contains("&mut i32")), "{errors:?}");
     refused(
-        quote! { let _ = (&event, &fx); let _first: i32 = self.items.iter().map(|x| 10 / x).take(1).sum(); },
-        "`.take()` after `.map()`",
+        quote! { let _ = (&event, &fx); let mut a = 1; let r = &mut a; let f = move || *r; let _ = f(); },
+        "a `move` closure capturing a `&mut`",
     );
+    refused(
+        quote! { let _ = (&event, &fx); let mut a = 1; let mut b = 2; let mut r = &mut a; r = &mut b; *r += 1; },
+        "reassigning a `&mut` variable",
+    );
+}
+
+#[test]
+fn iterators_are_lazy_so_a_short_circuiting_consumer_after_an_adapter_is_in_the_subset() {
+    // L7-F12 (6): iterators were eager arrays; they are pulled lazily now.
     let errors = refusals(
-        quote! { let _ = (&event, &fx); let _first: i32 = self.items.iter().take(1).map(|x| 10 / x).sum(); },
+        quote! { let _ = (&event, &fx); let _first: i32 = self.items.iter().map(|x| 10 / x).take(1).sum(); },
     );
-    assert!(errors.is_empty(), "taking first is in the subset: {errors:?}");
+    assert!(errors.is_empty(), "{errors:?}");
 }
 
 #[test]
@@ -304,6 +330,6 @@ fn a_move_closure_capturing_a_borrowed_element_is_refused() {
                 let _ = f(1);
             }
         },
-        "a `move` closure capturing a borrowed element",
+        "a `move` closure capturing a `&mut`",
     );
 }

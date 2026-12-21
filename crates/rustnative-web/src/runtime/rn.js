@@ -328,9 +328,14 @@ export function parseInt_(text, kind) {
     return { Err: { parse: /^[+-]$/.test(text) ? "invalid digit found in string" : "invalid digit found in string" } };
   }
   const value = BigInt(text);
-  const range = RANGES[kind];
-  if (value > BigInt(range[1])) return { Err: { parse: "number too large to fit in target type" } };
-  if (value < BigInt(range[0])) return { Err: { parse: "number too small to fit in target type" } };
+  // Rust's range of the type, not the browser's (`RANGES` stops 64-bit kinds at 2^53 - 1).
+  const bits = BigInt(BITS[kind]);
+  const high = signed ? (1n << (bits - 1n)) - 1n : (1n << bits) - 1n;
+  const low = signed ? -(1n << (bits - 1n)) : 0n;
+  if (value > high) return { Err: { parse: "number too large to fit in target type" } };
+  if (value < low) return { Err: { parse: "number too small to fit in target type" } };
+  // A 64-bit value the browser cannot hold exactly (L7-F12).
+  if (value > BigInt(MAX_SAFE) || value < -BigInt(MAX_SAFE)) panic("attempt to parse with overflow");
   return { Ok: Number(value) };
 }
 
@@ -395,22 +400,51 @@ export function unwrap(option, what) {
   return option;
 }
 
-export function unwrapOk(result, what) {
-  if (!("Ok" in result)) panic(what ?? `called \`Result::unwrap()\` on an \`Err\` value: ${errorText(result.Err)}`);
+/// `result.unwrap()`, and `result.expect(what)`: the panic shows the
+/// error as `{:?}` writes it, `debug` (L7-F12).
+export function unwrapOk(result, what, debug = debugError) {
+  if (!("Ok" in result)) {
+    const shown = debug(result.Err);
+    panic(what === undefined || what === null ? `called \`Result::unwrap()\` on an \`Err\` value: ${shown}` : `${what}: ${shown}`);
+  }
   return result.Ok;
 }
 
-export function range(start, end, inclusive = false) {
-  const out = [];
-  for (let i = start; inclusive ? i <= end : i < end; i++) out.push(i);
-  return out;
+const PARSE_ERRORS = {
+  "cannot parse integer from empty string": "ParseIntError { kind: Empty }",
+  "invalid digit found in string": "ParseIntError { kind: InvalidDigit }",
+  "number too large to fit in target type": "ParseIntError { kind: PosOverflow }",
+  "number too small to fit in target type": "ParseIntError { kind: NegOverflow }",
+  "cannot parse float from empty string": "ParseFloatError { kind: Empty }",
+  "invalid float literal": "ParseFloatError { kind: Invalid }",
+  "provided string was not `true` or `false`": "ParseBoolError",
+  "out of range integral type conversion attempted": "TryFromIntError(())",
+};
+
+/// A parse or conversion error as `{:?}` writes it; another error as its
+/// text.
+export function debugError(error) {
+  if (error && typeof error === "object" && "parse" in error) return PARSE_ERRORS[error.parse] ?? error.parse;
+  return errorText(error);
+}
+
+/// `a.abs_diff(b)`: beyond ±(2^53 − 1) an overflow, as in `rt` (L7-F12).
+export function absDiff(a, b, kind) {
+  const difference = Math.abs(a - b);
+  if (difference > MAX_SAFE) panic("attempt to subtract with overflow");
+  return castInt(difference, kind, "int");
 }
 
 /// `Iterator::sum`: integers checked; floats start from -0.0, so an empty
-/// sum is -0.0 as in Rust (L7-F22).
+/// sum is -0.0 as in Rust (L7-F22), and an `f32` sum rounds to `f32` at
+/// every step, as Rust adds `f32`s (L7-F12). `kind` is an integer kind,
+/// or `"f32"`/`"f64"`.
 export function sum(values, kind) {
-  let total = kind ? 0 : -0;
-  for (const value of values) total = kind ? add(total, value, kind) : total + value;
+  const float = kind === "f32" || kind === "f64";
+  let total = float ? -0 : 0;
+  for (const value of values) {
+    total = !float ? add(total, value, kind) : kind === "f32" ? Math.fround(total + value) : total + value;
+  }
   return total;
 }
 
@@ -437,11 +471,176 @@ export function sortBy(array, compare) {
 }
 
 export function minMax(values, pick) {
-  let best = null;
+  let found = false, best = null;
   for (const value of values) {
-    if (best === null || (pick > 0 ? cmp(value, best) >= 0 : cmp(value, best) < 0)) best = value;
+    if (!found || (pick > 0 ? cmp(value, best) >= 0 : cmp(value, best) < 0)) { found = true; best = value; }
   }
   return best;
+}
+
+// ------------------------------------------------------- iterators ----
+//
+// Rust's iterators are lazy: an adapter's closure runs on an item when a
+// consumer pulls it, and a consumer that stops early (`find`, `any`, a
+// `break`) leaves the rest unread (L7-F12). An `It` pulls the same way:
+// `next()` and, from the back, `back()` return an item or `END`, in the
+// order Rust's adapters call `next` and `next_back`; `size()` is
+// `ExactSizeIterator::len` where Rust has it.
+
+const END = Symbol("end");
+
+export class It {
+  constructor(next, back = null, size = null) {
+    this.next = next;
+    this.back = back ?? (() => panic("this iterator cannot be read from the back"));
+    this.size = size ?? (() => panic("this iterator has no exact length"));
+  }
+  [Symbol.iterator]() {
+    return { next: () => { const x = this.next(); return x === END ? { done: true, value: undefined } : { done: false, value: x }; } };
+  }
+  map(f) { return new It(() => { const x = this.next(); return x === END ? END : f(x); }, () => { const x = this.back(); return x === END ? END : f(x); }, () => this.size()); }
+  filter(f) {
+    const pull = (step) => () => { for (;;) { const x = step(); if (x === END || f(x)) return x; } };
+    return new It(pull(() => this.next()), pull(() => this.back()));
+  }
+  filterMap(f) {
+    const pull = (step) => () => { for (;;) { const x = step(); if (x === END) return END; const y = f(x); if (y !== null) return y; } };
+    return new It(pull(() => this.next()), pull(() => this.back()));
+  }
+  /// `flat_map`/`flatten`; `option`: the items are `Option`s (`null` is
+  /// none), not iterables.
+  flatMap(f, option) {
+    const inner = (x) => { const y = f(x); return option ? it(y === null ? [] : [y]) : it(y); };
+    let front = null, rear = null;
+    const next = () => {
+      for (;;) {
+        if (front) { const x = front.next(); if (x !== END) return x; front = null; }
+        const outer = this.next();
+        if (outer === END) { if (!rear) return END; const x = rear.next(); if (x === END) rear = null; return x; }
+        front = inner(outer);
+      }
+    };
+    const back = () => {
+      for (;;) {
+        if (rear) { const x = rear.back(); if (x !== END) return x; rear = null; }
+        const outer = this.back();
+        if (outer === END) { if (!front) return END; const x = front.back(); if (x === END) front = null; return x; }
+        rear = inner(outer);
+      }
+    };
+    return new It(next, back);
+  }
+  enumerate() {
+    let count = 0;
+    return new It(
+      () => { const x = this.next(); return x === END ? END : [count++, x]; },
+      () => { const x = this.back(); return x === END ? END : [count + this.size(), x]; },
+      () => this.size(),
+    );
+  }
+  rev() { return new It(() => this.back(), () => this.next(), () => this.size()); }
+  skip(n) {
+    const skipFront = () => { for (; n > 0; n--) if (this.next() === END) { n = 0; return; } };
+    const size = () => Math.max(0, this.size() - n);
+    return new It(() => { skipFront(); return this.next(); }, () => (size() > 0 ? this.back() : END), size);
+  }
+  take(n) {
+    return new It(
+      () => { if (n === 0) return END; n--; return this.next(); },
+      () => {
+        if (n === 0) return END;
+        const extra = Math.max(0, this.size() - n);
+        n--;
+        for (let i = 0; i < extra; i++) if (this.back() === END) return END;
+        return this.back();
+      },
+      () => Math.min(n, this.size()),
+    );
+  }
+  stepBy(step) {
+    if (step === 0) panic("assertion failed: step != 0");
+    let first = true;
+    const nth = (pull, k) => { for (let i = 0; i < k; i++) if (pull() === END) return END; return pull(); };
+    const size = () => {
+      const n = this.size();
+      return first ? (n === 0 ? 0 : 1 + Math.floor((n - 1) / step)) : Math.floor(n / step);
+    };
+    return new It(
+      () => { const k = first ? 0 : step - 1; first = false; return nth(() => this.next(), k); },
+      () => {
+        const rem = this.size() % step;
+        const k = first ? (rem === 0 ? step - 1 : rem - 1) : rem;
+        return nth(() => this.back(), k);
+      },
+      size,
+    );
+  }
+  chain(other) {
+    let a = this, b = it(other);
+    return new It(
+      () => { if (a) { const x = a.next(); if (x !== END) return x; a = null; } return b.next(); },
+      () => { const x = b.back(); if (x !== END) return x; return a ? a.back() : END; },
+      () => (a ? a.size() : 0) + b.size(),
+    );
+  }
+  zip(other) {
+    const b = it(other);
+    return new It(
+      () => { const x = this.next(); if (x === END) return END; const y = b.next(); return y === END ? END : [x, y]; },
+      () => {
+        const sa = this.size(), sb = b.size();
+        for (let i = sb; i < sa; i++) this.back();
+        for (let i = sa; i < sb; i++) b.back();
+        const x = this.back(), y = b.back();
+        return x === END || y === END ? END : [x, y];
+      },
+      () => Math.min(this.size(), b.size()),
+    );
+  }
+  cloned() { return this.map(clone); }
+  count() { let n = 0; while (this.next() !== END) n++; return n; }
+  last() { let last = null; for (let x = this.next(); x !== END; x = this.next()) last = x; return last; }
+  nth(n) { for (let i = 0; i < n; i++) if (this.next() === END) return null; const x = this.next(); return x === END ? null : x; }
+  any(f) { for (let x = this.next(); x !== END; x = this.next()) if (f(x)) return true; return false; }
+  all(f) { for (let x = this.next(); x !== END; x = this.next()) if (!f(x)) return false; return true; }
+  find(f) { for (let x = this.next(); x !== END; x = this.next()) if (f(x)) return x; return null; }
+  position(f) { let i = 0; for (let x = this.next(); x !== END; x = this.next(), i++) if (f(x)) return i; return null; }
+  fold(initial, f) { let acc = initial; for (let x = this.next(); x !== END; x = this.next()) acc = f(acc, x); return acc; }
+  forEach(f) { for (let x = this.next(); x !== END; x = this.next()) f(x); }
+  collect() { const out = []; for (let x = this.next(); x !== END; x = this.next()) out.push(x); return out; }
+}
+
+/// An iterator over an array (read live, as a borrowed slice is), or
+/// `values` itself when it is one.
+export function it(values) {
+  if (values instanceof It) return values;
+  const array = Array.isArray(values) ? values : [...values];
+  let front = 0, rear = array.length;
+  return new It(
+    () => (front < rear ? array[front++] : END),
+    () => (front < rear ? array[--rear] : END),
+    () => rear - front,
+  );
+}
+
+/// `v.iter_mut()`: each item a cell over its element (`x.$v`).
+export function itMut(array) {
+  return it(array.map((_, index) => cellAt(array, index)));
+}
+
+/// A cell over `array[index]`.
+export function cellAt(array, index) {
+  return { get $v() { return array[index]; }, set $v(value) { array[index] = value; } };
+}
+
+/// `start..end` and `start..=end`, counted as they are pulled.
+export function range(start, end, inclusive = false) {
+  let front = start, rear = inclusive ? end + 1 : end;
+  return new It(
+    () => (front < rear ? front++ : END),
+    () => (front < rear ? --rear : END),
+    () => Math.max(0, rear - front),
+  );
 }
 
 // ------------------------------------------ generated-code helpers ----
@@ -558,11 +757,6 @@ export function remEuclid(a, b, kind) {
 
 /// `Iterator::step_by`: every `step`th item from the first; a zero step is
 /// Rust's assertion.
-export function stepBy(values, step) {
-  if (step === 0) panic("assertion failed: step != 0");
-  return values.filter((_, i) => i % step === 0);
-}
-
 export function isPowerOfTwo(value) {
   return value > 0 && (BigInt(value) & (BigInt(value) - 1n)) === 0n;
 }
@@ -585,32 +779,22 @@ export function toDigit(ch, radix) {
   return Number.isNaN(value) || value >= radix ? null : value;
 }
 
-export function zip(a, b) {
-  const out = [];
-  for (let i = 0; i < Math.min(a.length, b.length); i++) out.push([a[i], b[i]]);
-  return out;
-}
-
-export function position(array, test) {
-  const index = array.findIndex(test);
-  return index < 0 ? null : index;
-}
-
-export function lastOf(array) { return array.length ? array[array.length - 1] : null; }
-
 /// `max_by_key` (the last greatest) and `min_by_key` (the first least).
-export function byKey(array, key, direction) {
-  let best = null, bestKey = null;
-  for (const item of array) {
+export function byKey(values, key, direction) {
+  let found = false, best = null, bestKey = null;
+  for (const item of values) {
     const itemKey = key(item);
-    if (best === null || (direction > 0 ? cmp(itemKey, bestKey) >= 0 : cmp(itemKey, bestKey) < 0)) { best = item; bestKey = itemKey; }
+    if (!found || (direction > 0 ? cmp(itemKey, bestKey) >= 0 : cmp(itemKey, bestKey) < 0)) { found = true; best = item; bestKey = itemKey; }
   }
   return best;
 }
 
 export function product(values, kind) {
+  const float = kind === "f32" || kind === "f64";
   let total = 1;
-  for (const value of values) total = kind ? mul(total, value, kind) : total * value;
+  for (const value of values) {
+    total = !float ? mul(total, value, kind) : kind === "f32" ? Math.fround(total * value) : total * value;
+  }
   return total;
 }
 
@@ -1487,6 +1671,8 @@ export function flatten(children) {
   const visit = (child) => {
     if (child === null || child === undefined) return;
     if (Array.isArray(child)) child.forEach(visit);
+    // An iterator of children (`items.iter().map(..)` in markup).
+    else if (child instanceof It) for (const item of child) visit(item);
     else out.push(child);
   };
   visit(children);
@@ -1776,8 +1962,13 @@ export class Island {
     }
     this.tree = element;
     this.listen();
-    if (this.module.init) this.run(() => this.module.init(this.state, this.fx()));
+    if (this.module.init) this.run(() => this.step(this.module.init(this.state, this.fx())));
   }
+
+  /// Keeps the state a step returns: `update`, `message` and `init` take
+  /// the state as a `&mut` cell and give back what it holds after the call
+  /// (`*self = ..` replaces it).
+  step(next) { if (next !== undefined) this.state = next; }
 
   fx() {
     const queue = this.effects;
@@ -1805,11 +1996,11 @@ export class Island {
     this.schedule();
   }
 
-  dispatch(event) { this.run(() => this.module.update(this.state, event, this.fx())); }
+  dispatch(event) { this.run(() => this.step(this.module.update(this.state, event, this.fx()))); }
 
   deliver(message) {
     if (!this.module.message) return;
-    this.run(() => this.module.message(this.state, message, this.fx()));
+    this.run(() => this.step(this.module.message(this.state, message, this.fx())));
   }
 
   schedule() {

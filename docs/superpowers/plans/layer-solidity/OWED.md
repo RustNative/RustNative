@@ -72,7 +72,6 @@ Work that could not be completed or verified on the implementation machine, with
 - Task 4.4 (U39) — `dotnet build -warnaserror` of the generated C# on a .NET SDK — no .NET SDK here; the C# is compiled by the .NET Framework's `csc /warnaserror` (C# 5) in `the_generated_csharp_compiles_with_warnings_as_errors`
 - L7-F4 (U40) — run `cargo test -p rustnative-web --test client_subset_generated` on Linux (and the nightly 10 000-case step once) — WSL was down during this unit; it ran on Windows only
 - L7-F12 (U40) — ordering by a key whose type comes from outside the module (`sort_by_key`, `min_by_key`, `max_by_key` on an opaque type) — still translated through `rn.cmp`; the translator cannot see the type's `Ord`
-- L7-F12 (U40) — lazy iterators — adapters still build arrays eagerly; the consumers that would show the difference (a short-circuiting consumer after a closure adapter) are refused instead
 - L7-F22 (U40) — `f64::max`/`f64::min` on `0.0` and `-0.0` — the runtime returns the second operand, matching x86-64 Rust; Rust leaves the sign unspecified and other targets may differ
 - L7-F17 (U40) — a `rustnative.toml` created after a client module was built does not rebuild it (`include_bytes!` cannot name a file that does not exist; proc-macro path tracking is unstable) — needs `proc_macro::tracked_path` to stabilise
 - L3-F30 (U20b fix round 6) — the Android list witnesses (`device_tests/budget.rs`, now ten taps and a two-way ratio) still have not run on the Redmi Note 14; checked by aarch64 clippy only

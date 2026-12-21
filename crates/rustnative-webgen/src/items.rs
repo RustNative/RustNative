@@ -35,12 +35,23 @@ pub struct EnumDef {
     pub default: Option<String>,
 }
 
+/// How a method takes `self`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Receiver {
+    /// `self`: a copy when `Self` is `Copy`.
+    Value,
+    /// `&self`.
+    Ref,
+    /// `&mut self`: a cell, so `*self = ..` replaces the caller's value.
+    Mut,
+}
+
 #[derive(Debug, Clone)]
 pub struct FnSig {
     pub params: Vec<Ty>,
     pub ret: Ty,
-    /// Takes `self`.
-    pub method: bool,
+    /// How it takes `self`, if it does.
+    pub receiver: Option<Receiver>,
 }
 
 /// Everything the translator knows about a client module.
@@ -64,7 +75,7 @@ pub const ORDER_REFUSAL: &str = "the subset orders numbers, strings, characters,
 pub fn orderable(ty: &Ty) -> bool {
     match ty {
         Ty::Int(_) | Ty::Float(_) | Ty::Str | Ty::Char | Ty::Bool => true,
-        Ty::Vec(inner) | Ty::Iter(inner) | Ty::Opt(inner) => orderable(inner),
+        Ty::Vec(inner) | Ty::Array(inner) | Ty::Iter(inner) | Ty::Opt(inner) => orderable(inner),
         Ty::Tuple(items) => items.iter().all(orderable),
         _ => false,
     }
@@ -80,14 +91,47 @@ impl Module {
     }
 
     pub fn is_copy(&self, ty: &Ty) -> bool {
+        let part = |item: &Ty| item.is_primitive() || self.is_copy(item);
         match ty {
             Ty::Adt(name) => {
                 self.structs.get(name).is_some_and(|def| def.copy)
                     || self.enums.get(name).is_some_and(|def| def.copy)
             }
-            Ty::Tuple(items) => items.iter().all(|item| item.is_primitive() || self.is_copy(item)),
+            Ty::Tuple(items) => items.iter().all(part),
+            Ty::Array(inner) | Ty::Opt(inner) => part(inner),
+            Ty::Res(ok, err) => part(ok) && part(err),
             _ => false,
         }
+    }
+
+    /// Whether a by-value read of a `ty` must copy: a `Copy` value that
+    /// is a JavaScript object, which assignment would share (L7-F12).
+    pub fn copies(&self, ty: &Ty) -> bool {
+        !ty.is_primitive() && self.is_copy(ty)
+    }
+
+    /// Whether a value of `ty` can be JavaScript `null`: `()`, an
+    /// `Option`, or a one-field tuple struct (which is its field) of one.
+    pub fn nullable(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Unit | Ty::Opt(_) => true,
+            Ty::Adt(name) => self.structs.get(name).is_some_and(|def| {
+                def.tuple && def.fields.len() == 1 && self.nullable(&def.fields[0].1)
+            }),
+            _ => false,
+        }
+    }
+
+    /// The JavaScript names declared at the module's top level, which no
+    /// local may take: a `let` would put the module's name in its temporal
+    /// dead zone for the whole block (L7-F12).
+    pub fn top_level_names(&self) -> HashSet<String> {
+        let mut names: HashSet<String> = ["rn", "fns"].into_iter().map(str::to_owned).collect();
+        names.extend(self.fns.keys().map(|name| ident(name)));
+        names.extend(self.consts.keys().map(|name| ident(name)));
+        names.extend(self.structs.keys().map(|name| format!("{name}$default")));
+        names.extend(self.methods.keys().map(|(ty, method)| format!("{ty}${method}")));
+        names
     }
 
     /// A JavaScript expression for `ty`'s `Default::default()`.
@@ -182,6 +226,9 @@ pub struct Binding {
     /// v.iter_mut()` over primitives), that place.
     pub js: String,
     pub ty: Ty,
+    /// A `&mut` borrow: `js` is the borrowed place (stable: see
+    /// [`V::mutref`]), read and written through.
+    pub mut_ref: bool,
 }
 
 pub use crate::ir::V;
@@ -221,7 +268,7 @@ impl<'a> Cx<'a> {
         Self {
             module,
             scopes: vec![Vec::new()],
-            names: HashSet::new(),
+            names: module.top_level_names(),
             vars: Vec::new(),
             temps: 0,
             errors: Vec::new(),
@@ -257,7 +304,7 @@ impl<'a> Cx<'a> {
         }
         self.names.insert(js.clone());
         if let Some(scope) = self.scopes.last_mut() {
-            scope.push((name.to_owned(), Binding { js: js.clone(), ty }));
+            scope.push((name.to_owned(), Binding { js: js.clone(), ty, mut_ref: false }));
         }
         js
     }
@@ -265,8 +312,27 @@ impl<'a> Cx<'a> {
     /// Binds `name` to an existing JavaScript expression (an alias).
     pub fn alias(&mut self, name: &str, js: String, ty: Ty) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.push((name.to_owned(), Binding { js, ty }));
+            scope.push((name.to_owned(), Binding { js, ty, mut_ref: false }));
         }
+    }
+
+    /// Binds `name` as a `&mut` borrow of `place`.
+    pub fn alias_mut(&mut self, name: &str, place: String, ty: Ty) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.push((name.to_owned(), Binding { js: place, ty, mut_ref: true }));
+        }
+    }
+
+    /// Binds `name` to a cell held in a fresh constant written by the
+    /// caller: the binding is the cell's place, `name.$v`. Returns the
+    /// constant's name.
+    pub fn bind_cell(&mut self, name: &str, ty: Ty) -> String {
+        let variable = self.bind(name, Ty::Unit);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.pop();
+        }
+        self.alias_mut(name, format!("{variable}.$v"), ty);
+        variable
     }
 
     /// The binding `name` reads; a `move` closure that it is outside of
@@ -338,7 +404,9 @@ impl<'a> Cx<'a> {
         let scalar = |ty: &Ty| matches!(ty, Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str);
         match (want, got) {
             (Ty::Int(x), Ty::Int(y)) => self.unify_int(*x, *y),
-            (Ty::Vec(x), Ty::Vec(y)) | (Ty::Opt(x), Ty::Opt(y)) => self.fits(x, y),
+            (Ty::Vec(x) | Ty::Array(x), Ty::Vec(y) | Ty::Array(y))
+            | (Ty::Opt(x), Ty::Opt(y))
+            | (Ty::Mut(x), Ty::Mut(y)) => self.fits(x, y),
             (Ty::Int(_), other) | (other, Ty::Int(_)) => !scalar(other),
             _ => true,
         }
@@ -352,7 +420,9 @@ impl<'a> Cx<'a> {
                 self.unify_int(*x, *y);
                 Ty::Int(self.resolve(*x))
             }
-            (Ty::Vec(x), Ty::Vec(y)) => Ty::Vec(Box::new(self.unify(x, y))),
+            (Ty::Vec(x), Ty::Vec(y) | Ty::Array(y)) => Ty::Vec(Box::new(self.unify(x, y))),
+            (Ty::Array(x), Ty::Vec(y) | Ty::Array(y)) => Ty::Array(Box::new(self.unify(x, y))),
+            (Ty::Mut(x), Ty::Mut(y)) => Ty::Mut(Box::new(self.unify(x, y))),
             (Ty::Opt(x), Ty::Opt(y)) => Ty::Opt(Box::new(self.unify(x, y))),
             (Ty::Opaque(_), other) | (other, Ty::Opaque(_)) => other.clone(),
             (a, _) => a.clone(),
@@ -485,6 +555,67 @@ fn check_key(name: &str, span: Span, errors: &mut Vec<syn::Error>) {
             "a field or variant named `__proto__`",
             "in JavaScript that name sets an object's prototype; rename it",
         ));
+    }
+}
+
+/// Refuses declared types the JavaScript cannot hold (L7-F12): an
+/// `Option` whose `Some` would be `None` (`Option<()>`, `Option<Option<T>>`),
+/// and a `&mut` anywhere but a parameter's own type.
+fn check_declared(module: &syn::ItemMod, info: &Module, errors: &mut Vec<syn::Error>) {
+    let Some((_, items)) = &module.content else { return };
+    let mut check = |ty: &syn::Type, parameter: bool| {
+        let read = info.read(ty);
+        let inner = match (&read, parameter) {
+            (Ty::Mut(inner), true) => (**inner).clone(),
+            _ => read.clone(),
+        };
+        if inner.collapsing_option(&|ty| info.nullable(ty)) {
+            errors.push(syn::Error::new(
+                ty.span(),
+                format!(
+                    "the client subset does not translate a `{read}`: `Some(x)` is `x` in JavaScript, \
+                     so an `Option` of `()` or of an `Option` would read `Some(None)` as `None`; use an enum"
+                ),
+            ));
+        } else if !crate::expr::mut_allowed(&inner) || matches!(inner, Ty::Mut(_)) {
+            errors.push(syn::Error::new(
+                ty.span(),
+                format!(
+                    "the client subset does not translate a `{read}` here: a `&mut` is a parameter's \
+                     type, not stored, returned, or nested"
+                ),
+            ));
+        }
+    };
+    let signature = |sig: &syn::Signature, check: &mut dyn FnMut(&syn::Type, bool)| {
+        for input in &sig.inputs {
+            if let syn::FnArg::Typed(typed) = input {
+                check(&typed.ty, true);
+            }
+        }
+        if let syn::ReturnType::Type(_, ty) = &sig.output {
+            check(ty, false);
+        }
+    };
+    for item in items {
+        match item {
+            syn::Item::Struct(item) => item.fields.iter().for_each(|field| check(&field.ty, false)),
+            syn::Item::Enum(item) => {
+                for variant in &item.variants {
+                    variant.fields.iter().for_each(|field| check(&field.ty, false));
+                }
+            }
+            syn::Item::Const(item) => check(&item.ty, false),
+            syn::Item::Fn(item) => signature(&item.sig, &mut check),
+            syn::Item::Impl(item) => {
+                for impl_item in &item.items {
+                    if let syn::ImplItem::Fn(function) = impl_item {
+                        signature(&function.sig, &mut check);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -649,7 +780,15 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
 }
 
 fn signature(sig: &syn::Signature, local: &dyn Fn(&str) -> bool) -> FnSig {
-    let method = sig.receiver().is_some();
+    let receiver = sig.receiver().map(|receiver| match (&receiver.reference, &receiver.mutability) {
+        (Some(_), Some(_)) => Receiver::Mut,
+        (Some(_), None) => Receiver::Ref,
+        (None, _) => match &*receiver.ty {
+            syn::Type::Reference(reference) if reference.mutability.is_some() => Receiver::Mut,
+            syn::Type::Reference(_) => Receiver::Ref,
+            _ => Receiver::Value,
+        },
+    });
     let params = sig
         .inputs
         .iter()
@@ -662,7 +801,7 @@ fn signature(sig: &syn::Signature, local: &dyn Fn(&str) -> bool) -> FnSig {
         syn::ReturnType::Default => Ty::Unit,
         syn::ReturnType::Type(_, ty) => read(ty, local),
     };
-    FnSig { params, ret, method }
+    FnSig { params, ret, receiver }
 }
 
 /// Writes resolved literals in place of their placeholders.
@@ -766,15 +905,24 @@ fn function(
             syn::FnArg::Receiver(_) => {
                 let ty = Ty::Adt(self_ty.unwrap_or_default().to_owned());
                 cx.names.insert("self".into());
-                cx.alias("self", "self".into(), ty);
+                let receiver = signature(&function.sig, &|_| false).receiver;
+                if receiver == Some(Receiver::Mut) {
+                    // A cell: `*self = ..` writes the caller's place.
+                    cx.alias_mut("self", "self.$v".into(), ty);
+                } else {
+                    cx.alias("self", "self".into(), ty);
+                }
                 params.push("self".to_owned());
             }
             syn::FnArg::Typed(typed) => {
                 let ty = module.read(&typed.ty);
-                match &*typed.pat {
-                    syn::Pat::Ident(pat) => params.push(cx.bind(&pat.ident.to_string(), ty)),
-                    syn::Pat::Wild(_) => params.push(cx.temp()),
-                    other => {
+                match (&*typed.pat, ty) {
+                    (syn::Pat::Ident(pat), Ty::Mut(inner)) => {
+                        params.push(cx.bind_cell(&pat.ident.to_string(), *inner));
+                    }
+                    (syn::Pat::Ident(pat), ty) => params.push(cx.bind(&pat.ident.to_string(), ty)),
+                    (syn::Pat::Wild(_), _) => params.push(cx.temp()),
+                    (other, _) => {
                         cx.error(refuse(
                             other.span(),
                             "a pattern parameter",
@@ -811,6 +959,7 @@ fn function(
 pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<syn::Error>> {
     let mut errors = Vec::new();
     let mut info = collect(module, &mut errors);
+    check_declared(module, &info, &mut errors);
     let span = module.ident.span();
     // The state type: the one whose inherent impl has `view`.
     let state = info.methods.keys().find(|(_, method)| method == "view").map(|(ty, _)| ty.clone());
@@ -1004,17 +1153,44 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
             _ => {}
         }
     }
+    // The runtime calls `update`, `message` and `init` with the state and
+    // `fx` as values; a `&mut` parameter takes a cell, and the state may
+    // be replaced (`*self = ..`), so each is called through a wrapper that
+    // returns the state after the call.
+    for method in ["update", "message", "init"] {
+        let Some(sig) = info.methods.get(&(state.clone(), method.to_owned())) else { continue };
+        let params: Vec<String> = (0..sig.params.len()).map(|index| format!("$a{index}")).collect();
+        let arguments: Vec<String> = sig
+            .params
+            .iter()
+            .zip(&params)
+            .map(|(ty, name)| if matches!(ty, Ty::Mut(_)) { format!("{{ $v: {name} }}") } else { name.clone() })
+            .collect();
+        let mutable = sig.receiver == Some(Receiver::Mut);
+        let receiver = if mutable { "$c" } else { "$s" };
+        out.line(
+            &format!(
+                "function $export${method}($s{}) {{ {}{state}${method}({receiver}{}); return {}; }}",
+                params.iter().map(|name| ", ".to_owned() + name).collect::<String>(),
+                if mutable { "const $c = { $v: $s }; " } else { "" },
+                arguments.iter().map(|name| ", ".to_owned() + name).collect::<String>(),
+                if mutable { "$c.$v" } else { "$s" },
+            ),
+            None,
+        );
+    }
     let optional = |method: &str| {
         if info.methods.contains_key(&(state.clone(), method.to_owned())) {
-            format!("{state}${method}")
+            format!("$export${method}")
         } else {
             "null".to_owned()
         }
     };
     out.line(
         &format!(
-            "return {{ name: {}, update: {state}$update, message: {}, init: {}, view: {state}$view }};",
+            "return {{ name: {}, update: {}, message: {}, init: {}, view: {state}$view }};",
             string(&info.name),
+            optional("update"),
             optional("message"),
             optional("init")
         ),

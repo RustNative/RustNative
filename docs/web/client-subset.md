@@ -65,8 +65,9 @@ field names.
 ## What is in the subset
 
 **Values.** Every integer type, `f32`, `f64`, `bool`, `char`, `String`,
-`&str`, `Vec<T>`, `Option<T>`, `Result<T, E>`, tuples, the module's own
-structs and enums, and the framework types a view uses (`Node`, `NodeId`,
+`&str`, `Vec<T>`, arrays `[T; N]`, `Option<T>`, `Result<T, E>`, tuples, the
+module's own structs and enums, shared references `&T`, `&mut T` where
+[References and copies](#references-and-copies) allows it, and the framework types a view uses (`Node`, `NodeId`,
 `Event` and its payloads, `LayoutStyle`, `SizeMode`, `EdgeInsets`,
 `Typography`, `AccessibilityInfo` and its roles, `InputInterest` and
 `GesturePolicy` (`Node::with_input`), `KeyCode`, `CalendarDate`,
@@ -89,9 +90,10 @@ does.
 **Formatting.** `format!`, `println!` and the other print macros, with
 width, fill, alignment, sign, `#`, zero padding, precision (rounded half to
 even, exactly as Rust does), `{:x}`, `{:X}`, `{:b}`, `{:o}`, and `{:?}` of
-strings, chars, integers, `bool`, `Option`, `Vec` and derived-`Debug` types.
-Floats display as Rust displays them (the shortest representation that
-round-trips).
+strings, chars, integers and `bool` (not of floats, collections, options, or
+the module's types: join a collection's items instead). Floats display as
+Rust displays them (the shortest representation that round-trips), and an
+`f32` is computed and displayed as an `f32`.
 
 **Strings.** Lengths are UTF-8 byte counts; comparison is by code point;
 `trim` uses Rust's `White_Space`. The methods: `len`, `is_empty`, `trim`,
@@ -108,16 +110,29 @@ exponential functions, `powi`, `powf`, `is_nan`, `is_finite`, and the usual
 constants (`MAX`, `MIN`, `PI`, `E`, `EPSILON`, …).
 
 **Collections.** `Vec`'s `push`, `pop`, `insert`, `remove`, `swap_remove`,
-`truncate`, `clear`, `get`, `get_mut`, `first`, `last`, `sort` and its keyed
-and comparator forms (stable, as Rust's), `reverse`, `retain`, `dedup`,
-`extend`, `swap`; and iterators with `map`, `filter`, `filter_map`,
-`flat_map`, `flatten`, `enumerate`, `rev`, `skip`, `take`, `step_by`,
-`chain`, `zip`, `count`, `sum`, `product`, `min`, `max`, `min_by_key`,
-`max_by_key`, `any`, `all`, `find`, `position`, `nth`, `fold`, `for_each`,
-`cloned`, `copied`, `peekable`, `collect` and `join`. An out-of-bounds index
-panics with Rust's message.
+`truncate`, `clear`, `get`, `get_mut`, `first`, `first_mut`, `last`,
+`last_mut`, `iter`, `iter_mut`, `sort` and its keyed and comparator forms
+(stable, as Rust's), `reverse`, `retain`, `dedup`, `extend`, `swap`; and
+iterators with `map`, `filter`, `filter_map`, `flat_map`, `flatten`,
+`enumerate`, `rev`, `skip`, `take`, `step_by`, `chain`, `zip`, `count`,
+`sum`, `product`, `min`, `max`, `min_by_key`, `max_by_key`, `any`, `all`,
+`find`, `position`, `nth`, `last`, `fold`, `for_each`, `cloned`, `copied`,
+`by_ref`, `len`, `collect` and `join`. An out-of-bounds index panics with
+Rust's message.
 
-**`Option` and `Result`.** `is_some`, `is_none`, `unwrap`, `expect`, the
+Iterators are lazy, as Rust's are: an adapter's closure runs on an item when
+a consumer or a `for` loop pulls it, from the front or (after `rev`) from
+the back, in the order Rust's adapters pull, and a consumer that stops early
+(`find`, `any`, `take`, a `break`) leaves the rest unread. `sort_by_key` and
+`sort_by` call the key function or comparator a different number of times,
+and on different pairs, than Rust's sort does; the order is the same, and
+one that assigns to anything (which would show the difference) is refused.
+`sort_by_cached_key` calls its key once per element, in order, as Rust
+does.
+
+**`Option` and `Result`.** `is_some`, `is_none`, `unwrap`, `expect` (a
+`Result`'s panic message shows its error as `{:?}` writes it, so its error
+is a string, a number, a `char`, `bool`, `()`, or a parse error), the
 `unwrap_or` family, `map`, `and_then`, `filter`, `map_or`, `ok_or`, `or`,
 `xor`, `zip`, `as_ref`, `ok`, `err`, `map_err`, `is_ok_and`, and the rest of
 the combinators a client needs.
@@ -127,9 +142,38 @@ the combinators a client needs.
 `hidden`, `disabled`, …), and `classes!` and `styles!`, whose rules are
 compiled at build time into the page's style sheet.
 
-**Panics.** `panic!`, `unreachable!`, `todo!`, `assert!` and its forms. A
-panic in the browser stops the island with the same message the native
-component would have given.
+**Panics.** `panic!`, `unreachable!`, `todo!`, `unimplemented!`, `assert!`
+and its forms, with the messages Rust writes (`internal error: entered
+unreachable code: ..`, `not yet implemented`). A panic in the browser stops
+the island with the same message the native component would have given.
+
+## References and copies
+
+In JavaScript an object assigned to a second variable is shared; in Rust a
+`Copy` value is copied and a `&mut` writes through to the place it
+borrows. The translation keeps Rust's meaning:
+
+- A by-value read of a `Copy` value that is a JavaScript object — a `Copy`
+  struct, enum or tuple, an array of `Copy` values, an `Option` of one —
+  copies it: assigning it, passing it, returning it, binding it in a
+  pattern, putting it in a struct, or calling a `self` method on it.
+- A shared reference `&T` reads what it refers to; nothing changes it while
+  it lives.
+- A `&mut` is a borrow of a place. `&mut place` passed to a function or
+  method taking `&mut T`, a `&mut self` method, `let r = &mut place;`, the
+  `Some` of `get_mut`, `first_mut` and `last_mut`, an `iter_mut` item, and
+  `for x in &mut v` read and write that place, so `*r = ..`, `*self = ..`
+  (an enum's state machine) and `r.field = ..` change the caller's value.
+  Its index is read, and checked, when it is borrowed.
+- A `&mut` is not stored: a `&mut` in a struct field, a return type, a
+  `Vec`, or captured by a `move` closure is refused, as is assigning a new
+  borrow to a `&mut` variable.
+- `match`ing through a `&mut` (`match self { State::A { n } => *n += 1 }`)
+  binds places in it.
+
+`update`, `message` and `init` take the state as a `&mut self`; the
+generated module returns the state after each call, so replacing all of it
+(`*self = State::default()`) works.
 
 ## Effects
 
@@ -175,8 +219,12 @@ forward.
 | methods the tables above do not list | each translated method is written and tested against Rust; there is no general fallback |
 | `<`, `sort`, `min`, `max`, and `cmp::min`/`max` on module types | a derived order is declaration order and field by field; the runtime orders numbers, strings, characters, booleans, and vectors, tuples, and options of them |
 | hand-written impls of standard traits (`PartialEq`, `Ord`, `Clone`, `Display`, operators, …) | the translated operators and methods would not call them |
-| `Option<()>` | `Some(())` and `None` are the same JavaScript value |
-| a short-circuiting consumer (`take`, `find`, `any`, `nth`, `zip`, …) after a closure adapter (`map`, `filter`, …) | iterators are arrays, built eagerly, so the closure would run on items Rust never reaches; put the consumer first |
+| an `Option` of `()` or of an `Option` (`Option<()>`, `Option<Option<T>>`, `Vec<Option<T>>::get`, `.map(\|_\| None)`) | `Some(x)` is `x` in JavaScript, so `Some(None)` would read as `None`; use an enum |
+| a `&mut` stored, returned, nested, or captured by a `move` closure; assigning a new borrow to a `&mut` variable; writing through `*` anything but a `&mut` | a `&mut` is translated as the place it borrows (see [References and copies](#references-and-copies)) |
+| `unwrap` and `expect` of a `Result` whose error is not a string, number, `char`, `bool`, `()` or parse error | the panic message writes the error with `{:?}`; match on the `Result` |
+| a `sort_by_key` key function or `sort_by` comparator that assigns or pushes | the browser's sort calls it a different number of times, on other elements, than Rust's; use `sort_by_cached_key`, or record outside the sort |
+| `.clone()` of an iterator | an iterator is pulled once; collect it, or build it twice |
+| byte string and C string literals | client data is text and numbers (`b'0'` is a `u8`) |
 | a `move` closure capturing a loop's borrowed element | the closure takes copies of what it captures; copy the element into a variable first |
 | a field or variant named `__proto__` | as an object key it sets the object's prototype |
 
@@ -201,9 +249,13 @@ effects, and panic at the same step with the same message.
 programs in the subset (integer arithmetic of four widths at their
 boundaries, floats, strings with multi-byte characters, vectors, a struct,
 side effects inside operands, `move` closures, struct update, format
-flags), runs each natively and in Node, and requires the same output or
-the same panic message: 256 programs in every test run, 10 000 nightly
-(`RUSTNATIVE_SUBSET_CASES`; `RUSTNATIVE_SUBSET_SEED` reproduces a run).
+flags, `&mut` parameters and borrows, `Copy` structs, arrays, an enum
+state machine replacing `*self`, `f32`, panic macros and `unwrap`/`expect`
+messages, lazy iterator chains whose closures have side effects, and locals
+named like module functions), runs each natively and in Node, and requires
+the same output or the same panic message: 256 programs in every test run,
+10 000 nightly with a new seed each night (`RUSTNATIVE_SUBSET_CASES`;
+`RUSTNATIVE_SUBSET_SEED`, which every run prints, reproduces a run).
 `crates/rustnative-webgen/tests/refusals.rs` holds each refusal to its
 construct and its message, with one test per expression, statement, and
 pattern form the translator does not handle.
@@ -213,4 +265,51 @@ statements (a `match`, a block, `v.pop()`) is evaluated in written order,
 and the operands before it are read into temporaries first, so a later
 side effect never changes an earlier operand. Struct fields are evaluated
 before `..base`, an assignment's value before its place, and a compound
-assignment's right side before the place it updates.
+assignment of numbers its right side before the place it updates; `String
++=` is `AddAssign::add_assign(&mut place, ..)`, a call, so it borrows (and
+indexes) the place first, then evaluates the right side.
+
+## The style file
+
+`classes!` and `styles!` in client logic compile against the stylesheet the
+server uses: `rustnative.toml`'s `[style] file`, or `app.css` beside the
+crate. The translator reads `rustnative.toml` with the `toml` crate, as
+`rustnative-build` and `rustnative-macros` do, and
+`crates/rustnative-webgen/tests/style_config.rs` holds the readers to the
+same answer. A `rustnative.toml` that does not parse, a `style` that is not
+a table, a `file` that is not a string, or one naming no file is a compile
+error, never a fall back to the default classes.
+
+## Migration notes
+
+Code that compiled before the reference and copy model (L7-F12) may now be
+refused, or mean what Rust means where it did not before:
+
+- **Refused now.** An `Option` of `()` or of an `Option` anywhere — a
+  declared type, `Vec<Option<T>>::get`/`first`/`last`/`find`, `.map(|_|
+  None)` — is a compile error; use an enum (`enum Seen { No, Yes(T) }`). A
+  `&mut` in a struct field, a return type or a collection, a `move` closure
+  capturing a `&mut` variable, and reassigning a `&mut` variable are
+  refused. `unwrap`/`expect` of a `Result` whose error type the subset
+  cannot write with `{:?}` is refused; `match` on it. `.clone()` of an
+  iterator is refused, and so is a `sort_by_key` key function or `sort_by`
+  comparator that assigns or pushes (count calls with `sort_by_cached_key`,
+  which calls its key once per element).
+- **Accepted now.** A short-circuiting consumer after a closure adapter
+  (`.map(f).find(g)`, `.filter(f).take(n)`), which was refused while
+  iterators were eager; `&mut` parameters, `&mut self` methods that assign
+  `*self`, `get_mut`, `iter_mut` over any element type; `b'0'`.
+- **Different results, now Rust's.** A `&mut` argument writes back to the
+  caller; a `Copy` struct, array or tuple read from a place is a copy; a
+  local named like a module function no longer throws a `ReferenceError`;
+  `f32` sums, products and constants are `f32`'s; `Result::expect` and
+  `unwrap`'s messages show the error's `{:?}`, `unreachable!(..)`'s and
+  `todo!()`'s use Rust's prefixes; `parse` of an `i64`/`u64` beyond 2⁵³ and
+  `abs_diff` beyond 2⁵³ are overflows in both languages, where JavaScript
+  rounded.
+- **Style configuration.** `rustnative.toml` is read with the `toml`
+  crate: a file that is not valid TOML, a `[[style]]` array, `[style.file]`,
+  or a non-string `file` is a compile error in the client module, where the
+  old reader silently fell back to the default classes; dotted keys
+  (`style.file = ".."`) and every other TOML form are read as the server
+  reads them.

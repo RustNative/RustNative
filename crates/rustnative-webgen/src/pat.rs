@@ -57,7 +57,13 @@ impl Cx<'_> {
                         }
                     }
                 }
-                let mut bindings = vec![(name, value.to_owned(), ty.clone())];
+                // `ref mut x` is a cell over the matched place (L7-F12).
+                let mut bindings = if binding.by_ref.is_some() && binding.mutability.is_some() {
+                    let cell = format!("{{ get $v() {{ return {value}; }}, set $v($n) {{ {value} = $n; }} }}");
+                    vec![(name, cell, Ty::Mut(Box::new(ty.clone())))]
+                } else {
+                    vec![(name, value.to_owned(), ty.clone())]
+                };
                 let mut test = None;
                 if let Some((_, sub)) = &binding.subpat {
                     let (inner, more) = self.pattern(sub, value, ty)?;

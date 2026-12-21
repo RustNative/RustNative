@@ -217,7 +217,21 @@ fn int_const(kind: &str, name: &str) -> Option<String> {
     }
 }
 
-fn float_const(name: &str) -> Option<&'static str> {
+/// A float constant; an `f32` one has `f32`'s value (L7-F12).
+fn float_const(name: &str, f32: bool) -> Option<String> {
+    if f32 {
+        let exact = match name {
+            "EPSILON" => Some("1.1920928955078125e-7"),
+            "MAX" => Some("3.4028234663852886e38"),
+            "MIN" => Some("(-3.4028234663852886e38)"),
+            "MIN_POSITIVE" => Some("1.1754943508222875e-38"),
+            "INFINITY" | "NEG_INFINITY" | "NAN" => None,
+            _ => return float_const(name, false).map(|value| format!("Math.fround({value})")),
+        };
+        if let Some(exact) = exact {
+            return Some(exact.to_owned());
+        }
+    }
     Some(match name {
         "PI" => "Math.PI",
         "E" => "Math.E",
@@ -233,55 +247,68 @@ fn float_const(name: &str) -> Option<&'static str> {
         "MIN" => "(-Number.MAX_VALUE)",
         "MIN_POSITIVE" => "2.2250738585072014e-308",
         _ => return None,
-    })
+    }.to_owned())
 }
 
-/// Iterator methods that stop pulling items before the end.
-const SHORT_CIRCUIT: &[&str] = &[
-    "take",
-    "take_while",
-    "map_while",
-    "find",
-    "find_map",
-    "any",
-    "all",
-    "position",
-    "nth",
-    "next",
-    "zip",
-    "peekable",
-    "try_fold",
-    "try_for_each",
-];
-
-/// Iterator adapters that run a closure on each item they pull.
-const CLOSURE_ADAPTERS: &[&str] = &[
-    "map",
-    "filter",
-    "filter_map",
-    "flat_map",
-    "inspect",
-    "scan",
-    "map_while",
-    "take_while",
-    "skip_while",
-];
-
-/// The first closure adapter in `receiver`'s method chain, if any.
-fn closure_adapter_upstream(mut receiver: &syn::Expr) -> Option<String> {
-    loop {
-        match receiver {
-            syn::Expr::MethodCall(call) => {
-                let name = call.method.to_string();
-                if CLOSURE_ADAPTERS.contains(&name.as_str()) {
-                    return Some(name);
+/// Whether `expr` (a sort's key function or comparator) assigns to
+/// anything or calls a method that changes its receiver: its effects would
+/// show how many times, and on what, the sort calls it, which differs
+/// between Rust's sort and the browser's (L7-F12).
+fn writes_anything(expr: &syn::Expr) -> bool {
+    struct Writes(bool);
+    impl<'ast> syn::visit::Visit<'ast> for Writes {
+        fn visit_expr(&mut self, expr: &'ast syn::Expr) {
+            match expr {
+                syn::Expr::Assign(_) => self.0 = true,
+                syn::Expr::Binary(binary)
+                    if matches!(
+                        binary.op,
+                        syn::BinOp::AddAssign(_)
+                            | syn::BinOp::SubAssign(_)
+                            | syn::BinOp::MulAssign(_)
+                            | syn::BinOp::DivAssign(_)
+                            | syn::BinOp::RemAssign(_)
+                    ) =>
+                {
+                    self.0 = true;
                 }
-                receiver = &call.receiver;
+                syn::Expr::MethodCall(call)
+                    if matches!(
+                        call.method.to_string().as_str(),
+                        "push" | "push_str" | "insert" | "pop" | "remove" | "clear" | "truncate" | "extend" | "set"
+                    ) =>
+                {
+                    self.0 = true;
+                }
+                syn::Expr::Macro(mac)
+                    if mac.mac.path.segments.last().is_some_and(|segment| {
+                        matches!(segment.ident.to_string().as_str(), "print" | "println" | "eprint" | "eprintln")
+                    }) =>
+                {
+                    self.0 = true;
+                }
+                _ => {}
             }
-            syn::Expr::Paren(inner) => receiver = &inner.expr,
-            _ => return None,
+            syn::visit::visit_expr(self, expr);
         }
     }
+    let mut writes = Writes(false);
+    syn::visit::Visit::visit_expr(&mut writes, expr);
+    writes.0
+}
+
+/// A JavaScript function writing an error of type `ty` as `{:?}` does,
+/// for a panic message; `None` where the subset does not write it.
+fn error_debug(ty: &Ty) -> Option<String> {
+    Some(match ty {
+        Ty::Str => "((e) => rn.debugString(e, \"\\\"\"))".to_owned(),
+        Ty::Char => "((e) => rn.debugString(e, \"'\"))".to_owned(),
+        Ty::Int(_) | Ty::Bool => "String".to_owned(),
+        Ty::Float(f32) => format!("((e) => rn.debugFloat(e, {}))", if *f32 { "\"f32\"" } else { "\"f64\"" }),
+        Ty::Unit => "(() => \"()\")".to_owned(),
+        Ty::ParseError => "rn.debugError".to_owned(),
+        _ => return None,
+    })
 }
 
 /// Rewrites `receiver.method(..)` in the Rust to
@@ -342,14 +369,27 @@ fn arguments_with(
     let mut types = Vec::new();
     for (index, arg) in args.iter_mut().enumerate() {
         let expect = expected.get(index);
-        let value = if let (syn::Expr::Closure(closure), Some(Ty::Fn(_) | Ty::Tuple(_))) =
+        let value = if let Some(Ty::Mut(target)) = expect {
+            // A `&mut` parameter takes a cell over the borrowed place
+            // (L7-F12).
+            let borrow = cx.mut_place(arg)?;
+            if !cx.fits(target, &borrow.ty) {
+                cx.error(syn::Error::new(
+                    arg.span(),
+                    format!("this argument borrows a `{}` where a `{target}` is expected", borrow.ty),
+                ));
+                return Err(());
+            }
+            let cell = Cx::cell(&borrow);
+            let ty = Ty::Mut(Box::new(borrow.ty.clone()));
+            borrow.map(|_| cell).typed(ty)
+        } else if let (syn::Expr::Closure(closure), Some(Ty::Fn(_) | Ty::Tuple(_))) =
             (&mut *arg, expect)
         {
             cx.closure(closure, expect)?
         } else {
             cx.expr(arg, expect)?
         };
-        let value = cx.copy_if_place(arg, value);
         if let (Some(expect), false) = (expect, matches!(value.ty, Ty::Fn(_))) {
             if !cx.fits(expect, &value.ty) {
                 let found = match value.ty {
@@ -418,11 +458,23 @@ impl Cx<'_> {
         if segments.len() == 1 {
             let name = &segments[0];
             if let Some(binding) = self.lookup(name) {
+                if binding.mut_ref {
+                    return Ok(V::borrow(binding.js.clone(), binding.ty.clone()));
+                }
                 return Ok(V::new(binding.js.clone(), binding.ty.clone()));
             }
             if name == "None" {
-                let ty = match expect {
-                    Some(Ty::Opt(_)) => expect.cloned().unwrap_or(Ty::Unit),
+                // `None::<T>` names its type.
+                let named = path.path.segments.last().and_then(|segment| match &segment.arguments {
+                    syn::PathArguments::AngleBracketed(args) => args.args.iter().find_map(|arg| match arg {
+                        syn::GenericArgument::Type(ty) => Some(self.module.read(ty)),
+                        _ => None,
+                    }),
+                    _ => None,
+                });
+                let ty = match (named, expect) {
+                    (Some(named), _) => Ty::Opt(Box::new(named)),
+                    (None, Some(Ty::Opt(_))) => expect.cloned().unwrap_or(Ty::Unit),
                     _ => Ty::Opt(Box::new(Ty::Opaque("_".into()))),
                 };
                 return Ok(V::new("null", ty));
@@ -494,9 +546,11 @@ impl Cx<'_> {
                 "it is beyond ±(2^53 − 1), which JavaScript cannot represent exactly",
             );
         }
-        if (owner == "f64" || owner == "f32" || owner == "consts") && float_const(&name).is_some() {
-            let f32 = segments.iter().any(|segment| segment == "f32");
-            return Ok(V::new(float_const(&name).unwrap_or("NaN"), Ty::Float(f32)));
+        let f32 = segments.iter().any(|segment| segment == "f32");
+        if owner == "f64" || owner == "f32" || owner == "consts" {
+            if let Some(value) = float_const(&name, f32) {
+                return Ok(V::new(value, Ty::Float(f32)));
+            }
         }
         if owner == "Option" && name == "Some" {
             return Ok(V::new(
@@ -618,8 +672,10 @@ impl Cx<'_> {
         // A module type's associated function or method.
         if let Some(sig) = self.module.methods.get(&(owner.clone(), name.clone())).cloned() {
             let mut expected = Vec::new();
-            if sig.method {
-                expected.push(Ty::Adt(owner.clone()));
+            match sig.receiver {
+                Some(crate::items::Receiver::Mut) => expected.push(Ty::Mut(Box::new(Ty::Adt(owner.clone())))),
+                Some(_) => expected.push(Ty::Adt(owner.clone())),
+                None => {}
             }
             expected.extend(sig.params.iter().cloned());
             let (pre, args, _) = arguments(self, &mut call.args, &expected)?;
@@ -1208,7 +1264,7 @@ impl Cx<'_> {
             ("IntoIterator", "into_iter") => {
                 let (pre, args, types) = arguments(self, &mut call.args, &[])?;
                 let element = types[0].element().unwrap_or(Ty::Opaque("_".into()));
-                Ok(pre.finish(format!("[...{}]", paren(&args[0])), Ty::Iter(Box::new(element))))
+                Ok(pre.finish(format!("rn.it({})", args[0]), Ty::Iter(Box::new(element))))
             }
             ("Into" | "From", "into" | "from") => {
                 let (pre, args, types) = arguments(
@@ -1321,16 +1377,57 @@ impl Cx<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        let receiver = self.expr(&mut call.receiver, None)?;
+        // A module method's receiver: a cell over its place for `&mut
+        // self` (L7-F12), so it is read as a place that stays put; the
+        // translation of a trial is kept only when it is that.
+        let takes_mut = |cx: &Self, ty: &Ty| match ty {
+            Ty::Adt(adt) => cx
+                .module
+                .methods
+                .get(&(adt.clone(), method.clone()))
+                .is_some_and(|sig| sig.receiver == Some(crate::items::Receiver::Mut)),
+            _ => false,
+        };
+        let any_mut = self.module.methods.iter().any(|((_, name), sig)| {
+            *name == method && sig.receiver == Some(crate::items::Receiver::Mut)
+        });
+        let mut stable = None;
+        if any_mut {
+            let mut trial = (*call.receiver).clone();
+            let errors = self.errors.len();
+            match self.stable_place(&mut trial) {
+                Ok(place) if takes_mut(self, &place.ty) => {
+                    *call.receiver = trial;
+                    stable = Some(place);
+                }
+                _ => self.errors.truncate(errors),
+            }
+        }
+        let receiver = match stable {
+            Some(place) => place,
+            None => self.expr_ref(&mut call.receiver, None)?,
+        };
         let receiver_ty = receiver.ty.clone();
         match &receiver_ty {
             Ty::Adt(adt) => {
                 if let Some(sig) = self.module.methods.get(&(adt.clone(), method.clone())).cloned()
                 {
                     let mut all = Seq::new();
-                    let receiver = all.add(self, receiver);
+                    let receiver = match sig.receiver {
+                        Some(crate::items::Receiver::Mut) => {
+                            if receiver.mutref.is_none() {
+                                return self.fail(span, &format!("`{adt}::{method}` on this"), "a `&mut self` method is called on a place");
+                            }
+                            let over = Cx::cell(&receiver);
+                            receiver.map(|_| over)
+                        }
+                        Some(crate::items::Receiver::Value) if self.module.copies(&receiver_ty) => {
+                            receiver.map(|js| format!("rn.clone({js})"))
+                        }
+                        _ => receiver,
+                    };
+                    all.add(self, receiver);
                     arguments_into(self, &mut all, &mut call.args, &sig.params)?;
-                    let _ = receiver;
                     let js = format!("{adt}${method}({})", all.operands().join(", "));
                     return Ok(all.finish(js, sig.ret));
                 }
@@ -1363,9 +1460,15 @@ impl Cx<'_> {
 
     /// A place, without reporting when it is not one.
     fn place_quiet(&mut self, expr: &mut syn::Expr) -> R<V> {
+        // On a copy: translating rewrites the Rust (`rt::*`), and a failed
+        // attempt is translated again by the caller.
         let errors = self.errors.len();
-        let result = self.place(expr);
+        let mut attempt = expr.clone();
+        let result = self.place(&mut attempt);
         self.errors.truncate(errors);
+        if result.is_ok() {
+            *expr = attempt;
+        }
         result
     }
 
@@ -1597,18 +1700,23 @@ impl Cx<'_> {
                 }
                 "split" => {
                     let (args, _) = args!(Ty::Str);
-                    done!(format!("rn.split({r}, {})", args[0]), Ty::Iter(Box::new(Ty::Str)));
+                    done!(format!("rn.it(rn.split({r}, {}))", args[0]), Ty::Iter(Box::new(Ty::Str)));
                 }
-                "split_whitespace" => done!(format!("rn.splitWhitespace({r})"), Ty::Iter(Box::new(Ty::Str))),
-                "lines" => done!(format!("rn.lines({r})"), Ty::Iter(Box::new(Ty::Str))),
-                "chars" => done!(format!("[...{r}]"), Ty::Iter(Box::new(Ty::Char))),
+                "split_whitespace" => done!(format!("rn.it(rn.splitWhitespace({r}))"), Ty::Iter(Box::new(Ty::Str))),
+                "lines" => done!(format!("rn.it(rn.lines({r}))"), Ty::Iter(Box::new(Ty::Str))),
+                "chars" => done!(format!("rn.it([...{r}])"), Ty::Iter(Box::new(Ty::Char))),
                 "parse" => {
                     let target = turbofish.first().map(|ty| self.module.read(ty)).or_else(|| match expect {
                         Some(Ty::Res(ok, _)) => Some((**ok).clone()),
                         _ => None,
                     });
                     let js = match &target {
-                        Some(Ty::Int(kind)) => format!("rn.parseInt_({r}, {})", self.kind_js(*kind)),
+                        Some(Ty::Int(kind)) => {
+                            // A 64-bit value beyond 2^53 is an overflow in
+                            // both languages (L7-F12).
+                            checked_receiver(call);
+                            format!("rn.parseInt_({r}, {})", self.kind_js(*kind))
+                        }
                         Some(Ty::Float(f32)) => format!("rn.parseFloat_({r}, {})", if *f32 { "\"f32\"" } else { "\"f64\"" }),
                         Some(Ty::Bool) => format!("rn.parseBool({r})"),
                         _ => return self.fail(span, "`.parse()` without its type", "write `.parse::<i32>()` (numbers and `bool`)"),
@@ -1687,7 +1795,8 @@ impl Cx<'_> {
                             other => other,
                         };
                         let k = self.kind_js(unsigned);
-                        done!(format!("rn.castInt(Math.abs({r} - {}), {k}, \"int\")", args[0]), Ty::Int(unsigned));
+                        checked_receiver(call);
+                        done!(format!("rn.absDiff({r}, {}, {k})", args[0]), Ty::Int(unsigned));
                     }
                     "is_power_of_two" => done!(format!("rn.isPowerOfTwo({r})"), Ty::Bool),
                     _ => unknown(self, &ty),
@@ -1825,7 +1934,7 @@ impl Cx<'_> {
                         let js = if method == "cloned" && !inner.is_primitive() { format!("rn.clone({r})") } else { r };
                         done!(js, Ty::Opt(Box::new(inner)));
                     }
-                    "iter" | "into_iter" => done!(format!("({r} === null ? [] : [{r}])"), Ty::Iter(Box::new(inner))),
+                    "iter" | "into_iter" => done!(format!("rn.it({r} === null ? [] : [{r}])"), Ty::Iter(Box::new(inner))),
                     _ => unknown(self, &Ty::Opt(Box::new(inner))),
                 }
             }
@@ -1836,10 +1945,17 @@ impl Cx<'_> {
                     "is_err" => done!(format!("(\"Err\" in {r})"), Ty::Bool),
                     "ok" => done!(format!("(\"Ok\" in {r} ? {r}.Ok : null)"), Ty::Opt(Box::new(ok))),
                     "err" => done!(format!("(\"Err\" in {r} ? {r}.Err : null)"), Ty::Opt(Box::new(err))),
-                    "unwrap" => done!(format!("rn.unwrapOk({r})"), ok),
-                    "expect" => {
-                        let (args, _) = args!(Ty::Str);
-                        done!(format!("rn.unwrapOk({r}, {})", args[0]), ok);
+                    // The panic shows the error's `Debug` (L7-F12).
+                    "unwrap" | "expect" => {
+                        let Some(debug) = error_debug(&err) else {
+                            return self.fail(
+                                span,
+                                &format!("`.{method}()` of a `Result` whose error is a {err}"),
+                                "its panic message writes the error with `{:?}`, which the subset does not write for this type; match on the `Result`",
+                            );
+                        };
+                        let what = if method == "expect" { args!(Ty::Str).0.remove(0) } else { "null".to_owned() };
+                        done!(format!("rn.unwrapOk({r}, {what}, {debug})"), ok);
                     }
                     "unwrap_or" => {
                         let (args, _) = args!(ok.clone());
@@ -1879,7 +1995,7 @@ impl Cx<'_> {
                     _ => unknown(self, &Ty::Res(Box::new(ok), Box::new(err))),
                 }
             }
-            Ty::Vec(element) => self.vec_method(all, &r, *element, method, turbofish, call, expect, span),
+            Ty::Vec(element) | Ty::Array(element) => self.vec_method(all, &r, *element, method, turbofish, call, expect, span),
             Ty::Iter(element) => self.iter_method(all, &r, *element, method, turbofish, call, expect, span),
             Ty::Tuple(_) => unknown(self, &ty),
             Ty::Node => self.node_method(all, &r, method, call, span),
@@ -2056,13 +2172,22 @@ impl Cx<'_> {
                     Ty::Opt(Box::new(element)),
                 )
             }
+            // A `&mut` to an element is a cell over it (L7-F12).
             "get_mut" => {
                 let (args, _) = args!(USIZE);
                 all.finish(
-                    format!("({0} < {r}.length ? {r}[{0}] : null)", args[0]),
-                    Ty::Opt(Box::new(element)),
+                    format!("({0} < {r}.length ? rn.cellAt({r}, {0}) : null)", args[0]),
+                    Ty::Opt(Box::new(Ty::Mut(Box::new(element)))),
                 )
             }
+            "first_mut" => all.finish(
+                format!("({r}.length ? rn.cellAt({r}, 0) : null)"),
+                Ty::Opt(Box::new(Ty::Mut(Box::new(element)))),
+            ),
+            "last_mut" => all.finish(
+                format!("({r}.length ? rn.cellAt({r}, {r}.length - 1) : null)"),
+                Ty::Opt(Box::new(Ty::Mut(Box::new(element)))),
+            ),
             "first" => {
                 all.finish(format!("({r}.length ? {r}[0] : null)"), Ty::Opt(Box::new(element)))
             }
@@ -2083,6 +2208,14 @@ impl Cx<'_> {
             }
             "sort_by_key" | "sort_unstable_by_key" | "sort_by_cached_key" => {
                 let Some(argument) = call.args.first_mut() else { return Err(()) };
+                if method != "sort_by_cached_key" && writes_anything(argument) {
+                    return self.fail(
+                        span,
+                        &format!("a `.{method}()` key function that assigns"),
+                        "the browser's sort calls it a different number of times, on other elements, than Rust's; \
+                         compute what it records before or after sorting, or use `sort_by_cached_key`",
+                    );
+                }
                 let key = closure_arg(self, argument, &[element])?;
                 let key_ty = result_of(&key.ty);
                 if !orderable(&key_ty) && !matches!(key_ty, Ty::Opaque(_)) {
@@ -2093,14 +2226,31 @@ impl Cx<'_> {
                     );
                 }
                 let key = all.operand(self, key);
-                all.statement(format!(
-                    "{{ const k = {}; {r}.sort((a, b) => rn.cmp(k(a), k(b))); }}",
-                    key.js
-                ));
+                if method == "sort_by_cached_key" {
+                    // The key is computed once per element, in order, as
+                    // Rust computes it.
+                    all.statement(format!(
+                        "{{ const k = {}; const keyed = {r}.map((x) => [k(x), x]); keyed.sort((a, b) => rn.cmp(a[0], b[0])); keyed.forEach((pair, i) => {{ {r}[i] = pair[1]; }}); }}",
+                        key.js
+                    ));
+                } else {
+                    all.statement(format!(
+                        "{{ const k = {}; {r}.sort((a, b) => rn.cmp(k(a), k(b))); }}",
+                        key.js
+                    ));
+                }
                 all.finish("undefined", Ty::Unit)
             }
             "sort_by" | "sort_unstable_by" => {
                 let Some(argument) = call.args.first_mut() else { return Err(()) };
+                if writes_anything(argument) {
+                    return self.fail(
+                        span,
+                        &format!("a `.{method}()` comparator that assigns"),
+                        "the browser's sort compares other pairs, a different number of times, than Rust's; \
+                         keep the comparator free of side effects",
+                    );
+                }
                 let compare = closure_arg(self, argument, &[element.clone(), element])?;
                 let compare = all.operand(self, compare);
                 all.statement(format!("{r}.sort({});", compare.js));
@@ -2147,9 +2297,12 @@ impl Cx<'_> {
                 if method == "drain" {
                     let taken = self.temp();
                     all.statement(format!("const {taken} = {r}.splice(0);"));
-                    return Ok(all.finish(taken, Ty::Iter(Box::new(element))));
+                    return Ok(all.finish(format!("rn.it({taken})"), Ty::Iter(Box::new(element))));
                 }
-                all.finish(format!("[...{r}]"), Ty::Iter(Box::new(element)))
+                if method == "iter_mut" {
+                    return Ok(all.finish(format!("rn.itMut({r})"), Ty::Iter(Box::new(Ty::Mut(Box::new(element))))));
+                }
+                all.finish(format!("rn.it({r})"), Ty::Iter(Box::new(element)))
             }
             _ => {
                 return self.iter_method(
@@ -2178,19 +2331,9 @@ impl Cx<'_> {
         expect: Option<&Ty>,
         span: Span,
     ) -> R<V> {
-        // Iterators are arrays, built eagerly: a consumer that stops early
-        // would have run a closure adapter's closure on items Rust never
-        // reaches (L7-F12).
-        if SHORT_CIRCUIT.contains(&method) {
-            if let Some(adapter) = closure_adapter_upstream(&call.receiver) {
-                return self.fail(
-                    span,
-                    &format!("`.{method}()` after `.{adapter}()`"),
-                    "iterators run eagerly in the browser, so the closure would run on every item; \
-                     put the `.{method}()` first, or collect before it",
-                );
-            }
-        }
+        // An iterator is an `rn.It`, pulled lazily as Rust pulls one
+        // (L7-F12): `it` reads the receiver as one.
+        let it = format!("rn.it({r})");
         let iter = |ty: Ty| Ty::Iter(Box::new(ty));
         let mut function = |cx: &mut Self, params: &[Ty], all: &mut Seq| -> R<V> {
             let Some(argument) = call.args.first_mut() else { return Err(()) };
@@ -2200,11 +2343,11 @@ impl Cx<'_> {
         Ok(match method {
             "map" => {
                 let f = function(self, &[element], &mut all)?;
-                all.finish(format!("{r}.map({})", f.js), iter(result_of(&f.ty)))
+                all.finish(format!("{it}.map({})", f.js), iter(result_of(&f.ty)))
             }
             "filter" => {
                 let f = function(self, std::slice::from_ref(&element), &mut all)?;
-                all.finish(format!("{r}.filter({})", f.js), iter(element))
+                all.finish(format!("{it}.filter({})", f.js), iter(element))
             }
             "filter_map" => {
                 let f = function(self, &[element], &mut all)?;
@@ -2212,73 +2355,52 @@ impl Cx<'_> {
                     Ty::Opt(inner) => *inner,
                     other => other,
                 };
-                all.finish(format!("{r}.map({}).filter((x) => x !== null)", f.js), iter(out))
+                all.finish(format!("{it}.filterMap({})", f.js), iter(out))
             }
             "flat_map" | "flatten" => {
-                if method == "flatten" {
-                    let inner = element.element().unwrap_or(Ty::Opaque("_".into()));
-                    return Ok(all.finish(
-                        format!(
-                            "{r}.flatMap((x) => (x === null ? [] : Array.isArray(x) ? x : [x]))"
-                        ),
-                        iter(inner),
-                    ));
-                }
-                let f = function(self, &[element], &mut all)?;
-                let out = result_of(&f.ty).element().unwrap_or(Ty::Opaque("_".into()));
-                all.finish(
-                    format!(
-                        "{r}.flatMap((x) => {{ const y = ({})(x); return y === null ? [] : Array.isArray(y) ? y : [y]; }})",
-                        f.js
-                    ),
-                    iter(out),
-                )
-            }
-            "enumerate" => all.finish(
-                format!("{r}.map((x, i) => [i, x])"),
-                iter(Ty::Tuple(vec![USIZE, element])),
-            ),
-            "rev" => all.finish(format!("[...{r}].reverse()"), iter(element)),
-            "skip" | "take" => {
-                let (args, _) = arguments_once(self, &mut all, &mut call.args, &[USIZE])?;
-                let js = if method == "skip" {
-                    format!("{r}.slice({})", args[0])
+                let (f, produced) = if method == "flatten" {
+                    ("((x) => x)".to_owned(), element)
                 } else {
-                    format!("{r}.slice(0, {})", args[0])
+                    let f = function(self, &[element], &mut all)?;
+                    let produced = result_of(&f.ty);
+                    (f.js, produced)
                 };
-                all.finish(js, iter(element))
+                let option = matches!(produced, Ty::Opt(_));
+                let inner = produced.element().unwrap_or(Ty::Opaque("_".into()));
+                all.finish(format!("{it}.flatMap({f}, {option})"), iter(inner))
             }
-            "step_by" => {
+            "enumerate" => all.finish(format!("{it}.enumerate()"), iter(Ty::Tuple(vec![USIZE, element]))),
+            "rev" => all.finish(format!("{it}.rev()"), iter(element)),
+            "skip" | "take" | "step_by" => {
                 let (args, _) = arguments_once(self, &mut all, &mut call.args, &[USIZE])?;
-                all.finish(format!("rn.stepBy({r}, {})", args[0]), iter(element))
+                let adapter = if method == "step_by" { "stepBy" } else { method };
+                all.finish(format!("{it}.{adapter}({})", args[0]), iter(element))
             }
             "chain" => {
                 let (args, _) =
                     arguments_once(self, &mut all, &mut call.args, &[iter(element.clone())])?;
-                all.finish(format!("[...{r}, ...{}]", args[0]), iter(element))
+                all.finish(format!("{it}.chain({})", args[0]), iter(element))
             }
             "zip" => {
                 let (args, types) = arguments_once(self, &mut all, &mut call.args, &[])?;
                 let other = types[0].element().unwrap_or(Ty::Opaque("_".into()));
-                all.finish(
-                    format!("rn.zip({r}, [...{}])", args[0]),
-                    iter(Ty::Tuple(vec![element, other])),
-                )
+                all.finish(format!("{it}.zip({})", args[0]), iter(Ty::Tuple(vec![element, other])))
             }
-            "count" => all.finish(format!("{r}.length"), USIZE),
+            "count" => all.finish(format!("{it}.count()"), USIZE),
             "sum" | "product" => {
-                let js = match &element {
-                    Ty::Int(kind) => {
-                        checked_receiver(call);
-                        format!("rn.{method}({r}, {})", self.kind_js(*kind))
-                    }
-                    _ => format!("rn.{method}({r}, null)"),
-                };
                 let ty = match (&element, expect) {
                     (Ty::Opaque(_), Some(expect)) => expect.clone(),
                     _ => element,
                 };
-                all.finish(js, ty)
+                let kind = match &ty {
+                    Ty::Int(kind) => {
+                        checked_receiver(call);
+                        self.kind_js(*kind)
+                    }
+                    Ty::Float(true) => "\"f32\"".to_owned(),
+                    _ => "\"f64\"".to_owned(),
+                };
+                all.finish(format!("rn.{method}({it}, {kind})"), ty)
             }
             "min" | "max" => {
                 if !orderable(&element) {
@@ -2289,7 +2411,7 @@ impl Cx<'_> {
                     );
                 }
                 all.finish(
-                    format!("rn.minMax({r}, {})", if method == "max" { 1 } else { -1 }),
+                    format!("rn.minMax({it}, {})", if method == "max" { 1 } else { -1 }),
                     Ty::Opt(Box::new(element)),
                 )
             }
@@ -2305,7 +2427,7 @@ impl Cx<'_> {
                 }
                 all.finish(
                     format!(
-                        "rn.byKey({r}, {}, {})",
+                        "rn.byKey({it}, {}, {})",
                         f.js,
                         if method == "max_by_key" { 1 } else { -1 }
                     ),
@@ -2314,26 +2436,20 @@ impl Cx<'_> {
             }
             "any" | "all" => {
                 let f = function(self, &[element], &mut all)?;
-                all.finish(
-                    format!("{r}.{}({})", if method == "any" { "some" } else { "every" }, f.js),
-                    Ty::Bool,
-                )
+                all.finish(format!("{it}.{method}({})", f.js), Ty::Bool)
             }
             "find" => {
                 let f = function(self, std::slice::from_ref(&element), &mut all)?;
-                all.finish(format!("({r}.find({}) ?? null)", f.js), Ty::Opt(Box::new(element)))
+                all.finish(format!("{it}.find({})", f.js), Ty::Opt(Box::new(element)))
             }
             "position" => {
                 let f = function(self, &[element], &mut all)?;
-                all.finish(format!("rn.position({r}, {})", f.js), Ty::Opt(Box::new(USIZE)))
+                all.finish(format!("{it}.position({})", f.js), Ty::Opt(Box::new(USIZE)))
             }
-            "last" => all.finish(format!("rn.lastOf({r})"), Ty::Opt(Box::new(element))),
+            "last" => all.finish(format!("{it}.last()"), Ty::Opt(Box::new(element))),
             "nth" => {
                 let (args, _) = arguments_once(self, &mut all, &mut call.args, &[USIZE])?;
-                all.finish(
-                    format!("({0} < {r}.length ? {r}[{0}] : null)", args[0]),
-                    Ty::Opt(Box::new(element)),
-                )
+                all.finish(format!("{it}.nth({})", args[0]), Ty::Opt(Box::new(element)))
             }
             "fold" => {
                 let mut args = call.args.iter_mut();
@@ -2344,29 +2460,29 @@ impl Cx<'_> {
                 let step = closure_arg(self, step, &[initial.ty.clone(), element])?;
                 let initial = all.operand(self, initial);
                 let step = all.operand(self, step);
-                all.finish(format!("{r}.reduce({}, {})", step.js, initial.js), initial.ty)
+                all.finish(format!("{it}.fold({}, {})", initial.js, step.js), initial.ty)
             }
             "for_each" => {
                 let f = function(self, &[element], &mut all)?;
-                all.statement(format!("{r}.forEach({});", f.js));
+                all.statement(format!("{it}.forEach({});", f.js));
                 all.finish("undefined", Ty::Unit)
             }
             "cloned" | "copied" => {
                 if element.is_primitive() {
-                    all.finish(r.to_owned(), iter(element))
+                    all.finish(it, iter(element))
                 } else {
-                    all.finish(format!("rn.clone({r})"), iter(element))
+                    all.finish(format!("{it}.cloned()"), iter(element))
                 }
             }
-            "iter" | "into_iter" | "by_ref" | "peekable" => all.finish(r.to_owned(), iter(element)),
+            "iter" | "into_iter" | "by_ref" => all.finish(it, iter(element)),
             "collect" => {
                 let target =
                     turbofish.first().map(|ty| self.module.read(ty)).or_else(|| expect.cloned());
                 match target {
-                    Some(Ty::Str) => all.finish(format!("{r}.join(\"\")"), Ty::Str),
+                    Some(Ty::Str) => all.finish(format!("{it}.collect().join(\"\")"), Ty::Str),
                     Some(Ty::Vec(inner)) => {
                         let inner = if matches!(*inner, Ty::Opaque(_)) { element } else { *inner };
-                        all.finish(r.to_owned(), Ty::Vec(Box::new(inner)))
+                        all.finish(format!("{it}.collect()"), Ty::Vec(Box::new(inner)))
                     }
                     Some(Ty::Opt(_)) | Some(Ty::Res(..)) => {
                         return self.fail(
@@ -2375,14 +2491,14 @@ impl Cx<'_> {
                             "collect into a `Vec` and check it",
                         );
                     }
-                    _ => all.finish(r.to_owned(), Ty::Vec(Box::new(element))),
+                    _ => all.finish(format!("{it}.collect()"), Ty::Vec(Box::new(element))),
                 }
             }
-            "len" => all.finish(format!("{r}.length"), USIZE),
-            "is_empty" => all.finish(format!("({r}.length === 0)"), Ty::Bool),
+            "len" => all.finish(format!("{it}.size()"), USIZE),
+            "is_empty" => all.finish(format!("({it}.size() === 0)"), Ty::Bool),
             "join" => {
                 let (args, _) = arguments_once(self, &mut all, &mut call.args, &[Ty::Str])?;
-                all.finish(format!("{r}.join({})", args[0]), Ty::Str)
+                all.finish(format!("{it}.collect().join({})", args[0]), Ty::Str)
             }
             _ => {
                 return self.fail(
@@ -2627,20 +2743,23 @@ impl Cx<'_> {
                 Ok(all.finish_statement(|a| format!("{log}({});", a[0])))
             }
             "panic" | "unreachable" | "todo" | "unimplemented" => {
+                // The message as each macro writes it (L7-F12).
+                let fixed = match name.as_str() {
+                    "unreachable" => "internal error: entered unreachable code",
+                    "todo" => "not yet implemented",
+                    "unimplemented" => "not implemented",
+                    _ => "explicit panic",
+                };
                 let (value, tokens) = if mac.mac.tokens.is_empty() {
-                    (
-                        V::new(
-                            string(if name == "unreachable" {
-                                "internal error: entered unreachable code"
-                            } else {
-                                "explicit panic"
-                            }),
-                            Ty::Str,
-                        ),
-                        TokenStream::new(),
-                    )
+                    (V::new(string(fixed), Ty::Str), TokenStream::new())
                 } else {
-                    self.format_args(mac.mac.tokens.clone(), span)?
+                    let (value, tokens) = self.format_args(mac.mac.tokens.clone(), span)?;
+                    let value = if name == "panic" {
+                        value
+                    } else {
+                        value.map(|js| format!("{} + {js}", string(&format!("{fixed}: "))))
+                    };
+                    (value, tokens)
                 };
                 mac.mac.tokens = tokens;
                 let mut all = Seq::new();
@@ -2751,6 +2870,7 @@ impl Cx<'_> {
                 if let Ok(repeat) = syn::parse2::<syn::ExprRepeat>(quote!([#tokens])) {
                     let mut repeat = syn::Expr::Repeat(repeat);
                     let value = self.expr(&mut repeat, expect)?;
+                    let value = value.typed_vec();
                     if let syn::Expr::Repeat(repeat) = repeat {
                         let (value_expr, len) = (repeat.expr, repeat.len);
                         mac.mac.tokens = quote!(#value_expr; #len);
@@ -2764,7 +2884,7 @@ impl Cx<'_> {
                         return Err(());
                     }
                 };
-                let value = self.expr(&mut array, expect)?;
+                let value = self.expr(&mut array, expect)?.typed_vec();
                 if let syn::Expr::Array(array) = array {
                     let elements = array.elems;
                     mac.mac.tokens = quote!(#elements);
@@ -3230,7 +3350,6 @@ pub fn framework_struct(
                 };
                 members.push(member.to_string());
                 let value = cx.expr(&mut field.expr, None)?;
-                let value = cx.copy_if_place(&field.expr, value);
                 pre.add(cx, value);
             }
             let fields: Vec<String> = members

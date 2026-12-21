@@ -246,6 +246,30 @@ fn int(kind: K, depth: u32) -> BoxedStrategy<String> {
                 1,
                 Just("v.iter().copied().fold(0i32, |acc, t| acc + t)".to_owned()).boxed(),
             ));
+            // Copy structs, arrays, enums and `&mut` (L7-F12).
+            for leaf in ["p.x", "p.total()", "q.y", "arr[n % 3]", "l.code()"] {
+                options.push((1, Just(leaf.to_owned()).boxed()));
+            }
+            options.push((1, sub().prop_map(|e| format!("{{ let mut k = {e}; inc(&mut k, 1); k }}")).boxed()));
+            options.push((1, sub().prop_map(|e| format!("{{ let t = {e}; let r = &mut a; *r = t; a }}")).boxed()));
+            options.push((1, sub().prop_map(|e| format!("{{ let t = {e}; let mut q2 = p; q2.x = t; p.x }}")).boxed()));
+            options.push((1, sub().prop_map(|e| format!("{{ let t = {e}; let mut u = arr; u[0] = t; arr[0] }}")).boxed()));
+            // Lazy iterator chains whose closures have side effects: what
+            // runs, and in which order, is part of the result.
+            for chain in [
+                "{ let mut hits = 0i32; let t = v.iter().map(|e| { hits += 1; *e }).find(|e| *e > 1).unwrap_or(0); t % 1000 + hits }",
+                "{ let mut log = 0i32; let k: i32 = v.iter().map(|e| { log = log * 3 + 1; e % 7 }).rev().take(2).sum(); k * 100 + log % 100 }",
+                "v.iter().skip(1).step_by(2).rev().map(|e| e % 9).fold(0i32, |acc, e| acc * 10 + e)",
+                "(v.iter().chain(w.v.iter()).rev().position(|e| *e > 2).unwrap_or(9) as i32)",
+                "v.iter().zip(w.v.iter()).map(|(x2, y2)| x2 % 10 - y2 % 10).sum::<i32>()",
+                "(v.iter().filter(|e| **e > 0).count() as i32)",
+                "v.iter().flat_map(|e| vec![*e % 3, 1]).sum::<i32>()",
+                "v.iter().filter_map(|e| if *e > 0 { Some(e % 4) } else { None }).sum::<i32>()",
+                "{ let mut seen = 0i32; let any = v.iter().map(|e| { seen += 1; *e }).any(|e| e < 0); if any { seen } else { -seen } }",
+                "v.iter().enumerate().rev().map(|(i, e)| (i as i32) * 10 + e % 10).fold(0i32, |acc, e| acc % 1000 * 7 + e)",
+            ] {
+                options.push((1, Just(chain.to_owned()).boxed()));
+            }
         }
         K::I64 => {
             options.push((1, Just("v.iter().map(|t| *t as i64).sum::<i64>()".to_owned()).boxed()));
@@ -394,6 +418,39 @@ fn statement(depth: u32) -> BoxedStrategy<String> {
         1 => int(K::I64, 2).prop_map(|e| format!("b -= {e};")),
     ]
     .boxed();
+    // `&mut`, `Copy` values, arrays, an enum state machine, `f32`, panics
+    // and their messages, and lazy iterators with side effects (L7-F12).
+    let more = prop_oneof![
+        2 => int(K::I32, 1).prop_map(|e| format!("{{ let t: i32 = {e}; inc(&mut a, t); }}")),
+        1 => int(K::I32, 1).prop_map(|e| format!("{{ let t: i32 = {e}; inc(&mut w.n, t % 1000); }}")),
+        1 => int(K::I32, 1).prop_map(|e| format!("{{ let t: i32 = {e}; if let Some(r) = v.get_mut(0) {{ *r = t; }} }}")),
+        1 => Just("for r in v.iter_mut() { *r = *r / 2 + 1; }".to_owned()),
+        1 => int(K::I32, 1).prop_map(|e| format!("{{ let t: i32 = {e}; push_twice(&mut v, t); }}")),
+        1 => string(1).prop_map(|e| format!("{{ let t: String = {e}; append(&mut s, &t); }}")),
+        1 => int(K::I32, 1).prop_map(|e| format!("{{ let t: i32 = {e}; p.bump(t % 100); }}")),
+        1 => Just("{ q = p; q.x += 1; }".to_owned()),
+        1 => Just("p = p.moved(1);".to_owned()),
+        1 => Just("swap_p(&mut q);".to_owned()),
+        1 => Just("{ let r = &mut p; r.y = r.y % 50 + 2; }".to_owned()),
+        1 => Just("{ let mut u = arr; u[0] = 9; arr[1] = u[0] + arr[2] % 7; }".to_owned()),
+        1 => int(K::I32, 1).prop_map(|e| format!("{{ let t: i32 = {e}; arr[n % 3] = t % 1000; }}")),
+        1 => Just("l.next();".to_owned()),
+        1 => Just("{ let k = l; l.next(); if k == l { s.push('='); } else { s.push('~'); } }".to_owned()),
+        1 => Just("if c > 250 { unreachable!(\"c {}\", c) }".to_owned()),
+        1 => Just("if c == 255 { todo!() }".to_owned()),
+        1 => Just("if c == 254 { unimplemented!(\"c {}\", c) }".to_owned()),
+        1 => Just("{ let r: Result<i32, String> = if a > 0 { Ok(a) } else { Err(format!(\"neg {}\", a)) }; a = r.expect(\"ctx\"); }".to_owned()),
+        1 => Just("{ let t = s.trim().parse::<i32>(); a = t.unwrap_or(7); }".to_owned()),
+        1 => Just("{ let k: i64 = s.trim().parse::<i64>().unwrap(); b = k; }".to_owned()),
+        1 => Just("y = y * 1.5f32 + 0.25f32;".to_owned()),
+        1 => Just("{ let fs: Vec<f32> = vec![0.1f32, 0.2f32, y]; y = fs.iter().sum::<f32>(); }".to_owned()),
+        1 => Just("y = y.max(f32::EPSILON) / 3.0f32;".to_owned()),
+        1 => Just("{ inc(&mut a, 1); let inc = 2; a = a % 100 + inc; }".to_owned()),
+        1 => Just("{ let mut log = String::new(); for e in v.iter().map(|e| { log.push('m'); e }) { if *e > 1 { break; } } s.push_str(&log); }".to_owned()),
+        1 => Just("{ let mut log = String::new(); let first = v.iter().filter(|e| { log.push('f'); **e % 2 == 0 }).nth(1); s.push_str(&log); if let Some(k) = first { a = *k; } }".to_owned()),
+    ]
+    .boxed();
+    let simple = prop_oneof![3 => simple, 1 => more].boxed();
     if depth == 0 {
         return simple;
     }
@@ -427,7 +484,9 @@ fn program() -> BoxedStrategy<String> {
             let mut body = format!(
                 "let mut a: i32 = {a};\nlet mut b: i64 = {b};\nlet mut c: u8 = {c};\nlet mut n: usize = {n};\n\
                  let mut x: f64 = {x};\nlet mut s: String = String::from({s});\nlet mut v: Vec<i32> = vec![{v}];\n\
-                 let mut f: Vec<f64> = vec![{f}];\nlet mut w = W {{ n: 1, m: 2, v: vec![3, 4] }};\n"
+                 let mut f: Vec<f64> = vec![{f}];\nlet mut w = W {{ n: 1, m: 2, v: vec![3, 4] }};\n\
+                 let mut p = P {{ x: 1, y: 2 }};\nlet mut q = P::default();\nlet mut arr: [i32; 3] = [1, 2, 3];\n\
+                 let mut l = Light::Red;\nlet mut y: f32 = 1.5;\n"
             );
             for statement in statements {
                 body.push_str(&statement);
@@ -442,15 +501,41 @@ fn program() -> BoxedStrategy<String> {
             )]
             let _ = write!(
                 body,
-                "format!(\"{{}} {{}} {{}} {{}} {{}} {{:?}} {{}} {{}} {{}} {{}} {{}}\", a, b, c, n, x, s, {}, w.n, w.m, {}, {})",
+                "format!(\"{{}} {{}} {{}} {{}} {{}} {{:?}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}}\", a, b, c, n, x, s, {}, w.n, w.m, {}, {}, p.x, p.y, q.x, q.y, {}, l.code(), y)",
                 join("v"),
                 join("w.v"),
-                join("f")
+                join("f"),
+                join("arr")
             );
             body
         })
         .boxed()
 }
+
+/// What every program may use besides `W`: a `Copy` struct with `&mut
+/// self`, by-value `self` and `&self` methods, an enum state machine that
+/// replaces `*self`, and functions taking `&mut` (L7-F12).
+const ITEMS: &str = "
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub struct P { pub x: i32, pub y: i32 }
+    impl P {
+        pub fn bump(&mut self, d: i32) { self.x += d; }
+        pub fn moved(mut self, d: i32) -> P { self.y += d; self }
+        pub fn total(&self) -> i32 { self.x + self.y }
+    }
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub enum Light { #[default] Red, Green, Yellow }
+    impl Light {
+        pub fn next(&mut self) {
+            *self = match self { Light::Red => Light::Green, Light::Green => Light::Yellow, Light::Yellow => Light::Red };
+        }
+        pub fn code(self) -> i32 { match self { Light::Red => 0, Light::Green => 1, Light::Yellow => 2 } }
+    }
+    pub fn inc(r: &mut i32, d: i32) { *r += d; }
+    pub fn append(t: &mut String, u: &str) { t.push_str(u); }
+    pub fn push_twice(list: &mut Vec<i32>, e: i32) { list.push(e); list.push(e); }
+    pub fn swap_p(p: &mut P) { let t = p.x; p.x = p.y; p.y = t; }
+";
 
 /// The client module a program is translated in.
 fn module(body: &str) -> String {
@@ -460,9 +545,10 @@ fn module(body: &str) -> String {
             use rustnative_web::Effects;
             #[derive(Debug, Clone, Default, PartialEq)]
             pub struct W {{ pub n: i32, pub m: i32, pub v: Vec<i32> }}
+            {ITEMS}
             #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
             pub struct State {{ pub out: String }}
-            #[allow(unused_mut, unused_variables, unused_assignments, unused_parens, unused_braces)]
+            #[allow(unused_mut, unused_variables, unused_assignments, unused_parens, unused_braces, clippy::all)]
             pub fn run() -> String {{
                 {body}
             }}
@@ -470,14 +556,14 @@ fn module(body: &str) -> String {
                 pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) {{ self.out = run(); }}
                 pub fn view(&self) -> Node {{ Node::label(\"out\", self.out.clone()) }}
             }}
-        }}"
+        }}",
     )
 }
 
 // -------------------------------------------------------------- running ----
 
-/// One translated program: its JavaScript and its rewritten Rust (`W` and
-/// `run`).
+/// One translated program: its JavaScript and its rewritten Rust (every
+/// item but the state).
 struct Translated {
     js: String,
     rust: String,
@@ -491,14 +577,13 @@ fn translate(body: &str) -> Result<Translated, String> {
     let mut rust = String::new();
     for item in &module.content.as_ref().unwrap().1 {
         match item {
-            syn::Item::Struct(item) if item.ident == "W" => {
-                rust.push_str(&item.to_token_stream().to_string());
-            }
-            syn::Item::Fn(item) if item.sig.ident == "run" => {
+            syn::Item::Use(_) => {}
+            syn::Item::Struct(item) if item.ident == "State" => {}
+            syn::Item::Impl(item) if item.self_ty.to_token_stream().to_string() == "State" => {}
+            other => {
                 rust.push('\n');
-                rust.push_str(&item.to_token_stream().to_string());
+                rust.push_str(&other.to_token_stream().to_string());
             }
-            _ => {}
         }
     }
     Ok(Translated { js: translation.js, rust })
@@ -625,8 +710,7 @@ for (const path of input.modules) {
   let record;
   try {
     const module = (await import(pathToFileURL(path).href)).default(rn, {});
-    const state = { out: "" };
-    module.update(state, input.event, new Proxy({}, { get: () => () => {} }));
+    const state = module.update({ out: "" }, input.event, new Proxy({}, { get: () => () => {} }));
     record = { ok: state.out };
   } catch (error) {
     record = error instanceof rn.Panic ? { panic: error.message } : { error: String((error && error.stack) || error) };
@@ -728,6 +812,8 @@ fn generated_programs_mean_the_same_in_rust_and_in_javascript() {
         return;
     };
     let seed = seed();
+    // Printed on every run, so a nightly run's rotated seed reproduces.
+    eprintln!("RUSTNATIVE_SUBSET_SEED={seed} RUSTNATIVE_SUBSET_CASES={}", cases());
     let mut bytes = [0_u8; 32];
     bytes[..8].copy_from_slice(&seed.to_le_bytes());
     let mut runner = TestRunner::new_with_rng(
