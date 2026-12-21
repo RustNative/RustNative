@@ -10,7 +10,8 @@ use rustnative_core::i18n::{Catalogues, Message};
 use rustnative_core::layout::LayoutDirection;
 use rustnative_core::preview::PSEUDO_LOCALE;
 use rustnative_core::{
-    Alignment, ColumnStyle, Component, EdgeInsets, Event, LayoutStyle, Node, RowStyle, SizeMode,
+    Alignment, ColumnStyle, Component, EdgeInsets, Event, LayoutStyle, Node, Overflow, RowStyle,
+    SizeMode,
 };
 
 /// How the reference screen is shown.
@@ -111,7 +112,11 @@ impl Component for ReferenceScreen {
                 ),
             ],
             LayoutStyle::new().height(SizeMode::Fill).direction(direction),
-            ColumnStyle::new().padding(EdgeInsets::all(16)).gap(12),
+            // At twice the text size, pseudo-localized, the screen is
+            // taller than its window: it scrolls, rather than clip its last
+            // fields and actions out of reach (found by the layout check's
+            // content box, L4-F11).
+            ColumnStyle::new().padding(EdgeInsets::all(16)).gap(12).overflow(Overflow::Scroll),
         )
     }
 
