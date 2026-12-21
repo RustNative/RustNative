@@ -53,6 +53,10 @@ use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 
 pub use items::Module;
+/// How the translator finds the style file, for the test that holds it to
+/// the other two readers (L7-F17).
+#[doc(hidden)]
+pub use style::style_file_in;
 
 /// The message every refusal ends with.
 pub const WAYS_FORWARD: &str = "Ways forward: mark the function `#[server]` to run it on the server \

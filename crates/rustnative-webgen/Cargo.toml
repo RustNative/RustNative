@@ -24,6 +24,11 @@ rustnative-markup.workspace = true
 # server's realizer names.
 rustnative-style.workspace = true
 serde_json = "1"
+# `rustnative.toml`, read as `rustnative-macros` and `rustnative-build` read
+# it (L7-F17).
+toml = "1"
 
 [dev-dependencies]
 rustnative-web-testing.workspace = true
+# The style-file readers are held to agree.
+rustnative-build.workspace = true

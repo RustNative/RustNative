@@ -3,138 +3,54 @@
 //! realizer takes — the same class names and rules the server's realizer
 //! writes for the same class string.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rustnative_style::{DeclarationSet, SetKind, Vocabulary};
 
-/// The project's style file, as `rustnative-build`'s `compile_styles`
-/// finds it: `rustnative.toml`'s `[style] file`, or `app.css`. A
-/// configuration this reader cannot read with certainty is an error, never
-/// a silent fallback to the default vocabulary, which would give the client
-/// other classes than the server (L7-F17).
+/// The project's style file, as `rustnative-build`'s `compile_styles` and
+/// `rustnative-macros`' `classes!` find it: `rustnative.toml`'s `[style]
+/// file`, or `app.css`.
 pub fn style_file() -> Result<Option<PathBuf>, String> {
     let Some(root) = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from) else {
         return Ok(None);
     };
-    let config = root.join("rustnative.toml");
-    let configured = match std::fs::read_to_string(&config) {
-        Ok(text) => configured_style(&text).map_err(|why| format!("rustnative.toml: {why}"))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("reading {}: {error}", config.display())),
-    };
-    let path = root.join(configured.as_deref().unwrap_or("app.css"));
-    match (path.is_file(), configured) {
-        (true, _) => Ok(Some(path)),
-        (false, None) => Ok(None),
-        (false, Some(_)) => Err(format!(
-            "rustnative.toml's [style] file is {}, which does not exist",
-            path.display()
-        )),
-    }
+    style_file_in(&root)
 }
 
-/// `[style] file` from `rustnative.toml`'s text, in the TOML forms a style
-/// path is written in: a `[style]` table (spaces in its header allowed),
-/// a basic or literal one-line string, comments. Any other way of setting
-/// it (a top-level dotted key or inline table, a multi-line string) is
-/// reported.
-pub fn configured_style(text: &str) -> Result<Option<String>, String> {
-    let mut in_style = false;
-    let mut in_root = true;
-    let mut found = None;
-    for (number, raw) in text.lines().enumerate() {
-        let line = raw.trim();
-        let at = |why: &str| format!("line {}: {why}", number + 1);
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some(header) = line.strip_prefix('[') {
-            let header = strip_comment(header).trim_end();
-            let Some(name) = header.strip_suffix(']') else {
-                return Err(at("a table header this reader cannot read"));
-            };
-            let name = name.trim();
-            in_style = unquote_key(name) == "style";
-            in_root = false;
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else { continue };
-        let key = key.trim();
-        // At the top level, `style.file = ..` or `style = { .. }` sets it
-        // too; this reader does not, so it says so.
-        if in_root && unquote_key(key.split('.').next().unwrap_or("")) == "style" {
-            return Err(at("write the style file as `[style]` then `file = \"…\"`"));
-        }
-        if !in_style || unquote_key(key) != "file" {
-            continue;
-        }
-        let (parsed, rest) = string_value(value.trim_start())
-            .ok_or_else(|| at("`file` is not a one-line string"))?;
-        let rest = rest.trim_start();
-        if !(rest.is_empty() || rest.starts_with('#')) {
-            return Err(at("unexpected text after `file`'s value"));
-        }
-        if found.replace(parsed).is_some() {
-            return Err(at("`file` is set twice"));
-        }
-    }
-    Ok(found)
-}
-
-fn unquote_key(key: &str) -> &str {
-    let key = key.trim();
-    key.strip_prefix('"')
-        .and_then(|key| key.strip_suffix('"'))
-        .or_else(|| key.strip_prefix('\'').and_then(|key| key.strip_suffix('\'')))
-        .unwrap_or(key)
-}
-
-fn strip_comment(text: &str) -> &str {
-    text.split_once('#').map_or(text, |(before, _)| before)
-}
-
-/// A TOML basic (`"…"`, with escapes) or literal (`'…'`) one-line string
-/// at the start of `text`, and the text after it.
-fn string_value(text: &str) -> Option<(String, &str)> {
-    if text.starts_with("\"\"\"") || text.starts_with("'''") {
-        return None;
-    }
-    if let Some(rest) = text.strip_prefix('\'') {
-        let (value, after) = rest.split_once('\'')?;
-        return Some((value.to_owned(), after));
-    }
-    let rest = text.strip_prefix('"')?;
-    let mut out = String::new();
-    let mut chars = rest.char_indices();
-    while let Some((index, ch)) = chars.next() {
-        match ch {
-            '"' => return Some((out, rest.get(index + 1..)?)),
-            '\\' => {
-                let (_, escape) = chars.next()?;
-                match escape {
-                    '"' => out.push('"'),
-                    '\\' => out.push('\\'),
-                    'n' => out.push('\n'),
-                    't' => out.push('\t'),
-                    'r' => out.push('\r'),
-                    'b' => out.push('\u{8}'),
-                    'f' => out.push('\u{c}'),
-                    'u' | 'U' => {
-                        let width = if escape == 'u' { 4 } else { 8 };
-                        let hex: String =
-                            (0..width).filter_map(|_| chars.next().map(|(_, c)| c)).collect();
-                        if hex.len() != width {
-                            return None;
-                        }
-                        out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
-                    }
-                    _ => return None,
-                }
+/// `style_file` for the crate at `root`, read with the `toml` crate as
+/// `rustnative-macros`' `project_in` reads it, so the client compiles
+/// against the stylesheet the server does (L7-F17): a file that does not
+/// parse, a `style` that is not a table, a `file` that is not a string, or
+/// one naming no file is an error, never a fall back to the default
+/// vocabulary.
+pub fn style_file_in(root: &Path) -> Result<Option<PathBuf>, String> {
+    let manifest = root.join("rustnative.toml");
+    let style = match std::fs::read_to_string(&manifest) {
+        Ok(text) => {
+            let mut table = text
+                .parse::<toml::Table>()
+                .map_err(|error| format!("{} does not parse: {error}", manifest.display()))?;
+            match table.remove("style") {
+                None => toml::Table::new(),
+                Some(toml::Value::Table(style)) => style,
+                Some(_) => return Err(format!("`style` in {} must be a table", manifest.display())),
             }
-            ch => out.push(ch),
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+        Err(error) => return Err(format!("reading {}: {error}", manifest.display())),
+    };
+    match style.get("file") {
+        Some(toml::Value::String(file)) => {
+            let path = root.join(file);
+            if path.is_file() {
+                Ok(Some(path))
+            } else {
+                Err(format!("`[style] file` in {} names `{file}`, which is not a file", manifest.display()))
+            }
+        }
+        Some(_) => Err(format!("`[style] file` in {} must be a string", manifest.display())),
+        None => Ok(Some(root.join("app.css")).filter(|path| path.is_file())),
     }
-    None
 }
 
 fn vocabulary() -> Result<Vocabulary, String> {
@@ -194,43 +110,4 @@ pub fn compile(text: &str, declarations: bool) -> Result<Compiled, String> {
         })
         .unwrap_or_default();
     Ok(Compiled { descriptor: descriptor.to_string(), rule, tokens })
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, reason = "tests")]
-
-    use super::configured_style;
-
-    #[test]
-    fn the_style_file_is_read_in_every_form_toml_writes_it() {
-        // L7-F17: spaces in the header, single quotes, and an inline
-        // comment made the hand reader fall back to the default vocabulary.
-        for text in [
-            "[style]\nfile = \"theme.css\"\n",
-            "[ style ]\nfile = \"theme.css\"\n",
-            "[style] # the look\nfile = 'theme.css'\n",
-            "[style]\nfile = \"theme.css\" # beside the crate\n",
-            "[style]\n\"file\" = \"the\\u006De.css\"\n",
-            "[package]\nfile = \"no.css\"\n[style]\nfile = \"theme.css\"\n",
-        ] {
-            assert_eq!(configured_style(text).unwrap().as_deref(), Some("theme.css"), "{text}");
-        }
-        assert_eq!(configured_style("[package]\nname = \"x\"\n").unwrap(), None);
-    }
-
-    #[test]
-    fn a_style_setting_it_cannot_read_is_an_error_not_the_default() {
-        // L7-F17: never a silent fallback.
-        for text in [
-            "style.file = \"theme.css\"\n",
-            "style = { file = \"theme.css\" }\n",
-            "[style]\nfile = \"\"\"theme.css\"\"\"\n",
-            "[style]\nfile = theme.css\n",
-            "[style]\nfile = \"theme.css\" extra\n",
-            "[style]\nfile = \"a.css\"\nfile = \"b.css\"\n",
-        ] {
-            assert!(configured_style(text).is_err(), "{text}");
-        }
-    }
 }

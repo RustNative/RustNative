@@ -2744,11 +2744,13 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
+ "rustnative-build",
  "rustnative-markup",
  "rustnative-style",
  "rustnative-web-testing",
  "serde_json",
  "syn 2.0.119",
+ "toml",
 ]
 
 [[package]]
