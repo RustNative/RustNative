@@ -1,0 +1,376 @@
+//! One suite per input category of the [`Driver`] (L4-F8): each drives the
+//! category the way a person would, reads back what reached the component
+//! (and, for focus, what the host itself reports), and states the gap when
+//! the backend's driver cannot reach the category ([`crate::gaps`]).
+
+use std::time::Duration;
+
+use rustnative_core::environment::keys;
+use rustnative_core::{
+    AccessibleAction, ColumnStyle, Command, CommandId, Component, ComponentContext, Composition,
+    Event, InputInterest, KeyCode, KeyModifiers, LayoutStyle, Lifecycle, Node, Shortcut, Size,
+    SizeMode,
+};
+
+use super::{Probe, is, window};
+use crate::gaps;
+use crate::host::{ConformanceHost, Driver, Unsupported};
+
+const SAVE: CommandId = CommandId::new("conformance.save");
+
+/// What a [`Recorder`] shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scene {
+    /// Three focusable controls in a column.
+    Focus,
+    /// A field, and a Ctrl+S command.
+    Shortcut,
+    /// The window's width, read from the environment.
+    Width,
+    /// A node that takes pointer input.
+    Pointer,
+    /// A field that starts with `ab`.
+    Field,
+    /// A button.
+    Action,
+}
+
+/// A component that records what reaches it, for the input suites.
+pub(crate) struct Recorder {
+    props: (Probe, Scene),
+}
+
+fn key_of(target: rustnative_core::NodeId) -> String {
+    target.local_key().unwrap_or_default()
+}
+
+impl Component for Recorder {
+    type Props = (Probe, Scene);
+    type Message = ();
+    fn new(props: (Probe, Scene)) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &(Probe, Scene) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (Probe, Scene)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (probe, scene) = &self.props;
+        probe.rendered("recorder");
+        match scene {
+            Scene::Focus => Node::column(
+                "root",
+                [
+                    Node::button("first", "First"),
+                    Node::text_input("second", ""),
+                    Node::button("third", "Third"),
+                ],
+            ),
+            Scene::Shortcut => {
+                context.command(
+                    Command::new(SAVE, "Save").shortcut(Shortcut::ctrl(KeyCode::Character('s'))),
+                );
+                Node::column("root", [Node::text_input("body", "")])
+            }
+            Scene::Width => {
+                let width = context.env(&keys::WINDOW_WIDTH);
+                probe.record(format!("width:{width}"));
+                Node::column("root", [Node::label("width", width.to_string())])
+            }
+            Scene::Pointer => Node::column(
+                "root",
+                [Node::column_with_layout(
+                    "pad",
+                    [],
+                    LayoutStyle::new().width(SizeMode::Fixed(160)).height(SizeMode::Fixed(120)),
+                    ColumnStyle::new(),
+                )
+                .with_input(InputInterest::new().pointer())],
+            ),
+            Scene::Field => Node::column("root", [Node::text_input("field", "ab")]),
+            Scene::Action => Node::column("root", [Node::button("go", "Go")]),
+        }
+    }
+    fn update(&mut self, event: Event) {
+        let probe = &self.props.0;
+        match event {
+            Event::Command { id } if id == SAVE => probe.record("command"),
+            Event::TextChanged { value, .. } => probe.record(format!("text:{value}")),
+            Event::KeyDown { key: KeyCode::Character(character), .. } => {
+                probe.record(format!("key:{character}"));
+            }
+            Event::Lifecycle(lifecycle) => probe.record(format!("lifecycle:{lifecycle:?}")),
+            Event::WindowCloseRequested { .. } => probe.record("close"),
+            Event::PointerEnter { target } => probe.record(format!("enter:{}", key_of(target))),
+            Event::PointerDown { target, pointer } => {
+                let at = pointer.position();
+                probe.record(format!("down:{}:{},{}", key_of(target), at.x, at.y));
+            }
+            Event::PointerUp { target, pointer } => {
+                let at = pointer.position();
+                probe.record(format!("up:{}:{},{}", key_of(target), at.x, at.y));
+            }
+            Event::Composition { composition: Composition::Committed { text }, .. } => {
+                probe.record(format!("committed:{text}"));
+            }
+            Event::AccessibilityAction { target, action, .. } => {
+                probe.record(format!("action:{}:{action:?}", key_of(target)));
+            }
+            Event::Click { target } if is(target, "go") => probe.record("click:go"),
+            _ => {}
+        }
+    }
+}
+
+/// Runs `script` on a [`Recorder`] showing `scene`; an [`Unsupported`]
+/// answer ends the suite as a declared gap, and a suite that runs to the end
+/// must not be declared one.
+fn run_scene(
+    host: &mut impl ConformanceHost,
+    suite: &'static str,
+    scene: Scene,
+    script: impl Fn(&mut dyn Driver, &Probe) -> Result<(), Unsupported>,
+) {
+    let probe = Probe::default();
+    let root = probe.clone();
+    let name = host.name();
+    let mut outcome = Ok(());
+    host.run(window(), move || Recorder::new((root.clone(), scene)), &mut |driver| {
+        outcome = script(driver, &probe);
+    });
+    match outcome {
+        Ok(()) => gaps::reached(name, suite),
+        Err(Unsupported) => gaps::unreachable(name, suite),
+    }
+}
+
+fn texts(probe: &Probe) -> Vec<String> {
+    probe.events().into_iter().filter(|event| event.starts_with("text:")).collect()
+}
+
+/// Tab moves keyboard focus through the focusable controls in order, and
+/// Shift+Tab moves it back, as the host reports it.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot press
+/// keys or read focus there and the gap is not declared.
+pub fn tab_moves_focus_in_order(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "tab_moves_focus_in_order", Scene::Focus, |driver, _| {
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            driver.press(KeyCode::Tab, KeyModifiers::default())?;
+            seen.push(driver.focused()?.unwrap_or_default());
+        }
+        assert_eq!(seen, ["first", "second", "third"], "{name}: Tab follows the order");
+        driver.press(KeyCode::Tab, KeyModifiers { shift: true, ..KeyModifiers::default() })?;
+        assert_eq!(driver.focused()?.as_deref(), Some("second"), "{name}: Shift+Tab goes back");
+        Ok(())
+    });
+}
+
+/// A command's shortcut, pressed in a focused field, reaches the command
+/// and not the field.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot press
+/// a shortcut there and the gap is not declared.
+pub fn a_shortcut_reaches_its_command_before_the_focused_field(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    let suite = "a_shortcut_reaches_its_command_before_the_focused_field";
+    run_scene(host, suite, Scene::Shortcut, |driver, probe| {
+        driver.type_text("body", "x");
+        assert_eq!(texts(probe), ["text:x"], "{name}: the field takes typing");
+        driver.press(
+            KeyCode::Character('s'),
+            KeyModifiers { ctrl: true, ..KeyModifiers::default() },
+        )?;
+        let events = probe.events();
+        assert!(events.contains(&"command".to_owned()), "{name}: Ctrl+S ran Save: {events:?}");
+        assert_eq!(texts(probe), ["text:x"], "{name}: the field did not take the key: {events:?}");
+        assert!(!events.contains(&"key:s".to_owned()), "{name}: no key reached the field");
+        Ok(())
+    });
+}
+
+/// Resizing the window reaches the window width every component reads.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot
+/// resize the window there and the gap is not declared.
+pub fn a_resize_reaches_the_window_width(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "a_resize_reaches_the_window_width", Scene::Width, |driver, probe| {
+        let width = |probe: &Probe| {
+            probe
+                .events()
+                .iter()
+                .rev()
+                .find_map(|event| event.strip_prefix("width:").and_then(|w| w.parse::<i64>().ok()))
+                .unwrap_or(0)
+        };
+        let before = width(probe);
+        driver.resize(Size::new(600, 300))?;
+        driver.advance(Duration::from_millis(50));
+        let after = width(probe);
+        // Within a host unit of what was asked (a terminal's cell is 8 px).
+        assert!(
+            (after - 600).abs() <= 8 && after != before,
+            "{name}: the window width followed the resize ({before}, then {after})"
+        );
+        Ok(())
+    });
+}
+
+/// A lifecycle transition the host raises reaches the root component.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot raise
+/// lifecycle transitions there and the gap is not declared.
+pub fn a_lifecycle_change_reaches_the_root(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "a_lifecycle_change_reaches_the_root", Scene::Width, |driver, probe| {
+        driver.lifecycle(Lifecycle::Suspending)?;
+        driver.lifecycle(Lifecycle::Resuming)?;
+        let seen: Vec<String> =
+            probe.events().into_iter().filter(|event| event.starts_with("lifecycle:")).collect();
+        assert_eq!(
+            seen,
+            ["lifecycle:Suspending", "lifecycle:Resuming"],
+            "{name}: both transitions, in order"
+        );
+        Ok(())
+    });
+}
+
+/// Asking the window to close reaches the root component as a request.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot ask
+/// the window to close there and the gap is not declared.
+pub fn a_close_request_reaches_the_root(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "a_close_request_reaches_the_root", Scene::Width, |driver, probe| {
+        driver.request_close()?;
+        let closes = probe.events().iter().filter(|event| *event == "close").count();
+        assert_eq!(closes, 1, "{name}: the root heard the close request once");
+        Ok(())
+    });
+}
+
+/// A pointer moving onto a node that takes pointer input enters it.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot hover
+/// there and the gap is not declared.
+pub fn hovering_enters_the_node(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "hovering_enters_the_node", Scene::Pointer, |driver, probe| {
+        driver.hover("pad")?;
+        let events = probe.events();
+        assert!(
+            events.contains(&"enter:pad".to_owned()),
+            "{name}: the pad was entered: {events:?}"
+        );
+        Ok(())
+    });
+}
+
+/// A drag reports where it started and where it ended, the distance moved.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot drag
+/// there and the gap is not declared.
+pub fn a_drag_reports_its_movement(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "a_drag_reports_its_movement", Scene::Pointer, |driver, probe| {
+        driver.drag("pad", 40, 24)?;
+        let events = probe.events();
+        let point = |prefix: &str| {
+            events.iter().find_map(|event| {
+                let (x, y) = event.strip_prefix(prefix)?.split_once(',')?;
+                Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?))
+            })
+        };
+        let moved = point("down:pad:")
+            .zip(point("up:pad:"))
+            .map(|(down, up)| (up.0 - down.0, up.1 - down.1));
+        assert!(
+            moved.is_some_and(|(dx, dy)| (dx - 40).abs() <= 8 && (dy - 24).abs() <= 16),
+            "{name}: the drag moved (40, 24), reported {moved:?} in {events:?}"
+        );
+        Ok(())
+    });
+}
+
+/// Text composed with an input method lands in the field when committed.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot drive
+/// an input method there and the gap is not declared.
+pub fn a_composition_commits_into_the_field(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "a_composition_commits_into_the_field", Scene::Field, |driver, probe| {
+        driver.compose("field", "nihon", "日本")?;
+        let events = probe.events();
+        assert_eq!(
+            texts(probe).last().map(String::as_str),
+            Some("text:ab日本"),
+            "{name}: the committed text, not the composition, is in the field: {events:?}"
+        );
+        assert!(!events.iter().any(|event| event.contains("nihon")), "{name}: {events:?}");
+        Ok(())
+    });
+}
+
+/// Pasting inserts the clipboard's text after what the field holds.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot paste
+/// there and the gap is not declared.
+pub fn a_paste_inserts_into_the_field(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "a_paste_inserts_into_the_field", Scene::Field, |driver, probe| {
+        driver.paste("field", "cd")?;
+        assert_eq!(
+            texts(probe).last().map(String::as_str),
+            Some("text:abcd"),
+            "{name}: the paste was inserted, not substituted: {:?}",
+            probe.events()
+        );
+        Ok(())
+    });
+}
+
+/// Assistive technology's Invoke reaches the button it was performed on
+/// (as the action itself, or as the click the host turns it into).
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot
+/// perform accessibility actions there and the gap is not declared.
+pub fn an_accessibility_invoke_reaches_the_node(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "an_accessibility_invoke_reaches_the_node", Scene::Action, |driver, probe| {
+        driver.accessibility_action("go", AccessibleAction::Invoke)?;
+        let events = probe.events();
+        let reached =
+            events.iter().filter(|e| *e == "action:go:Invoke" || *e == "click:go").count();
+        assert_eq!(reached, 1, "{name}: Invoke reached `go` once: {events:?}");
+        Ok(())
+    });
+}

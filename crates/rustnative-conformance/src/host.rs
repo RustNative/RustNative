@@ -3,13 +3,32 @@
 //! headless backend here ([`HeadlessHost`]), Windows in its own test module
 //! over its native harness — and each suite in [`crate::suites`] runs
 //! unchanged on each.
+//!
+//! The driver covers every input category of the backend checklist (L4-F8):
+//! pointer clicks, typing, scrolling, keys and shortcuts, focus, resizing,
+//! lifecycle, closing, hovering, dragging, composition, pasting, and
+//! assistive-technology actions. A category a backend's driver cannot reach
+//! answers [`Unsupported`]; the suite that needs it then fails unless the
+//! gap is declared in [`crate::gaps`] (and so in
+//! `docs/conformance/divergences.md`), and fails again once the gap closes
+//! while it is still declared.
 
 use std::time::Duration;
 
-use rustnative_core::{Component, Window};
-use rustnative_headless::{HeadlessApp, Query};
+use rustnative_core::{
+    AccessibleAction, Component, Composition, Event, KeyCode, KeyModifiers, Lifecycle, NodeId,
+    Point, PointerEvent, PointerKind, Size, Window, WindowId,
+};
+use rustnative_headless::{HeadlessApp, Query, QueryError};
 
-/// What a suite does to a running application, the way a person would.
+/// A driver cannot perform this kind of input on its host yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unsupported;
+
+/// What a suite does to a running application, the way a person would, and
+/// what it reads back from the host's own objects to see that each action
+/// took effect (L4-F17: an oracle that checks that something did *not*
+/// happen also checks that the action did happen).
 pub trait Driver {
     /// Clicks the control whose key is `key`.
     fn click(&mut self, key: &str);
@@ -18,16 +37,111 @@ pub trait Driver {
     fn type_text(&mut self, key: &str, text: &str);
     /// Scrolls the container whose key is `key` by `dy` pixels.
     fn scroll(&mut self, key: &str, dy: i32);
+    /// How far the container whose key is `key` is scrolled down, read back
+    /// from the host's own objects, in the host's own units (the suites
+    /// compare it only with itself).
+    fn scroll_offset(&self, key: &str) -> i32;
     /// Lets `duration` pass, running whatever comes due.
     fn advance(&mut self, duration: Duration);
     /// How many native objects the backend has realized for the
     /// application's primary window right now.
     fn realized_objects(&self) -> usize;
+
+    /// Presses and releases `key` with `modifiers`, delivered to whatever
+    /// has focus, as a keyboard would.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot press this key on its host.
+    fn press(&mut self, _key: KeyCode, _modifiers: KeyModifiers) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
+    /// The key of the node that has keyboard focus, read from the host.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot read focus on its host.
+    fn focused(&self) -> Result<Option<String>, Unsupported> {
+        Err(Unsupported)
+    }
+    /// Resizes the primary window's content area to `size` (logical
+    /// pixels), as the person dragging its edge would.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot resize the window on its host.
+    fn resize(&mut self, _size: Size) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
+    /// Delivers `lifecycle` as the host's own lifecycle notification.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot raise lifecycle transitions on its host.
+    fn lifecycle(&mut self, _lifecycle: Lifecycle) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
+    /// Asks the primary window to close, as its close button does.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot ask the window to close on its host.
+    fn request_close(&mut self) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
+    /// Moves a mouse pointer onto the node whose key is `key`.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot hover on its host.
+    fn hover(&mut self, _key: &str) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
+    /// Presses a mouse button at the centre of the node whose key is `key`,
+    /// moves it by (`dx`, `dy`), and releases it.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot drag on its host.
+    fn drag(&mut self, _key: &str, _dx: i32, _dy: i32) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
+    /// Composes `preedit` with an input method in the field whose key is
+    /// `key`, then commits `commit`.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot drive an input method on its host.
+    fn compose(&mut self, _key: &str, _preedit: &str, _commit: &str) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
+    /// Pastes `text` from the clipboard into the field whose key is `key`,
+    /// at the end of what it holds.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot paste on its host.
+    fn paste(&mut self, _key: &str, _text: &str) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
+    /// Performs `action` on the node whose key is `key`, as assistive
+    /// technology does.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot perform accessibility actions on its host.
+    fn accessibility_action(
+        &mut self,
+        _key: &str,
+        _action: AccessibleAction,
+    ) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
 }
 
 /// A backend the suites can run on.
 pub trait ConformanceHost {
-    /// Its name, for failure messages.
+    /// Its name, for failure messages and for its rows in [`crate::gaps`].
     fn name(&self) -> &'static str;
 
     /// Launches `root` in `window`, runs `script` against it, and tears it
@@ -42,25 +156,62 @@ pub trait ConformanceHost {
 #[derive(Debug, Default)]
 pub struct HeadlessHost;
 
-struct HeadlessDriver(HeadlessApp);
+/// The headless application behind [`HeadlessHost`]'s driver; the mutant
+/// hosts ([`crate::mutants`]) wrap it.
+pub(crate) struct HeadlessDriver(pub(crate) HeadlessApp);
+
+fn or_panic<T>(what: &str, result: Result<T, QueryError>) -> T {
+    result.unwrap_or_else(|error| panic!("{what}: {error}"))
+}
+
+impl HeadlessDriver {
+    pub(crate) fn id(&self, key: &str) -> NodeId {
+        or_panic(&format!("find `{key}`"), self.0.find(&Query::key(key))).id
+    }
+
+    pub(crate) fn field_value(&self, key: &str) -> String {
+        let node = or_panic(&format!("find `{key}`"), self.0.find(&Query::key(key)));
+        node.text
+            .clone()
+            .or_else(|| node.control.as_ref().and_then(rustnative_core::Control::text))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn pointer(&self, key: &str) -> (NodeId, Point) {
+        let node = or_panic(&format!("find `{key}`"), self.0.find(&Query::key(key)));
+        let interested = self
+            .0
+            .realized()
+            .snapshot()
+            .get(node.id)
+            .is_some_and(|snapshot| snapshot.input.wants_pointer());
+        assert!(
+            interested,
+            "`{key}` takes no pointer input: no host delivers pointer events to it"
+        );
+        (node.id, node.center())
+    }
+
+    pub(crate) fn set_field(&mut self, key: &str, value: &str) {
+        or_panic(&format!("set `{key}`"), self.0.set_text(&Query::key(key), value));
+    }
+}
 
 impl Driver for HeadlessDriver {
     fn click(&mut self, key: &str) {
-        if let Err(error) = self.0.click(&Query::key(key)) {
-            panic!("click `{key}`: {error}");
-        }
+        or_panic(&format!("click `{key}`"), self.0.click(&Query::key(key)));
     }
 
     fn type_text(&mut self, key: &str, text: &str) {
-        if let Err(error) = self.0.type_text(&Query::key(key), text) {
-            panic!("type into `{key}`: {error}");
-        }
+        or_panic(&format!("type into `{key}`"), self.0.type_text(&Query::key(key), text));
     }
 
     fn scroll(&mut self, key: &str, dy: i32) {
-        if let Err(error) = self.0.scroll(&Query::key(key), dy) {
-            panic!("scroll `{key}`: {error}");
-        }
+        or_panic(&format!("scroll `{key}`"), self.0.scroll(&Query::key(key), dy));
+    }
+
+    fn scroll_offset(&self, key: &str) -> i32 {
+        or_panic(&format!("find `{key}`"), self.0.find(&Query::key(key))).scroll.y
     }
 
     fn advance(&mut self, duration: Duration) {
@@ -69,6 +220,92 @@ impl Driver for HeadlessDriver {
 
     fn realized_objects(&self) -> usize {
         self.0.realized().nodes().count()
+    }
+
+    fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
+        self.0.press(key, modifiers);
+        Ok(())
+    }
+
+    fn focused(&self) -> Result<Option<String>, Unsupported> {
+        Ok(self.0.realized().focused().and_then(NodeId::local_key))
+    }
+
+    fn resize(&mut self, size: Size) -> Result<(), Unsupported> {
+        self.0.resize(size);
+        Ok(())
+    }
+
+    fn lifecycle(&mut self, lifecycle: Lifecycle) -> Result<(), Unsupported> {
+        let result = self.0.lifecycle(lifecycle);
+        assert!(result.is_ok(), "the {lifecycle:?} transition failed: {result:?}");
+        Ok(())
+    }
+
+    fn request_close(&mut self) -> Result<(), Unsupported> {
+        self.0.dispatch(Event::WindowCloseRequested { window: WindowId::PRIMARY });
+        Ok(())
+    }
+
+    fn hover(&mut self, key: &str) -> Result<(), Unsupported> {
+        let (target, _) = self.pointer(key);
+        self.0.dispatch(Event::PointerEnter { target });
+        Ok(())
+    }
+
+    fn drag(&mut self, key: &str, dx: i32, dy: i32) -> Result<(), Unsupported> {
+        let (target, start) = self.pointer(key);
+        let at = |point: Point, millis: u64| {
+            PointerEvent::new(1, PointerKind::Mouse, point, Duration::from_millis(millis))
+                .with_button(rustnative_core::PointerButton::Primary)
+        };
+        let end = Point::new(start.x + dx, start.y + dy);
+        let middle = Point::new(start.x + dx / 2, start.y + dy / 2);
+        self.0.dispatch(Event::PointerDown { target, pointer: at(start, 0) });
+        self.0.dispatch(Event::PointerMove { target, pointer: at(middle, 8) });
+        self.0.dispatch(Event::PointerMove { target, pointer: at(end, 16) });
+        self.0.dispatch(Event::PointerUp { target, pointer: at(end, 24) });
+        Ok(())
+    }
+
+    fn compose(&mut self, key: &str, preedit: &str, commit: &str) -> Result<(), Unsupported> {
+        // A native field takes focus, shows the composition in place, and
+        // inserts the committed text, raising one change.
+        let before = self.field_value(key);
+        or_panic(&format!("focus `{key}`"), self.0.type_text(&Query::key(key), ""));
+        let target = Some(self.id(key));
+        self.0.dispatch(Event::Composition { target, composition: Composition::Started });
+        self.0.dispatch(Event::Composition {
+            target,
+            composition: Composition::Updated {
+                text: preedit.to_owned(),
+                cursor: preedit.chars().count(),
+            },
+        });
+        self.0.dispatch(Event::Composition {
+            target,
+            composition: Composition::Committed { text: commit.to_owned() },
+        });
+        self.set_field(key, &format!("{before}{commit}"));
+        Ok(())
+    }
+
+    fn paste(&mut self, key: &str, text: &str) -> Result<(), Unsupported> {
+        // A native field inserts what the clipboard holds and raises one
+        // change for the whole insertion.
+        let before = self.field_value(key);
+        self.set_field(key, &format!("{before}{text}"));
+        Ok(())
+    }
+
+    fn accessibility_action(
+        &mut self,
+        key: &str,
+        action: AccessibleAction,
+    ) -> Result<(), Unsupported> {
+        let target = self.id(key);
+        self.0.dispatch(Event::AccessibilityAction { target, element: None, action });
+        Ok(())
     }
 }
 

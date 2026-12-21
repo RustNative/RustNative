@@ -1,0 +1,499 @@
+//! Hosts that break exactly one guarantee each (`PLAN.md` Task 3.11, L4.8,
+//! L4.9): a suite that passes against the host that breaks what it checks
+//! asserts nothing. `tests/mutant_hosts.rs` runs every suite against its
+//! mutant ([`ALL`]) and every suite set against a driver with one action
+//! replaced by a no-op ([`ACTIONS`]), and requires each to fail — after
+//! checking that the same wrapping, unmutated ([`MutantHost::faithful`]),
+//! passes everything.
+//!
+//! A mutant is the headless reference backend with one fault injected on
+//! the product's path: the root runs inside a wrapper component that can
+//! remount it (a host that renders everything) or realize stray nodes (a
+//! host that leaks), and the driver can deliver an input wrongly or not at
+//! all.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use rustnative_core::{
+    AccessibleAction, ColumnStyle, Component, ComponentContext, Event, KeyCode, KeyModifiers,
+    LayoutStyle, Lifecycle, Node, NodeId, Size, SizeMode, Store, Window,
+};
+use rustnative_headless::HeadlessApp;
+
+use crate::host::{ConformanceHost, Driver, HeadlessDriver, Unsupported};
+use crate::suites;
+
+/// One action of the [`Driver`], for [`Mutation::Skip`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// [`Driver::click`].
+    Click,
+    /// [`Driver::type_text`].
+    TypeText,
+    /// [`Driver::scroll`].
+    Scroll,
+    /// [`Driver::advance`].
+    Advance,
+    /// [`Driver::press`].
+    Press,
+    /// [`Driver::resize`].
+    Resize,
+    /// [`Driver::lifecycle`].
+    Lifecycle,
+    /// [`Driver::request_close`].
+    RequestClose,
+    /// [`Driver::hover`].
+    Hover,
+    /// [`Driver::drag`].
+    Drag,
+    /// [`Driver::compose`].
+    Compose,
+    /// [`Driver::paste`].
+    Paste,
+    /// [`Driver::accessibility_action`].
+    AccessibilityAction,
+}
+
+/// Every action a driver takes (its observations — focus, scroll offset,
+/// realized objects — are what the suites read, not actions).
+pub const ACTIONS: &[Action] = &[
+    Action::Click,
+    Action::TypeText,
+    Action::Scroll,
+    Action::Advance,
+    Action::Press,
+    Action::Resize,
+    Action::Lifecycle,
+    Action::RequestClose,
+    Action::Hover,
+    Action::Drag,
+    Action::Compose,
+    Action::Paste,
+    Action::AccessibilityAction,
+];
+
+/// The fault a [`MutantHost`] injects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mutation {
+    /// None: the control every suite must pass.
+    None,
+    /// No fault, but the tree is wrapped as the mutants that remount or
+    /// leak wrap it: the control for those, whose suites must pass the
+    /// wrapping itself. (A wrapped root is not the window's root, so the
+    /// suites that need the root — lifecycle, close — run unwrapped
+    /// everywhere else.)
+    Wrapped,
+    /// Renders the whole tree again before each keystroke reaches a field.
+    RenderOnTyping,
+    /// Renders the whole tree again on every scroll.
+    RenderOnScroll,
+    /// Renders the whole tree again after every click: a click is more
+    /// renders than messages.
+    RenderAfterClick,
+    /// After every click, a fresh instance of the tree starts its tasks
+    /// again, so a task outlives the component that was unmounted.
+    TaskOutlivesUnmount,
+    /// Leaks one realized object per click.
+    LeakPerClick,
+    /// Tab moves focus backwards and Shift+Tab forwards.
+    TabBackwards,
+    /// A key with a modifier goes to the focused field, never to a
+    /// command's shortcut.
+    ShortcutToField,
+    /// The window is resized 100 px narrower than asked.
+    ResizeShort,
+    /// Every lifecycle transition arrives as low memory.
+    LifecycleAsLowMemory,
+    /// A close request is delivered twice.
+    CloseTwice,
+    /// Hovering enters the node's parent instead.
+    HoverParent,
+    /// A drag moves half as far as asked.
+    DragShort,
+    /// A composition commits what was being composed, not what was
+    /// committed.
+    CommitPreedit,
+    /// A paste replaces what the field held.
+    PasteReplaces,
+    /// An accessibility action goes to the node's parent.
+    ActionToParent,
+    /// One action does nothing (U36: an action no suite witnesses is an
+    /// action no suite tests).
+    Skip(Action),
+}
+
+/// The headless backend with one [`Mutation`].
+#[derive(Debug, Clone, Copy)]
+pub struct MutantHost {
+    mutation: Mutation,
+}
+
+impl MutantHost {
+    /// A host with `mutation`.
+    #[must_use]
+    pub const fn new(mutation: Mutation) -> Self {
+        Self { mutation }
+    }
+
+    /// The same wrapping with no fault: every suite passes against it.
+    #[must_use]
+    pub const fn faithful() -> Self {
+        Self::new(Mutation::None)
+    }
+
+    /// A host whose `action` does nothing.
+    #[must_use]
+    pub const fn skipping(action: Action) -> Self {
+        Self::new(Mutation::Skip(action))
+    }
+}
+
+/// What a suite runs against: its own name, the suite, and the host that
+/// breaks what it checks.
+pub type Case = (&'static str, fn(&mut MutantHost), fn() -> MutantHost);
+
+/// Every suite of [`crate::suites::all`], with the mutant that breaks it.
+pub const ALL: &[Case] = &[
+    (
+        "typing_renders_only_the_owning_component",
+        suites::typing_renders_only_the_owning_component,
+        || MutantHost::new(Mutation::RenderOnTyping),
+    ),
+    ("scrolling_renders_nothing", suites::scrolling_renders_nothing, || {
+        MutantHost::new(Mutation::RenderOnScroll)
+    }),
+    ("one_message_is_one_render", suites::one_message_is_one_render, || {
+        MutantHost::new(Mutation::RenderAfterClick)
+    }),
+    ("no_message_after_unmount", suites::no_message_after_unmount, || {
+        MutantHost::new(Mutation::TaskOutlivesUnmount)
+    }),
+    ("mount_unmount_returns_to_baseline", suites::mount_unmount_returns_to_baseline, || {
+        MutantHost::new(Mutation::LeakPerClick)
+    }),
+    ("tab_moves_focus_in_order", suites::tab_moves_focus_in_order, || {
+        MutantHost::new(Mutation::TabBackwards)
+    }),
+    (
+        "a_shortcut_reaches_its_command_before_the_focused_field",
+        suites::a_shortcut_reaches_its_command_before_the_focused_field,
+        || MutantHost::new(Mutation::ShortcutToField),
+    ),
+    ("a_resize_reaches_the_window_width", suites::a_resize_reaches_the_window_width, || {
+        MutantHost::new(Mutation::ResizeShort)
+    }),
+    ("a_lifecycle_change_reaches_the_root", suites::a_lifecycle_change_reaches_the_root, || {
+        MutantHost::new(Mutation::LifecycleAsLowMemory)
+    }),
+    ("a_close_request_reaches_the_root", suites::a_close_request_reaches_the_root, || {
+        MutantHost::new(Mutation::CloseTwice)
+    }),
+    ("hovering_enters_the_node", suites::hovering_enters_the_node, || {
+        MutantHost::new(Mutation::HoverParent)
+    }),
+    ("a_drag_reports_its_movement", suites::a_drag_reports_its_movement, || {
+        MutantHost::new(Mutation::DragShort)
+    }),
+    ("a_composition_commits_into_the_field", suites::a_composition_commits_into_the_field, || {
+        MutantHost::new(Mutation::CommitPreedit)
+    }),
+    ("a_paste_inserts_into_the_field", suites::a_paste_inserts_into_the_field, || {
+        MutantHost::new(Mutation::PasteReplaces)
+    }),
+    (
+        "an_accessibility_invoke_reaches_the_node",
+        suites::an_accessibility_invoke_reaches_the_node,
+        || MutantHost::new(Mutation::ActionToParent),
+    ),
+];
+
+/// What the wrapper shows: which instance of the root (a new number is a
+/// remount) and how many stray nodes it leaks.
+type Faults = Store<(u32, u32)>;
+
+struct Wrapped<C: Component> {
+    root: Rc<dyn Fn() -> C>,
+    faults: Faults,
+}
+
+impl<C: Component> Clone for Wrapped<C> {
+    fn clone(&self) -> Self {
+        Self { root: Rc::clone(&self.root), faults: self.faults.clone() }
+    }
+}
+
+impl<C: Component> PartialEq for Wrapped<C> {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.root, &other.root) && self.faults == other.faults
+    }
+}
+
+/// The root inside a component that can remount it or leak beside it.
+struct Wrapper<C: Component> {
+    props: Wrapped<C>,
+}
+
+impl<C: Component> Component for Wrapper<C> {
+    type Props = Wrapped<C>;
+    type Message = ();
+    fn new(props: Wrapped<C>) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &Wrapped<C> {
+        &self.props
+    }
+    fn set_props(&mut self, props: Wrapped<C>) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (instance, leaked) = context.select(&self.props.faults, |faults| *faults);
+        let root = (self.props.root)();
+        let props = root.props().clone();
+        let mut root = Some(root);
+        let child =
+            context.child_with_props::<C, _>(format!("instance-{instance}"), props, move |_| {
+                root.take().unwrap_or_else(|| unreachable!("a child is constructed once"))
+            });
+        if leaked == 0 {
+            // The root's own tree, laid out as it is unwrapped.
+            return child;
+        }
+        let leaks = (0..leaked).map(|index| Node::label(format!("leaked-{index}"), ""));
+        let fill = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fill);
+        Node::column_with_layout(
+            "mutant",
+            std::iter::once(child).chain(leaks),
+            fill,
+            ColumnStyle::new(),
+        )
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+struct MutantDriver {
+    inner: HeadlessDriver,
+    faults: Faults,
+    mutation: Mutation,
+}
+
+impl MutantDriver {
+    fn skips(&self, action: Action) -> bool {
+        self.mutation == Mutation::Skip(action)
+    }
+
+    fn remount(&mut self) {
+        self.faults.update(|faults| faults.0 += 1);
+        self.inner.0.settle();
+    }
+
+    fn leak(&mut self) {
+        self.faults.update(|faults| faults.1 += 1);
+        self.inner.0.settle();
+    }
+
+    fn parent(&self, key: &str) -> NodeId {
+        let id = self.inner.id(key);
+        self.inner.0.realized().get(id).and_then(|node| node.parent).unwrap_or(id)
+    }
+}
+
+impl Driver for MutantDriver {
+    fn click(&mut self, key: &str) {
+        if self.skips(Action::Click) {
+            return;
+        }
+        self.inner.click(key);
+        match self.mutation {
+            Mutation::RenderAfterClick | Mutation::TaskOutlivesUnmount => self.remount(),
+            Mutation::LeakPerClick => self.leak(),
+            _ => {}
+        }
+    }
+
+    fn type_text(&mut self, key: &str, text: &str) {
+        if self.skips(Action::TypeText) {
+            return;
+        }
+        if self.mutation == Mutation::RenderOnTyping {
+            self.remount();
+        }
+        self.inner.type_text(key, text);
+    }
+
+    fn scroll(&mut self, key: &str, dy: i32) {
+        if self.skips(Action::Scroll) {
+            return;
+        }
+        if self.mutation == Mutation::RenderOnScroll {
+            self.remount();
+        }
+        self.inner.scroll(key, dy);
+    }
+
+    fn scroll_offset(&self, key: &str) -> i32 {
+        self.inner.scroll_offset(key)
+    }
+
+    fn advance(&mut self, duration: Duration) {
+        if !self.skips(Action::Advance) {
+            self.inner.advance(duration);
+        }
+    }
+
+    fn realized_objects(&self) -> usize {
+        self.inner.realized_objects()
+    }
+
+    fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
+        if self.skips(Action::Press) {
+            return Ok(());
+        }
+        match self.mutation {
+            Mutation::TabBackwards if key == KeyCode::Tab => {
+                let modifiers = KeyModifiers { shift: !modifiers.shift, ..modifiers };
+                self.inner.press(key, modifiers)
+            }
+            Mutation::ShortcutToField if modifiers.ctrl || modifiers.alt || modifiers.meta => {
+                let focused = self.inner.0.realized().focused();
+                self.inner.0.dispatch(Event::KeyDown { target: focused, key, modifiers });
+                if let (Some(field), KeyCode::Character(character)) =
+                    (focused.and_then(NodeId::local_key), key)
+                {
+                    self.inner.type_text(&field, &character.to_string());
+                }
+                Ok(())
+            }
+            _ => self.inner.press(key, modifiers),
+        }
+    }
+
+    fn focused(&self) -> Result<Option<String>, Unsupported> {
+        self.inner.focused()
+    }
+
+    fn resize(&mut self, size: Size) -> Result<(), Unsupported> {
+        if self.skips(Action::Resize) {
+            return Ok(());
+        }
+        if self.mutation == Mutation::ResizeShort {
+            return self.inner.resize(Size::new(size.width.saturating_sub(100), size.height));
+        }
+        self.inner.resize(size)
+    }
+
+    fn lifecycle(&mut self, lifecycle: Lifecycle) -> Result<(), Unsupported> {
+        if self.skips(Action::Lifecycle) {
+            return Ok(());
+        }
+        if self.mutation == Mutation::LifecycleAsLowMemory {
+            return self.inner.lifecycle(Lifecycle::LowMemory);
+        }
+        self.inner.lifecycle(lifecycle)
+    }
+
+    fn request_close(&mut self) -> Result<(), Unsupported> {
+        if self.skips(Action::RequestClose) {
+            return Ok(());
+        }
+        if self.mutation == Mutation::CloseTwice {
+            self.inner.request_close()?;
+        }
+        self.inner.request_close()
+    }
+
+    fn hover(&mut self, key: &str) -> Result<(), Unsupported> {
+        if self.skips(Action::Hover) {
+            return Ok(());
+        }
+        if self.mutation == Mutation::HoverParent {
+            let target = self.parent(key);
+            self.inner.0.dispatch(Event::PointerEnter { target });
+            return Ok(());
+        }
+        self.inner.hover(key)
+    }
+
+    fn drag(&mut self, key: &str, dx: i32, dy: i32) -> Result<(), Unsupported> {
+        if self.skips(Action::Drag) {
+            return Ok(());
+        }
+        if self.mutation == Mutation::DragShort {
+            return self.inner.drag(key, dx / 2, dy / 2);
+        }
+        self.inner.drag(key, dx, dy)
+    }
+
+    fn compose(&mut self, key: &str, preedit: &str, commit: &str) -> Result<(), Unsupported> {
+        if self.skips(Action::Compose) {
+            return Ok(());
+        }
+        if self.mutation == Mutation::CommitPreedit {
+            return self.inner.compose(key, preedit, preedit);
+        }
+        self.inner.compose(key, preedit, commit)
+    }
+
+    fn paste(&mut self, key: &str, text: &str) -> Result<(), Unsupported> {
+        if self.skips(Action::Paste) {
+            return Ok(());
+        }
+        if self.mutation == Mutation::PasteReplaces {
+            self.inner.set_field(key, text);
+            return Ok(());
+        }
+        self.inner.paste(key, text)
+    }
+
+    fn accessibility_action(
+        &mut self,
+        key: &str,
+        action: AccessibleAction,
+    ) -> Result<(), Unsupported> {
+        if self.skips(Action::AccessibilityAction) {
+            return Ok(());
+        }
+        if self.mutation == Mutation::ActionToParent {
+            let target = self.parent(key);
+            self.inner.0.dispatch(Event::AccessibilityAction { target, element: None, action });
+            return Ok(());
+        }
+        self.inner.accessibility_action(key, action)
+    }
+}
+
+impl ConformanceHost for MutantHost {
+    fn name(&self) -> &'static str {
+        "headless"
+    }
+
+    fn run<C, F>(&mut self, window: Window, root: F, script: &mut dyn FnMut(&mut dyn Driver))
+    where
+        C: Component,
+        F: Fn() -> C + 'static,
+    {
+        let faults: Faults = Store::new("mutant faults", (0, 0));
+        let wrapped = matches!(
+            self.mutation,
+            Mutation::Wrapped
+                | Mutation::RenderOnTyping
+                | Mutation::RenderOnScroll
+                | Mutation::RenderAfterClick
+                | Mutation::TaskOutlivesUnmount
+                | Mutation::LeakPerClick
+        );
+        let app = if wrapped {
+            let props =
+                Wrapped { root: Rc::new(root) as Rc<dyn Fn() -> C>, faults: faults.clone() };
+            HeadlessApp::launch(window, move || Wrapper::new(props.clone()))
+        } else {
+            HeadlessApp::launch(window, root)
+        };
+        let mut driver =
+            MutantDriver { inner: HeadlessDriver(app), faults, mutation: self.mutation };
+        script(&mut driver);
+    }
+}

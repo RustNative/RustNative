@@ -473,6 +473,16 @@ impl Driver for AndroidDriver<'_> {
         self.harness.pump();
     }
 
+    fn scroll_offset(&self, key: &str) -> i32 {
+        // Read back from the view (L4-F17), in device pixels.
+        let view = self.harness.expect(key);
+        java(Class::Views, "scrollOffset", "(Landroid/view/View;)[I", &[Arg::Obj(&view)])
+            .ints()
+            .get(1)
+            .copied()
+            .unwrap_or_else(|| panic!("`{key}` reported no scroll offset"))
+    }
+
     fn advance(&mut self, duration: Duration) {
         let until = std::time::Instant::now() + duration;
         while std::time::Instant::now() < until {

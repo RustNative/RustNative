@@ -41,6 +41,15 @@ impl Driver for LinuxDriver<'_> {
         self.harness.pump();
     }
 
+    fn scroll_offset(&self, key: &str) -> i32 {
+        // Read back from the widget: an adjustment clamps silently, so the
+        // value it holds is what scrolling achieved (L4-F17).
+        let value = self.harness.expect_as::<gtk::ScrolledWindow>(key).vadjustment().value();
+        #[allow(clippy::cast_possible_truncation, reason = "a scroll offset in pixels, rounded")]
+        let offset = value.round() as i32;
+        offset
+    }
+
     fn advance(&mut self, duration: Duration) {
         pump_for(duration);
         self.harness.pump();

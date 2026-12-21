@@ -15,9 +15,11 @@ mod common;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use rustnative_conformance::host::{ConformanceHost, Driver};
+use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
 use rustnative_conformance::reference::{ReferenceScreen, Variant};
-use rustnative_core::{Component, IntrinsicMeasurer, Node, NodeKind, Window};
+use rustnative_core::{
+    Component, IntrinsicMeasurer, KeyCode, KeyModifiers, Node, NodeKind, Size, Window,
+};
 use rustnative_drawlist::GridRect;
 use rustnative_tui::{TuiHarness, TuiMeasurer};
 
@@ -40,15 +42,17 @@ impl Driver for TuiDriver {
     fn scroll(&mut self, key: &str, dy: i32) {
         let node = self.0.node(key).unwrap_or_else(|| panic!("no `{key}` to scroll"));
         let cells = node.visible_cells;
-        let (column, row) = (
-            u16::try_from(cells.x + cells.width / 2).unwrap_or(0),
-            u16::try_from(cells.y + cells.height / 2).unwrap_or(0),
-        );
+        let cell = |value: i32| u16::try_from(value).expect("a shown node is on the screen");
+        let (column, row) = (cell(cells.x + cells.width / 2), cell(cells.y + cells.height / 2));
         // A notch scrolls three rows (48 logical pixels).
         let notches = (dy.abs() / 48).max(1);
         for _ in 0..notches {
             self.0.wheel(column, row, dy > 0);
         }
+    }
+
+    fn scroll_offset(&self, key: &str) -> i32 {
+        self.0.node(key).unwrap_or_else(|| panic!("no `{key}` to read")).scroll.y
     }
 
     fn advance(&mut self, duration: Duration) {
@@ -57,6 +61,54 @@ impl Driver for TuiDriver {
 
     fn realized_objects(&self) -> usize {
         self.0.model().nodes().count()
+    }
+
+    fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
+        self.0.press(key, modifiers);
+        Ok(())
+    }
+
+    fn focused(&self) -> Result<Option<String>, Unsupported> {
+        Ok(self.0.focused_key())
+    }
+
+    fn resize(&mut self, size: Size) -> Result<(), Unsupported> {
+        // Cells of 8 × 16 logical pixels (`rustnative_style::TUI_UNITS`).
+        let cells = |pixels: u32, per: u32| u16::try_from(pixels / per).unwrap_or(u16::MAX);
+        self.0.resize(cells(size.width, 8), cells(size.height, 16));
+        Ok(())
+    }
+
+    fn hover(&mut self, key: &str) -> Result<(), Unsupported> {
+        let (column, row) = self.centre(key);
+        self.0.hover(column, row);
+        Ok(())
+    }
+
+    fn drag(&mut self, key: &str, dx: i32, dy: i32) -> Result<(), Unsupported> {
+        let (column, row) = self.centre(key);
+        let moved = |cell: u16, pixels: i32, per: i32| {
+            u16::try_from(i32::from(cell) + pixels / per).expect("the drag stays on the screen")
+        };
+        self.0.drag((column, row), (moved(column, dx, 8), moved(row, dy, 16)));
+        Ok(())
+    }
+
+    fn paste(&mut self, key: &str, text: &str) -> Result<(), Unsupported> {
+        if self.0.focused_key().as_deref() != Some(key) {
+            self.0.click_key(key);
+        }
+        self.0.press(KeyCode::End, KeyModifiers::default());
+        self.0.paste(text);
+        Ok(())
+    }
+}
+
+impl TuiDriver {
+    fn centre(&self, key: &str) -> (u16, u16) {
+        let cells = self.0.node(key).unwrap_or_else(|| panic!("no `{key}` is shown")).visible_cells;
+        let cell = |value: i32| u16::try_from(value).expect("a shown node is on the screen");
+        (cell(cells.x + cells.width / 2), cell(cells.y + cells.height / 2))
     }
 }
 

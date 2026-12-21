@@ -13,6 +13,14 @@
 //!   once over a [`host::ConformanceHost`] and run on every backend: the
 //!   headless backend in `tests/guarantees.rs`, Windows in its own test
 //!   module over its native harness;
+//! - **the input suites** (also [`suites`]) — Tab order, shortcuts, resize,
+//!   lifecycle, close, hover, drag, composition, paste, accessibility
+//!   actions — one per input category the driver ([`host::Driver`]) offers
+//!   (L4-F8); a backend that cannot deliver one declares it in [`gaps`],
+//!   mirrored by `docs/conformance/divergences.md`;
+//! - **mutant hosts** ([`mutants`]) — one faulty host per suite, each of
+//!   which its suite must fail, and one per driver action that does
+//!   nothing, which some suite must notice (`tests/mutant_hosts.rs`);
 //! - **layout conformance** (`tests/layout_conformance.rs`);
 //! - **service contracts** ([`services`]) — what every implementation of a
 //!   core service promises, run against the core's fakes in
@@ -21,8 +29,10 @@
 #![deny(missing_docs)]
 
 pub mod builder_cases;
+pub mod gaps;
 pub mod host;
 pub mod macro_cases;
+pub mod mutants;
 pub mod reference;
 pub mod services;
 pub mod suites;

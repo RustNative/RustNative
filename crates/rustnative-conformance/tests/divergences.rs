@@ -1,0 +1,67 @@
+//! `docs/conformance/divergences.md` lists exactly the driver gaps the
+//! suites honour (`rustnative_conformance::gaps::GAPS`), so the page cannot
+//! drift from what the suites let a backend skip (L4-F8, U28).
+
+use std::path::Path;
+
+use rustnative_conformance::gaps::GAPS;
+use rustnative_conformance::suites;
+
+const BACKENDS: &[&str] = &["android", "headless", "linux", "terminal", "windows"];
+
+fn page() -> Option<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/conformance/divergences.md");
+    // A published copy of this crate has no workspace to read.
+    std::fs::read_to_string(path).ok()
+}
+
+/// The rows of the page's "Driver gaps" table: backend, suite, reason.
+fn documented(page: &str) -> Vec<(String, String, String)> {
+    let section = page.split("## Driver gaps").nth(1).unwrap_or_default();
+    let section = section.split("\n## ").next().unwrap_or_default();
+    section
+        .lines()
+        .filter(|line| line.starts_with("| ") && !line.starts_with("| ---"))
+        .skip(1)
+        .filter_map(|line| {
+            let cells: Vec<&str> = line.trim_matches('|').split(" | ").map(str::trim).collect();
+            match cells.as_slice() {
+                [backend, suite, reason] => Some((
+                    (*backend).to_owned(),
+                    suite.trim_matches('`').to_owned(),
+                    (*reason).to_owned(),
+                )),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn the_page_lists_exactly_the_declared_gaps() {
+    let Some(page) = page() else { return };
+    let documented = documented(&page);
+    let declared: Vec<(String, String, String)> = GAPS
+        .iter()
+        .map(|gap| (gap.backend.to_owned(), gap.suite.to_owned(), gap.reason.to_owned()))
+        .collect();
+    assert_eq!(documented, declared, "docs/conformance/divergences.md and gaps::GAPS differ");
+}
+
+#[test]
+fn every_gap_names_a_backend_and_a_suite_that_exist() {
+    for gap in GAPS {
+        assert!(BACKENDS.contains(&gap.backend), "unknown backend `{}`", gap.backend);
+        assert!(suites::NAMES.contains(&gap.suite), "unknown suite `{}`", gap.suite);
+        assert_ne!(gap.backend, "headless", "the reference backend has no driver gaps");
+    }
+    let mut keys: Vec<(&str, &str)> = GAPS.iter().map(|gap| (gap.backend, gap.suite)).collect();
+    let sorted = {
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        sorted
+    };
+    assert_eq!(keys, sorted, "gaps are listed by backend, then suite");
+    keys.dedup();
+    assert_eq!(keys.len(), GAPS.len(), "a gap is listed once");
+}

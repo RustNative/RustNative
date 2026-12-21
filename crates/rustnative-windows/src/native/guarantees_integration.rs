@@ -6,12 +6,19 @@
 
 use std::time::{Duration, Instant};
 
-use rustnative_conformance::host::{ConformanceHost, Driver};
-use rustnative_core::{Application, Component, Size, Window, WindowId};
+use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
+use rustnative_core::{Application, Component, KeyCode, KeyModifiers, Size, Window, WindowId};
 use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, WM_CHAR, WM_MOUSEWHEEL};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_MENU, VK_RETURN, VK_SHIFT,
+    VK_SPACE, VK_TAB,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL,
+};
 
 use super::harness::NativeHarness;
+use super::registry::NativeObject;
 
 /// The native harness as a conformance host.
 struct WindowsHost;
@@ -60,6 +67,30 @@ impl Driver for WindowsDriver<'_> {
         self.harness.pump();
     }
 
+    fn scroll_offset(&self, key: &str) -> i32 {
+        // Read from the windows themselves: how far the container's first
+        // child has moved up inside it (L4-F17).
+        let (container, first) = self.harness.with_runtime(WindowId::PRIMARY, |runtime| {
+            let renderer = &runtime.renderer;
+            let node = renderer
+                .snapshot
+                .nodes()
+                .find(|node| node.id.local_key().as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no `{key}` to read"));
+            let child = renderer
+                .snapshot
+                .nodes()
+                .find(|child| child.parent == Some(node.id) && child.index == 0)
+                .unwrap_or_else(|| panic!("`{key}` has no child to measure its scroll by"));
+            let hwnd = |id| renderer.registry.get(id).map(NativeObject::hwnd);
+            (hwnd(node.id), hwnd(child.id))
+        });
+        let (Some(container), Some(first)) = (container, first) else {
+            panic!("`{key}` or its first child has no window");
+        };
+        screen_rect(container).top - screen_rect(first).top
+    }
+
     fn advance(&mut self, duration: Duration) {
         let until = Instant::now() + duration;
         while Instant::now() < until {
@@ -71,6 +102,62 @@ impl Driver for WindowsDriver<'_> {
 
     fn realized_objects(&self) -> usize {
         self.harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.renderer.registry.len())
+    }
+
+    fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
+        let virtual_key: u16 = match key {
+            KeyCode::Tab => VK_TAB,
+            KeyCode::Enter => VK_RETURN,
+            KeyCode::Space => VK_SPACE,
+            KeyCode::Character(character) if character.is_ascii_alphanumeric() => {
+                u16::from(character.to_ascii_uppercase() as u8)
+            }
+            _ => return Err(Unsupported),
+        };
+        if modifiers.meta {
+            return Err(Unsupported);
+        }
+        // Posted messages carry no modifier state: `GetKeyState` reads this
+        // thread's keyboard state, which a real press of each modifier
+        // would have set, so it is set for the press and restored.
+        let mut saved = [0_u8; 256];
+        // SAFETY: `saved` is the 256-byte buffer the call requires.
+        unsafe { GetKeyboardState(saved.as_mut_ptr()) };
+        let mut held = saved;
+        for (on, modifier) in
+            [(modifiers.shift, VK_SHIFT), (modifiers.ctrl, VK_CONTROL), (modifiers.alt, VK_MENU)]
+        {
+            if on {
+                held[usize::from(modifier)] = 0x80;
+            }
+        }
+        // SAFETY: as above; affects only this thread's view of the keyboard.
+        unsafe { SetKeyboardState(held.as_ptr()) };
+        let window = self.harness.hwnd(WindowId::PRIMARY);
+        self.harness.post(window, WM_KEYDOWN, usize::from(virtual_key), 0);
+        self.harness.post(window, WM_KEYUP, usize::from(virtual_key), 0);
+        self.harness.pump();
+        // SAFETY: restores the state saved above.
+        unsafe { SetKeyboardState(saved.as_ptr()) };
+        Ok(())
+    }
+
+    fn focused(&self) -> Result<Option<String>, Unsupported> {
+        // SAFETY: `GetFocus` takes no arguments.
+        let focus = unsafe { GetFocus() };
+        Ok(self.harness.with_runtime(WindowId::PRIMARY, |runtime| {
+            let renderer = &runtime.renderer;
+            renderer
+                .snapshot
+                .nodes()
+                .find(|node| renderer.registry.get(node.id).map(NativeObject::hwnd) == Some(focus))
+                .and_then(|node| node.id.local_key())
+        }))
+    }
+
+    fn request_close(&mut self) -> Result<(), Unsupported> {
+        self.harness.request_close(WindowId::PRIMARY);
+        Ok(())
     }
 }
 

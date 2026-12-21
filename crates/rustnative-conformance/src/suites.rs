@@ -3,6 +3,21 @@
 //! hold every backend to the same guarantee. The headless backend runs
 //! them in `tests/guarantees.rs`; Windows runs them in its own test module
 //! over its native harness.
+//!
+//! Every suite checks that each action it takes had its effect before it
+//! checks what must *not* have happened (L4-F17), and [`crate::mutants`]
+//! holds, for every suite, a host that breaks exactly what the suite checks:
+//! `tests/mutant_hosts.rs` fails if any suite passes against its mutant.
+
+mod input;
+
+pub use input::{
+    a_close_request_reaches_the_root, a_composition_commits_into_the_field,
+    a_drag_reports_its_movement, a_lifecycle_change_reaches_the_root,
+    a_paste_inserts_into_the_field, a_resize_reaches_the_window_width,
+    a_shortcut_reaches_its_command_before_the_focused_field,
+    an_accessibility_invoke_reaches_the_node, hovering_enters_the_node, tab_moves_focus_in_order,
+};
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -35,7 +50,7 @@ impl PartialEq for Probe {
 }
 
 impl Probe {
-    fn rendered(&self, who: &'static str) {
+    pub(crate) fn rendered(&self, who: &'static str) {
         let mut renders = self.0.renders.borrow_mut();
         match renders.iter_mut().find(|(name, _)| *name == who) {
             Some((_, count)) => *count += 1,
@@ -49,7 +64,7 @@ impl Probe {
         self.0.renders.borrow().iter().find(|(name, _)| *name == who).map_or(0, |(_, count)| *count)
     }
 
-    fn record(&self, event: impl Into<String>) {
+    pub(crate) fn record(&self, event: impl Into<String>) {
         self.0.events.borrow_mut().push(event.into());
     }
 
@@ -60,8 +75,14 @@ impl Probe {
     }
 }
 
-fn window() -> Window {
+pub(crate) fn window() -> Window {
     Window::new("conformance", Size::new(360, 240))
+}
+
+/// Whether `target` is the node a component rendered with key `key` — at the
+/// root or inside a child component, whose node identities are scoped.
+pub(crate) fn is(target: NodeId, key: &str) -> bool {
+    target.local_key().as_deref() == Some(key)
 }
 
 // ---------------------------------------------------------------------------
@@ -94,6 +115,7 @@ impl Component for Field {
     }
     fn update(&mut self, event: Event) {
         if let Event::TextChanged { value, .. } = event {
+            self.probe.record(format!("text:{value}"));
             self.value = value;
         }
     }
@@ -141,6 +163,12 @@ pub fn typing_renders_only_the_owning_component(host: &mut impl ConformanceHost)
         let form_before = probe.renders("form");
         let field_before = probe.renders("field");
         driver.type_text("field", "hello");
+        // The keystrokes reached the field (L4-F17).
+        assert_eq!(
+            probe.events().last().map(String::as_str),
+            Some("text:hello"),
+            "{name}: the field holds what was typed"
+        );
         assert_eq!(
             probe.renders("form"),
             form_before,
@@ -200,8 +228,17 @@ pub fn scrolling_renders_nothing(host: &mut impl ConformanceHost) {
     let name = host.name();
     host.run(window(), move || Scroller::new(root.clone()), &mut |driver| {
         let before = probe.renders("scroller");
+        let top = driver.scroll_offset("list");
         driver.scroll("list", 120);
+        let first = driver.scroll_offset("list");
         driver.scroll("list", 240);
+        let second = driver.scroll_offset("list");
+        // The viewport moved, read back from the host (L4-F17): a wheel
+        // route that goes nowhere fails here instead of passing.
+        assert!(
+            top < first && first < second,
+            "{name}: scrolling moved the viewport ({top}, then {first}, then {second})"
+        );
         assert_eq!(probe.renders("scroller"), before, "{name}: scrolling rendered");
     });
 }
@@ -246,7 +283,7 @@ impl Component for Triple {
     }
     fn update(&mut self, event: Event) {
         self.probe.rendered("triple-message");
-        if matches!(event, Event::Click { target } if target == NodeId::from_key("bump")) {
+        if matches!(event, Event::Click { target } if is(target, "bump")) {
             self.a += 1;
             self.b += 1;
             self.c += 1;
@@ -348,7 +385,7 @@ impl Component for Host {
         Node::column("host", children)
     }
     fn update(&mut self, event: Event) {
-        if matches!(event, Event::Click { target } if target == NodeId::from_key("unmount")) {
+        if matches!(event, Event::Click { target } if is(target, "unmount")) {
             self.showing = false;
         }
     }
@@ -422,7 +459,7 @@ impl Component for Toggler {
         Node::column("root", children)
     }
     fn update(&mut self, event: Event) {
-        if matches!(event, Event::Click { target } if target == NodeId::from_key("toggle")) {
+        if matches!(event, Event::Click { target } if is(target, "toggle")) {
             self.showing = !self.showing;
             self.shown.set(self.showing);
         }
@@ -456,11 +493,41 @@ pub fn mount_unmount_returns_to_baseline(host: &mut impl ConformanceHost) {
     });
 }
 
-/// Every suite, in order.
+/// Every suite, in order: the five behavioural guarantees, then one suite
+/// per input category of the driver (L4-F8).
 pub fn all(host: &mut impl ConformanceHost) {
     typing_renders_only_the_owning_component(host);
     scrolling_renders_nothing(host);
     one_message_is_one_render(host);
     no_message_after_unmount(host);
     mount_unmount_returns_to_baseline(host);
+    tab_moves_focus_in_order(host);
+    a_shortcut_reaches_its_command_before_the_focused_field(host);
+    a_resize_reaches_the_window_width(host);
+    a_lifecycle_change_reaches_the_root(host);
+    a_close_request_reaches_the_root(host);
+    hovering_enters_the_node(host);
+    a_drag_reports_its_movement(host);
+    a_composition_commits_into_the_field(host);
+    a_paste_inserts_into_the_field(host);
+    an_accessibility_invoke_reaches_the_node(host);
 }
+
+/// The name of every suite [`all`] runs, in order.
+pub const NAMES: &[&str] = &[
+    "typing_renders_only_the_owning_component",
+    "scrolling_renders_nothing",
+    "one_message_is_one_render",
+    "no_message_after_unmount",
+    "mount_unmount_returns_to_baseline",
+    "tab_moves_focus_in_order",
+    "a_shortcut_reaches_its_command_before_the_focused_field",
+    "a_resize_reaches_the_window_width",
+    "a_lifecycle_change_reaches_the_root",
+    "a_close_request_reaches_the_root",
+    "hovering_enters_the_node",
+    "a_drag_reports_its_movement",
+    "a_composition_commits_into_the_field",
+    "a_paste_inserts_into_the_field",
+    "an_accessibility_invoke_reaches_the_node",
+];

@@ -29,3 +29,55 @@ fn no_message_after_unmount() {
 fn mount_unmount_returns_to_baseline() {
     suites::mount_unmount_returns_to_baseline(&mut HeadlessHost);
 }
+
+// L4-F8: one suite per input category of the driver.
+
+#[test]
+fn tab_moves_focus_in_order() {
+    suites::tab_moves_focus_in_order(&mut HeadlessHost);
+}
+
+#[test]
+fn a_shortcut_reaches_its_command_before_the_focused_field() {
+    suites::a_shortcut_reaches_its_command_before_the_focused_field(&mut HeadlessHost);
+}
+
+#[test]
+fn a_resize_reaches_the_window_width() {
+    suites::a_resize_reaches_the_window_width(&mut HeadlessHost);
+}
+
+#[test]
+fn a_lifecycle_change_reaches_the_root() {
+    suites::a_lifecycle_change_reaches_the_root(&mut HeadlessHost);
+}
+
+#[test]
+fn a_close_request_reaches_the_root() {
+    suites::a_close_request_reaches_the_root(&mut HeadlessHost);
+}
+
+#[test]
+fn hovering_enters_the_node() {
+    suites::hovering_enters_the_node(&mut HeadlessHost);
+}
+
+#[test]
+fn a_drag_reports_its_movement() {
+    suites::a_drag_reports_its_movement(&mut HeadlessHost);
+}
+
+#[test]
+fn a_composition_commits_into_the_field() {
+    suites::a_composition_commits_into_the_field(&mut HeadlessHost);
+}
+
+#[test]
+fn a_paste_inserts_into_the_field() {
+    suites::a_paste_inserts_into_the_field(&mut HeadlessHost);
+}
+
+#[test]
+fn an_accessibility_invoke_reaches_the_node() {
+    suites::an_accessibility_invoke_reaches_the_node(&mut HeadlessHost);
+}
