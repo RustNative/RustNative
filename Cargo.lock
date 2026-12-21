@@ -2413,6 +2413,7 @@ name = "rustnative-conformance"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures-core",
  "proc-macro2",
  "proptest",
  "quote",

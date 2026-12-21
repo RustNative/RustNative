@@ -30,6 +30,9 @@ rustnative-markup.workspace = true
 # `ffi_entries.rs` checks the interop generator's output, not its source text.
 rustnative-interop.workspace = true
 proptest = "1"
+# The cancellation property collects a stream (`tests/cancellation_property.rs`);
+# already a dependency of rustnative-core.
+futures-core = "0.3"
 trybuild = "1"
 # The architecture tests parse the workspace's sources (`tests/architecture.rs`):
 # test-only items dropped by their `cfg`, lines from spans.
