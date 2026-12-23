@@ -24,10 +24,11 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// A copy of the example's project files (no build).
-fn project() -> PathBuf {
+/// A copy of the example's project files (no build), in a folder of its
+/// own for each test.
+fn project(name: &str) -> PathBuf {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/i18n-demo");
-    let copy = std::env::temp_dir().join(format!("rustnative-i18n-{}", std::process::id()));
+    let copy = std::env::temp_dir().join(format!("rustnative-i18n-{name}-{}", std::process::id()));
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup: the path may already be gone"
@@ -45,7 +46,7 @@ fn project() -> PathBuf {
 
 #[test]
 fn the_translator_workflow_reads_both_syntaxes() {
-    let root = project();
+    let root = project("workflow");
     let lint = rustnative(&root, &["i18n", "lint"]);
     assert!(lint.status.success(), "the example has no literals: {}", stdout(&lint));
 
@@ -84,6 +85,49 @@ fn the_translator_workflow_reads_both_syntaxes() {
     let shown = stdout(&show);
     assert!(shown.contains("src/lib.rs:") || shown.contains("src\\lib.rs:"), "{shown}");
     assert!(shown.contains("ar: translated") && shown.contains("pl: translated"), "{shown}");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The patterns of `text`'s messages, by id.
+fn patterns(text: &str) -> Vec<(String, Vec<rustnative_i18n::Element>)> {
+    let bundle = rustnative_i18n::parse(text).unwrap();
+    bundle.messages.into_iter().map(|(id, message)| (id, message.pattern)).collect()
+}
+
+// U33 re-review 2 addendum, E2: merge copies each missing message whole,
+// and only it, because it copies the lines the parser read.
+#[test]
+fn merge_copies_each_message_whole_and_only_it() {
+    let root = project("merge");
+    let english = [
+        // A continuation line holding only a no-break space is text.
+        "a =\n    one\n    \u{a0}\n    two\nb = B\n",
+        // ... and so is one that ends the message: copying stopped before it.
+        "c =\n    one\n    \u{a0}\nd = D\n",
+        // Blank lines inside a message and inside a selector.
+        "g =\n    one\n\n    two\n\nh = { $n ->\n    [one] o\n\n   *[other] x\n}\nlast = L\n",
+    ];
+    for source in english {
+        std::fs::write(root.join("locales/en.ftl"), source).unwrap();
+        std::fs::write(root.join("locales/pl.ftl"), "").unwrap();
+        std::fs::write(root.join("locales/ar.ftl"), "").unwrap();
+        let merge = rustnative(&root, &["i18n", "merge"]);
+        assert!(merge.status.success(), "{}", String::from_utf8_lossy(&merge.stderr));
+        let polish = std::fs::read_to_string(root.join("locales/pl.ftl")).unwrap();
+        assert_eq!(patterns(&polish), patterns(source), "{polish:?} from {source:?}");
+    }
+
+    // A no-break space before a name is an error, not a second message
+    // that merging `m` would carry along.
+    std::fs::write(root.join("locales/en.ftl"), "m = hi\n\u{a0}n = x\n").unwrap();
+    std::fs::write(root.join("locales/pl.ftl"), "").unwrap();
+    let merge = rustnative(&root, &["i18n", "merge"]);
+    assert!(!merge.status.success(), "{}", stdout(&merge));
+    assert_eq!(std::fs::read_to_string(root.join("locales/pl.ftl")).unwrap(), "");
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup: the path may already be gone"

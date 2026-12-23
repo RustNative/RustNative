@@ -155,6 +155,7 @@ fn step(_: usize) {}
 
 /// An argument to a message.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Arg {
     /// A whole number: selects plural categories.
     Number(i64),
@@ -242,8 +243,10 @@ macro_rules! text_from {
 
 text_from!(&str, &mut str, String, &String, Box<str>, std::borrow::Cow<'_, str>, char);
 
-/// One piece of a pattern.
+/// One piece of a pattern. More of Fluent may become pieces, so a match
+/// outside this crate needs a `_` arm.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Element {
     /// Literal text.
     Text(String),
@@ -282,6 +285,13 @@ pub struct Message {
     pub comment: Option<String>,
     /// The line it starts on, 1-based.
     pub line: usize,
+    /// The last line it spans, 1-based: its `line` for a one-line
+    /// message, else its last continuation line or closing `}` (not the
+    /// blank lines after it). Lines are counted as [`str::lines`] splits
+    /// them, so `line..=end_line` is the message as written, comment
+    /// excluded, and nothing else needs its own copy of the continuation
+    /// rule (`rustnative i18n merge` copies exactly those lines).
+    pub end_line: usize,
 }
 
 /// Whether `key` is a number literal as Fluent writes them: `-?[0-9]+`,
@@ -790,7 +800,9 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
             value.push(next.trim_end_matches(' '));
             index = ahead + 1;
         }
-        let name = name.trim();
+        // Only spaces around the name: a no-break space before it is
+        // neither indentation nor part of a name, so the line is an error.
+        let name = name.trim_matches(INDENT);
         let (is_term, id) = name.strip_prefix('-').map_or((false, name), |id| (true, id));
         if !is_identifier(id) {
             errors.push(ParseError {
@@ -827,7 +839,13 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
                 let context = (!comment.is_empty()).then(|| comment.join("\n"));
                 bundle.messages.insert(
                     id.to_owned(),
-                    Message { id: id.to_owned(), pattern, comment: context, line: number },
+                    Message {
+                        id: id.to_owned(),
+                        pattern,
+                        comment: context,
+                        line: number,
+                        end_line: index,
+                    },
                 );
             }
             Err(error) => errors.push(error),

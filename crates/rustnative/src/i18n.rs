@@ -167,26 +167,11 @@ fn all_uses(root: &Path, known: &BTreeSet<String>) -> Result<BTreeMap<String, Ve
     Ok(uses)
 }
 
-/// Message `id`'s entry as written in `text` (its lines, comment excluded).
+/// Message `id`'s entry as written in `text` (its lines, comment excluded):
+/// the lines the parser read for it, so this keeps no copy of its rules.
 fn entry_text(text: &str, message: &rustnative_i18n::Message) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let start = message.line - 1;
-    // As `rustnative_i18n::parse` reads it: indented lines and a closing
-    // `}`, across blank lines followed by one.
-    let mut end = start + 1;
-    loop {
-        let mut ahead = end;
-        while lines.get(ahead).is_some_and(|line| line.trim().is_empty()) {
-            ahead += 1;
-        }
-        match lines.get(ahead) {
-            Some(line) if line.starts_with(char::is_whitespace) || line.trim() == "}" => {
-                end = ahead + 1;
-            }
-            _ => break,
-        }
-    }
-    lines[start..end].join("\n")
+    lines.get(message.line - 1..message.end_line).unwrap_or_default().join("\n")
 }
 
 fn append(path: &Path, text: &str, addition: &str) -> Result<()> {
