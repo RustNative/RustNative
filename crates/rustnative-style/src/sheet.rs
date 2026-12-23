@@ -17,7 +17,7 @@
 
 use std::ops::Range;
 
-use crate::scan::Scan;
+use crate::scan::{Scan, blank_comments};
 
 /// A diagnostic in a style source, with the byte range it points at: a
 /// style file's, a class string's, or a value's (`value::parse_value`,
@@ -150,38 +150,6 @@ pub fn parse(source: &str) -> Result<Sheet, Vec<StyleError>> {
     if parser.errors.is_empty() { Ok(sheet) } else { Err(parser.errors) }
 }
 
-/// Replaces `/* … */` with spaces, keeping every byte offset, and says
-/// where a comment that is never closed starts (`L1-F4`): the rest of the
-/// file is that comment, and the error covers it, rather than everything
-/// after it vanishing without a word. Comments are found by the crate's one
-/// scan (`scan.rs`), so a `/*` inside a quoted string is text.
-fn blank_comments(source: &str) -> (String, Option<StyleError>) {
-    let mut scan = Scan::new(source, 0);
-    scan.by_ref().for_each(drop);
-    let mut out = String::with_capacity(source.len());
-    let mut kept = 0;
-    for comment in &scan.comments {
-        out.push_str(source.get(kept..comment.start).unwrap_or_default());
-        for blanked in source.get(comment.clone()).unwrap_or_default().chars() {
-            if blanked == '\n' {
-                out.push('\n');
-            } else {
-                // One space per byte keeps every later offset exact.
-                out.extend(std::iter::repeat_n(' ', blanked.len_utf8()));
-            }
-        }
-        kept = comment.end;
-    }
-    out.push_str(source.get(kept..).unwrap_or_default());
-    let unclosed = scan.unclosed_comment.clone().map(|range| {
-        StyleError::new(
-            "this comment is never closed (`*/`): everything after it would be ignored",
-            range,
-        )
-    });
-    (out, unclosed)
-}
-
 struct Parser<'a> {
     text: &'a str,
     position: usize,
@@ -201,34 +169,25 @@ impl Parser<'_> {
 
     /// The end of the statement or block starting here: the index just past
     /// a top-level `;`, or past the `}` matching the first top-level `{`,
-    /// found by the crate's one scan (`scan.rs`, `L1-F5`): a `;` in a
-    /// string, after a `\`, or in brackets ends nothing, and a `)` with
-    /// nothing open is text. A string left open ends at its line and is
-    /// the error returned, so it cannot make the rest of the file one
-    /// statement unnoticed.
-    fn statement_end(&self) -> (usize, Option<usize>, Option<StyleError>) {
+    /// with whether it was found and what the scan found unbalanced on the
+    /// way. The crate's one scan (`scan.rs`, `L1-F5`) does the matching: a
+    /// `;` or brace in a string, after a `\`, or inside brackets ends
+    /// nothing, and every construct left open is an error, so none can make
+    /// the rest of the file one statement unnoticed.
+    fn statement_end(&self) -> (usize, Option<usize>, bool, Vec<StyleError>) {
         let mut brace: Option<usize> = None;
-        let mut braces = 0_i32;
         let mut scan = Scan::new(self.text, self.position);
         while let Some((index, byte, depth)) = scan.next() {
             match byte {
-                b';' if depth == 0 && braces == 0 => return (index + 1, None, scan.error()),
-                b'{' if depth == 0 => {
-                    if braces == 0 {
-                        brace = Some(index);
-                    }
-                    braces += 1;
-                }
-                b'}' if depth == 0 => {
-                    braces -= 1;
-                    if braces == 0 {
-                        return (index + 1, brace, scan.error());
-                    }
+                b';' if depth == 0 => return (index + 1, None, true, scan.errors),
+                b'{' if depth == 0 => brace = Some(index),
+                b'}' if depth == 0 && brace.is_some() => {
+                    return (index + 1, brace, true, scan.errors);
                 }
                 _ => {}
             }
         }
-        (self.text.len(), brace, scan.error())
+        (self.text.len(), brace, false, scan.errors)
     }
 
     #[allow(
@@ -238,17 +197,15 @@ impl Parser<'_> {
     )]
     fn top_level(&mut self) -> Option<Item> {
         let start = self.position;
-        let (end, brace, unclosed) = self.statement_end();
+        let (end, brace, ended, unbalanced) = self.statement_end();
         self.position = end;
         // The statements inside a block are this scan's too: reported once.
-        self.errors.extend(unclosed);
+        self.errors.extend(unbalanced);
         // A block that runs off the end of the file (half-typed in an
-        // editor) is an error, not a block.
-        if let Some(open) = brace {
-            if !self.text[..end].ends_with('}') {
-                self.errors.push(StyleError::new("this `{` is never closed", open..open + 1));
-                return None;
-            }
+        // editor) is an error, not a block: the scan reported what was
+        // left open.
+        if brace.is_some() && !ended {
+            return None;
         }
         let statement = &self.text[start..end];
         let range = start..end;
@@ -480,7 +437,7 @@ fn statements(text: &str, open: usize, close: usize) -> Vec<(&str, Range<usize>)
             break;
         }
         let start = parser.position;
-        let (end, _, _) = parser.statement_end();
+        let (end, _, _, _) = parser.statement_end();
         parser.position = end;
         out.push((&text[start..end], start..end));
     }

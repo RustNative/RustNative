@@ -18,7 +18,7 @@ use crate::model::{
     Color, Condition, ConditionalDeclaration, Declaration, Direction, Fixed, Keyword, Length,
     Pointer, Scheme, State, StyleProperty, StyleValue, ValueKind,
 };
-use crate::scan::{split_scanned, split_top_level};
+use crate::scan::{Scan, blank_comments, split_scanned, split_top_level};
 use crate::sheet::{self, Item, StyleError, UtilityItem};
 use crate::token_table::TokenTable;
 use crate::value::{parse_value, token_kind, type_token};
@@ -440,10 +440,13 @@ impl Vocabulary {
         let mut out = Vec::new();
         let mut errors = Vec::new();
         let mut offset = 0;
-        // The crate's one scan splits here (`scan.rs`): a string left open
-        // is an error, not the rest of the block.
-        let (parts, scan) = split_scanned(input, b';');
-        errors.extend(scan.error());
+        // The crate's one scan splits here (`scan.rs`): anything left
+        // unbalanced is an error, not the rest of the block. Comments are
+        // blanked first, as in a style file, keeping every offset.
+        let (blanked, unclosed) = blank_comments(input);
+        errors.extend(unclosed);
+        let (parts, scan) = split_scanned(&blanked, b';');
+        errors.extend(scan.errors);
         for part in parts {
             let start = offset + (part.len() - part.trim_start().len());
             let range = start..start + part.trim().len();
@@ -640,6 +643,12 @@ impl Vocabulary {
             return Err(format!(
                 "`{class}`: `!important` has nothing to be important over — there is no cascade"
             ));
+        }
+        // The one scan's structural rule (`scan.rs`): a class whose
+        // arbitrary value leaves a quote, comment or bracket unbalanced
+        // (`font-['A]`, `font-[Foo(]`) is refused, not taken as text.
+        if let Some(error) = Scan::all(class).errors.first() {
+            return Err(format!("`{class}`: {}", error.message));
         }
         let parts = split_top_level(class, b':');
         let (utility, variants) = parts.split_last().ok_or_else(|| "an empty class".to_owned())?;

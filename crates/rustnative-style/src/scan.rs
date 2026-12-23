@@ -1,37 +1,41 @@
 //! The one pass over style text that every splitter in this crate uses
 //! (`L1-F5`): the style file's statements, a declaration block's
-//! declarations (`resolve_declarations`, `styles!`), and the separators
-//! inside a class or a value. It follows CSS Syntax 3's tokenizer as far as
+//! declarations (`resolve_declarations`, `styles!`), a class, and the
+//! separators inside a value. It follows CSS Syntax 3's tokenizer as far as
 //! splitting needs:
 //!
 //! - a string runs from `"` or `'` to the same quote; inside it a `\`
-//!   escapes the next character, and an unescaped line break or the end of
-//!   the text ends it unclosed (a bad string);
+//!   escapes the next character, and an unescaped newline (LF, CR or FF) or
+//!   the end of the text ends it unclosed (a bad string);
 //! - outside a string a `\` escapes the next character too, so `Foo\'s`
 //!   opens no string;
 //! - `/* … */` is a comment, outside strings;
-//! - `(` and `[` open a level, `)` and `]` close one, and a closer with
-//!   nothing open is text.
+//! - `(`, `[` and `{` open a level that only the matching `)`, `]` or `}`
+//!   closes.
 //!
-//! A string or comment that is never closed is recorded, so the caller can
-//! report it rather than let it swallow what follows.
+//! One structural rule covers every construct (fix round 3): anything
+//! unbalanced — a string or comment never closed, an opener never closed,
+//! a closer with nothing of its kind open — is a [`StyleError`] spanned to
+//! it, so no construct can swallow what follows it unnoticed.
 
 use std::ops::Range;
 
 use crate::sheet::StyleError;
 
 /// The bytes of a text outside strings, escapes and comments, each with the
-/// bracket depth it sits at.
+/// number of brackets open around it.
 pub(crate) struct Scan<'a> {
     bytes: &'a [u8],
     index: usize,
-    depth: u32,
-    /// Strings that end at a line break or the end of the text.
-    pub(crate) unclosed_strings: Vec<Range<usize>>,
+    /// The open `(`, `[` and `{`, innermost last.
+    open: Vec<(u8, usize)>,
+    finished: bool,
+    /// Every unbalanced construct, in the order it was found.
+    pub(crate) errors: Vec<StyleError>,
     /// Every comment, `/*` through `*/` (or the end of the text).
     pub(crate) comments: Vec<Range<usize>>,
-    /// A comment that runs to the end of the text.
-    pub(crate) unclosed_comment: Option<Range<usize>>,
+    /// Where a `\` escapes a character outside a string.
+    pub(crate) escapes: Vec<usize>,
 }
 
 impl<'a> Scan<'a> {
@@ -39,28 +43,19 @@ impl<'a> Scan<'a> {
         Self {
             bytes: text.as_bytes(),
             index: from,
-            depth: 0,
-            unclosed_strings: Vec::new(),
+            open: Vec::new(),
+            finished: false,
+            errors: Vec::new(),
             comments: Vec::new(),
-            unclosed_comment: None,
+            escapes: Vec::new(),
         }
     }
 
-    /// The first unclosed string or comment, as an error.
-    pub(crate) fn error(&self) -> Option<StyleError> {
-        if let Some(range) = self.unclosed_strings.first() {
-            return Some(StyleError::new(
-                "this string is never closed: close its quote (or write `\\'` for a quote that is text), \
-                 or everything after it on the line would be part of it",
-                range.clone(),
-            ));
-        }
-        self.unclosed_comment.clone().map(|range| {
-            StyleError::new(
-                "this comment is never closed (`*/`): everything after it would be ignored",
-                range,
-            )
-        })
+    /// The whole of `text`, scanned.
+    pub(crate) fn all(text: &'a str) -> Self {
+        let mut scan = Self::new(text, 0);
+        scan.by_ref().for_each(drop);
+        scan
     }
 
     fn string(&mut self, quote: u8) {
@@ -71,7 +66,7 @@ impl<'a> Scan<'a> {
                 // A continuation byte is never ASCII, so stepping over one
                 // byte of a multi-byte character misreads nothing.
                 b'\\' => self.index += 2,
-                b'\n' => break,
+                b'\n' | b'\r' | b'\x0c' => break,
                 _ if byte == quote => {
                     self.index += 1;
                     return;
@@ -80,7 +75,11 @@ impl<'a> Scan<'a> {
             }
         }
         self.index = self.index.min(self.bytes.len());
-        self.unclosed_strings.push(start..self.index);
+        self.errors.push(StyleError::new(
+            "this string is never closed: close its quote (or write `\\'` for a quote that is text), \
+             or everything after it on the line would be part of it",
+            start..self.index,
+        ));
     }
 
     fn comment(&mut self) {
@@ -90,38 +89,81 @@ impl<'a> Scan<'a> {
             .position(|pair| pair == b"*/")
             .map(|found| start + 2 + found + 2);
         if end.is_none() {
-            self.unclosed_comment = Some(start..self.bytes.len());
+            self.errors.push(StyleError::new(
+                "this comment is never closed (`*/`): everything after it would be ignored",
+                start..self.bytes.len(),
+            ));
         }
         self.index = end.unwrap_or(self.bytes.len());
         self.comments.push(start..self.index);
     }
+
+    fn close(&mut self, index: usize, closer: u8) {
+        let opener = match closer {
+            b')' => b'(',
+            b']' => b'[',
+            _ => b'{',
+        };
+        if self.open.last().is_some_and(|&(open, _)| open == opener) {
+            self.open.pop();
+        } else {
+            let what = match self.open.last() {
+                Some(&(open, _)) => {
+                    format!("the `{}` open here is not one", char::from(open))
+                }
+                None => format!("no `{}` is open", char::from(opener)),
+            };
+            self.errors.push(StyleError::new(
+                format!("this `{}` closes nothing: {what}", char::from(closer)),
+                index..index + 1,
+            ));
+        }
+    }
 }
 
 impl Iterator for Scan<'_> {
-    /// A byte's index, the byte, and the bracket depth outside it.
-    type Item = (usize, u8, u32);
+    /// A byte's index, the byte, and the number of brackets open outside
+    /// it (an opener and its closer both count as outside themselves).
+    type Item = (usize, u8, usize);
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let index = self.index;
-            let &byte = self.bytes.get(index)?;
+            let Some(&byte) = self.bytes.get(index) else {
+                if !self.finished {
+                    self.finished = true;
+                    for &(open, at) in &self.open {
+                        self.errors.push(StyleError::new(
+                            format!(
+                                "this `{}` is never closed: everything after it would be part of it",
+                                char::from(open)
+                            ),
+                            at..at + 1,
+                        ));
+                    }
+                }
+                return None;
+            };
             match byte {
                 b'"' | b'\'' => self.string(byte),
-                b'\\' => self.index = (index + 2).min(self.bytes.len()),
-                b'/' if self.bytes.get(index + 1) == Some(&b'*') => self.comment(),
-                b'(' | b'[' => {
-                    self.index += 1;
-                    self.depth += 1;
-                    return Some((index, byte, self.depth - 1));
+                b'\\' => {
+                    self.escapes.push(index);
+                    self.index = (index + 2).min(self.bytes.len());
                 }
-                b')' | b']' => {
+                b'/' if self.bytes.get(index + 1) == Some(&b'*') => self.comment(),
+                b'(' | b'[' | b'{' => {
                     self.index += 1;
-                    self.depth = self.depth.saturating_sub(1);
-                    return Some((index, byte, self.depth));
+                    self.open.push((byte, index));
+                    return Some((index, byte, self.open.len() - 1));
+                }
+                b')' | b']' | b'}' => {
+                    self.index += 1;
+                    self.close(index, byte);
+                    return Some((index, byte, self.open.len()));
                 }
                 _ => {
                     self.index += 1;
-                    return Some((index, byte, self.depth));
+                    return Some((index, byte, self.open.len()));
                 }
             }
         }
@@ -129,7 +171,7 @@ impl Iterator for Scan<'_> {
 }
 
 /// The parts of `text` between top-level `separator`s (an ASCII byte), with
-/// what [`Scan`] found unclosed.
+/// the finished scan.
 #[allow(clippy::string_slice, reason = "every cut is at, or just past, an ASCII separator")]
 pub(crate) fn split_scanned(text: &str, separator: u8) -> (Vec<&str>, Scan<'_>) {
     let mut scan = Scan::new(text, 0);
@@ -146,11 +188,35 @@ pub(crate) fn split_scanned(text: &str, separator: u8) -> (Vec<&str>, Scan<'_>) 
 }
 
 /// The parts of `text` between top-level `separator`s (an ASCII byte): for
-/// a class's variants, a value list's items, a shorthand's words. A string
-/// left open runs to the end of its line, as CSS reads it; the caller that
-/// must refuse one uses [`split_scanned`].
+/// a value list's items or a shorthand's words, inside text that was
+/// already checked whole. A caller that must refuse what is unbalanced uses
+/// [`split_scanned`] or [`Scan::all`].
 pub(crate) fn split_top_level(text: &str, separator: u8) -> Vec<&str> {
     split_scanned(text, separator).0
+}
+
+/// `source` with every comment replaced by spaces, keeping every byte
+/// offset (a line break stays a line break), and the error for a comment
+/// never closed (`L1-F4`).
+pub(crate) fn blank_comments(source: &str) -> (String, Option<StyleError>) {
+    let scan = Scan::all(source);
+    let mut out = String::with_capacity(source.len());
+    let mut kept = 0;
+    for comment in &scan.comments {
+        out.push_str(source.get(kept..comment.start).unwrap_or_default());
+        for blanked in source.get(comment.clone()).unwrap_or_default().chars() {
+            if blanked == '\n' {
+                out.push('\n');
+            } else {
+                // One space per byte keeps every later offset exact.
+                out.extend(std::iter::repeat_n(' ', blanked.len_utf8()));
+            }
+        }
+        kept = comment.end;
+    }
+    out.push_str(source.get(kept..).unwrap_or_default());
+    let unclosed = scan.errors.into_iter().find(|error| error.message.contains("comment"));
+    (out, unclosed)
 }
 
 #[cfg(test)]
@@ -161,21 +227,35 @@ mod tests {
     fn strings_escapes_brackets_and_comments_hide_a_separator() {
         assert_eq!(split_top_level(r#"a"x;y"b;c"#, b';'), [r#"a"x;y"b"#, "c"]);
         assert_eq!(split_top_level(r"a\;b;c", b';'), [r"a\;b", "c"]);
-        assert_eq!(split_top_level("f(a;b)[c;d];e", b';'), ["f(a;b)[c;d]", "e"]);
+        assert_eq!(split_top_level("f(a;b)[c;d]{e;f};g", b';'), ["f(a;b)[c;d]{e;f}", "g"]);
         assert_eq!(split_top_level("a/*;*/b;c", b';'), ["a/*;*/b", "c"]);
-        assert_eq!(split_top_level("a);b", b';'), ["a)", "b"]);
     }
 
     #[test]
-    fn an_open_string_is_recorded_and_ends_at_its_line() {
-        let (parts, scan) = split_scanned("a: Foo's; b: c\nd: e; f: g", b';');
-        assert_eq!(parts, ["a: Foo's; b: c\nd: e", " f: g"]);
-        assert_eq!(
-            (scan.unclosed_strings.len(), scan.unclosed_strings.first()),
-            (1, Some(&(6..14)))
-        );
-        let (parts, scan) = split_scanned(r"a: Foo\'s; b: c", b';');
-        assert_eq!(parts, [r"a: Foo\'s", " b: c"]);
-        assert!(scan.error().is_none());
+    fn every_unbalanced_construct_is_an_error_spanned_to_it() {
+        for (text, at) in [
+            ("a: Foo's; b: c", 6),
+            ("a: Foo\"s; b: c", 6),
+            ("a: Foo/*; b: c", 6),
+            ("a: Foo(; b: c", 6),
+            ("a: Foo[; b: c", 6),
+            ("a: Foo{; b: c", 6),
+            ("a: Foo); b: c", 6),
+            ("a: Foo]; b: c", 6),
+            ("a: Foo}; b: c", 6),
+            ("a: f(Foo]); b: c", 8),
+        ] {
+            let scan = Scan::all(text);
+            let first = scan.errors.first().map(|error| error.range.start);
+            assert_eq!(first, Some(at), "{text}: {:?}", scan.errors);
+        }
+        for newline in ["\n", "\r", "\x0c"] {
+            let text = format!("a: 'x{newline}b: c");
+            let first = Scan::all(&text).errors.first().map(|error| error.range.clone());
+            assert_eq!(first, Some(3..5), "{text:?}");
+        }
+        let scan = Scan::all(r"a: Foo\'s; b: (c) [d] {e}");
+        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
+        assert_eq!(scan.escapes, [6]);
     }
 }

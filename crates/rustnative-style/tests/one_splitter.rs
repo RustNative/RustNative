@@ -9,11 +9,11 @@ use std::path::Path;
 
 const ALLOWED: &[(&str, &str)] = &[
     // The style file's statements, on the scan's top-level bytes.
-    ("sheet.rs", "b';' if depth == 0 && braces == 0 => return (index + 1, None, scan.error()),"),
+    ("sheet.rs", "b';' if depth == 0 => return (index + 1, None, true, scan.errors),"),
     // A statement's terminator, trimmed off one statement the scan ended.
     ("sheet.rs", ".trim_end_matches(';')"),
     // A declaration block, split by the scan itself.
-    ("vocabulary.rs", "let (parts, scan) = split_scanned(input, b';');"),
+    ("vocabulary.rs", "let (parts, scan) = split_scanned(&blanked, b';');"),
     // A refusal of a value that holds `;`, not a split.
     ("web.rs", "matches!(c, ';' | '{' | '}' | '<' | '>' | '\\\\')"),
 ];

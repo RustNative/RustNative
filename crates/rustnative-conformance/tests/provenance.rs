@@ -24,11 +24,11 @@ fn every_macro_declaration_knows_the_text_it_came_from() {
     assert_eq!(sources, [Some("px-4"), Some("px-4"), Some("rounded-[2px]")]);
 }
 
-// Outside a string `\'` is an escape (`L1-F5`, fix round 2): it opens no
-// string, so the declaration after it is not swallowed.
+// A comment in a value is blanked before the value is read (fix round 3),
+// and the declaration's source is the declaration without it.
 #[test]
-fn an_escaped_quote_opens_no_string() {
-    let set = styles!(r"font-family: Foo\'s; padding-top: 4px");
+fn a_comment_stays_in_its_declarations_source() {
+    let set = styles!("padding-top: 4px /* c */; color: #f00");
     let sources: Vec<_> = (0..set.declarations().len()).map(|index| set.source(index)).collect();
-    assert_eq!(sources, [Some(r"font-family: Foo\'s"), Some("padding-top: 4px")]);
+    assert_eq!(sources, [Some("padding-top: 4px"), Some("color: #f00")]);
 }

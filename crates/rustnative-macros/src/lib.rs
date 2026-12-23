@@ -309,7 +309,14 @@ fn style_macro(input: proc_macro2::TokenStream, kind: Kind) -> proc_macro2::Toke
         Err(problems) => {
             // `Literal::subspan` is unstable, so every problem points at the
             // string; each names the class (or declaration) it is about.
-            return problems.iter().map(|problem| error(span, &problem.message)).collect();
+            // Several are one block, the last its value (fix round 3: side
+            // by side they were not an expression, and buried the messages
+            // under parse errors). A single one is the expression itself, as
+            // before, so nothing else is reported about the code around it.
+            let mut errors: Vec<_> =
+                problems.iter().map(|problem| error(span, &problem.message)).collect();
+            let last = errors.pop().unwrap_or_default();
+            return quote_spanned!(span=> { #(#errors;)* #last });
         }
     };
     // Each declaration's provenance: the class (or declaration) it came

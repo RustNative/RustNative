@@ -55,12 +55,14 @@ fn a_comment_opener_inside_a_string_is_text() {
 // L1-F5
 #[test]
 fn a_stray_parenthesis_or_quote_stays_in_its_own_statement() {
-    for source in [
-        "@theme {\n  --x: 4px);\n}\n@utility card {\n  padding: 1rem;\n}\n",
-        "@theme {\n  --font-x: \"a\\\"b; c\";\n}\n@utility card {\n  padding: 1rem;\n}\n",
-    ] {
-        assert_eq!(utilities(source), ["card"], "{source}");
-    }
+    let source = "@theme {\n  --font-x: \"a\\\"b; c\";\n}\n@utility card {\n  padding: 1rem;\n}\n";
+    assert_eq!(utilities(source), ["card"], "{source}");
+    // A stray `)` is an error at it (fix round 3), and the rest of the file
+    // is still read: the one error is the parenthesis's.
+    let source = "@theme {\n  --x: 4px);\n}\n@utility card {\n  padding: 1rem;\n}\n";
+    let errors = sheet::parse(source).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(&source[errors[0].range.clone()], ")");
     // A string left open ends at its line, so the rest of the file is still
     // read, and it is an error rather than a silent recovery (fix round 2):
     // the one error is the string's.
@@ -159,13 +161,52 @@ fn an_open_quote_is_an_error_at_every_entry_point() {
         assert!(errors.iter().any(|e| e.message.contains("never closed")), "{file}: {errors:?}");
     }
     let text = r"font-family: Foo\'s; padding-top: 4px";
-    let lowered = vocabulary.resolve_declarations_sourced(text).unwrap();
-    let sources: Vec<&str> = lowered.iter().map(|(_, range)| &text[range.clone()]).collect();
-    assert_eq!(sources, [r"font-family: Foo\'s", "padding-top: 4px"]);
+    // It splits there; the family it leaves is refused, not kept with its
+    // backslash (fix round 3), and the error is that declaration's alone.
+    let errors = vocabulary.resolve_declarations_sourced(text).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(&text[errors[0].range.clone()], r"font-family: Foo\'s", "{errors:?}");
     let file = format!("@utility probe {{ {text}; }}");
     let Some(Item::Utility { items, .. }) = sheet::parse(&file).unwrap().items.into_iter().next()
     else {
         panic!("{file} defines a utility");
     };
     assert_eq!(items.len(), 2, "{file}: {items:?}");
+}
+
+// One structural rule (fix round 3, `L1-F5`): every construct left
+// unbalanced — each opener never closed, each closer with nothing open — is
+// an error at every entry point, so none can swallow what follows it. The
+// reviewer's probes are the `(` rows: `font-family: Foo(; color: #f00` was
+// one family, and the second utility of the style file silently vanished.
+#[test]
+fn every_unbalanced_construct_is_an_error_at_every_entry_point() {
+    let vocabulary = Vocabulary::defaults();
+    for construct in ["'", "\"", "/*", "(", "[", "{", ")", "]", "}"] {
+        let block = format!("font-family: Foo{construct}; color: #f00");
+        assert!(vocabulary.resolve_declarations_sourced(&block).is_err(), "{block}");
+        let file = format!(
+            "@utility zzone {{ font-family: Foo{construct}; color: #f00; }}\n@utility zztwo {{ color: #00f; }}\n"
+        );
+        assert!(!errors(&file).is_empty(), "{file}");
+        let class = format!("font-[Foo{construct}]");
+        assert!(vocabulary.resolve_classes(&class).is_err(), "{class}");
+    }
+    let class = "hover:font-['a:b]";
+    assert!(vocabulary.resolve_classes(class).is_err(), "{class}");
+    // An escaped `;` does not split, and the family it leaves is refused.
+    assert!(vocabulary.resolve_declarations(r"font-family: A\; color: #f00").is_err());
+    // A balanced file with both utilities is still read whole.
+    let file =
+        "@utility zzone { font-family: Foo; color: #f00; }\n@utility zztwo { color: #00f; }\n";
+    assert!(errors(file).is_empty(), "{:?}", errors(file));
+}
+
+// A comment inside a declaration value is blanked, as in a style file.
+#[test]
+fn a_comment_in_a_declaration_value_is_ignored() {
+    let text = "padding-top: 4px /* c */; color: #f00";
+    let lowered = Vocabulary::defaults().resolve_declarations_sourced(text).unwrap();
+    let sources: Vec<&str> = lowered.iter().map(|(_, range)| &text[range.clone()]).collect();
+    assert_eq!(sources, ["padding-top: 4px", "color: #f00"]);
 }
