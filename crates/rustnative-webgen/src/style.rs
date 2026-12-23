@@ -33,7 +33,9 @@ pub fn style_file_in(root: &Path) -> Result<Option<PathBuf>, String> {
             match table.remove("style") {
                 None => toml::Table::new(),
                 Some(toml::Value::Table(style)) => style,
-                Some(_) => return Err(format!("`style` in {} must be a table", manifest.display())),
+                Some(_) => {
+                    return Err(format!("`style` in {} must be a table", manifest.display()));
+                }
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
@@ -45,7 +47,10 @@ pub fn style_file_in(root: &Path) -> Result<Option<PathBuf>, String> {
             if path.is_file() {
                 Ok(Some(path))
             } else {
-                Err(format!("`[style] file` in {} names `{file}`, which is not a file", manifest.display()))
+                Err(format!(
+                    "`[style] file` in {} names `{file}`, which is not a file",
+                    manifest.display()
+                ))
             }
         }
         Some(_) => Err(format!("`[style] file` in {} must be a string", manifest.display())),

@@ -59,7 +59,9 @@ impl Cx<'_> {
                 }
                 // `ref mut x` is a cell over the matched place (L7-F12).
                 let mut bindings = if binding.by_ref.is_some() && binding.mutability.is_some() {
-                    let cell = format!("{{ get $v() {{ return {value}; }}, set $v($n) {{ {value} = $n; }} }}");
+                    let cell = format!(
+                        "{{ get $v() {{ return {value}; }}, set $v($n) {{ {value} = $n; }} }}"
+                    );
                     vec![(name, cell, Ty::Mut(Box::new(ty.clone())))]
                 } else {
                     vec![(name, value.to_owned(), ty.clone())]

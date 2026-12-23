@@ -780,15 +780,16 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
 }
 
 fn signature(sig: &syn::Signature, local: &dyn Fn(&str) -> bool) -> FnSig {
-    let receiver = sig.receiver().map(|receiver| match (&receiver.reference, &receiver.mutability) {
-        (Some(_), Some(_)) => Receiver::Mut,
-        (Some(_), None) => Receiver::Ref,
-        (None, _) => match &*receiver.ty {
-            syn::Type::Reference(reference) if reference.mutability.is_some() => Receiver::Mut,
-            syn::Type::Reference(_) => Receiver::Ref,
-            _ => Receiver::Value,
-        },
-    });
+    let receiver =
+        sig.receiver().map(|receiver| match (&receiver.reference, &receiver.mutability) {
+            (Some(_), Some(_)) => Receiver::Mut,
+            (Some(_), None) => Receiver::Ref,
+            (None, _) => match &*receiver.ty {
+                syn::Type::Reference(reference) if reference.mutability.is_some() => Receiver::Mut,
+                syn::Type::Reference(_) => Receiver::Ref,
+                _ => Receiver::Value,
+            },
+        });
     let params = sig
         .inputs
         .iter()
@@ -1160,12 +1161,18 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
     for method in ["update", "message", "init"] {
         let Some(sig) = info.methods.get(&(state.clone(), method.to_owned())) else { continue };
         let params: Vec<String> = (0..sig.params.len()).map(|index| format!("$a{index}")).collect();
-        let arguments: Vec<String> = sig
-            .params
-            .iter()
-            .zip(&params)
-            .map(|(ty, name)| if matches!(ty, Ty::Mut(_)) { format!("{{ $v: {name} }}") } else { name.clone() })
-            .collect();
+        let arguments: Vec<String> =
+            sig.params
+                .iter()
+                .zip(&params)
+                .map(|(ty, name)| {
+                    if matches!(ty, Ty::Mut(_)) {
+                        format!("{{ $v: {name} }}")
+                    } else {
+                        name.clone()
+                    }
+                })
+                .collect();
         let mutable = sig.receiver == Some(Receiver::Mut);
         let receiver = if mutable { "$c" } else { "$s" };
         out.line(

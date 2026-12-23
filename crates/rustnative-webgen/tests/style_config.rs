@@ -44,10 +44,20 @@ fn the_translator_and_the_build_read_rustnative_toml_alike() {
         let translator = rustnative_webgen::style_file_in(&root);
         let build = rustnative_build::styles::style_file(&root);
         let name = |found: &Result<Option<PathBuf>, String>| {
-            found.as_ref().map(|path| path.as_ref().map(|path| path.file_name().unwrap().to_string_lossy().into_owned())).map_err(|_| ())
+            found
+                .as_ref()
+                .map(|path| {
+                    path.as_ref()
+                        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+                })
+                .map_err(|_| ())
         };
         assert_eq!(name(&translator), name(&build), "{config:?}: {translator:?} / {build:?}");
-        assert_eq!(name(&translator), (*expected).map(|name| name.map(str::to_owned)), "{config:?}: {translator:?}");
+        assert_eq!(
+            name(&translator),
+            (*expected).map(|name| name.map(str::to_owned)),
+            "{config:?}: {translator:?}"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

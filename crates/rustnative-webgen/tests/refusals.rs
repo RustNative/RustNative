@@ -250,9 +250,18 @@ fn an_option_of_unit_is_refused() {
 #[test]
 fn an_option_that_would_read_some_none_as_none_is_refused() {
     // L7-F12: `Some(x)` is `x`, so `Some(None)` was `None`.
-    refused(quote! { let _ = (&event, &fx); let _o: Option<Option<i32>> = Some(None); }, "`Option<Option<i32>>`");
-    refused(quote! { let _ = (&event, &fx); let v: Vec<Option<i32>> = vec![None]; let _g = v.get(0); }, "`Option<Option<i32>>`");
-    refused(quote! { let _ = (&event, &fx); let _m = Some(1).map(|_| None::<i32>); }, "`Option<Option<i32>>`");
+    refused(
+        quote! { let _ = (&event, &fx); let _o: Option<Option<i32>> = Some(None); },
+        "`Option<Option<i32>>`",
+    );
+    refused(
+        quote! { let _ = (&event, &fx); let v: Vec<Option<i32>> = vec![None]; let _g = v.get(0); },
+        "`Option<Option<i32>>`",
+    );
+    refused(
+        quote! { let _ = (&event, &fx); let _m = Some(1).map(|_| None::<i32>); },
+        "`Option<Option<i32>>`",
+    );
     let errors = module_refusals(quote! { pub fn nested() -> Option<Option<i32>> { None } });
     assert!(errors.iter().any(|error| error.contains("Option<Option<i32>>")), "{errors:?}");
 }
@@ -262,7 +271,8 @@ fn a_mut_reference_is_refused_where_it_is_not_a_place() {
     // L7-F12: a `&mut` is a cell over a place; it is not stored.
     let errors = module_refusals(quote! { pub struct Holder<'a> { pub r: &'a mut i32 } });
     assert!(errors.iter().any(|error| error.contains("&mut i32")), "{errors:?}");
-    let errors = module_refusals(quote! { pub fn pick(v: &mut Vec<i32>) -> &mut i32 { &mut v[0] } });
+    let errors =
+        module_refusals(quote! { pub fn pick(v: &mut Vec<i32>) -> &mut i32 { &mut v[0] } });
     assert!(errors.iter().any(|error| error.contains("&mut i32")), "{errors:?}");
     refused(
         quote! { let _ = (&event, &fx); let mut a = 1; let r = &mut a; let f = move || *r; let _ = f(); },

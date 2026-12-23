@@ -250,10 +250,26 @@ fn int(kind: K, depth: u32) -> BoxedStrategy<String> {
             for leaf in ["p.x", "p.total()", "q.y", "arr[n % 3]", "l.code()"] {
                 options.push((1, Just(leaf.to_owned()).boxed()));
             }
-            options.push((1, sub().prop_map(|e| format!("{{ let mut k = {e}; inc(&mut k, 1); k }}")).boxed()));
-            options.push((1, sub().prop_map(|e| format!("{{ let t = {e}; let r = &mut a; *r = t; a }}")).boxed()));
-            options.push((1, sub().prop_map(|e| format!("{{ let t = {e}; let mut q2 = p; q2.x = t; p.x }}")).boxed()));
-            options.push((1, sub().prop_map(|e| format!("{{ let t = {e}; let mut u = arr; u[0] = t; arr[0] }}")).boxed()));
+            options.push((
+                1,
+                sub().prop_map(|e| format!("{{ let mut k = {e}; inc(&mut k, 1); k }}")).boxed(),
+            ));
+            options.push((
+                1,
+                sub().prop_map(|e| format!("{{ let t = {e}; let r = &mut a; *r = t; a }}")).boxed(),
+            ));
+            options.push((
+                1,
+                sub()
+                    .prop_map(|e| format!("{{ let t = {e}; let mut q2 = p; q2.x = t; p.x }}"))
+                    .boxed(),
+            ));
+            options.push((
+                1,
+                sub()
+                    .prop_map(|e| format!("{{ let t = {e}; let mut u = arr; u[0] = t; arr[0] }}"))
+                    .boxed(),
+            ));
             // Lazy iterator chains whose closures have side effects: what
             // runs, and in which order, is part of the result.
             for chain in [

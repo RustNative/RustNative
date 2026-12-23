@@ -184,9 +184,11 @@ impl Ty {
     pub fn collapsing_option(&self, nullable: &dyn Fn(&Ty) -> bool) -> bool {
         match self {
             Self::Opt(inner) => nullable(inner) || inner.collapsing_option(nullable),
-            Self::Vec(inner) | Self::Array(inner) | Self::Iter(inner) | Self::Fn(inner) | Self::Mut(inner) => {
-                inner.collapsing_option(nullable)
-            }
+            Self::Vec(inner)
+            | Self::Array(inner)
+            | Self::Iter(inner)
+            | Self::Fn(inner)
+            | Self::Mut(inner) => inner.collapsing_option(nullable),
             Self::Res(ok, err) => ok.collapsing_option(nullable) || err.collapsing_option(nullable),
             Self::Tuple(items) => items.iter().any(|item| item.collapsing_option(nullable)),
             _ => false,

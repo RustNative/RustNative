@@ -196,15 +196,24 @@ impl Cx<'_> {
             }
             return self.fail(span, "a `let` without a value", "give it a value");
         };
-        if let (Some(Ty::Mut(_)), _) | (_, syn::Expr::Reference(syn::ExprReference { mutability: Some(_), .. })) =
+        if let (Some(Ty::Mut(_)), _)
+        | (_, syn::Expr::Reference(syn::ExprReference { mutability: Some(_), .. })) =
             (&declared, bare(&init.expr))
         {
             // `let r = &mut place;`: `r` is that place (L7-F12).
             let syn::Pat::Ident(pat_ident) = &pat else {
-                return self.fail(span, "a pattern bound to a `&mut`", "bind the `&mut` to a variable");
+                return self.fail(
+                    span,
+                    "a pattern bound to a `&mut`",
+                    "bind the `&mut` to a variable",
+                );
             };
             if init.diverge.is_some() {
-                return self.fail(span, "`let .. else` with a `&mut`", "bind the `&mut` to a variable");
+                return self.fail(
+                    span,
+                    "`let .. else` with a `&mut`",
+                    "bind the `&mut` to a variable",
+                );
             }
             let borrow = self.mut_place(&mut init.expr)?;
             let place = borrow.mutref.clone().unwrap_or_default();
@@ -437,7 +446,11 @@ impl Cx<'_> {
                         let value = self.expr(expr, None)?;
                         self.spill_place(value)
                     }
-                    None => self.fail(span, &format!("`{name}`"), "it is not a variable of this function"),
+                    None => self.fail(
+                        span,
+                        &format!("`{name}`"),
+                        "it is not a variable of this function",
+                    ),
                 }
             }
             syn::Expr::Field(field) => {
@@ -449,7 +462,11 @@ impl Cx<'_> {
             syn::Expr::Index(index) => {
                 let base = self.stable_place(&mut index.expr)?;
                 let Ty::Vec(element) = base.ty.unarray() else {
-                    return self.fail(span, "this index", "only a `Vec` or an array is indexed in the subset");
+                    return self.fail(
+                        span,
+                        "this index",
+                        "only a `Vec` or an array is indexed in the subset",
+                    );
                 };
                 let position = self.expr(&mut index.index, Some(&Ty::Int(IntK::Usize)))?;
                 let mut seq = Seq::new();
@@ -494,7 +511,14 @@ impl Cx<'_> {
     /// `get_mut` result) to the place its cell reads, one matched through a
     /// `&mut` (`match self`) to its place, and any other to a copy when
     /// its type is `Copy` (L7-F12).
-    pub fn bind_pattern(&mut self, name: &str, value: &str, ty: Ty, through_mut: bool, span: Option<Span>) {
+    pub fn bind_pattern(
+        &mut self,
+        name: &str,
+        value: &str,
+        ty: Ty,
+        through_mut: bool,
+        span: Option<Span>,
+    ) {
         match ty {
             Ty::Mut(inner) => {
                 let cell = self.bind_cell(name, *inner);
@@ -502,7 +526,11 @@ impl Cx<'_> {
             }
             ty if through_mut => self.alias_mut(name, value.to_owned(), ty),
             ty => {
-                let read = if self.module.copies(&ty) { format!("rn.clone({value})") } else { value.to_owned() };
+                let read = if self.module.copies(&ty) {
+                    format!("rn.clone({value})")
+                } else {
+                    value.to_owned()
+                };
                 let variable = self.bind(name, ty);
                 self.w.line(&format!("let {variable} = {read};"), span);
             }
@@ -525,7 +553,12 @@ impl Cx<'_> {
 
     /// The scrutinee of `pat`: the matched place itself when `pat` binds
     /// `ref mut` (its bindings then write into it), else its value.
-    fn scrutinee_of(&mut self, expr: &mut syn::Expr, pat: &syn::Pat, span: Span) -> R<(String, Ty, bool)> {
+    fn scrutinee_of(
+        &mut self,
+        expr: &mut syn::Expr,
+        pat: &syn::Pat,
+        span: Span,
+    ) -> R<(String, Ty, bool)> {
         if !binds_ref_mut(pat) {
             let value = self.expr_ref(expr, None)?;
             return Ok(self.scrutinee(value, span));
@@ -779,9 +812,11 @@ impl Cx<'_> {
             }
             // `b'0'` is a `u8` (L7-F12).
             syn::Lit::Byte(byte) => Ok(V::new(byte.value().to_string(), Ty::Int(IntK::U8))),
-            syn::Lit::ByteStr(_) | syn::Lit::CStr(_) => {
-                self.fail(literal.span(), "a byte or C string literal", "client data is text and numbers; write a `&str`, or a `Vec<u8>` of `b'..'` values")
-            }
+            syn::Lit::ByteStr(_) | syn::Lit::CStr(_) => self.fail(
+                literal.span(),
+                "a byte or C string literal",
+                "client data is text and numbers; write a `&str`, or a `Vec<u8>` of `b'..'` values",
+            ),
             other => self.fail(other.span(), "this literal", "the subset does not translate it"),
         }
     }
@@ -1266,7 +1301,8 @@ impl Cx<'_> {
             }
             syn::Expr::Let(pattern) => {
                 let span = pattern.span();
-                let (scrutinee, ty, through_mut) = self.scrutinee_of(&mut pattern.expr, &pattern.pat, span)?;
+                let (scrutinee, ty, through_mut) =
+                    self.scrutinee_of(&mut pattern.expr, &pattern.pat, span)?;
                 let (test, bindings) = self.pattern(&pattern.pat, &scrutinee, &ty)?;
                 self.w.open(
                     &format!("if ({}) {{", test.unwrap_or_else(|| "true".into())),
@@ -1295,7 +1331,11 @@ impl Cx<'_> {
         let syn::Expr::Match(match_expr) = expr else { return Err(()) };
         let span = match_expr.span();
         let arms: Vec<syn::Pat> = match_expr.arms.iter().map(|arm| arm.pat.clone()).collect();
-        let any = syn::Pat::Or(syn::PatOr { attrs: Vec::new(), leading_vert: None, cases: arms.into_iter().collect() });
+        let any = syn::Pat::Or(syn::PatOr {
+            attrs: Vec::new(),
+            leading_vert: None,
+            cases: arms.into_iter().collect(),
+        });
         let (scrutinee, ty, through_mut) = self.scrutinee_of(&mut match_expr.expr, &any, span)?;
         let label = format!("$m{}", self.temps);
         self.w.open(&format!("{label}: {{"), Some(span));
@@ -1452,7 +1492,9 @@ impl Cx<'_> {
                 let iterable = match (&iterable.mutref, iterable.ty.unarray()) {
                     (Some(place), Ty::Vec(element)) => {
                         let place = place.clone();
-                        iterable.map(|_| format!("rn.itMut({place})")).typed(Ty::Iter(Box::new(Ty::Mut(element))))
+                        iterable
+                            .map(|_| format!("rn.itMut({place})"))
+                            .typed(Ty::Iter(Box::new(Ty::Mut(element))))
                     }
                     _ => iterable,
                 };
@@ -1750,7 +1792,10 @@ pub fn reads_place(expr: &syn::Expr) -> bool {
     match expr {
         syn::Expr::Paren(inner) => reads_place(&inner.expr),
         syn::Expr::Group(inner) => reads_place(&inner.expr),
-        syn::Expr::Path(_) | syn::Expr::Field(_) | syn::Expr::Index(_) | syn::Expr::MethodCall(_) => true,
+        syn::Expr::Path(_)
+        | syn::Expr::Field(_)
+        | syn::Expr::Index(_)
+        | syn::Expr::MethodCall(_) => true,
         syn::Expr::Unary(unary) => matches!(unary.op, syn::UnOp::Deref(_)),
         _ => false,
     }
@@ -1762,7 +1807,11 @@ pub fn mut_allowed(ty: &Ty) -> bool {
     fn none(ty: &Ty) -> bool {
         match ty {
             Ty::Mut(_) => false,
-            Ty::Vec(inner) | Ty::Array(inner) | Ty::Opt(inner) | Ty::Iter(inner) | Ty::Fn(inner) => none(inner),
+            Ty::Vec(inner)
+            | Ty::Array(inner)
+            | Ty::Opt(inner)
+            | Ty::Iter(inner)
+            | Ty::Fn(inner) => none(inner),
             Ty::Res(ok, err) => none(ok) && none(err),
             Ty::Tuple(items) => items.iter().all(none),
             _ => true,

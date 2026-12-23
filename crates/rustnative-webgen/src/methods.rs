@@ -232,22 +232,25 @@ fn float_const(name: &str, f32: bool) -> Option<String> {
             return Some(exact.to_owned());
         }
     }
-    Some(match name {
-        "PI" => "Math.PI",
-        "E" => "Math.E",
-        "TAU" => "(2 * Math.PI)",
-        "SQRT_2" => "Math.SQRT2",
-        "LN_2" => "Math.LN2",
-        "LN_10" => "Math.LN10",
-        "INFINITY" => "Infinity",
-        "NEG_INFINITY" => "(-Infinity)",
-        "NAN" => "NaN",
-        "EPSILON" => "Number.EPSILON",
-        "MAX" => "Number.MAX_VALUE",
-        "MIN" => "(-Number.MAX_VALUE)",
-        "MIN_POSITIVE" => "2.2250738585072014e-308",
-        _ => return None,
-    }.to_owned())
+    Some(
+        match name {
+            "PI" => "Math.PI",
+            "E" => "Math.E",
+            "TAU" => "(2 * Math.PI)",
+            "SQRT_2" => "Math.SQRT2",
+            "LN_2" => "Math.LN2",
+            "LN_10" => "Math.LN10",
+            "INFINITY" => "Infinity",
+            "NEG_INFINITY" => "(-Infinity)",
+            "NAN" => "NaN",
+            "EPSILON" => "Number.EPSILON",
+            "MAX" => "Number.MAX_VALUE",
+            "MIN" => "(-Number.MAX_VALUE)",
+            "MIN_POSITIVE" => "2.2250738585072014e-308",
+            _ => return None,
+        }
+        .to_owned(),
+    )
 }
 
 /// Whether `expr` (a sort's key function or comparator) assigns to
@@ -275,14 +278,25 @@ fn writes_anything(expr: &syn::Expr) -> bool {
                 syn::Expr::MethodCall(call)
                     if matches!(
                         call.method.to_string().as_str(),
-                        "push" | "push_str" | "insert" | "pop" | "remove" | "clear" | "truncate" | "extend" | "set"
+                        "push"
+                            | "push_str"
+                            | "insert"
+                            | "pop"
+                            | "remove"
+                            | "clear"
+                            | "truncate"
+                            | "extend"
+                            | "set"
                     ) =>
                 {
                     self.0 = true;
                 }
                 syn::Expr::Macro(mac)
                     if mac.mac.path.segments.last().is_some_and(|segment| {
-                        matches!(segment.ident.to_string().as_str(), "print" | "println" | "eprint" | "eprintln")
+                        matches!(
+                            segment.ident.to_string().as_str(),
+                            "print" | "println" | "eprint" | "eprintln"
+                        )
                     }) =>
                 {
                     self.0 = true;
@@ -304,7 +318,9 @@ fn error_debug(ty: &Ty) -> Option<String> {
         Ty::Str => "((e) => rn.debugString(e, \"\\\"\"))".to_owned(),
         Ty::Char => "((e) => rn.debugString(e, \"'\"))".to_owned(),
         Ty::Int(_) | Ty::Bool => "String".to_owned(),
-        Ty::Float(f32) => format!("((e) => rn.debugFloat(e, {}))", if *f32 { "\"f32\"" } else { "\"f64\"" }),
+        Ty::Float(f32) => {
+            format!("((e) => rn.debugFloat(e, {}))", if *f32 { "\"f32\"" } else { "\"f64\"" })
+        }
         Ty::Unit => "(() => \"()\")".to_owned(),
         Ty::ParseError => "rn.debugError".to_owned(),
         _ => return None,
@@ -376,7 +392,10 @@ fn arguments_with(
             if !cx.fits(target, &borrow.ty) {
                 cx.error(syn::Error::new(
                     arg.span(),
-                    format!("this argument borrows a `{}` where a `{target}` is expected", borrow.ty),
+                    format!(
+                        "this argument borrows a `{}` where a `{target}` is expected",
+                        borrow.ty
+                    ),
                 ));
                 return Err(());
             }
@@ -465,13 +484,16 @@ impl Cx<'_> {
             }
             if name == "None" {
                 // `None::<T>` names its type.
-                let named = path.path.segments.last().and_then(|segment| match &segment.arguments {
-                    syn::PathArguments::AngleBracketed(args) => args.args.iter().find_map(|arg| match arg {
-                        syn::GenericArgument::Type(ty) => Some(self.module.read(ty)),
+                let named =
+                    path.path.segments.last().and_then(|segment| match &segment.arguments {
+                        syn::PathArguments::AngleBracketed(args) => {
+                            args.args.iter().find_map(|arg| match arg {
+                                syn::GenericArgument::Type(ty) => Some(self.module.read(ty)),
+                                _ => None,
+                            })
+                        }
                         _ => None,
-                    }),
-                    _ => None,
-                });
+                    });
                 let ty = match (named, expect) {
                     (Some(named), _) => Ty::Opt(Box::new(named)),
                     (None, Some(Ty::Opt(_))) => expect.cloned().unwrap_or(Ty::Unit),
@@ -673,7 +695,9 @@ impl Cx<'_> {
         if let Some(sig) = self.module.methods.get(&(owner.clone(), name.clone())).cloned() {
             let mut expected = Vec::new();
             match sig.receiver {
-                Some(crate::items::Receiver::Mut) => expected.push(Ty::Mut(Box::new(Ty::Adt(owner.clone())))),
+                Some(crate::items::Receiver::Mut) => {
+                    expected.push(Ty::Mut(Box::new(Ty::Adt(owner.clone()))));
+                }
                 Some(_) => expected.push(Ty::Adt(owner.clone())),
                 None => {}
             }
@@ -1416,7 +1440,11 @@ impl Cx<'_> {
                     let receiver = match sig.receiver {
                         Some(crate::items::Receiver::Mut) => {
                             if receiver.mutref.is_none() {
-                                return self.fail(span, &format!("`{adt}::{method}` on this"), "a `&mut self` method is called on a place");
+                                return self.fail(
+                                    span,
+                                    &format!("`{adt}::{method}` on this"),
+                                    "a `&mut self` method is called on a place",
+                                );
                             }
                             let over = Cx::cell(&receiver);
                             receiver.map(|_| over)
@@ -2300,7 +2328,10 @@ impl Cx<'_> {
                     return Ok(all.finish(format!("rn.it({taken})"), Ty::Iter(Box::new(element))));
                 }
                 if method == "iter_mut" {
-                    return Ok(all.finish(format!("rn.itMut({r})"), Ty::Iter(Box::new(Ty::Mut(Box::new(element))))));
+                    return Ok(all.finish(
+                        format!("rn.itMut({r})"),
+                        Ty::Iter(Box::new(Ty::Mut(Box::new(element)))),
+                    ));
                 }
                 all.finish(format!("rn.it({r})"), Ty::Iter(Box::new(element)))
             }
@@ -2369,7 +2400,9 @@ impl Cx<'_> {
                 let inner = produced.element().unwrap_or(Ty::Opaque("_".into()));
                 all.finish(format!("{it}.flatMap({f}, {option})"), iter(inner))
             }
-            "enumerate" => all.finish(format!("{it}.enumerate()"), iter(Ty::Tuple(vec![USIZE, element]))),
+            "enumerate" => {
+                all.finish(format!("{it}.enumerate()"), iter(Ty::Tuple(vec![USIZE, element])))
+            }
             "rev" => all.finish(format!("{it}.rev()"), iter(element)),
             "skip" | "take" | "step_by" => {
                 let (args, _) = arguments_once(self, &mut all, &mut call.args, &[USIZE])?;
