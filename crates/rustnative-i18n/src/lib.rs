@@ -32,8 +32,10 @@
 //! - **Messages** (`name = pattern`) may continue on indented lines, and
 //!   across blank lines followed by one. As in Fluent, the lines lose only
 //!   their common indentation: `a =`, `    one`, `        two` is
-//!   `one`, `    two`. Whitespace around a message or variant is trimmed,
-//!   but a string literal's is text: `{ " " }` at either end keeps a blank.
+//!   `one`, `    two`. Spaces and line ends around a message or variant
+//!   are trimmed, but a string literal's are text (`{ " " }` at either end
+//!   keeps a blank), and so is other whitespace: a no-break space or a tab
+//!   at the edge stays.
 //! - **Comments**: a `#` comment directly above a message is its
 //!   translator's context; `##` and `###` comments describe the file and
 //!   attach to nothing.
@@ -115,6 +117,10 @@ pub use plural::{PluralCategory, plural_categories, plural_category};
 /// How deep placeables may nest in selectors, and terms in terms.
 const MAX_DEPTH: usize = 32;
 
+/// What indents a line: Fluent's space, and the tab this subset also
+/// accepts. Other Unicode whitespace (a no-break space, U+3000) is text.
+const INDENT: [char; 2] = [' ', '\t'];
+
 /// The longest text a message or term may produce from its own text and
 /// terms.
 const MAX_EXPANSION: usize = 64 * 1024;
@@ -152,6 +158,9 @@ fn step(_: usize) {}
 pub enum Arg {
     /// A whole number: selects plural categories.
     Number(i64),
+    /// A whole number too large for [`Arg::Number`] (above `i64::MAX`):
+    /// selects plural categories and is written as a number, as it does.
+    Unsigned(u64),
     /// A decimal number shown with this many fraction digits: selects
     /// plural categories by CLDR's rules for them (in English `1` is `one`,
     /// `1.0` is `other`). It is rounded to its digits first, and the plural
@@ -165,6 +174,7 @@ impl fmt::Display for Arg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Number(value) => write!(f, "{value}"),
+            Self::Unsigned(value) => write!(f, "{value}"),
             Self::Decimal(value, digits) => write!(f, "{value:.*}", usize::from(*digits)),
             Self::Text(value) => f.write_str(value),
         }
@@ -190,19 +200,19 @@ macro_rules! number_from {
 
 number_from!(i8, i16, i32, u8, u16, u32);
 
-/// Integers that may not fit an `i64` are numbers when they do, and are
-/// shown as written when they do not.
-macro_rules! number_or_text_from {
-    ($($integer:ty),*) => {$(
-        impl From<$integer> for Arg {
-            fn from(value: $integer) -> Self {
-                i64::try_from(value).map_or_else(|_| Self::Text(value.to_string()), Self::Number)
-            }
-        }
-    )*};
+impl From<u64> for Arg {
+    /// [`Arg::Number`] when it fits an `i64`, [`Arg::Unsigned`] above.
+    fn from(value: u64) -> Self {
+        i64::try_from(value).map_or(Self::Unsigned(value), Self::Number)
+    }
 }
 
-number_or_text_from!(u64, usize);
+impl From<usize> for Arg {
+    /// As a `u64` (and shown as written on a target where it is wider).
+    fn from(value: usize) -> Self {
+        u64::try_from(value).map_or_else(|_| Self::Text(value.to_string()), Self::from)
+    }
+}
 
 impl From<f64> for Arg {
     /// A decimal with the fraction digits of its shortest form (`1.5` has
@@ -402,8 +412,10 @@ impl Parser<'_> {
         Err(ParseError { line: self.line, message: message.into() })
     }
 
+    /// Fluent's blank inside a placeable: spaces and line ends (and the
+    /// tab this subset also indents with), not a no-break space.
     fn skip_blank(&mut self) {
-        while self.peek().is_some_and(char::is_whitespace) {
+        while self.peek().is_some_and(|c| INDENT.contains(&c) || c == '\n') {
             self.bump();
         }
     }
@@ -422,8 +434,9 @@ impl Parser<'_> {
     /// Text and placeables, up to the end — or, in a variant, up to the
     /// line that starts the next variant or closes the selector.
     ///
-    /// Whitespace written around the pattern is trimmed, but a string
-    /// literal's is text (`{ " " }` keeps a blank), so trimming happens
+    /// Spaces and line ends written around the pattern are trimmed (only
+    /// those, as in Fluent: a no-break space is text), but a string
+    /// literal's are text (`{ " " }` keeps a blank), so trimming happens
     /// here, where the two are still told apart. Continuation lines lose
     /// their common indentation, in one pass at the end.
     fn pattern(&mut self, depth: usize, in_variant: bool) -> Result<Vec<Element>, ParseError> {
@@ -434,8 +447,8 @@ impl Parser<'_> {
         // the least indentation among them: Fluent removes only that much.
         let mut starts: Vec<(usize, usize, usize)> = Vec::new();
         let mut indent = usize::MAX;
-        // Whether anything but source whitespace has been read, and how
-        // many bytes at the end of `literal` are source whitespace.
+        // Whether anything but source blanks has been read, and how many
+        // bytes at the end of `literal` are source blanks.
         let mut begun = false;
         let mut blank_tail = 0;
         loop {
@@ -453,7 +466,7 @@ impl Parser<'_> {
                 }
                 Some('\n') => {
                     let next = self.rest().get(1..).unwrap_or_default();
-                    let text = next.trim_start_matches([' ', '\t']);
+                    let text = next.trim_start_matches(INDENT);
                     match text.chars().next() {
                         Some('[' | '*' | '}') if in_variant => break,
                         Some('[' | '*') => {
@@ -480,14 +493,21 @@ impl Parser<'_> {
                     if begun {
                         literal.push('\n');
                         blank_tail += 1;
+                    } else {
+                        // Before any text, a line's indentation is not text.
+                        while self.peek().is_some_and(|c| INDENT.contains(&c)) {
+                            self.bump();
+                        }
                     }
                 }
                 Some(character) => {
                     self.bump();
-                    if character.is_whitespace() {
+                    // Fluent's blank is U+0020: a no-break space or a tab
+                    // at the edge is text.
+                    if character == ' ' {
                         if begun {
                             literal.push(character);
-                            blank_tail += character.len_utf8();
+                            blank_tail += 1;
                         }
                     } else {
                         begun = true;
@@ -680,7 +700,7 @@ impl Parser<'_> {
             let Some(length) = line.find(']') else {
                 return self.error("a variant's `[` is never closed");
             };
-            let key = line.get(..length).unwrap_or_default().trim().to_owned();
+            let key = line.get(..length).unwrap_or_default().trim_matches(INDENT).to_owned();
             self.at += length + 1;
             if key.is_empty() {
                 return self.error(format!("`${selector}` has a variant with an empty key"));
@@ -722,7 +742,7 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
         let line = lines[index];
         let number = index + 1;
         index += 1;
-        let trimmed_line = line.trim();
+        let trimmed_line = line.trim_matches(INDENT);
         if trimmed_line.is_empty() {
             comment.clear();
             continue;
@@ -734,10 +754,10 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
             continue;
         }
         if let Some(text) = trimmed_line.strip_prefix('#') {
-            comment.push(text.trim().to_owned());
+            comment.push(text.trim_matches(' ').to_owned());
             continue;
         }
-        if line.starts_with(char::is_whitespace) {
+        if line.starts_with(INDENT) {
             errors.push(ParseError {
                 line: number,
                 message: "an indented line outside a message".into(),
@@ -754,18 +774,20 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
         // The value continues on indented lines (and a selector's closing
         // `}` on its own line), across blank lines followed by one; the
         // parser removes their common indentation.
-        let mut value: Vec<&str> = vec![first.trim()];
+        // Only spaces are cut from the text: a no-break space or a tab at
+        // either end is the translator's.
+        let mut value: Vec<&str> = vec![first.trim_matches(' ')];
         loop {
             let mut ahead = index;
-            while lines.get(ahead).is_some_and(|line| line.trim().is_empty()) {
+            while lines.get(ahead).is_some_and(|line| line.trim_matches(INDENT).is_empty()) {
                 ahead += 1;
             }
             let Some(next) = lines.get(ahead) else { break };
-            if !(next.starts_with(char::is_whitespace) || next.trim() == "}") {
+            if !(next.starts_with(INDENT) || next.trim_matches(INDENT) == "}") {
                 break;
             }
             value.extend(std::iter::repeat_n("", ahead - index));
-            value.push(next.trim_end());
+            value.push(next.trim_end_matches(' '));
             index = ahead + 1;
         }
         let name = name.trim();
@@ -1238,6 +1260,18 @@ impl<'a> Terms<'a> {
         measured
     }
 
+    /// Reports a chain too deep, named by the term it starts from (the
+    /// root of `stack`): `name`, where the limit was reached, may be a
+    /// short term that only a deep chain leads to.
+    fn too_deep(&mut self, name: &str, stack: &[&str]) {
+        let root = stack.first().copied().unwrap_or(name);
+        self.errors.push(if root == name {
+            format!("`-{name}` nests terms more than {MAX_DEPTH} deep")
+        } else {
+            format!("`-{root}` nests terms more than {MAX_DEPTH} deep (through `-{name}`)")
+        });
+    }
+
     /// The length and height of term `name`'s `pattern`.
     fn add_up(
         &mut self,
@@ -1254,8 +1288,7 @@ impl<'a> Terms<'a> {
                     // A term nested past the limit is refused without
                     // going deeper, so the recursion stays shallow.
                     if stack.len() >= MAX_DEPTH {
-                        self.errors
-                            .push(format!("`-{name}` nests terms more than {MAX_DEPTH} deep"));
+                        self.too_deep(name, stack);
                         return None;
                     }
                     let (inner_length, inner_height) = self.measure(inner, stack)?;
@@ -1267,7 +1300,7 @@ impl<'a> Terms<'a> {
             }
         }
         if height > MAX_DEPTH {
-            self.errors.push(format!("`-{name}` nests terms more than {MAX_DEPTH} deep"));
+            self.too_deep(name, stack);
             return None;
         }
         if length > MAX_EXPANSION {
@@ -1310,6 +1343,14 @@ impl Writer<'_> {
                 let value = *value as f64;
                 number(value, 0)
             }
+            (Arg::Unsigned(value), Some(number)) => {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "the host formats an f64; a count past 2^53 is not shown digit-exact"
+                )]
+                let value = *value as f64;
+                number(value, 0)
+            }
             (Arg::Decimal(value, digits), Some(number)) => {
                 number(rounded(*value, *digits).1, *digits)
             }
@@ -1326,6 +1367,13 @@ impl Writer<'_> {
                 .iter()
                 .position(|variant| variant.key.parse::<i64>().ok() == Some(*number))
                 .or_else(|| category(plural_category(self.locale, *number))),
+            Arg::Unsigned(number) => variants
+                .iter()
+                .position(|variant| variant.key.parse::<u64>().ok() == Some(*number))
+                .or_else(|| {
+                    let operands = plural::Operands::parse(&number.to_string())?;
+                    category(plural::category_of(self.locale, &operands))
+                }),
             Arg::Decimal(value, digits) => {
                 let (written, value) = rounded(*value, *digits);
                 variants

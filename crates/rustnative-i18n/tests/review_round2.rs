@@ -47,8 +47,8 @@ fn every_text_a_string_converts_from_is_an_arg() {
     assert_eq!(Arg::from('A'), text("A"));
 }
 
-// N5: integers of every width are numbers (one too large for `i64` is
-// shown as written), and a float shows its shortest digits.
+// N5: integers of every width are numbers (one above `i64::MAX` is
+// `Arg::Unsigned`), and a float shows its shortest digits.
 #[test]
 fn numbers_of_every_width_are_args() {
     assert_eq!(Arg::from(5_i8), Arg::Number(5));
@@ -56,7 +56,8 @@ fn numbers_of_every_width_are_args() {
     assert_eq!(Arg::from(5_u8), Arg::Number(5));
     assert_eq!(Arg::from(5_u16), Arg::Number(5));
     assert_eq!(Arg::from(5_u64), Arg::Number(5));
-    assert_eq!(Arg::from(u64::MAX), Arg::Text(u64::MAX.to_string()));
+    // Re-review 2's D3: past `i64::MAX` it is still a number.
+    assert_eq!(Arg::from(u64::MAX), Arg::Unsigned(u64::MAX));
     assert_eq!(Arg::from(usize::MAX).to_string(), usize::MAX.to_string());
     assert_eq!(Arg::from(1.5_f64), Arg::Decimal(1.5, 1));
     assert_eq!(Arg::from(2.0_f64), Arg::Decimal(2.0, 0));
