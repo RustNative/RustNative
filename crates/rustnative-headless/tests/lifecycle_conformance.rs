@@ -17,8 +17,8 @@
 use std::time::Duration;
 
 use rustnative_core::{
-    Component, ComponentContext, Event, Lifecycle, NavigationStack, Node, NodeId, Persisted, Route,
-    Size, Window,
+    Component, ComponentContext, Event, Lifecycle, NavigationStack, Node, NodeId, Persisted,
+    Router, Size, Window,
 };
 use rustnative_headless::{HeadlessApp, Query, STATE_FLUSH_DELAY};
 
@@ -79,9 +79,10 @@ impl Component for Notes {
                 }
             }
             Event::DeepLink { url } => {
-                if let Some(id) = Route::parse("/items/:id")
+                if let Some(id) = Router::new()
+                    .link("item", "/items/:id")
                     .ok()
-                    .and_then(|route| route.matches(rustnative_core::url_path(&url)))
+                    .and_then(|router| router.resolve_link(&url).map(|(_, params)| params))
                     .and_then(|params| params.param::<u32>("id"))
                 {
                     if let Some(stack) = &self.stack {

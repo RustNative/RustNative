@@ -271,16 +271,71 @@ impl WireInput {
 /// keys: a local key that could be read as something else (one with a
 /// `~`, or one starting with `#`, the form of a node without a key) is
 /// escaped with a leading `~` (`L3-RP10`).
+///
+/// A node read off a wire ([`WireNode::into_node`]) keeps the key it
+/// arrived under: `key_of` gives that key back unchanged, so a tree that
+/// makes a second trip, and an event a client sends about it, name each
+/// node exactly as the sender did (see [`arrived_key`]).
 #[must_use]
 pub fn key_of(id: NodeId) -> String {
+    if let Some(key) = id.wire_key() {
+        return key;
+    }
     let local = match id.local_key() {
-        Some(key) if key.contains('~') || key.starts_with('#') => format!("~{key}"),
-        Some(key) => key,
+        Some(key) => escaped(key),
         None => format!("#{}", id.get()),
     };
     match id.owner() {
         Some(owner) => format!("{}~{local}", owner.get()),
         None => local,
+    }
+}
+
+/// The key a node read off a wire arrived under, whatever component of the
+/// receiver's own it is mounted under: what a client names the node by in
+/// an event it sends back (`L3-RP10`, U37 fix round 1). `None` for a node
+/// with no key (one the receiver made itself, not read off a wire).
+///
+/// ```
+/// use rustnative_core::wire::{WireNode, arrived_key};
+/// use rustnative_core::Node;
+///
+/// // single-syntax: the example is about the key a node arrived under, not about writing a tree.
+/// let mut wire = WireNode::from_node(&Node::button("x", "X"));
+/// wire.key = "7~save".into(); // a server component's node
+/// let node = wire.into_node();
+/// assert_eq!(arrived_key(node.id()).as_deref(), Some("7~save"));
+/// assert_eq!(WireNode::from_node(&node).key, "7~save");
+/// ```
+#[must_use]
+pub fn arrived_key(id: NodeId) -> Option<String> {
+    id.wire_key().or_else(|| id.local_key().map(escaped))
+}
+
+/// A root node's local key as [`key_of`] writes it.
+fn escaped(key: String) -> String {
+    if needs_escape(&key) { format!("~{key}") } else { key }
+}
+
+/// Whether a local key could be read as a scoped or keyless one.
+fn needs_escape(key: &str) -> bool {
+    key.contains('~') || key.starts_with('#')
+}
+
+/// The identity a node read off a wire gets for `key`: a root key the
+/// sender wrote ([`key_of`]'s plain or escaped form) is the receiver's own
+/// key of that name, so a tree that makes the trip equals the one sent;
+/// any other key (a component's node, a node without a key, a form
+/// [`key_of`] never writes) gets an identity of its own that gives the key
+/// back. Neither is pinned (see `NodeId::from_key`).
+fn wire_id(key: &str) -> NodeId {
+    let own = match key.strip_prefix('~') {
+        Some(local) => needs_escape(local).then_some(local),
+        None => (!needs_escape(key)).then_some(key),
+    };
+    match own {
+        Some(local) => NodeId::from_wire(local, true),
+        None => NodeId::from_wire(key, false),
     }
 }
 
@@ -306,17 +361,40 @@ pub fn key_of(id: NodeId) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WireKeys {
     nodes: HashMap<String, NodeId>,
+    /// Each sent node's virtual elements, at any depth.
+    elements: std::collections::HashSet<(NodeId, NodeId)>,
 }
 
 impl WireKeys {
     /// The keys of `tree` and every node in it.
     #[must_use]
     pub fn of(tree: &Node) -> Self {
+        fn walk(
+            node: NodeId,
+            elements: &[crate::accessibility::VirtualElement],
+            into: &mut std::collections::HashSet<(NodeId, NodeId)>,
+        ) {
+            for element in elements {
+                into.insert((node, element.id()));
+                walk(node, element.info().elements(), into);
+            }
+        }
         let mut nodes = HashMap::new();
+        let mut elements = std::collections::HashSet::new();
         tree.visit(&mut |node, _, _| {
             nodes.insert(key_of(node.id()), node.id());
+            walk(node.id(), node.accessibility().elements(), &mut elements);
         });
-        Self { nodes }
+        Self { nodes, elements }
+    }
+
+    /// The virtual element `key` names on `node`, if the peer was sent a
+    /// node that exposes it (`L3-F33`): an element of another node, or one
+    /// no node has, names nothing, and nothing is interned.
+    #[must_use]
+    pub fn element(&self, node: NodeId, key: &str) -> Option<NodeId> {
+        let element = NodeId::lookup_key(key)?;
+        self.elements.contains(&(node, element)).then_some(element)
     }
 
     /// The node `key` names, if the peer was sent it.
@@ -414,7 +492,10 @@ impl WireNode {
     /// other kind becomes an empty native surface.
     #[must_use]
     pub fn into_node_allowing(self, foreign: &[&str]) -> Node {
-        let key = self.key.as_str();
+        // Built under a placeholder key, then given the key's own identity
+        // ([`wire_id`]): the constructors would intern, and pin, the key.
+        let key = "";
+        let id = wire_id(&self.key);
         let layout = self.layout;
         let mut node = match self.content {
             WireKind::Label { text } => Node::label_with_layout(key, text, layout),
@@ -470,6 +551,7 @@ impl WireNode {
             }
             node = node.with_accessibility(info);
         }
+        node.set_id(id);
         node = node.disabled(self.disabled).hidden(self.hidden);
         if (self.opacity - 1.0).abs() > f32::EPSILON {
             node = node.with_opacity(self.opacity);
@@ -484,7 +566,7 @@ impl WireNode {
             node = node.with_cursor(cursor);
         }
         if let Some(shared) = self.shared_id {
-            node = node.with_shared_id(shared);
+            node = node.with_shared_node(wire_id(&shared));
         }
         if !self.input.is_none() {
             node = node.with_input(self.input.interest());
@@ -531,6 +613,111 @@ mod tests {
         let back = through_json(&canvas).into_node();
         assert_eq!(back.input(), canvas.input());
         assert_eq!(back, canvas);
+    }
+
+    /// One server node of the round trip below: a root key, a component's
+    /// key, or no key at all.
+    fn server_id(owner: u64, key: &str) -> crate::identity::NodeId {
+        use crate::identity::{ComponentId, NodeId};
+        match owner {
+            0 => NodeId::from_key(key),
+            // A local part nobody interned: a node without a key.
+            1 => {
+                NodeId::from_raw_value(u128::from(u64::MAX - u64::try_from(key.len()).unwrap_or(0)))
+            }
+            owner => NodeId::scoped(ComponentId::from_raw(owner), NodeId::from_key(key)),
+        }
+    }
+
+    proptest::proptest! {
+        // U37 fix round 1 (H1): server tree, wire, client, event, and back:
+        // the client names every node by the key it arrived under, wherever
+        // the client mounts it, and the server finds the node it sent; a
+        // second trip changes nothing.
+        #[test]
+        fn every_node_sent_is_named_back_as_sent(
+            nodes in proptest::collection::vec((0u64..4, "[a~#7]{0,4}"), 1..8),
+        ) {
+            use crate::identity::{ComponentId, NodeId};
+            let mut seen = std::collections::HashSet::new();
+            let children: Vec<Node> = nodes
+                .iter()
+                .filter_map(|(owner, key)| {
+                    let id = server_id(*owner, key);
+                    seen.insert(key_of(id)).then(|| {
+                        let mut node = Node::button("x", "X");
+                        node.set_id(id);
+                        node
+                    })
+                })
+                .collect();
+            let server = Node::column("root", children);
+            let sent = WireNode::from_node(&server);
+            let keys = WireKeys::of(&server);
+            let client = through_json(&server).into_node();
+            proptest::prop_assert_eq!(&WireNode::from_node(&client), &sent, "a second trip");
+            proptest::prop_assert_eq!(&WireNode::from_node(&client).into_node(), &client);
+            let mut server_ids = Vec::new();
+            server.visit(&mut |node, _, _| server_ids.push(node.id()));
+            let mut client_ids = Vec::new();
+            client.visit(&mut |node, _, _| client_ids.push(node.id()));
+            for (server_id, client_id) in server_ids.into_iter().zip(client_ids) {
+                // Mounted under a component of the client's own, too.
+                let mounted = NodeId::scoped(ComponentId::from_raw(99), client_id);
+                for id in [client_id, mounted] {
+                    let key = arrived_key(id);
+                    proptest::prop_assert_eq!(
+                        key.as_deref().and_then(|key| keys.node(key)),
+                        Some(server_id)
+                    );
+                }
+            }
+        }
+    }
+
+    // U37 fix round 1 (M4): a tree off a wire pins nothing; its keys go
+    // once no tree holds them, like any rendered key.
+    #[test]
+    fn a_tree_off_a_wire_pins_none_of_its_keys() {
+        // A thread of its own: the interner is the thread's, and the sweeps
+        // below are counted from an empty one.
+        std::thread::spawn(|| {
+            use crate::identity::{KeyHolds, NodeId};
+            let answers = |tag: &str, rounds: usize| {
+                for round in 0..rounds {
+                    let children = (0..2_000)
+                        .map(|index| {
+                            let mut wire = WireNode::from_node(&Node::label("x", ""));
+                            // Half root keys, half a server component's.
+                            wire.key = if index % 2 == 0 {
+                                format!("{tag}-{round}-{index}")
+                            } else {
+                                format!("7~{tag}-{round}-{index}")
+                            };
+                            wire
+                        })
+                        .collect();
+                    let mut column = WireNode::from_node(&Node::column("list", []));
+                    column.content =
+                        WireKind::Column { style: ColumnStyle::default(), grid: None, children };
+                    let node = column.into_node();
+                    node.visit(&mut |child, _, _| {
+                        assert!(!child.id().is_pinned() || child.id().is_key("list"), "pinned");
+                    });
+                }
+            };
+            let before = NodeId::interned_keys();
+            answers("a", 5);
+            for _ in 0..3 {
+                KeyHolds::sweep();
+            }
+            answers("b", 6);
+            KeyHolds::sweep();
+            let grown = NodeId::interned_keys().saturating_sub(before);
+            assert!(grown < 12_100, "the first answers' keys stayed: {grown} keys");
+        })
+        .join()
+        .unwrap();
     }
 
     // L3-RP10 (P3)

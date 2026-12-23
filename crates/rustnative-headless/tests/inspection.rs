@@ -100,7 +100,9 @@ fn a_recorded_session_replays_deterministically_without_the_server() {
     assert_eq!(recording.http.len(), 1);
     assert_eq!(recording.inputs[0].at_ms, 0);
     assert_eq!(recording.inputs.last().unwrap().at_ms, 250, "virtual time is recorded");
-    assert_eq!(recording.final_state.values().next().unwrap()["greeting"], json!("Hello, Ada"));
+    let state = recording.final_state.values().next().unwrap();
+    assert_eq!(state["name"], json!("Ada"), "a revealed field's state");
+    assert_eq!(state["greeting"], json!("[redacted]"), "state the policy does not name");
 
     // The redacted input is dropped; the rest replays against the recorded
     // response, with no server.
@@ -108,7 +110,7 @@ fn a_recorded_session_replays_deterministically_without_the_server() {
     replayable.inputs.retain(|input| !serde_json::to_string(input).unwrap().contains("[redacted]"));
     let mut app = HeadlessApp::launch(window(), || Greeter::new(()));
     app.replay(&replayable).unwrap();
-    assert_eq!(app.inspected_state(), recording.final_state);
+    assert_eq!(recording.kept_state(app.inspected_state()), recording.final_state);
     assert!(app.find(&Query::text("Hello, Ada")).is_ok());
 }
 

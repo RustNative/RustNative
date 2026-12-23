@@ -177,6 +177,36 @@
 //! in `rustnative-windows`, the example, and application code unchanged
 //! across the internal reorganization.
 //!
+//! # Migration notes (2026-12, `U37`)
+//!
+//! Besides the notes in [`wire`], [`inspect`]'s recording module and the
+//! services module:
+//!
+//! - **New public fields** break a struct literal; build with the fields
+//!   named and `..` from an existing value, or match with `..`:
+//!   `dev::PanicSite::markup_column`, `inspect::RecordedHttp::body_withheld`,
+//!   and `inspect::Recording::revealed` and `dropped_inputs`.
+//! - **`Flags::apply_remote` replaces** the previous remote configuration
+//!   instead of merging into it: a key removed upstream falls back to its
+//!   compiled default. Send the whole configuration each time.
+//! - **Deep links** (U37 fix round 1): `Router::resolve` refuses a URL with
+//!   a scheme, and `url_path` is gone; route an `Event::DeepLink`
+//!   with `Router::resolve_link`, adding the routes it may open with
+//!   `Router::link`.
+//! - **Route parameters** (U37 fix round 1) are one segment on every
+//!   platform: a value with a `:`, ending in a dot or a space, or naming a
+//!   Windows device (`CON`, `nul.txt`) no longer matches or builds.
+//! - **Recordings** (U37 fix round 1) withhold every string of the final
+//!   state unless the policy reveals its key: compare a replayed state with
+//!   `Recording::kept_state(state)` rather than with `final_state` itself.
+//! - **Path grants** (U37 fix round 1) refuse a path through a link that
+//!   does not resolve (a dangling link), and through an entry the process
+//!   cannot read.
+//! - **Trees read off a wire** (U37 fix round 1) keep each node's wire key:
+//!   `wire::key_of` gives it back unchanged and `wire::arrived_key` names a
+//!   node the way its sender did, wherever it is mounted; their keys are
+//!   never pinned, so keep a key rather than an id across renders.
+//!
 //! # Documentation coverage
 //!
 //! Every public item — including individual struct fields and enum
@@ -468,7 +498,7 @@ pub use lifecycle::{Lifecycle, WindowLifecycle};
 pub use menu::{MenuBar, MenuItem};
 pub use navigation::{
     EntryId, NavigationCommand, NavigationEntry, NavigationStack, Navigator, Route, RouteError,
-    RouteParams, Router, url_path,
+    RouteParams, Router,
 };
 pub use node::{
     Button, Canvas, Children, ChildrenIter, Column, ControlNode, IntoChildren, Label, Node,

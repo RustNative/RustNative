@@ -1,8 +1,12 @@
 //! `docs/env-vars.md` lists every environment variable a framework library
 //! reads, under the file that reads it (`L3-F44`, indicator `L3.10.10`).
 //!
-//! The scan is textual: every `env::var(`, `env::var_os(`, and `env::vars(`
-//! in a library crate's `src`, outside test modules (a `#[cfg(test)]` or
+//! The scan is textual: every `env::var`, `env::var_os`, `env::vars`, and
+//! `env::vars_os` call (spaces and a turbofish allowed), every
+//! `use std::env::{var, …}` import (a call through it has no `env::` to
+//! find, so the import counts as a read of a computed name), and every
+//! `getenv` and `GetEnvironmentVariable*` call, in a library crate's `src`,
+//! outside test modules (a `#[cfg(test)]` or
 //! `#[cfg(all(test, …))]` module, inline — wherever it sits — or in its
 //! own file). A call with a
 //! literal name must have that name in a row for its file; a call with a
@@ -147,18 +151,72 @@ fn closing_line(lines: &[&str], start: usize) -> usize {
     lines.len()
 }
 
-/// The argument text of every environment read in `text`.
-fn reads(text: &str) -> Vec<String> {
+/// The functions that read the environment, after `env::` or alone (the
+/// operating system's own).
+const ENV_CALLS: [&str; 4] = ["var", "var_os", "vars", "vars_os"];
+const OS_CALLS: [&str; 4] =
+    ["getenv", "GetEnvironmentVariable", "GetEnvironmentVariableW", "GetEnvironmentVariableA"];
+
+/// The argument text of every environment read in `text` (U37 fix round 1:
+/// spaces, a turbofish, `vars_os`, imported functions, and the operating
+/// system's calls).
+fn reads(original: &str) -> Vec<String> {
+    let text: String = original.split_whitespace().collect::<Vec<_>>().join("");
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut found = Vec::new();
-    for call in ["env::var(", "env::var_os(", "env::vars("] {
-        let mut rest = text;
-        while let Some((_, after)) = rest.split_once(call) {
-            rest = after;
-            let argument = after.split_once(')').map_or(after, |(argument, _)| argument);
-            found.push(argument.trim().to_owned());
+    let mut at = 0;
+    while let Some(start) = text.get(at..).and_then(|rest| rest.find(|c: char| ident(c))) {
+        let start = at + start;
+        let rest = text.get(start..).unwrap_or_default();
+        let name: String = rest.chars().take_while(|&c| ident(c)).collect();
+        at = start + name.len();
+        let before = text.get(..start).unwrap_or_default();
+        let is_call = (before.ends_with("env::") && ENV_CALLS.contains(&name.as_str()))
+            || (OS_CALLS.contains(&name.as_str()) && !before.ends_with("fn"));
+        if !is_call {
+            continue;
+        }
+        let mut after = text.get(at..).unwrap_or_default();
+        if let Some(generic) = after.strip_prefix("::<") {
+            after = generic.split_once('>').map_or("", |(_, after)| after);
+        }
+        if let Some(arguments) = after.strip_prefix('(') {
+            let argument = arguments.split_once(')').map_or(arguments, |(argument, _)| argument);
+            found.push(argument.to_owned());
+        }
+    }
+    let spaced = original.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut rest = spaced.as_str();
+    while let Some((_, after)) = rest.split_once("use std::env::") {
+        rest = after;
+        let list = after.split_once(';').map_or(after, |(list, _)| list);
+        let items = list.trim_start_matches('{').trim_end_matches('}');
+        let named = |item: &str| item.split_whitespace().next().unwrap_or_default().to_owned();
+        if items.split(',').any(|item| ENV_CALLS.contains(&named(item).as_str())) {
+            found.push(format!("use std::env::{list}"));
         }
     }
     found
+}
+
+// U37 fix round 1 (review L2): the scan sees what the review found it
+// missed.
+#[test]
+fn the_scan_sees_every_form_of_read() {
+    let text = r#"
+        let a = std::env::var ::<&str>("A");
+        let b = env::vars_os();
+        use std::env::{var, args};
+        let c = unsafe { libc::getenv(name) };
+        let d = GetEnvironmentVariableW(w, buffer, 0);
+        let e = env :: var_os ( "E" );
+    "#;
+    let found = reads(text);
+    assert!(found.contains(&"\"A\"".to_owned()), "{found:?}");
+    assert!(found.contains(&"\"E\"".to_owned()), "{found:?}");
+    assert!(found.iter().any(|read| read.starts_with("use std::env::")), "{found:?}");
+    assert_eq!(found.len(), 6, "{found:?}");
+    assert_eq!(reads("let v = variable(\"X\"); fn getenv_like() {}"), Vec::<String>::new());
 }
 
 struct Row {

@@ -24,9 +24,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 fn the_core_fakes_keep_every_contract_they_offer() {
     let host = FakeServices::new(scratch("all"));
     for (name, suite) in SUITES {
-        let outcome = suite(&host);
-        let expected = if name == "work" { Outcome::Unsupported } else { Outcome::Passed };
-        assert_eq!(outcome, expected, "{name}");
+        assert_eq!(suite(&host), Outcome::Passed, "{name}");
     }
 }
 
@@ -44,6 +42,9 @@ fn a_host_without_a_service_is_unsupported_not_failed() {
     assert_eq!(services::state_store(&Bare), Outcome::Unsupported);
     assert_eq!(services::documents(&Bare), Outcome::Unsupported);
     assert_eq!(services::work(&Bare), Outcome::Unsupported);
+    assert_eq!(services::http(&Bare), Outcome::Unsupported);
+    assert_eq!(services::notifications(&Bare), Outcome::Unsupported);
+    assert_eq!(services::share(&Bare), Outcome::Unsupported);
 }
 
 /// Storage that forgets a removal: the suite must catch it.
@@ -73,4 +74,236 @@ fn the_storage_suite_catches_storage_that_forgets_a_removal() {
     }
     let caught = std::panic::catch_unwind(|| services::storage(&Broken));
     assert!(caught.is_err(), "the suite passed storage that never removes");
+}
+
+// U37 fix round 1 (review M5): every suite catches a host that breaks
+// one of its promises.
+
+/// A host of the fakes with one service replaced by a broken one.
+struct Broken(Services, FakeServices);
+
+impl ServiceHost for Broken {
+    fn services(&self) -> Services {
+        self.0.clone()
+    }
+    fn document_location(&self) -> Option<String> {
+        self.1.document_location()
+    }
+    fn http_origin(&self) -> Option<String> {
+        self.1.http_origin()
+    }
+    fn notifications_shown(&self) -> Option<Vec<(String, String)>> {
+        self.1.notifications_shown()
+    }
+    fn shares_shown(&self) -> Option<Vec<rustnative_core::services::ShareRequest>> {
+        self.1.shares_shown()
+    }
+}
+
+fn broken(name: &str, with: impl FnOnce(Services) -> Services) -> Broken {
+    let fakes = FakeServices::new(scratch(name));
+    Broken(with(fakes.services()), fakes)
+}
+
+fn catches(suite: fn(&Broken) -> Outcome, host: &Broken, what: &str) {
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| suite(host)));
+    assert!(caught.is_err(), "the suite passed {what}");
+}
+
+/// A clipboard that keeps only ASCII.
+struct AsciiClipboard(rustnative_core::MemoryClipboard);
+
+#[async_trait::async_trait]
+impl rustnative_core::services::ClipboardService for AsciiClipboard {
+    async fn read_text(&self) -> Result<Option<String>, ServiceError> {
+        self.0.read_text().await
+    }
+    async fn write_text(&self, value: String) -> Result<(), ServiceError> {
+        self.0.write_text(value.chars().filter(char::is_ascii).collect()).await
+    }
+}
+
+#[test]
+fn the_clipboard_suite_catches_a_clipboard_that_loses_text() {
+    let host = broken("clipboard", |services| {
+        services
+            .with_clipboard(Arc::new(AsciiClipboard(rustnative_core::MemoryClipboard::default())))
+    });
+    catches(services::clipboard, &host, "a clipboard that drops what is not ASCII");
+}
+
+/// Secure storage that never deletes.
+struct Undeletable(rustnative_core::product::MemorySecureStorage);
+
+impl rustnative_core::product::SecureStorage for Undeletable {
+    fn traits(&self) -> rustnative_core::product::SecureStorageTraits {
+        self.0.traits()
+    }
+    fn put(&self, name: &str, secret: &[u8]) -> Result<(), ServiceError> {
+        self.0.put(name, secret)
+    }
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.0.get(name)
+    }
+    fn delete(&self, _name: &str) -> Result<(), ServiceError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_secure_storage_suite_catches_secrets_that_are_never_deleted() {
+    let host = broken("secure", |services| {
+        services.with_secure_storage(Arc::new(Undeletable(
+            rustnative_core::product::MemorySecureStorage::default(),
+        )))
+    });
+    catches(services::secure_storage, &host, "secure storage that never deletes");
+}
+
+/// A state store that keeps the first value saved under a key.
+struct FirstOnly(rustnative_core::MemoryStateStore);
+
+impl rustnative_core::StateStore for FirstOnly {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.0.load(key)
+    }
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        if self.0.load(key)?.is_none() { self.0.save(key, value) } else { Ok(()) }
+    }
+    fn remove(&self, key: &str) -> Result<(), ServiceError> {
+        self.0.remove(key)
+    }
+}
+
+#[test]
+fn the_state_store_suite_catches_a_store_that_ignores_a_replacement() {
+    let host = broken("state", |services| {
+        services.with_state_store(Arc::new(FirstOnly(rustnative_core::MemoryStateStore::new())))
+    });
+    catches(services::state_store, &host, "a state store that keeps the first value");
+}
+
+/// Documents that are written once.
+struct WriteOnce;
+
+#[async_trait::async_trait]
+impl rustnative_core::services::DocumentService for WriteOnce {
+    async fn read(&self, location: String) -> Result<Vec<u8>, ServiceError> {
+        std::fs::read(location).map_err(|error| ServiceError::new(error.to_string()))
+    }
+    async fn write(&self, location: String, bytes: Vec<u8>) -> Result<(), ServiceError> {
+        if !std::path::Path::new(&location).exists() {
+            std::fs::write(location, bytes)
+                .map_err(|error| ServiceError::new(error.to_string()))?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn the_documents_suite_catches_documents_that_ignore_a_rewrite() {
+    let host = broken("documents", |services| services.with_documents(Arc::new(WriteOnce)));
+    #[expect(clippy::let_underscore_must_use, reason = "left by an earlier run, or not")]
+    let _ = std::fs::remove_file(host.document_location().unwrap());
+    catches(services::documents, &host, "documents written once");
+}
+
+/// Work that is never pending.
+struct Forgotten;
+
+impl rustnative_core::services::WorkScheduler for Forgotten {
+    fn schedule(
+        &self,
+        _name: &str,
+        _constraints: rustnative_core::services::WorkConstraints,
+    ) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn cancel(&self, _name: &str) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn is_pending(&self, _name: &str) -> bool {
+        false
+    }
+}
+
+#[test]
+fn the_work_suite_catches_work_that_is_never_scheduled() {
+    let host = broken("work", |services| services.with_work(Arc::new(Forgotten)));
+    catches(services::work, &host, "work that is never pending");
+}
+
+/// HTTP that drops the response's headers.
+struct Headerless;
+
+#[async_trait::async_trait]
+impl rustnative_core::HttpService for Headerless {
+    async fn execute(
+        &self,
+        request: rustnative_core::HttpRequest,
+    ) -> Result<rustnative_core::HttpResponse, ServiceError> {
+        let response = services::FixtureHttp.execute(request).await?;
+        Ok(rustnative_core::HttpResponse::new(
+            response.status(),
+            Vec::new(),
+            response.body_bytes().to_vec(),
+        ))
+    }
+}
+
+#[test]
+fn the_http_suite_catches_http_that_drops_headers() {
+    let host = broken("http", |services| services.with_http(Arc::new(Headerless)));
+    catches(services::http, &host, "HTTP that drops headers");
+}
+
+/// A system service that reports a notification posted and shows nothing.
+struct Silent;
+
+#[async_trait::async_trait]
+impl rustnative_core::SystemService for Silent {
+    async fn open_url(&self, _url: String) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    async fn notify(&self, _title: String, _body: String) -> Result<(), ServiceError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_notifications_suite_catches_notifications_that_are_never_shown() {
+    let host = broken("notifications", |services| services.with_system(Arc::new(Silent)));
+    catches(services::notifications, &host, "notifications that are never shown");
+}
+
+/// A share sheet that drops the subject.
+struct Subjectless(rustnative_headless::AnchoredShare);
+
+#[async_trait::async_trait]
+impl rustnative_core::services::ShareService for Subjectless {
+    async fn share(
+        &self,
+        mut request: rustnative_core::services::ShareRequest,
+    ) -> Result<(), ServiceError> {
+        request.subject = None;
+        self.0.share(request).await
+    }
+}
+
+#[test]
+fn the_share_suite_catches_a_share_sheet_that_changes_the_request() {
+    struct Host(Services, rustnative_headless::AnchoredShare);
+    impl ServiceHost for Host {
+        fn services(&self) -> Services {
+            self.0.clone()
+        }
+        fn shares_shown(&self) -> Option<Vec<rustnative_core::services::ShareRequest>> {
+            Some(self.1.shown())
+        }
+    }
+    let fakes = FakeServices::new(scratch("share"));
+    let shown = rustnative_headless::AnchoredShare::new();
+    let host = Host(fakes.services().with_share(Arc::new(Subjectless(shown.clone()))), shown);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| services::share(&host)));
+    assert!(caught.is_err(), "the suite passed a share sheet that drops the subject");
 }

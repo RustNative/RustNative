@@ -153,3 +153,140 @@ fn futures_lite_block_on<F: std::future::Future>(future: F) -> F::Output {
         }
     }
 }
+
+/// A form that keeps what is typed in its state, as most do: the field's
+/// text, what was submitted, a map keyed by it, and a parsed PIN.
+#[derive(Default)]
+struct Login {
+    password: String,
+    note: String,
+    submitted: Vec<String>,
+    by_name: std::collections::BTreeMap<String, u32>,
+    pin: u64,
+}
+
+impl Component for Login {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "form",
+            [
+                Node::text_input("password", self.password.clone()),
+                Node::text_input("note", self.note.clone()),
+                Node::text_input("pin", self.pin.to_string()),
+                Node::button("go", "Go"),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::TextChanged { target, value } if target.is_key("password") => {
+                self.password = value;
+            }
+            Event::TextChanged { target, value } if target.is_key("note") => self.note = value,
+            Event::TextChanged { target, value } if target.is_key("pin") => {
+                self.pin = value.parse().unwrap_or_default();
+            }
+            Event::Click { .. } => {
+                self.submitted.push(format!("sent: {}", self.password));
+                self.by_name.insert(self.password.clone(), 1);
+                self.password.clear();
+            }
+            _ => {}
+        }
+    }
+    fn inspect(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({
+            "password": self.password,
+            "note": self.note,
+            "submitted": self.submitted,
+            "by_name": self.by_name,
+            "pin": self.pin,
+        }))
+    }
+}
+
+// L3-F41, U37 fix round 1 (M3): what a form mirrors into its state is
+// withheld from the final state as from the input, and a replay is
+// compared on what was kept.
+#[test]
+fn a_recording_keeps_no_typed_text_in_its_final_state() {
+    let mut app = Application::new(Login::default(), Window::new("Login", Size::new(320, 200)));
+    app.start_recording(RecordingPolicy::default().reveal("note"));
+    let password = app.components().find_node(None, "password").unwrap();
+    let note = app.components().find_node(None, "note").unwrap();
+    let pin = app.components().find_node(None, "pin").unwrap();
+    let go = app.components().find_node(None, "go").unwrap();
+    app.dispatch(Event::TextChanged { target: password, value: MARKER.into() });
+    app.dispatch(Event::Click { target: go });
+    app.dispatch(Event::TextChanged { target: password, value: format!("{MARKER}-2") });
+    app.dispatch(Event::TextChanged { target: pin, value: "731904".into() });
+    app.dispatch(Event::TextChanged { target: note, value: "shown".into() });
+    let recording = app.stop_recording().unwrap();
+    let text = serde_json::to_string(&recording).unwrap();
+    assert!(!text.contains(MARKER) && !text.contains("731904"), "{text}");
+    assert!(text.contains("shown"), "a revealed field's text stays: {text}");
+    assert_eq!(
+        recording.kept_state(app.components().relative_states()),
+        recording.final_state,
+        "the live state matches on what was kept"
+    );
+}
+
+/// Answers every request with `status` and `headers`.
+struct Answer(u16, Vec<(String, String)>);
+
+#[async_trait::async_trait]
+impl HttpService for Answer {
+    async fn execute(&self, _request: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        Ok(HttpResponse::new(self.0, self.1.clone(), Vec::new()))
+    }
+}
+
+/// A scope's guarded HTTP service as a plain one.
+struct Through(rustnative_core::grant::Granted<dyn HttpService>);
+
+#[async_trait::async_trait]
+impl HttpService for Through {
+    async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        self.0.get().execute(request).await
+    }
+}
+
+// L3-F41, U37 fix round 1 (L1): credentials before the host, and a URL
+// an error names (a refused redirect's OAuth callback), stay off the tape.
+#[test]
+fn the_http_tape_keeps_no_userinfo_or_query_from_an_error() {
+    let tape = HttpTape::new();
+    let http = RecordingHttp::new(Arc::new(Answer(200, Vec::new())), tape.clone());
+    drop(futures_lite_block_on(
+        http.execute(HttpRequest::get(format!("https://user:{MARKER}@api.example.com/v1"))),
+    ));
+    let recorded = serde_json::to_string(&tape.take()).unwrap();
+    assert!(!recorded.contains(MARKER), "{recorded}");
+    assert!(recorded.contains("https://api.example.com/v1"), "{recorded}");
+
+    let callback = format!("myapp:callback?code={MARKER}");
+    let inner = Arc::new(Answer(302, vec![("Location".into(), callback)]));
+    let scoped = Services::default().with_http(inner).scoped(
+        rustnative_core::grant::GrantSet::none()
+            .with(rustnative_core::grant::Grant::Origins(vec!["https://auth.example".into()])),
+    );
+    let guarded = scoped.http().unwrap();
+    let tape = HttpTape::new();
+    let http = RecordingHttp::new(Arc::new(Through(guarded)), tape.clone());
+    let outcome =
+        futures_lite_block_on(http.execute(HttpRequest::get("https://auth.example/authorize")));
+    assert!(outcome.is_err(), "the redirect out of the grant is refused");
+    let recorded = serde_json::to_string(&tape.take()).unwrap();
+    assert!(!recorded.contains(MARKER), "{recorded}");
+    assert!(recorded.contains("myapp:callback?[redacted]"), "the error's kind stays: {recorded}");
+}

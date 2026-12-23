@@ -1218,8 +1218,10 @@ would be told with `in context,`.
 Every entry stays rendered, all but the top one `hidden`, so a screen
 pushed on top of another never rebuilds it. Tabs work the same way:
 `Node::tab_bar` is the system tab control, and each tab's content stays
-mounted. `Route`/`Router` turn paths (and `Event::DeepLink` URLs) into
-named routes with typed parameters.
+mounted. `Route`/`Router` turn paths into named routes with typed
+parameters. An `Event::DeepLink` URL goes through `Router::resolve_link`,
+which opens only routes added with `Router::link`: any web page or app can
+send a deep link, so internal routes stay out of its reach.
 
 State that should outlive the process is a `Persisted<T>`:
 

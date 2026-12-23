@@ -114,7 +114,15 @@ impl GrantSet {
 
 /// `path` with its links resolved as far as it exists (the deepest
 /// existing ancestor canonicalized, the rest appended), or `None` for a
-/// path without a root or with a `..` component.
+/// path without a root or with a `..` component, or one where something
+/// is there that cannot be resolved: a dangling link, or an entry this
+/// process cannot read (U37 fix round 1, `L3-F35`). Only names that do not
+/// exist yet are appended unresolved, and nothing below a name that does
+/// not exist can be a link.
+///
+/// This is a check, not a lock: a link made between the check and the open
+/// it guards is not seen. A caller that opens what an untrusted party can
+/// also write to should open first and check the opened file's final path.
 fn resolve(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     if !path.has_root() || path.components().any(|part| part == Component::ParentDir) {
@@ -123,6 +131,10 @@ fn resolve(path: &Path) -> Option<PathBuf> {
     for ancestor in path.ancestors() {
         if let Ok(resolved) = std::fs::canonicalize(ancestor) {
             return Some(resolved.join(path.strip_prefix(ancestor).ok()?));
+        }
+        match std::fs::symlink_metadata(ancestor) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
         }
     }
     Some(path.to_path_buf())
@@ -199,6 +211,35 @@ mod tests {
         }
         #[expect(clippy::let_underscore_must_use, reason = "best-effort cleanup")]
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    // L3-F35, U37 fix round 1 (M1): a dangling link inside the grant,
+    // pointing out of it, is refused, and so is any path through it.
+    #[test]
+    fn a_dangling_link_out_of_the_grant_is_refused() {
+        let root =
+            std::env::temp_dir().join(format!("rustnative-grant-dangle-{}", std::process::id()));
+        #[expect(clippy::let_underscore_must_use, reason = "left by an earlier run, or not")]
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::create_dir_all(root.join("outside")).unwrap();
+        let link = root.join("app").join("dangle");
+        let target = root.join("outside").join("planted");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+            // Making a link needs developer mode or elevation here.
+            #[expect(clippy::let_underscore_must_use, reason = "best-effort cleanup")]
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let grants = GrantSet::none().with(Grant::Paths(vec![root.join("app")]));
+        assert!(!grants.allows_path(&link), "a dangling link to {target:?}");
+        assert!(!grants.allows_path(&link.join("below")), "a path through it");
+        assert!(grants.allows_path(&root.join("app").join("new.json")), "a new name is fine");
+        #[expect(clippy::let_underscore_must_use, reason = "best-effort cleanup")]
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Follows redirects as the backends do for [`Redirects::Follow`],

@@ -12,8 +12,12 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use rustnative_core::services::{DocumentService, ServiceError, WorkConstraints};
-use rustnative_core::{Services, StateStore};
+use rustnative_core::services::{
+    DocumentService, ServiceError, ShareRequest, WorkConstraints, WorkScheduler,
+};
+use rustnative_core::{
+    HttpRequest, HttpResponse, HttpService, NodeId, Redirects, Services, StateStore, WindowId,
+};
 
 /// What a host offers the suites.
 pub trait ServiceHost {
@@ -29,6 +33,26 @@ pub trait ServiceHost {
     /// A document location the host may write and read back, if it has a
     /// document service.
     fn document_location(&self) -> Option<String> {
+        None
+    }
+
+    /// The origin (`scheme://host:port`) of a server the host's HTTP
+    /// service reaches that answers [`http`]'s fixture: `GET
+    /// /conformance/echo` with `200`, the header `x-conformance: yes` and
+    /// the body `hello`, and `GET /conformance/moved` with `302` to
+    /// `/conformance/echo`. `None`: the host has no such server.
+    fn http_origin(&self) -> Option<String> {
+        None
+    }
+
+    /// The notifications the host shows, oldest first (title, body), if it
+    /// can tell.
+    fn notifications_shown(&self) -> Option<Vec<(String, String)>> {
+        None
+    }
+
+    /// The share requests the host showed, oldest first, if it can tell.
+    fn shares_shown(&self) -> Option<Vec<ShareRequest>> {
         None
     }
 }
@@ -200,38 +224,135 @@ pub fn work<H: ServiceHost>(host: &H) -> Outcome {
     Outcome::Passed
 }
 
+/// HTTP (U37 fix round 1): against the host's fixture server
+/// ([`ServiceHost::http_origin`]), a response arrives with its status,
+/// headers, and body as the server sent them; a redirect is followed by
+/// default and handed back as it is under [`Redirects::Stop`].
+///
+/// # Panics
+///
+/// A promise is broken.
+pub fn http<H: ServiceHost>(host: &H) -> Outcome {
+    let services = host.services();
+    let (Some(http), Some(origin)) = (services.http(), host.http_origin()) else {
+        return Outcome::Unsupported;
+    };
+    let echo = format!("{origin}/conformance/echo");
+    let answer = ok(host.block_on(http.execute(HttpRequest::get(echo))), "GET echo");
+    assert_eq!(answer.status(), 200, "the status as sent");
+    assert!(
+        answer
+            .headers()
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("x-conformance") && value == "yes"),
+        "the headers as sent: {:?}",
+        answer.headers()
+    );
+    assert_eq!(answer.body_bytes(), b"hello", "the body as sent");
+    let moved = format!("{origin}/conformance/moved");
+    let followed = ok(host.block_on(http.execute(HttpRequest::get(moved.clone()))), "GET moved");
+    assert_eq!((followed.status(), followed.body_bytes()), (200, &b"hello"[..]), "followed");
+    let stopped = ok(
+        host.block_on(http.execute(HttpRequest::get(moved).redirects(Redirects::Stop))),
+        "GET moved, not following",
+    );
+    assert_eq!(stopped.status(), 302, "a redirect not followed is handed back");
+    Outcome::Passed
+}
+
+/// Notifications (U37 fix round 1): posting one succeeds, text that is not
+/// ASCII included, and a host that can tell shows exactly what was posted,
+/// in order.
+///
+/// # Panics
+///
+/// A promise is broken.
+pub fn notifications<H: ServiceHost>(host: &H) -> Outcome {
+    let services = host.services();
+    let Some(system) = services.system() else { return Outcome::Unsupported };
+    let posted = [("Saved", "Your note is saved."), ("Reminder — ✓", "two\nlines")];
+    let before = host.notifications_shown().map_or(0, |shown| shown.len());
+    for (title, body) in posted {
+        ok(host.block_on(system.notify(title.to_owned(), body.to_owned())), "notify");
+    }
+    if let Some(shown) = host.notifications_shown() {
+        let shown: Vec<(&str, &str)> = shown
+            .iter()
+            .skip(before)
+            .map(|(title, body)| (title.as_str(), body.as_str()))
+            .collect();
+        assert_eq!(shown, posted, "shown as posted, in order");
+    }
+    Outcome::Passed
+}
+
+/// Sharing (U37 fix round 1): a request naming its text, subject, URL, and
+/// source node is shown, and a host that can tell shows it unchanged.
+///
+/// # Panics
+///
+/// A promise is broken.
+pub fn share<H: ServiceHost>(host: &H) -> Outcome {
+    let services = host.services();
+    let Some(sharing) = services.share() else { return Outcome::Unsupported };
+    let request = ShareRequest::text("Look at this — ✓")
+        .subject("A note")
+        .url("https://example.com/notes/7")
+        .from_node(WindowId::PRIMARY, NodeId::from_key("rustnative.conformance.share"));
+    let before = host.shares_shown().map_or(0, |shown| shown.len());
+    ok(host.block_on(sharing.share(request.clone())), "share");
+    if let Some(shown) = host.shares_shown() {
+        assert_eq!(shown.get(before..), Some(&[request][..]), "shown as asked");
+    }
+    Outcome::Passed
+}
+
 /// A suite run against the core's fakes.
 pub type Suite = fn(&FakeServices) -> Outcome;
 
 /// Every suite, by name.
-pub const SUITES: [(&str, Suite); 6] = [
+pub const SUITES: [(&str, Suite); 9] = [
     ("storage", storage::<FakeServices>),
     ("clipboard", clipboard::<FakeServices>),
     ("secure_storage", secure_storage::<FakeServices>),
     ("state_store", state_store::<FakeServices>),
     ("documents", documents::<FakeServices>),
     ("work", work::<FakeServices>),
+    ("http", http::<FakeServices>),
+    ("notifications", notifications::<FakeServices>),
+    ("share", share::<FakeServices>),
 ];
 
 /// The core's in-memory fakes as a host: storage, clipboard, secure
-/// storage, persisted state, and documents in a scratch directory.
+/// storage, persisted state, documents in a scratch directory, background
+/// work ([`MemoryWork`]), HTTP against an in-process fixture
+/// ([`FixtureHttp`]), and the headless backend's notifications and share
+/// sheet.
 #[derive(Debug, Clone)]
 pub struct FakeServices {
     services: Services,
     directory: std::path::PathBuf,
+    system: rustnative_headless::RecordingSystem,
+    share: rustnative_headless::AnchoredShare,
 }
 
 impl FakeServices {
     /// The fakes, with documents under `directory`.
     #[must_use]
     pub fn new(directory: std::path::PathBuf) -> Self {
+        let system = rustnative_headless::RecordingSystem::new();
+        let share = rustnative_headless::AnchoredShare::new();
         let services = Services::default()
             .with_storage(Arc::new(rustnative_core::MemoryStorage::default()))
             .with_clipboard(Arc::new(rustnative_core::MemoryClipboard::default()))
             .with_secure_storage(Arc::new(rustnative_core::product::MemorySecureStorage::default()))
             .with_state_store(Arc::new(rustnative_core::MemoryStateStore::new()))
-            .with_documents(Arc::new(rustnative_core::services::FileDocuments));
-        Self { services, directory }
+            .with_documents(Arc::new(rustnative_core::services::FileDocuments))
+            .with_work(Arc::new(MemoryWork::default()))
+            .with_http(Arc::new(FixtureHttp))
+            .with_system(Arc::new(system.clone()))
+            .with_share(Arc::new(share.clone()));
+        Self { services, directory, system, share }
     }
 }
 
@@ -242,5 +363,84 @@ impl ServiceHost for FakeServices {
 
     fn document_location(&self) -> Option<String> {
         Some(self.directory.join("conformance.txt").display().to_string())
+    }
+
+    fn http_origin(&self) -> Option<String> {
+        Some(FixtureHttp::ORIGIN.to_owned())
+    }
+
+    fn notifications_shown(&self) -> Option<Vec<(String, String)>> {
+        Some(self.system.notifications())
+    }
+
+    fn shares_shown(&self) -> Option<Vec<ShareRequest>> {
+        Some(self.share.shown())
+    }
+}
+
+/// Background work held in memory: what [`work`] runs against where no
+/// backend schedules work.
+#[derive(Debug, Default)]
+pub struct MemoryWork {
+    pending: std::sync::Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl WorkScheduler for MemoryWork {
+    fn schedule(&self, name: &str, _constraints: WorkConstraints) -> Result<(), ServiceError> {
+        self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.into());
+        Ok(())
+    }
+
+    fn cancel(&self, name: &str) -> Result<(), ServiceError> {
+        self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(name);
+        Ok(())
+    }
+
+    fn is_pending(&self, name: &str) -> bool {
+        self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(name)
+    }
+}
+
+/// An HTTP service that answers [`http`]'s fixture in process, following
+/// redirects by [`Redirects::Follow`]'s rules as a backend does.
+#[derive(Debug, Clone, Copy)]
+pub struct FixtureHttp;
+
+impl FixtureHttp {
+    /// The origin it answers for.
+    pub const ORIGIN: &'static str = "http://conformance.invalid";
+
+    fn answer(url: &str) -> HttpResponse {
+        match url.strip_prefix(Self::ORIGIN) {
+            Some("/conformance/echo") => HttpResponse::new(
+                200,
+                vec![("x-conformance".into(), "yes".into())],
+                b"hello".to_vec(),
+            ),
+            Some("/conformance/moved") => HttpResponse::new(
+                302,
+                vec![("Location".into(), "/conformance/echo".into())],
+                Vec::new(),
+            ),
+            _ => HttpResponse::new(404, Vec::new(), Vec::new()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpService for FixtureHttp {
+    async fn execute(&self, mut request: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        for _ in 0..=HttpRequest::MAX_REDIRECTS {
+            let response = Self::answer(request.url());
+            let next = match request.redirect_policy() {
+                Redirects::Stop => None,
+                _ => request.redirected(&response),
+            };
+            match next {
+                Some(next) => request = next?,
+                None => return Ok(response),
+            }
+        }
+        Err(ServiceError::new("too many redirects"))
     }
 }

@@ -113,8 +113,18 @@ thread_local! {
 /// - **Lookups never grow it.** [`NodeId::lookup_key`] and
 ///   [`NodeId::is_key`] read the table without adding to it, for a key that
 ///   may name no node.
+/// - **Keys read off a wire live apart, and are never pinned (U37 fix
+///   round 1).** A wire key that is not a plain root key (a component's
+///   node, `owner~key`, or a node without a key, `#n`) gets an id in a
+///   namespace of its own, so it never aliases a key the receiver's code
+///   wrote and [`crate::wire::key_of`] gives back exactly the key it arrived
+///   under. Every key `into_node` interns is unpinned whether or not a
+///   render is running: a tree off a wire costs what is mounted, like a
+///   rendered one, never the table for good.
 struct KeyInterner {
     ids: HashMap<Rc<str>, u64>,
+    /// Keys read off a wire that are not plain root keys (see above).
+    wire_ids: HashMap<Rc<str>, u64>,
     /// Every interned key by id — what lets a diagnostic (a golden file,
     /// the inspector, a failed test query) name a node by the key its
     /// author wrote rather than by a number.
@@ -137,6 +147,8 @@ struct KeyEntry {
     seen: u64,
     /// Interned at least once outside a render: kept for good.
     pinned: bool,
+    /// In `wire_ids` rather than `ids`.
+    wire: bool,
 }
 
 /// The table never sweeps below this many keys: a sweep costs the table,
@@ -147,6 +159,7 @@ impl KeyInterner {
     fn new() -> Self {
         Self {
             ids: HashMap::new(),
+            wire_ids: HashMap::new(),
             entries: HashMap::new(),
             next: 0,
             epoch: 0,
@@ -155,15 +168,20 @@ impl KeyInterner {
         }
     }
 
+    fn intern(&mut self, key: &str) -> u64 {
+        let pinned = self.rendering == 0;
+        self.intern_in(key, false, pinned)
+    }
+
     #[allow(
         clippy::expect_used,
         reason = "the standards audit's P1.20 finding requires an identity allocator to fail loudly on \
     /// exhaustion rather than silently wrap and reuse a live id; there is no caller that \
     /// could act on a `Result` here"
     )]
-    fn intern(&mut self, key: &str) -> u64 {
-        let pinned = self.rendering == 0;
-        if let Some(&id) = self.ids.get(key) {
+    fn intern_in(&mut self, key: &str, wire: bool, pinned: bool) -> u64 {
+        let ids = if wire { &mut self.wire_ids } else { &mut self.ids };
+        if let Some(&id) = ids.get(key) {
             if let Some(entry) = self.entries.get_mut(&id) {
                 entry.seen = self.epoch;
                 entry.pinned |= pinned;
@@ -179,8 +197,8 @@ impl KeyInterner {
              `NodeId::from_key` for the identity model this interner backs.",
         );
         let key: Rc<str> = key.into();
-        self.ids.insert(Rc::clone(&key), id);
-        self.entries.insert(id, KeyEntry { key, holds: 0, seen: self.epoch, pinned });
+        ids.insert(Rc::clone(&key), id);
+        self.entries.insert(id, KeyEntry { key, holds: 0, seen: self.epoch, pinned, wire });
         id
     }
 
@@ -216,11 +234,11 @@ impl KeyInterner {
         if self.entries.len() < self.sweep_at {
             return;
         }
-        let ids = &mut self.ids;
+        let (ids, wire_ids) = (&mut self.ids, &mut self.wire_ids);
         self.entries.retain(|_, entry| {
             let keep = entry.pinned || entry.holds > 0 || entry.seen + 1 >= epoch;
             if !keep {
-                ids.remove(&entry.key);
+                if entry.wire { &mut *wire_ids } else { &mut *ids }.remove(&entry.key);
             }
             keep
         });
@@ -229,6 +247,7 @@ impl KeyInterner {
         // sweep's threshold does not need (F-8).
         self.entries.shrink_to(self.sweep_at);
         self.ids.shrink_to(self.sweep_at);
+        self.wire_ids.shrink_to(self.sweep_at);
     }
 }
 
@@ -339,6 +358,39 @@ impl NodeId {
     pub fn from_key(key: &str) -> Self {
         let interned = KEY_INTERNER.with(|interner| interner.borrow_mut().intern(key));
         Self(u128::from(interned))
+    }
+
+    /// The id of `key` read off a wire (`crate::wire`): a plain or escaped
+    /// root key is the receiver's own key, unpinned; any other key gets an
+    /// id of its own namespace, which [`Self::wire_key`] gives back. Never
+    /// pinned (see `KeyInterner`).
+    pub(crate) fn from_wire(key: &str, own: bool) -> Self {
+        let interned =
+            KEY_INTERNER.with(|interner| interner.borrow_mut().intern_in(key, !own, false));
+        Self(u128::from(interned))
+    }
+
+    /// Whether this node's key is pinned (kept for good).
+    #[cfg(test)]
+    pub(crate) fn is_pinned(self) -> bool {
+        let local = self.local_part();
+        KEY_INTERNER.with(|interner| {
+            interner.borrow().entries.get(&local).is_some_and(|entry| entry.pinned)
+        })
+    }
+
+    /// The wire key this node arrived under, for a node read off a wire
+    /// under a key that is not a root key (see [`Self::from_wire`]).
+    pub(crate) fn wire_key(self) -> Option<String> {
+        let local = self.local_part();
+        KEY_INTERNER.with(|interner| {
+            let interner = interner.borrow();
+            interner
+                .entries
+                .get(&local)
+                .filter(|entry| entry.wire)
+                .map(|entry| entry.key.to_string())
+        })
     }
 
     /// The id `key` has on this thread, if it has one, without interning

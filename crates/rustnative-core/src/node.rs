@@ -1148,8 +1148,14 @@ impl Node {
     /// assert_eq!(markup, thumbnail);
     /// ```
     #[must_use]
-    pub fn with_shared_id(mut self, shared: impl AsRef<str>) -> Self {
-        let shared = NodeId::from_key(shared.as_ref());
+    pub fn with_shared_id(self, shared: impl AsRef<str>) -> Self {
+        self.with_shared_node(NodeId::from_key(shared.as_ref()))
+    }
+
+    /// [`Node::with_shared_id`] with an identity already made (a tree read
+    /// off a wire, `crate::wire`).
+    #[must_use]
+    pub(crate) fn with_shared_node(mut self, shared: NodeId) -> Self {
         match &mut self {
             Self::Label(node) => node.shared_id = Some(shared),
             Self::Button(node) => node.shared_id = Some(shared),

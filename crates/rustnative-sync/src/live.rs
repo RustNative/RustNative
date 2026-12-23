@@ -147,29 +147,38 @@ fn action_name(action: &rustnative_core::AccessibleAction) -> Option<&'static st
 
 impl WireEvent {
     /// The wire form of a client event, for the events the mode carries.
+    /// A target is named by the key its node arrived under
+    /// ([`rustnative_core::wire::arrived_key`]), whatever component of the
+    /// client's it is mounted under, so the server finds the node it sent;
+    /// `None` for a target that did not come off the wire.
     #[must_use]
     pub fn from_event(event: &Event) -> Option<Self> {
-        let key = |id: rustnative_core::NodeId| rustnative_core::wire::key_of(id);
+        let key = |id: &rustnative_core::NodeId| rustnative_core::wire::arrived_key(*id);
         Some(match event {
-            Event::Click { target } => Self::Click { target: key(*target) },
+            Event::Click { target } => Self::Click { target: key(target)? },
             Event::TextChanged { target, value } => {
-                Self::TextChanged { target: key(*target), value: value.clone() }
+                Self::TextChanged { target: key(target)?, value: value.clone() }
             }
-            Event::Toggled { target, on } => Self::Toggled { target: key(*target), on: *on },
+            Event::Toggled { target, on } => Self::Toggled { target: key(target)?, on: *on },
             Event::ValueChanged { target, value } => {
-                Self::ValueChanged { target: key(*target), value: *value }
+                Self::ValueChanged { target: key(target)?, value: *value }
             }
             Event::VisibleRangeChanged { target, range } => Self::VisibleRangeChanged {
-                target: key(*target),
+                target: key(target)?,
                 first: range.first,
                 last_exclusive: range.last_exclusive,
             },
-            Event::KeyDown { target, key: code, modifiers } => {
-                Self::KeyDown { target: target.map(key), key: *code, modifiers: *modifiers }
-            }
+            Event::KeyDown { target, key: code, modifiers } => Self::KeyDown {
+                target: match target {
+                    Some(target) => Some(key(target)?),
+                    None => None,
+                },
+                key: *code,
+                modifiers: *modifiers,
+            },
             Event::AccessibilityAction { target, element: Some(element), action } => {
                 Self::AccessibilityAction {
-                    target: key(*target),
+                    target: key(target)?,
                     element: element.local_key()?,
                     action: action_name(action)?.to_owned(),
                 }
@@ -220,13 +229,15 @@ impl WireEvent {
                 };
                 Event::KeyDown { target, key, modifiers }
             }
-            Self::AccessibilityAction { target, element, action } => Event::AccessibilityAction {
-                target: node(&target)?,
-                // A virtual element's id is its key, unscoped; a key no
-                // node was ever given names no element.
-                element: Some(rustnative_core::NodeId::lookup_key(&element)?),
-                action: action_from_name(&action)?,
-            },
+            Self::AccessibilityAction { target, element, action } => {
+                let target = node(&target)?;
+                Event::AccessibilityAction {
+                    target,
+                    // Only an element the target was sent with.
+                    element: Some(keys.element(target, &element)?),
+                    action: action_from_name(&action)?,
+                }
+            }
         })
     }
 }
@@ -760,9 +771,11 @@ fn run_session<A: LiveApp>(
         reason = "a render error is kept in the tree's `last_render_error`, which the snapshot reports"
     )]
     let _ = tree.render();
-    // The keys of the tree last sent (at first, the one about to be): what
-    // an event from the client may name. Kept across a reconnect, so an
-    // event the client resends still finds its node.
+    // The keys of the session's current tree (at first, the one about to be
+    // sent): what an event from the client may name. Rebuilt whenever the
+    // view changes, attached or not, so an event a reconnecting client
+    // resends against a tree it saw before the change finds only the nodes
+    // still there.
     let mut keyed = tree.view();
     let mut keys = WireKeys::of(&keyed);
     let mut outbound: Option<async_mpsc::UnboundedSender<ServerFrame>> = None;

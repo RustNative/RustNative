@@ -14,7 +14,7 @@ use std::sync::Arc;
 use rustnative_core::{
     Application, Component, ComponentContext, Event, Lifecycle, MemoryStateStore,
     NavigationCommand, NavigationStack, Navigator, Node, NodeId, Persisted, Router, Services, Size,
-    StateStore, Window, url_path,
+    StateStore, Window,
 };
 
 // ---------------------------------------------------------------------
@@ -93,7 +93,7 @@ impl Component for App {
             mounts,
             links: Rc::default(),
             router: Router::new()
-                .route("details", "/details")
+                .link("details", "/details")
                 .and_then(|router| router.route("home", "/"))
                 .expect("valid routes"),
         }
@@ -127,7 +127,7 @@ impl Component for App {
     fn update(&mut self, event: Event) {
         if let Event::DeepLink { url } = event {
             self.links.borrow_mut().push(url.clone());
-            if let Some((name, _)) = self.router.resolve(url_path(&url)) {
+            if let Some((name, _)) = self.router.resolve_link(&url) {
                 self.stack.push(name.to_owned());
             }
         }

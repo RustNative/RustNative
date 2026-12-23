@@ -445,6 +445,17 @@ pub mod host {
                 .and_then(Value::as_u64)
                 .and_then(|status| u16::try_from(status).ok())
                 .unwrap_or(0);
+            // A browser answers a redirect it was told not to follow with an
+            // opaque response (status 0, no `Location`), so a scoped
+            // request, which follows redirects itself to check each hop
+            // against its grant, cannot follow it here: say so rather than
+            // hand back an empty success (U37 fix round 1, review L6).
+            if status == 0 && request.redirect_policy() == rustnative_core::Redirects::Stop {
+                return Err(ServiceError::new(
+                    "the server redirected, and a browser does not expose where to; a request \
+                     scoped to granted origins cannot follow it here",
+                ));
+            }
             let body =
                 answer.get("body").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
             let headers = answer

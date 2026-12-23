@@ -102,7 +102,7 @@ fn replays_the_recorded_greeting() {
   ],
   "final_state": {
     "": {
-      "greeting": "Hello, Ada",
+      "greeting": "[redacted]",
       "loads": 1,
       "name": "Ada"
     }
@@ -118,5 +118,5 @@ fn replays_the_recorded_greeting() {
         || support::Greeter::new(()),
     );
     app.replay(&recording).expect("the recording replays");
-    assert_eq!(app.inspected_state(), recording.final_state);
+    assert_eq!(recording.kept_state(app.inspected_state()), recording.final_state);
 }

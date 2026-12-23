@@ -14,6 +14,19 @@
 //!   its trees sent to the client, events back, reconnection and draining.
 //! - [`device`]: device desired and reported state, and messaging with
 //!   stated delivery guarantees (an in-process broker and MQTT 3.1.1).
+//!
+//! # Migration notes (2026-12, `U37`)
+//!
+//! - `live::WireEvent::into_event` takes the [`rustnative_core::wire::WireKeys`]
+//!   of the tree the session sent, and resolves the target (and an
+//!   accessibility action's element, on that target only) against it; a
+//!   key the peer was not sent names nothing. Build them with
+//!   `WireKeys::of(&tree)`.
+//! - A browser's host facts (`HostFacts`) name nodes by the same keys:
+//!   sizes reported for a node the session did not send are ignored.
+//! - `live::WireEvent::from_event` names a target by the key its node
+//!   arrived under ([`rustnative_core::wire::arrived_key`]), and returns
+//!   `None` for a target that did not come off the wire (U37 fix round 1).
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

@@ -12,9 +12,13 @@
 //! A recording keeps only what it was told to (`L3-F41`): the text a
 //! person typed into a field, character keystrokes, and pasted text are
 //! withheld unless the field's key is one the [`RecordingPolicy`]
-//! reveals; anything this format does not replay is kept by its kind
-//! alone; the HTTP tape keeps no query string and no body unless made
-//! [`HttpTape::with_bodies`]; and both stop growing at a limit
+//! reveals, and so is every string of the application's own state when
+//! recording stops unless the policy reveals its key
+//! ([`Recording::final_state`], compared with [`Recording::kept_state`]);
+//! anything this format does not replay is kept by its kind alone; the
+//! HTTP tape keeps no query string, no credentials, and no body unless
+//! made [`HttpTape::with_bodies`], and an error's text keeps no query
+//! either; and both stop growing at a limit
 //! ([`MAX_RECORDED_INPUTS`], [`MAX_RECORDED_EXCHANGES`]).
 //!
 //! Migration (2026-12, `U37`): [`Application::start_recording`] takes a
@@ -276,6 +280,11 @@ pub struct Recording {
     pub dropped_inputs: u64,
     /// Each inspectable component's state when recording stopped, by key
     /// path relative to the root (see [`ComponentTree::relative_states`]).
+    /// Every string reads `"[redacted]"` unless its map key is one the
+    /// policy reveals, as does a number or a map key holding text typed
+    /// into a field the policy did not reveal (the key then reads
+    /// `"[redacted]<n>"`, its value too): compare a state with
+    /// [`Self::kept_state`] (U37 fix round 1).
     pub final_state: BTreeMap<String, serde_json::Value>,
 }
 
@@ -403,6 +412,22 @@ impl Recording {
         }))
     }
 
+    /// `state` with what this recording withheld from its final state
+    /// withheld the same way, to compare with [`Self::final_state`]: a
+    /// replay can only be checked against what was kept.
+    #[must_use]
+    pub fn kept_state(
+        &self,
+        mut state: BTreeMap<String, serde_json::Value>,
+    ) -> BTreeMap<String, serde_json::Value> {
+        for (path, value) in &mut state {
+            if let Some(recorded) = self.final_state.get(path) {
+                mask(value, recorded);
+            }
+        }
+        state
+    }
+
     fn is_redacted(&self, key: &str) -> bool {
         let matches =
             |patterns: &[String]| patterns.iter().any(|pattern| key.contains(pattern.as_str()));
@@ -439,10 +464,42 @@ fn {name}() {{
         || {launch},
     );
     app.replay(&recording).expect("the recording replays");
-    assert_eq!(app.inspected_state(), recording.final_state);
+    assert_eq!(recording.kept_state(app.inspected_state()), recording.final_state);
 }}
 "#
         )
+    }
+}
+
+/// Withholds in `value` what `recorded` withheld (see
+/// [`Recording::kept_state`]).
+fn mask(value: &mut serde_json::Value, recorded: &serde_json::Value) {
+    use serde_json::Value;
+    match (value, recorded) {
+        (value, Value::String(text)) if text == REDACTED => *value = Value::String(text.clone()),
+        (Value::Array(items), Value::Array(kept)) => {
+            for (item, kept) in items.iter_mut().zip(kept) {
+                mask(item, kept);
+            }
+        }
+        (Value::Object(map), Value::Object(kept)) => {
+            let withheld: Vec<&String> =
+                kept.keys().filter(|key| key.starts_with(REDACTED)).collect();
+            let unkept: Vec<String> =
+                map.keys().filter(|key| !kept.contains_key(*key)).cloned().collect();
+            if !withheld.is_empty() && unkept.len() == withheld.len() {
+                for (key, name) in unkept.iter().zip(&withheld) {
+                    map.remove(key);
+                    map.insert((*name).clone(), Value::String(REDACTED.to_owned()));
+                }
+            }
+            for (key, item) in map.iter_mut() {
+                if let Some(kept) = kept.get(key) {
+                    mask(item, kept);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -468,19 +525,87 @@ pub(crate) struct Recorder {
     policy: RecordingPolicy,
     inputs: Vec<RecordedInput>,
     dropped: u64,
+    /// What was typed into a field not revealed, kept only to withhold it
+    /// from the final state: a hash of every value (never the text itself,
+    /// so this costs one word an input), and each field's latest value.
+    typed: std::collections::HashSet<u64>,
+    latest: BTreeMap<String, String>,
+    hasher: std::collections::hash_map::RandomState,
 }
 
 impl Recorder {
-    pub(crate) const fn new(started: Duration, policy: RecordingPolicy) -> Self {
-        Self { started, policy, inputs: Vec::new(), dropped: 0 }
+    pub(crate) fn new(started: Duration, policy: RecordingPolicy) -> Self {
+        Self {
+            started,
+            policy,
+            inputs: Vec::new(),
+            dropped: 0,
+            typed: std::collections::HashSet::new(),
+            latest: BTreeMap::new(),
+            hasher: std::collections::hash_map::RandomState::new(),
+        }
     }
 
     fn reveals(&self, node: Option<&NodeRef>) -> bool {
         node.is_some_and(|node| self.policy.reveals(&node.key))
     }
 
-    fn redacted(&self, node: Option<&NodeRef>, text: &str) -> String {
-        if self.reveals(node) { text.to_owned() } else { REDACTED.to_owned() }
+    fn redacted(&mut self, node: Option<&NodeRef>, text: &str) -> String {
+        if self.reveals(node) {
+            return text.to_owned();
+        }
+        if !text.is_empty() {
+            use std::hash::BuildHasher as _;
+            self.typed.insert(self.hasher.hash_one(text));
+            let field = node.map(|node| format!("{}/{}", node.component, node.key));
+            self.latest.insert(field.unwrap_or_default(), text.to_owned());
+        }
+        REDACTED.to_owned()
+    }
+
+    /// Whether `text` is, or holds, what was typed into a field not
+    /// revealed: one such value, or one holding a field's latest.
+    fn typed_into(&self, text: &str) -> bool {
+        use std::hash::BuildHasher as _;
+        !text.is_empty()
+            && (self.typed.contains(&self.hasher.hash_one(text))
+                || self.latest.values().any(|typed| text.contains(typed.as_str())))
+    }
+
+    /// Withholds from the state `value`, found under the map key `under`,
+    /// what may hold typed text: every string unless `under` is a key the
+    /// policy reveals (state mirrors what was typed under names of its
+    /// own, so only a string the policy names is known not to), a number
+    /// that was typed into a field not revealed (a parsed PIN), and a map
+    /// key that holds typed text ([`Self::typed_into`]).
+    fn withhold(&self, value: &mut serde_json::Value, under: Option<&str>) {
+        use serde_json::Value;
+        let withheld = match &*value {
+            Value::String(_) => !under.is_some_and(|key| self.policy.reveals(key)),
+            Value::Number(number) => self.typed_into(&number.to_string()),
+            _ => false,
+        };
+        if withheld {
+            *value = Value::String(REDACTED.to_owned());
+            return;
+        }
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(|item| self.withhold(item, under)),
+            Value::Object(map) => {
+                for (index, (key, mut item)) in std::mem::take(map).into_iter().enumerate() {
+                    if self.typed_into(&key) {
+                        map.insert(
+                            format!("{REDACTED}{index}"),
+                            Value::String(REDACTED.to_owned()),
+                        );
+                    } else {
+                        self.withhold(&mut item, Some(&key));
+                        map.insert(key, item);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// A key event: a character into a field not revealed is withheld.
@@ -550,8 +675,11 @@ impl Recorder {
     pub(crate) fn finish(
         self,
         http: Vec<RecordedHttp>,
-        final_state: BTreeMap<String, serde_json::Value>,
+        mut final_state: BTreeMap<String, serde_json::Value>,
     ) -> Recording {
+        for value in final_state.values_mut() {
+            self.withhold(value, None);
+        }
         Recording {
             version: super::PROTOCOL_VERSION,
             inputs: self.inputs,
@@ -597,12 +725,42 @@ impl HttpTape {
     }
 }
 
-/// `url` with its query string replaced by `?[redacted]` and its fragment
-/// dropped.
+/// `url` with its query string replaced by `?[redacted]`, its fragment
+/// dropped, and any credentials before the host (`user:secret@`) removed
+/// (U37 fix round 1).
 fn without_query(url: &str) -> String {
     let end = url.find(['?', '#']).unwrap_or(url.len());
     let (head, tail) = url.split_at(end);
-    if tail.starts_with('?') { format!("{head}?{REDACTED}") } else { head.to_owned() }
+    let head = match head.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority = rest.find('/').unwrap_or(rest.len());
+            let (authority, path) = rest.split_at(authority);
+            let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+            format!("{scheme}://{host}{path}")
+        }
+        None => head.to_owned(),
+    };
+    if tail.starts_with('?') { format!("{head}?{REDACTED}") } else { head }
+}
+
+/// An error's text with every URL in it put through [`without_query`]: a
+/// failure names the URL it failed on (a refused redirect's `Location`,
+/// an OAuth callback's code and all), and the tape keeps its text.
+fn scrubbed(error: &str) -> String {
+    error
+        .split(' ')
+        .map(|word| {
+            if !word.contains("://") && !word.contains('?') {
+                return word.to_owned();
+            }
+            let rest = word.trim_start_matches(|c: char| !(c.is_alphanumeric() || c == '/'));
+            let before = word.get(..word.len() - rest.len()).unwrap_or_default();
+            let url = rest.trim_end_matches(['"', '\'', ')', ',', '.', ':']);
+            let after = rest.get(url.len()..).unwrap_or_default();
+            format!("{before}{}{after}", without_query(url))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// An HTTP service that records every exchange onto a tape, secrets
@@ -662,7 +820,7 @@ impl HttpService for RecordingHttp {
                 status: None,
                 headers: Vec::new(),
                 body: String::new(),
-                error: Some(error.to_string()),
+                error: Some(scrubbed(&error.to_string())),
                 body_withheld: false,
             },
         };

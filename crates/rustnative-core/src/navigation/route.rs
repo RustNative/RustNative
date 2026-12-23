@@ -112,11 +112,14 @@ impl Route {
     /// Matches `path` (a URL path, optionally followed by `?query` or
     /// `#fragment`, which are ignored), returning the captured parameters.
     ///
-    /// A captured segment is one segment, whatever its escapes say: a
-    /// path whose parameter (or any segment a rest parameter captures)
-    /// decodes to `.`, `..`, or something holding a `/`, a `\`, or a
-    /// control character does not match, so a parameter used as a file
-    /// name or a lookup key cannot climb or split (`L3-F39`).
+    /// A captured segment is one segment, whatever its escapes say, on
+    /// every platform: a path whose parameter (or any segment a rest
+    /// parameter captures) decodes to `.`, `..`, something holding a `/`,
+    /// a `\`, a `:` (a Windows drive or stream), or a control character,
+    /// something ending in a dot or a space, or a Windows device name
+    /// (`CON`, `nul.txt`, `COM1`, ...) does not match, so a parameter joined
+    /// onto a directory as a file name names a file in that directory, and
+    /// a lookup key cannot climb or split (`L3-F39`).
     #[must_use]
     pub fn matches(&self, path: &str) -> Option<RouteParams> {
         let path = path.split(['?', '#']).next().unwrap_or_default();
@@ -150,8 +153,8 @@ impl Route {
     /// Builds the path this route matches with `params` filled in,
     /// percent-encoding each value; `None` if a parameter is missing, a
     /// single-segment parameter is empty, or a value (a rest parameter's
-    /// part) is `.`, `..`, or holds a `/`, `\`, or control character —
-    /// what [`Self::matches`] refuses to capture (`L3-F39`).
+    /// part) is not one segment — what [`Self::matches`] refuses to
+    /// capture (`L3-F39`).
     ///
     /// ```
     /// use rustnative_core::Route;
@@ -355,20 +358,34 @@ impl Router {
             .collect()
     }
 
-    /// The first route matching `path`, and what it captured.
+    /// The first route matching `path`, and what it captured; `None` for a
+    /// URL with a scheme (`myapp://...`), which only [`Self::resolve_link`]
+    /// routes, so a deep link can never reach an internal route by being
+    /// resolved as a path (U37 fix round 1, `L3-F39`).
+    ///
+    /// ```
+    /// use rustnative_core::Router;
+    ///
+    /// let router = Router::new().route("admin", "/admin")?;
+    /// assert_eq!(router.resolve("myapp://open/admin"), None);
+    /// # Ok::<(), rustnative_core::RouteError>(())
+    /// ```
     #[must_use]
     pub fn resolve(&self, path: &str) -> Option<(&str, RouteParams)> {
+        if path.contains("://") {
+            return None;
+        }
         self.routes
             .iter()
             .find_map(|(name, route)| route.matches(path).map(|params| (name.as_str(), params)))
     }
 
     /// The first route added with [`Self::link`] that the path of deep
-    /// link `url` ([`url_path`]) matches, and what it captured; an
-    /// internal route never matches here.
+    /// link `url` matches, and what it captured; an internal route never
+    /// matches here. The one way to route an [`crate::Event::DeepLink`].
     #[must_use]
     pub fn resolve_link(&self, url: &str) -> Option<(&str, RouteParams)> {
-        let path = url_path(url);
+        let path = path_of(url);
         self.links
             .iter()
             .find_map(|(name, route)| route.matches(path).map(|params| (name.as_str(), params)))
@@ -382,10 +399,11 @@ impl Router {
 }
 
 /// The path of a URL: `app://host/users/7?x=1` gives `/users/7?x=1`, and a
-/// bare path is returned unchanged. What a deep link is routed by — with
-/// [`Router::resolve_link`], which considers linked routes only.
-#[must_use]
-pub fn url_path(url: &str) -> &str {
+/// bare path is returned unchanged. Private (U37 fix round 1, replacing the
+/// public `url_path`): a path taken from a deep link and matched against
+/// every route reaches internal ones, so a deep link is routed only by
+/// [`Router::resolve_link`].
+fn path_of(url: &str) -> &str {
     let Some((_, rest)) = url.split_once("://") else {
         return url;
     };
@@ -397,16 +415,33 @@ fn split(path: &str) -> impl Iterator<Item = &str> {
 }
 
 /// One captured segment, decoded, or `None` when it would not stay one
-/// segment: `.`, `..`, or a `/`, `\`, or control character once decoded.
+/// segment ([`is_one_segment`]) once decoded.
 fn segment_value(part: &str) -> Option<String> {
     let value = decode(part);
     is_one_segment(&value).then_some(value)
 }
 
-/// Whether `value` stays one path segment: not `.` or `..`, and no `/`,
-/// `\`, or control character.
+/// Whether `value` is one path segment on every platform (U37 fix round 1):
+/// exactly one plain component, no `/`, `\`, `:` (a drive prefix or an
+/// alternate data stream on Windows), or control character, no trailing
+/// dot or space (which Windows drops), and not a Windows device name.
 fn is_one_segment(value: &str) -> bool {
-    value != "." && value != ".." && !value.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+    use std::path::{Component, Path};
+    let mut parts = Path::new(value).components();
+    let one = matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None));
+    let stem = value.split('.').next().unwrap_or_default().trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|digit| {
+            let mut digit = digit.chars();
+            matches!(
+                (digit.next(), digit.next()),
+                (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+            )
+        });
+    one && !device
+        && !value.ends_with(['.', ' '])
+        && !value.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
 }
 
 /// Percent-decodes `part`; malformed escapes (a `%` not followed by two
@@ -523,9 +558,9 @@ mod tests {
 
     #[test]
     fn a_url_is_routed_by_its_path() {
-        assert_eq!(url_path("myapp://open/users/7?x=1"), "/users/7?x=1");
-        assert_eq!(url_path("myapp://open"), "/");
-        assert_eq!(url_path("/already/a/path"), "/already/a/path");
+        assert_eq!(path_of("myapp://open/users/7?x=1"), "/users/7?x=1");
+        assert_eq!(path_of("myapp://open"), "/");
+        assert_eq!(path_of("/already/a/path"), "/already/a/path");
     }
 
     // L3-F39
@@ -539,6 +574,16 @@ mod tests {
             "/files/a%2Fb",
             "/files/a%5Cb",
             "/files/a%00",
+            // U37 fix round 1 (M2): what a Windows path would not keep as
+            // one file name in the directory it is joined to.
+            "/files/C:secret.txt",
+            "/files/C%3Asecret.txt",
+            "/files/notes:stream",
+            "/files/CON",
+            "/files/nul.txt",
+            "/files/com1",
+            "/files/a.",
+            "/files/a%20",
         ] {
             assert!(route.matches(path).is_none(), "{path} matched");
         }
@@ -547,6 +592,10 @@ mod tests {
             assert!(rest.matches(path).is_none(), "{path} matched");
         }
         assert_eq!(rest.matches("/docs/a/b.txt").unwrap().get("path"), Some("a/b.txt"));
+        assert_eq!(route.build(&[("name", "C:secret.txt")]), None);
+        for name in ["console", "com10", "a.b", "nul-ish"] {
+            assert!(route.matches(&format!("/files/{name}")).is_some(), "{name} refused");
+        }
     }
 
     // L3-F39
@@ -564,6 +613,8 @@ mod tests {
         assert_eq!(link("myapp://open/settings/wipe"), None, "internal, though it exists");
         assert_eq!(link("myapp://anything/nope"), None, "the internal fallback is not reached");
         assert_eq!(router.resolve("/settings/wipe").map(|(name, _)| name), Some("wipe"));
+        // U37 fix round 1 (L3): a URL resolved as a path reaches nothing.
+        assert_eq!(router.resolve("myapp://open/settings/wipe"), None);
     }
 
     // L3-F39

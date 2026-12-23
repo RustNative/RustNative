@@ -1749,8 +1749,8 @@ mod routes {
         /// `#`, non-ASCII — survives building a path and matching it back:
         /// encoding and decoding are inverses, so a deep link built by one
         /// part of an application routes correctly in another. A value
-        /// that would not stay one segment (a `/` or `\\`, `.`, `..`) is
-        /// refused by `build`, as `matches` refuses to capture it (`L3-F39`).
+        /// that would not stay one segment (a `/`, `\\` or `:`, `.`, `..`, a
+        /// trailing dot or space, a device name) is refused by `build`, as `matches` refuses to capture it (`L3-F39`).
         #[test]
         fn a_built_path_matches_back_to_its_parameters(
             user in r"\PC{1,12}",
@@ -1758,7 +1758,16 @@ mod routes {
         ) {
             let route = Route::parse("/users/:user/files/*rest").unwrap();
             let rest = rest.into_iter().filter(|part| !part.contains('/')).collect::<Vec<_>>().join("/");
-            let one_segment = |value: &str| value != "." && value != ".." && !value.contains(['/', '\\']);
+            // One segment on every platform (U37 fix round 1): no `:`, no
+            // trailing dot or space, no device name.
+            let one_segment = |value: &str| {
+                let stem = value.split('.').next().unwrap_or_default().trim_end_matches(' ');
+                let stem = stem.to_ascii_uppercase();
+                let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+                    || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.chars().count() == 4
+                        && stem.chars().last().is_some_and(|c| c.is_ascii_digit() || "\u{b9}\u{b2}\u{b3}".contains(c)));
+                !device && !value.ends_with(['.', ' ']) && !value.contains(['/', '\\', ':'])
+            };
             let rest = rest.split('/').filter(|part| one_segment(part)).collect::<Vec<_>>().join("/");
             if !one_segment(&user) {
                 prop_assert_eq!(route.build(&[("user", &user), ("rest", &rest)]), None);

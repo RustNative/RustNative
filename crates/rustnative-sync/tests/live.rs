@@ -288,12 +288,27 @@ async fn sessions_stop_at_the_ceiling_and_a_reconnect_still_gets_in() {
 #[test]
 fn a_virtual_elements_action_reaches_the_server() {
     use rustnative_core::AccessibleAction;
+    use rustnative_core::{AccessibilityInfo, AccessibilityRole, Rect, VirtualElement};
     use rustnative_sync::live::WireEvent;
     let wire: WireEvent = serde_json::from_value(json!({
         "event": "accessibility_action", "target": "chart", "element": "q2", "action": "invoke",
     }))
     .unwrap();
-    let sent = rustnative_core::wire::WireKeys::of(&Node::label("chart", ""));
+    let element = |key: &str| {
+        AccessibilityInfo::new(AccessibilityRole::Group).element(VirtualElement::new(
+            key,
+            AccessibilityInfo::new(AccessibilityRole::Button),
+            Rect::new(0, 0, 10, 10),
+        ))
+    };
+    let tree = Node::column(
+        "page",
+        [
+            Node::label("chart", "").with_accessibility(element("q2")),
+            Node::label("other", "").with_accessibility(element("q3")),
+        ],
+    );
+    let sent = rustnative_core::wire::WireKeys::of(&tree);
     let q2 = NodeId::from_key("q2");
     let event = wire.clone().into_event(&sent).unwrap();
     assert_eq!(
@@ -315,6 +330,12 @@ fn a_virtual_elements_action_reaches_the_server() {
     }))
     .unwrap();
     assert_eq!(unseen.into_event(&sent), None, "an element no node has names nothing");
+    // L3 U37 review L5: an element is resolved on its target only.
+    let elsewhere: WireEvent = serde_json::from_value(json!({
+        "event": "accessibility_action", "target": "chart", "element": "q3", "action": "invoke",
+    }))
+    .unwrap();
+    assert_eq!(elsewhere.into_event(&sent), None, "another node's element names nothing here");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -873,4 +894,126 @@ fn fifty_thousand_events_to_unknown_targets_leave_the_interner_as_it_was() {
         assert_eq!(event.into_event(&sent), None, "event {index}");
     }
     assert_eq!(NodeId::interned_keys(), before, "the flood interned keys");
+}
+
+/// A server component nested in the root, with a button of its own.
+struct Panel {
+    count: i64,
+}
+
+impl Component for Panel {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { count: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "panel",
+            [Node::label("count", format!("Count {}", self.count)), Node::button("inc", "Add")],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Click { target } = event {
+            if target.local_key().as_deref() == Some("inc") {
+                self.count += 1;
+            }
+        }
+    }
+}
+
+struct Shell;
+
+impl Component for Shell {
+    type Props = Option<Value>;
+    type Message = ();
+    fn new(_: Option<Value>) -> Self {
+        Self
+    }
+    fn props(&self) -> &Option<Value> {
+        &None
+    }
+    fn set_props(&mut self, _: Option<Value>) {}
+    fn view(&self) -> Node {
+        Node::column("shell", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        let panel = context.child::<Panel>("panel");
+        Node::column("shell", [panel])
+    }
+}
+
+struct ShellApp;
+
+impl LiveApp for ShellApp {
+    type Root = Shell;
+    fn root(&self, snapshot: Option<Value>) -> Shell {
+        Shell::new(snapshot)
+    }
+}
+
+fn button_of(view: &Node) -> NodeId {
+    let mut button = None;
+    view.visit(&mut |node, _, _| {
+        if matches!(node, Node::Button(_)) {
+            button = Some(node.id());
+        }
+    });
+    button.expect("the view shows the button")
+}
+
+// U37 fix round 1 (H1): a client names a nested component's node by the
+// key it arrived under, and the server finds the node it sent.
+#[test]
+fn a_click_on_a_nested_components_node_round_trips() {
+    use rustnative_core::wire::{WireKeys, WireNode};
+    use rustnative_sync::live::WireEvent;
+    let mut tree = ComponentTree::new(Shell);
+    #[expect(clippy::let_underscore_must_use, reason = "the test inspects the view instead")]
+    let _ = tree.render();
+    let view = tree.view();
+    let keys = WireKeys::of(&view);
+    let client = WireNode::from_node(&view).into_node();
+    let wire = WireEvent::from_event(&Event::Click { target: button_of(&client) }).unwrap();
+    assert_eq!(
+        wire.into_event(&keys),
+        Some(Event::Click { target: button_of(&view) }),
+        "the server finds the node it sent"
+    );
+}
+
+// U37 fix round 1 (H1): a node sent without a key (`#n`) is named back
+// the same way.
+#[test]
+fn a_click_on_a_node_without_a_key_names_it_as_sent() {
+    use rustnative_core::wire::WireNode;
+    use rustnative_sync::live::WireEvent;
+    let mut wire = WireNode::from_node(&Node::button("x", "X"));
+    wire.key = "#7".into();
+    let client = wire.into_node();
+    assert_eq!(
+        WireEvent::from_event(&Event::Click { target: client.id() }),
+        Some(WireEvent::Click { target: "#7".into() })
+    );
+}
+
+// U37 fix round 1 (H1), end to end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_client_clicks_a_nested_components_button() {
+    let server = LiveServer::new(ShellApp, Duration::from_secs(30));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(std::sync::Arc::clone(&server).serve(listener));
+    let client = LiveClient::connect(&url);
+    until("the first tree", || label(&client, "count").as_deref() == Some("Count 0")).await;
+    client.send(&Event::Click { target: button_of(&client.view().unwrap()) });
+    until("the click on the nested button", || {
+        label(&client, "count").as_deref() == Some("Count 1")
+    })
+    .await;
 }
