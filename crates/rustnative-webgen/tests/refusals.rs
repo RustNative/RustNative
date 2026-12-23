@@ -343,3 +343,49 @@ fn a_move_closure_capturing_a_borrowed_element_is_refused() {
         "a `move` closure capturing a `&mut`",
     );
 }
+
+#[test]
+fn a_map_before_zip_is_refused() {
+    // U40 re-review N3: Rust's `Zip` of random-access iterators skips the
+    // longer side's extra item, so the `map` closure runs once fewer.
+    refused(
+        quote! { let _ = (&event, &fx); let b = vec![1]; let _n = self.items.iter().map(|x| x * 2).zip(b.iter()).count(); },
+        "a `map` before `zip`",
+    );
+}
+
+#[test]
+fn iter_mut_with_enumerate_and_zip_is_in_the_subset_but_not_stored() {
+    // U40 re-review N4: the items are cells, bound by a pattern; a
+    // collection of them is refused, and the refusal reads as English.
+    let errors = refusals(quote! {
+        let _ = (&event, &fx);
+        let b = vec![1, 2];
+        for (i, r) in self.items.iter_mut().enumerate() { *r += i as i32; }
+        for (r, e) in self.items.iter_mut().zip(b.iter()) { *r += *e; }
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+    let errors = refusals(quote! {
+        let _ = (&event, &fx);
+        let _p: Vec<(usize, &mut i32)> = self.items.iter_mut().enumerate().collect();
+    });
+    assert!(errors.iter().any(|error| error.contains("&mut i32")), "{errors:?}");
+    assert!(
+        errors.iter().all(|error| !error.contains("an `an") && !error.contains("a `an")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_closure_or_fn_value_with_a_mut_parameter_is_called_with_a_cell() {
+    // U40 re-review N1: an indirect call lowered its arguments with no
+    // parameter types, so `&mut place` arrived as the bare value.
+    let errors = refusals(quote! {
+        let _ = (&event, &fx);
+        let inc = |x: &mut i32| *x += 1;
+        inc(&mut self.count);
+        let f: fn(&mut i32) = |x| *x += 2;
+        f(&mut self.count);
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+}

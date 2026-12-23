@@ -382,7 +382,7 @@ impl Cx<'_> {
         if value.ty.collapsing_option(&|ty| self.module.nullable(ty)) {
             return self.fail(
                 expr.span(),
-                &format!("an `{}`", value.ty),
+                &described(&value.ty),
                 "`Some(x)` is `x` in JavaScript, so an `Option` of `()` or of an `Option` would read `Some(None)` as `None`; use an enum",
             );
         }
@@ -396,7 +396,7 @@ impl Cx<'_> {
         if !mut_allowed(&value.ty) {
             return self.fail(
                 expr.span(),
-                &format!("an `{}`", value.ty),
+                &described(&value.ty),
                 "a `&mut` is passed to a function, bound to a variable, or yielded by `iter_mut`; it is not stored",
             );
         }
@@ -1537,7 +1537,10 @@ impl Cx<'_> {
     pub fn closure(&mut self, closure: &mut syn::ExprClosure, expect: Option<&Ty>) -> R<V> {
         let span = closure.span();
         let params: Vec<Ty> = match expect {
-            Some(Ty::Fn(_)) | None => vec![Ty::Opaque("_".into()); closure.inputs.len()],
+            // A closure passed where a function of known parameters goes
+            // (`impl Fn(&mut i32)`).
+            Some(Ty::Fn(params, _)) if params.len() == closure.inputs.len() => params.clone(),
+            Some(Ty::Fn(..)) | None => vec![Ty::Opaque("_".into()); closure.inputs.len()],
             Some(Ty::Tuple(items)) => items.clone(),
             Some(other) => vec![other.clone(); closure.inputs.len()],
         };
@@ -1575,7 +1578,7 @@ impl Cx<'_> {
                 );
             }
             copies.push(match binding.ty {
-                ty if ty.is_primitive() || matches!(ty, Ty::Fn(_)) => binding.js.clone(),
+                ty if ty.is_primitive() || matches!(ty, Ty::Fn(..)) => binding.js.clone(),
                 _ => format!("rn.clone({})", binding.js),
             });
             names.push(binding.js);
@@ -1596,6 +1599,7 @@ impl Cx<'_> {
         self.push_scope();
         let mut names = Vec::new();
         let mut destructure = Vec::new();
+        let mut param_types = Vec::new();
         for (input, ty) in closure
             .inputs
             .iter()
@@ -1605,6 +1609,7 @@ impl Cx<'_> {
                 syn::Pat::Type(typed) => ((*typed.pat).clone(), self.module.read(&typed.ty)),
                 other => (other.clone(), ty),
             };
+            param_types.push(ty.clone());
             match &pat {
                 // An `iter_mut` item: a cell, read and written through.
                 syn::Pat::Ident(ident) if matches!(ty, Ty::Mut(_)) => {
@@ -1642,7 +1647,7 @@ impl Cx<'_> {
         self.pop_scope();
         Ok(V::new(
             format!("(({}) => {{\n{body}\n}})", names.join(", ")),
-            Ty::Fn(Box::new(result_ty)),
+            Ty::Fn(param_types, Box::new(result_ty)),
         ))
     }
 
@@ -1760,6 +1765,19 @@ fn tail_macro(block: &mut syn::Block) {
 /// Whether a value read from `expr` may be a place's own object: a
 /// variable, a field, an element, `*r`, or what a method returns
 /// (`o`, unwrapped). Any other expression makes a new value.
+/// A type as the subject of a refusal: "a `Vec<&mut i32>`", "an
+/// `Option<()>`", or the description itself ("an iterator over ..").
+fn described(ty: &Ty) -> String {
+    let text = ty.to_string();
+    if text.starts_with("a ") || text.starts_with("an ") {
+        text
+    } else if text.starts_with(['A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u']) {
+        format!("an `{text}`")
+    } else {
+        format!("a `{text}`")
+    }
+}
+
 /// Whether `pat` binds a name with `ref mut`.
 fn binds_ref_mut(pat: &syn::Pat) -> bool {
     struct RefMut(bool);
@@ -1807,20 +1825,27 @@ pub fn mut_allowed(ty: &Ty) -> bool {
     fn none(ty: &Ty) -> bool {
         match ty {
             Ty::Mut(_) => false,
-            Ty::Vec(inner)
-            | Ty::Array(inner)
-            | Ty::Opt(inner)
-            | Ty::Iter(inner)
-            | Ty::Fn(inner) => none(inner),
+            Ty::Vec(inner) | Ty::Array(inner) | Ty::Opt(inner) | Ty::Iter(inner) => none(inner),
+            // A function may take a `&mut`; it is called with a cell.
+            Ty::Fn(params, output) => params.iter().all(item) && none(output),
             Ty::Res(ok, err) => none(ok) && none(err),
             Ty::Tuple(items) => items.iter().all(none),
             _ => true,
         }
     }
-    match ty {
-        Ty::Opt(inner) | Ty::Iter(inner) => match &**inner {
+    /// A `&mut` of a type holding none, or a type holding none.
+    fn item(ty: &Ty) -> bool {
+        match ty {
             Ty::Mut(target) => none(target),
             other => none(other),
+        }
+    }
+    match ty {
+        Ty::Opt(inner) => item(inner),
+        // `iter_mut()`, and its `enumerate()` and `zip(..)`.
+        Ty::Iter(inner) => match &**inner {
+            Ty::Tuple(items) => items.iter().all(item),
+            other => item(other),
         },
         other => none(other),
     }

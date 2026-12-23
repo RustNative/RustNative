@@ -162,7 +162,11 @@ borrows. The translation keeps Rust's meaning:
 - A `&mut` is a borrow of a place. `&mut place` passed to a function or
   method taking `&mut T`, a `&mut self` method, `let r = &mut place;`, the
   `Some` of `get_mut`, `first_mut` and `last_mut`, an `iter_mut` item, and
-  `for x in &mut v` read and write that place, so `*r = ..`, `*self = ..`
+  `for x in &mut v` read and write that place, as do `iter_mut().enumerate()`
+  and `iter_mut().zip(..)` items bound by a pattern, and a `&mut` passed to
+  a closure or `fn` value whose parameter is typed `&mut T` (`|x: &mut i32|
+  *x += 1`, `let f: fn(&mut i32) = inc;`, an `impl Fn(&mut i32)` parameter),
+  so `*r = ..`, `*self = ..`
   (an enum's state machine) and `r.field = ..` change the caller's value.
   Its index is read, and checked, when it is borrowed.
 - A `&mut` is not stored: a `&mut` in a struct field, a return type, a
@@ -224,6 +228,8 @@ forward.
 | `unwrap` and `expect` of a `Result` whose error is not a string, number, `char`, `bool`, `()` or parse error | the panic message writes the error with `{:?}`; match on the `Result` |
 | a `sort_by_key` key function or `sort_by` comparator that assigns or pushes | the browser's sort calls it a different number of times, on other elements, than Rust's; use `sort_by_cached_key`, or record outside the sort |
 | `.clone()` of an iterator | an iterator is pulled once; collect it, or build it twice |
+| a `map` before `zip` (`a.iter().map(f).zip(b)`) | Rust's `Zip` of two random-access iterators does not pull the longer side's extra item, so `f` runs once fewer than the generic order calls it; `zip` first and map the pairs |
+| a `&mut` passed to a closure or function value whose parameter types the translator does not know | the call must know the parameter is `&mut T` to pass the place; type the closure's parameter |
 | byte string and C string literals | client data is text and numbers (`b'0'` is a `u8`) |
 | a `move` closure capturing a loop's borrowed element | the closure takes copies of what it captures; copy the element into a variable first |
 | a field or variant named `__proto__` | as an object key it sets the object's prototype |
@@ -294,11 +300,16 @@ refused, or mean what Rust means where it did not before:
   cannot write with `{:?}` is refused; `match` on it. `.clone()` of an
   iterator is refused, and so is a `sort_by_key` key function or `sort_by`
   comparator that assigns or pushes (count calls with `sort_by_cached_key`,
-  which calls its key once per element).
+  which calls its key once per element). A `map` before `zip` is refused
+  (`zip` first, then map the pairs).
 - **Accepted now.** A short-circuiting consumer after a closure adapter
   (`.map(f).find(g)`, `.filter(f).take(n)`), which was refused while
   iterators were eager; `&mut` parameters, `&mut self` methods that assign
-  `*self`, `get_mut`, `iter_mut` over any element type; `b'0'`.
+  `*self`, `get_mut`, `iter_mut` over any element type, and with
+  `enumerate()` and `zip(..)` in a `for` pattern or closure (a collection of
+  those items is still refused); closures and `fn` values with a typed
+  `&mut` parameter; `checked_*`/`saturating_*`/`abs_diff` with an
+  unsuffixed literal argument on any integer type; `b'0'`.
 - **Different results, now Rust's.** A `&mut` argument writes back to the
   caller; a `Copy` struct, array or tuple read from a place is a copy; a
   local named like a module function no longer throws a `ReferenceError`;

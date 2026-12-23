@@ -179,7 +179,7 @@ impl Seq {
     pub fn operand(&mut self, cx: &mut Cx<'_>, value: V) -> V {
         let ty = value.ty.clone();
         let index =
-            if matches!(ty, Ty::Fn(_)) { self.add(cx, value) } else { self.add_once(cx, value) };
+            if matches!(ty, Ty::Fn(..)) { self.add(cx, value) } else { self.add_once(cx, value) };
         V::new(self.operands[index].clone(), ty)
     }
 

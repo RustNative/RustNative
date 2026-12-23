@@ -466,7 +466,32 @@ fn statement(depth: u32) -> BoxedStrategy<String> {
         1 => Just("{ let mut log = String::new(); let first = v.iter().filter(|e| { log.push('f'); **e % 2 == 0 }).nth(1); s.push_str(&log); if let Some(k) = first { a = *k; } }".to_owned()),
     ]
     .boxed();
-    let simple = prop_oneof![3 => simple, 1 => more].boxed();
+    // Closures and `fn` values with a `&mut` parameter, `Checked` methods
+    // with an unsuffixed literal argument on every integer type, and
+    // `iter_mut()` with `enumerate()` and `zip(..)` (U40 re-review N1, N2, N4).
+    let indirect = prop_oneof![
+        int(K::I32, 1).prop_map(|e| format!("{{ let t: i32 = {e}; let bump = |x: &mut i32, d: i32| *x = *x % 1000 + d % 1000; bump(&mut a, t); bump(&mut w.n, 1); }}")),
+        Just("{ let add = |t: &mut String| t.push('x'); add(&mut s); add(&mut s); }".to_owned()),
+        Just("{ let set = |x: &mut i32, d: i32| *x = d; set(&mut arr[n % 3], 4); }".to_owned()),
+        Just("{ let pb = |r: &mut P| r.x = r.x % 100 + 1; pb(&mut p); pb(&mut q); }".to_owned()),
+        Just("{ let flip = |k: &mut Light| k.next(); flip(&mut l); }".to_owned()),
+        Just("{ let f: fn(&mut i32, i32) = inc; f(&mut a, 3); }".to_owned()),
+        Just("twice(&mut a, |x| *x = *x % 1000 + 1);".to_owned()),
+        Just("a = a.checked_add(1).unwrap_or(0);".to_owned()),
+        Just("b = b.saturating_sub(1);".to_owned()),
+        Just("b = b.checked_mul(2).unwrap_or(1);".to_owned()),
+        Just("c = c.saturating_add(10);".to_owned()),
+        Just("c = c.checked_sub(1).unwrap_or(c);".to_owned()),
+        Just("c = c.abs_diff(250);".to_owned()),
+        Just("n = n.saturating_sub(1);".to_owned()),
+        Just("n = n.saturating_mul(2);".to_owned()),
+        Just("{ let t: u32 = a.abs_diff(5); s.push_str(&t.to_string()); }".to_owned()),
+        Just("{ let t: u64 = b.abs_diff(7); s.push_str(&t.to_string()); }".to_owned()),
+        Just("for (i, r) in v.iter_mut().enumerate() { *r = *r % 1000 + i as i32; }".to_owned()),
+        Just("for (r, e) in arr.iter_mut().zip(v.iter()) { *r = (*r + *e % 1000) % 1000; }".to_owned()),
+    ]
+    .boxed();
+    let simple = prop_oneof![6 => simple, 1 => more, 1 => indirect].boxed();
     if depth == 0 {
         return simple;
     }
@@ -551,6 +576,7 @@ const ITEMS: &str = "
     pub fn append(t: &mut String, u: &str) { t.push_str(u); }
     pub fn push_twice(list: &mut Vec<i32>, e: i32) { list.push(e); list.push(e); }
     pub fn swap_p(p: &mut P) { let t = p.x; p.x = p.y; p.y = t; }
+    pub fn twice(r: &mut i32, f: impl Fn(&mut i32)) { f(r); f(r); }
 ";
 
 /// The client module a program is translated in.

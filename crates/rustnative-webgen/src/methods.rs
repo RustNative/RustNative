@@ -94,7 +94,7 @@ pub fn framework_variant_fields(owner: &str, variant: &str) -> Option<Vec<(Strin
 /// A capability effect: its name in the runtime, and what it takes (a
 /// reply is a function to the component's message).
 pub fn capability_signature(method: &str, message: &Ty) -> Option<(&'static str, Vec<Ty>)> {
-    let reply = || Ty::Fn(Box::new(message.clone()));
+    let reply = || Ty::Fn(Vec::new(), Box::new(message.clone()));
     Some(match method {
         "http_get" => ("httpGet", vec![Ty::Str, reply()]),
         "http_post" => ("httpPost", vec![Ty::Str, Ty::Str, reply()]),
@@ -339,6 +339,19 @@ fn checked_receiver(call: &mut syn::ExprMethodCall) {
         syn::parse_quote_spanned!(span=> ::rustnative_web::client::rt::Checked(#receiver));
 }
 
+impl Cx<'_> {
+    /// [`checked_receiver`] for a method whose argument has the receiver's
+    /// integer type: `rt::Checked`'s method is generic over it, so an
+    /// unsuffixed literal argument would no longer be inferred from the
+    /// receiver; it is written at `kind` instead.
+    fn checked_receiver_typed(&mut self, call: &mut syn::ExprMethodCall, kind: IntK) {
+        checked_receiver(call);
+        for arg in &mut call.args {
+            *arg = self.literal_slot(arg, kind);
+        }
+    }
+}
+
 /// Arguments of a call, each translated against its expected type, in
 /// written order; the operands are read after the last one is added.
 fn arguments(
@@ -402,14 +415,14 @@ fn arguments_with(
             let cell = Cx::cell(&borrow);
             let ty = Ty::Mut(Box::new(borrow.ty.clone()));
             borrow.map(|_| cell).typed(ty)
-        } else if let (syn::Expr::Closure(closure), Some(Ty::Fn(_) | Ty::Tuple(_))) =
+        } else if let (syn::Expr::Closure(closure), Some(Ty::Fn(..) | Ty::Tuple(_))) =
             (&mut *arg, expect)
         {
             cx.closure(closure, expect)?
         } else {
             cx.expr(arg, expect)?
         };
-        if let (Some(expect), false) = (expect, matches!(value.ty, Ty::Fn(_))) {
+        if let (Some(expect), false) = (expect, matches!(value.ty, Ty::Fn(..))) {
             if !cx.fits(expect, &value.ty) {
                 let found = match value.ty {
                     Ty::Int(kind) => Ty::Int(cx.resolve(kind)),
@@ -423,7 +436,7 @@ fn arguments_with(
             }
         }
         types.push(value.ty.clone());
-        if once && !matches!(value.ty, Ty::Fn(_)) {
+        if once && !matches!(value.ty, Ty::Fn(..)) {
             seq.add_once(cx, value);
         } else {
             seq.add(cx, value);
@@ -453,13 +466,59 @@ fn closure_arg(cx: &mut Cx<'_>, arg: &mut syn::Expr, params: &[Ty]) -> R<V> {
     let span = arg.span();
     match arg {
         syn::Expr::Closure(closure) => cx.closure_with(closure, params, span),
-        other => cx.expr(other, Some(&Ty::Fn(Box::new(Ty::Opaque("_".into()))))),
+        other => cx.expr(other, Some(&Ty::Fn(Vec::new(), Box::new(Ty::Opaque("_".into()))))),
+    }
+}
+
+impl Cx<'_> {
+    /// The parameter types an indirect call (a closure, a `fn` value)
+    /// lowers its arguments against, so a `&mut` parameter takes a cell as
+    /// it does in a named call (L7-F12); a `&mut` argument to a function
+    /// whose parameters the translator does not know is refused.
+    fn indirect_params(
+        &mut self,
+        callee: &Ty,
+        args: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+        span: Span,
+    ) -> R<Vec<Ty>> {
+        match callee {
+            Ty::Fn(params, _) if params.len() == args.len() && params.iter().any(|param| matches!(param, Ty::Mut(_))) => {
+                Ok(params.clone())
+            }
+            _ if args.iter().any(|arg| {
+                matches!(arg, syn::Expr::Reference(syn::ExprReference { mutability: Some(_), .. }))
+            }) =>
+            {
+                self.fail(
+                    span,
+                    "a `&mut` passed to a function whose parameters the translator does not know",
+                    "give the closure's parameters their types (`|x: &mut i32|`), or call a named function",
+                )
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
+/// Whether an iterator chain maps with a closure before it is collected:
+/// `a.iter().map(f).rev()`.
+fn maps_before(mut expr: &syn::Expr) -> bool {
+    loop {
+        match expr {
+            syn::Expr::MethodCall(call) => match call.method.to_string().as_str() {
+                "map" => return true,
+                "collect" => return false,
+                _ => expr = &call.receiver,
+            },
+            syn::Expr::Paren(inner) => expr = &inner.expr,
+            _ => return false,
+        }
     }
 }
 
 fn result_of(ty: &Ty) -> Ty {
     match ty {
-        Ty::Fn(output) => (**output).clone(),
+        Ty::Fn(_, output) => (**output).clone(),
         other => other.clone(),
     }
 }
@@ -505,19 +564,22 @@ impl Cx<'_> {
                 return Ok(V::new(ident(name), ty.clone()));
             }
             if let Some(sig) = self.module.fns.get(name) {
-                return Ok(V::new(ident(name), Ty::Fn(Box::new(sig.ret.clone()))));
+                return Ok(V::new(
+                    ident(name),
+                    Ty::Fn(sig.params.clone(), Box::new(sig.ret.clone())),
+                ));
             }
             match name.as_str() {
                 "Some" => {
                     return Ok(V::new(
                         "((x) => x)",
-                        Ty::Fn(Box::new(Ty::Opt(Box::new(Ty::Opaque("_".into()))))),
+                        Ty::Fn(Vec::new(), Box::new(Ty::Opt(Box::new(Ty::Opaque("_".into()))))),
                     ));
                 }
                 "Ok" | "Err" => {
                     return Ok(V::new(
                         variant_constructor(name, 1),
-                        Ty::Fn(Box::new(Ty::Opaque("Result".into()))),
+                        Ty::Fn(Vec::new(), Box::new(Ty::Opaque("Result".into()))),
                     ));
                 }
                 _ => {}
@@ -539,7 +601,7 @@ impl Cx<'_> {
                 Shape::Unit => V::new(string(&name), Ty::Adt(owner)),
                 Shape::Tuple(fields) => V::new(
                     variant_constructor(&name, fields.len()),
-                    Ty::Fn(Box::new(Ty::Adt(owner))),
+                    Ty::Fn(Vec::new(), Box::new(Ty::Adt(owner))),
                 ),
                 Shape::Struct(_) => {
                     return self.fail(
@@ -551,7 +613,18 @@ impl Cx<'_> {
             });
         }
         if let Some(sig) = self.module.methods.get(&(owner.clone(), name.clone())) {
-            return Ok(V::new(format!("{owner}${name}"), Ty::Fn(Box::new(sig.ret.clone()))));
+            let receiver = match sig.receiver {
+                Some(crate::items::Receiver::Mut) => {
+                    Some(Ty::Mut(Box::new(Ty::Adt(owner.clone()))))
+                }
+                Some(_) => Some(Ty::Adt(owner.clone())),
+                None => None,
+            };
+            let params = receiver.into_iter().chain(sig.params.iter().cloned()).collect();
+            return Ok(V::new(
+                format!("{owner}${name}"),
+                Ty::Fn(params, Box::new(sig.ret.clone())),
+            ));
         }
         if let Some((js, ty)) = unit_variant(&owner, &name) {
             return Ok(V::new(js, ty));
@@ -577,7 +650,7 @@ impl Cx<'_> {
         if owner == "Option" && name == "Some" {
             return Ok(V::new(
                 "((x) => x)",
-                Ty::Fn(Box::new(Ty::Opt(Box::new(Ty::Opaque("_".into()))))),
+                Ty::Fn(Vec::new(), Box::new(Ty::Opt(Box::new(Ty::Opaque("_".into()))))),
             ));
         }
         self.fail(span, &format!("`{}`", segments.join("::")), "the subset does not know it")
@@ -600,9 +673,10 @@ impl Cx<'_> {
             _ => {
                 let callee = self.expr(&mut call.func, None)?;
                 let ty = result_of(&callee.ty);
+                let params = self.indirect_params(&callee.ty, &call.args, span)?;
                 let mut all = Seq::new();
                 let callee = all.add(self, callee);
-                let (args, _) = arguments_into(self, &mut all, &mut call.args, &[])?;
+                let (args, _) = arguments_into(self, &mut all, &mut call.args, &params)?;
                 let js = format!("{}({})", paren(all.get(callee)), args.join(", "));
                 return Ok(all.finish(js, ty));
             }
@@ -617,7 +691,8 @@ impl Cx<'_> {
         }
         if segments.len() == 1 {
             if let Some(binding) = self.lookup(&name).cloned() {
-                let (pre, args, _) = arguments(self, &mut call.args, &[])?;
+                let params = self.indirect_params(&binding.ty, &call.args, span)?;
+                let (pre, args, _) = arguments(self, &mut call.args, &params)?;
                 return Ok(pre.finish(
                     format!("{}({})", binding.js, args.join(", ")),
                     result_of(&binding.ty),
@@ -1509,7 +1584,7 @@ impl Cx<'_> {
         span: Span,
     ) -> R<V> {
         let message = self.module.message.clone();
-        let reply = |ty: Ty| vec![Ty::Fn(Box::new(message.clone())), ty];
+        let reply = |ty: Ty| vec![Ty::Fn(Vec::new(), Box::new(message.clone())), ty];
         let (expected, js_args): (Vec<Ty>, fn(&[String], &str) -> String) = match method {
             "call" => {
                 let Some(function) = turbofish.first() else {
@@ -1557,9 +1632,11 @@ impl Cx<'_> {
             "publish" => (vec![Ty::Str, Ty::Opaque("_".into())], |a, fx| {
                 format!("{fx}.publish(String({}), rn.clone({}))", a[0], a[1])
             }),
-            "subscribe" => (vec![Ty::Str, Ty::Fn(Box::new(message.clone()))], |a, fx| {
-                format!("{fx}.subscribe(String({}), {})", a[0], a[1])
-            }),
+            "subscribe" => {
+                (vec![Ty::Str, Ty::Fn(Vec::new(), Box::new(message.clone()))], |a, fx| {
+                    format!("{fx}.subscribe(String({}), {})", a[0], a[1])
+                })
+            }
             "download" => (vec![Ty::Str, Ty::Str], |a, fx| {
                 format!("{fx}.download(String({}), String({}))", a[0], a[1])
             }),
@@ -1568,7 +1645,7 @@ impl Cx<'_> {
                     Ty::Str,
                     Ty::Str,
                     Ty::Opaque("Value".into()),
-                    Ty::Fn(Box::new(message.clone())),
+                    Ty::Fn(Vec::new(), Box::new(message.clone())),
                 ],
                 |a, fx| format!("{fx}.js(String({}), String({}), {}, {})", a[0], a[1], a[2], a[3]),
             ),
@@ -1592,8 +1669,11 @@ impl Cx<'_> {
                 return self.fail(span, &format!("`fx.{other}`"), "no such effect");
             }
         };
-        let expected: Vec<Ty> =
-            if method == "load" { vec![Ty::Str, Ty::Fn(Box::new(message))] } else { expected };
+        let expected: Vec<Ty> = if method == "load" {
+            vec![Ty::Str, Ty::Fn(Vec::new(), Box::new(message))]
+        } else {
+            expected
+        };
         let mut all = Seq::new();
         all.add(self, fx);
         arguments_once(self, &mut all, &mut call.args, &expected)?;
@@ -1797,14 +1877,14 @@ impl Cx<'_> {
                     "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem" => {
                         let (args, _) = args!(Ty::Int(kind));
                         if matches!(method, "checked_add" | "checked_sub" | "checked_mul") {
-                            checked_receiver(call);
+                            self.checked_receiver_typed(call, kind);
                         }
                         let operation = method.strip_prefix("checked_").unwrap_or(method);
                         done!(format!("rn.checked(\"{operation}\", {r}, {}, {k})", args[0]), Ty::Opt(Box::new(Ty::Int(kind))));
                     }
                     "saturating_add" | "saturating_sub" | "saturating_mul" => {
                         let (args, _) = args!(Ty::Int(kind));
-                        checked_receiver(call);
+                        self.checked_receiver_typed(call, kind);
                         let operation = method.strip_prefix("saturating_").unwrap_or(method);
                         done!(format!("rn.saturating(\"{operation}\", {r}, {}, {k})", args[0]), Ty::Int(kind));
                     }
@@ -1823,7 +1903,7 @@ impl Cx<'_> {
                             other => other,
                         };
                         let k = self.kind_js(unsigned);
-                        checked_receiver(call);
+                        self.checked_receiver_typed(call, kind);
                         done!(format!("rn.absDiff({r}, {}, {k})", args[0]), Ty::Int(unsigned));
                     }
                     "is_power_of_two" => done!(format!("rn.isPowerOfTwo({r})"), Ty::Bool),
@@ -2415,6 +2495,16 @@ impl Cx<'_> {
                 all.finish(format!("{it}.chain({})", args[0]), iter(element))
             }
             "zip" => {
+                if maps_before(&call.receiver) {
+                    // Rust's `Zip` of random-access iterators skips the
+                    // longer side's extra item, so a `map` closure there runs
+                    // once fewer than the generic pull order calls it.
+                    return self.fail(
+                        span,
+                        "a `map` before `zip`",
+                        "`zip` first and map the pairs, or collect the mapped values before zipping",
+                    );
+                }
                 let (args, types) = arguments_once(self, &mut all, &mut call.args, &[])?;
                 let other = types[0].element().unwrap_or(Ty::Opaque("_".into()));
                 all.finish(format!("{it}.zip({})", args[0]), iter(Ty::Tuple(vec![element, other])))

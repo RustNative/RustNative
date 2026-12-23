@@ -86,8 +86,11 @@ pub enum Ty {
     Adt(String),
     /// A value computed eagerly as a JavaScript array: an iterator.
     Iter(Box<Ty>),
-    /// A function value (a closure, a variant constructor), by its result.
-    Fn(Box<Ty>),
+    /// A function value (a closure, a variant constructor, a `fn`): its
+    /// parameters, where they are known (empty where not), and its result.
+    /// An indirect call lowers its arguments against the parameters, so a
+    /// `&mut` parameter takes a cell, as a named call does (L7-F12).
+    Fn(Vec<Ty>, Box<Ty>),
     // Framework types.
     Node,
     NodeId,
@@ -166,7 +169,7 @@ impl fmt::Display for Ty {
             }
             Self::Adt(name) | Self::Opaque(name) => f.write_str(name),
             Self::Iter(inner) => write!(f, "an iterator over {inner}"),
-            Self::Fn(output) => write!(f, "a function returning {output}"),
+            Self::Fn(_, output) => write!(f, "a function returning {output}"),
             Self::Effects(message) => write!(f, "Effects<{message}>"),
             other => write!(f, "{other:?}"),
         }
@@ -184,11 +187,13 @@ impl Ty {
     pub fn collapsing_option(&self, nullable: &dyn Fn(&Ty) -> bool) -> bool {
         match self {
             Self::Opt(inner) => nullable(inner) || inner.collapsing_option(nullable),
-            Self::Vec(inner)
-            | Self::Array(inner)
-            | Self::Iter(inner)
-            | Self::Fn(inner)
-            | Self::Mut(inner) => inner.collapsing_option(nullable),
+            Self::Vec(inner) | Self::Array(inner) | Self::Iter(inner) | Self::Mut(inner) => {
+                inner.collapsing_option(nullable)
+            }
+            Self::Fn(params, output) => {
+                params.iter().any(|param| param.collapsing_option(nullable))
+                    || output.collapsing_option(nullable)
+            }
             Self::Res(ok, err) => ok.collapsing_option(nullable) || err.collapsing_option(nullable),
             Self::Tuple(items) => items.iter().any(|item| item.collapsing_option(nullable)),
             _ => false,
@@ -290,6 +295,38 @@ pub fn read(ty: &syn::Type, local: &dyn Fn(&str) -> bool) -> Ty {
         }
         syn::Type::Slice(slice) => Ty::Vec(Box::new(read(&slice.elem, local))),
         syn::Type::Array(array) => Ty::Array(Box::new(read(&array.elem, local))),
+        // `fn(&mut i32) -> u8`, `impl Fn(&mut i32)`, `dyn FnMut(&mut i32)`.
+        syn::Type::BareFn(function) => Ty::Fn(
+            function.inputs.iter().map(|input| read(&input.ty, local)).collect(),
+            Box::new(match &function.output {
+                syn::ReturnType::Default => Ty::Unit,
+                syn::ReturnType::Type(_, ty) => read(ty, local),
+            }),
+        ),
+        syn::Type::ImplTrait(syn::TypeImplTrait { bounds, .. })
+        | syn::Type::TraitObject(syn::TypeTraitObject { bounds, .. }) => bounds
+            .iter()
+            .find_map(|bound| match bound {
+                syn::TypeParamBound::Trait(bound) => {
+                    let segment = bound.path.segments.last()?;
+                    let syn::PathArguments::Parenthesized(args) = &segment.arguments else {
+                        return None;
+                    };
+                    matches!(segment.ident.to_string().as_str(), "Fn" | "FnMut" | "FnOnce").then(
+                        || {
+                            Ty::Fn(
+                                args.inputs.iter().map(|ty| read(ty, local)).collect(),
+                                Box::new(match &args.output {
+                                    syn::ReturnType::Default => Ty::Unit,
+                                    syn::ReturnType::Type(_, ty) => read(ty, local),
+                                }),
+                            )
+                        },
+                    )
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| Ty::Opaque(quote::quote!(#ty).to_string())),
         syn::Type::Path(path) if path.qself.is_none() => {
             let Some(segment) = path.path.segments.last() else { return Ty::Opaque("?".into()) };
             let name = segment.ident.to_string();
