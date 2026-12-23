@@ -32,7 +32,8 @@
 //! - **Messages** (`name = pattern`) may continue on indented lines, and
 //!   across blank lines followed by one. As in Fluent, the lines lose only
 //!   their common indentation: `a =`, `    one`, `        two` is
-//!   `one`, `    two`.
+//!   `one`, `    two`. Whitespace around a message or variant is trimmed,
+//!   but a string literal's is text: `{ " " }` at either end keeps a blank.
 //! - **Comments**: a `#` comment directly above a message is its
 //!   translator's context; `##` and `###` comments describe the file and
 //!   attach to nothing.
@@ -64,8 +65,8 @@
 //! - a translation that reads a variable its source message is never
 //!   given, or selects on one differently (by plural category where the
 //!   source passes text, or the reverse);
-//! - a term no catalogue in the chain defines, a cycle of terms, a term or
-//!   message whose text, with its terms written out, is longer than 64 KiB,
+//! - a term no catalogue in the chain defines, a cycle of terms, terms
+//!   nested more than 32 deep, a term or message whose text, with its terms written out, is longer than 64 KiB,
 //!   or a catalogue whose messages come to more than 8 MiB that way in all.
 //!
 //! Terms are written out only while a message is formatted, so a file's
@@ -130,6 +131,22 @@ const DEFAULT_SCRIPTS: &str = include_str!("default-scripts.txt");
 /// U+2068 FIRST STRONG ISOLATE and U+2069 POP DIRECTIONAL ISOLATE.
 const ISOLATE: (char, char) = ('\u{2068}', '\u{2069}');
 
+// Steps the parser and the checks take, counted by the tests to show
+// they grow linearly with the file: a ratio of counts, not a clock.
+#[cfg(test)]
+thread_local! {
+    static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `count` steps of work (only in tests).
+#[cfg(test)]
+fn step(count: usize) {
+    STEPS.with(|steps| steps.set(steps.get().saturating_add(count)));
+}
+
+#[cfg(not(test))]
+fn step(_: usize) {}
+
 /// An argument to a message.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Arg {
@@ -160,35 +177,60 @@ impl From<i64> for Arg {
     }
 }
 
-impl From<i32> for Arg {
-    fn from(value: i32) -> Self {
-        Self::Number(i64::from(value))
+/// Integers that fit an `i64` are numbers.
+macro_rules! number_from {
+    ($($integer:ty),*) => {$(
+        impl From<$integer> for Arg {
+            fn from(value: $integer) -> Self {
+                Self::Number(i64::from(value))
+            }
+        }
+    )*};
+}
+
+number_from!(i8, i16, i32, u8, u16, u32);
+
+/// Integers that may not fit an `i64` are numbers when they do, and are
+/// shown as written when they do not.
+macro_rules! number_or_text_from {
+    ($($integer:ty),*) => {$(
+        impl From<$integer> for Arg {
+            fn from(value: $integer) -> Self {
+                i64::try_from(value).map_or_else(|_| Self::Text(value.to_string()), Self::Number)
+            }
+        }
+    )*};
+}
+
+number_or_text_from!(u64, usize);
+
+impl From<f64> for Arg {
+    /// A decimal with the fraction digits of its shortest form (`1.5` has
+    /// one, `2.0` none); `NaN`, an infinity, and a number needing more
+    /// than 255 digits are shown as written.
+    fn from(value: f64) -> Self {
+        let written = value.to_string();
+        let digits = written.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+        match u8::try_from(digits) {
+            Ok(digits) if value.is_finite() => Self::Decimal(value, digits),
+            _ => Self::Text(written),
+        }
     }
 }
 
-impl From<u32> for Arg {
-    fn from(value: u32) -> Self {
-        Self::Number(i64::from(value))
-    }
+/// Every text a `String` is made from: what a variable that is only
+/// shown took when it was `impl Into<String>`.
+macro_rules! text_from {
+    ($($text:ty),*) => {$(
+        impl From<$text> for Arg {
+            fn from(value: $text) -> Self {
+                Self::Text(value.into())
+            }
+        }
+    )*};
 }
 
-impl From<usize> for Arg {
-    fn from(value: usize) -> Self {
-        Self::Number(i64::try_from(value).unwrap_or(i64::MAX))
-    }
-}
-
-impl From<&str> for Arg {
-    fn from(value: &str) -> Self {
-        Self::Text(value.to_owned())
-    }
-}
-
-impl From<String> for Arg {
-    fn from(value: String) -> Self {
-        Self::Text(value)
-    }
-}
+text_from!(&str, &mut str, String, &String, Box<str>, std::borrow::Cow<'_, str>, char);
 
 /// One piece of a pattern.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -379,20 +421,31 @@ impl Parser<'_> {
 
     /// Text and placeables, up to the end — or, in a variant, up to the
     /// line that starts the next variant or closes the selector.
+    ///
+    /// Whitespace written around the pattern is trimmed, but a string
+    /// literal's is text (`{ " " }` keeps a blank), so trimming happens
+    /// here, where the two are still told apart. Continuation lines lose
+    /// their common indentation, in one pass at the end.
     fn pattern(&mut self, depth: usize, in_variant: bool) -> Result<Vec<Element>, ParseError> {
         let mut out = Vec::new();
         let mut literal = String::new();
-        // Where each continuation line of this pattern starts (the element
-        // its text becomes, and the offset in it), and the least
-        // indentation among them: Fluent removes only that much.
-        let mut starts: Vec<(usize, usize)> = Vec::new();
+        // Where each continuation line starts (the element its text
+        // becomes, the offset in it, and the line's own indentation), and
+        // the least indentation among them: Fluent removes only that much.
+        let mut starts: Vec<(usize, usize, usize)> = Vec::new();
         let mut indent = usize::MAX;
+        // Whether anything but source whitespace has been read, and how
+        // many bytes at the end of `literal` are source whitespace.
+        let mut begun = false;
+        let mut blank_tail = 0;
         loop {
             match self.peek() {
                 None => break,
                 Some('{') => {
                     self.bump();
                     self.placeable(depth + 1, &mut out, &mut literal)?;
+                    begun = true;
+                    blank_tail = 0;
                 }
                 Some('}') if in_variant => break,
                 Some('}') => {
@@ -416,28 +469,53 @@ impl Parser<'_> {
                         // A blank line: kept, and not counted for indentation.
                         Some('\n') | None => {}
                         Some(_) => {
-                            indent = indent.min(next.len() - text.len());
-                            starts.push((out.len(), literal.len() + 1));
+                            let own = next.len() - text.len();
+                            indent = indent.min(own);
+                            if begun {
+                                starts.push((out.len(), literal.len() + 1, own));
+                            }
                         }
                     }
-                    literal.push('\n');
                     self.bump();
+                    if begun {
+                        literal.push('\n');
+                        blank_tail += 1;
+                    }
                 }
                 Some(character) => {
-                    literal.push(character);
                     self.bump();
+                    if character.is_whitespace() {
+                        if begun {
+                            literal.push(character);
+                            blank_tail += character.len_utf8();
+                        }
+                    } else {
+                        begun = true;
+                        blank_tail = 0;
+                        literal.push(character);
+                    }
                 }
             }
         }
+        literal.truncate(literal.len() - blank_tail);
         if !literal.is_empty() {
             out.push(Element::Text(literal));
         }
-        // Latest first, so the offsets of earlier lines in one text hold.
-        for (element, offset) in starts.into_iter().rev() {
-            if let Some(Element::Text(text)) = out.get_mut(element) {
-                let line = text.get(offset..).unwrap_or_default();
-                let spaces = line.len() - line.trim_start_matches([' ', '\t']).len();
-                text.replace_range(offset..offset + spaces.min(indent), "");
+        let mut starts = starts.into_iter().peekable();
+        for (index, element) in out.iter_mut().enumerate() {
+            let Element::Text(text) = element else { continue };
+            let mut kept = String::new();
+            let mut from = 0;
+            while let Some((_, offset, own)) = starts.next_if(|(at, ..)| *at == index) {
+                // The text may end inside the line (trailing blanks cut).
+                let offset = offset.min(text.len());
+                kept.push_str(text.get(from..offset).unwrap_or_default());
+                from = (offset + own.min(indent)).min(text.len());
+            }
+            if from > 0 {
+                kept.push_str(text.get(from..).unwrap_or_default());
+                step(kept.len());
+                *text = kept;
             }
         }
         Ok(out)
@@ -575,6 +653,7 @@ impl Parser<'_> {
     /// After `$selector ->`: the variants, through the closing `}`.
     fn select(&mut self, selector: &str, depth: usize) -> Result<Element, ParseError> {
         let mut variants: Vec<Variant> = Vec::new();
+        let mut keys = std::collections::BTreeSet::new();
         let mut default = None;
         loop {
             self.skip_blank();
@@ -606,7 +685,8 @@ impl Parser<'_> {
             if key.is_empty() {
                 return self.error(format!("`${selector}` has a variant with an empty key"));
             }
-            if variants.iter().any(|variant| variant.key == key) {
+            step(1);
+            if !keys.insert(key.clone()) {
                 return self.error(format!("`${selector}` has two `[{key}]` variants"));
             }
             if is_default {
@@ -615,7 +695,7 @@ impl Parser<'_> {
                 }
                 default = Some(variants.len());
             }
-            let pattern = trimmed(self.pattern(depth, true)?);
+            let pattern = self.pattern(depth, true)?;
             variants.push(Variant { key, pattern });
         }
         let Some(default) = default else {
@@ -623,18 +703,6 @@ impl Parser<'_> {
         };
         Ok(Element::Select { selector: selector.to_owned(), variants, default })
     }
-}
-
-/// `pattern` without whitespace at its start and end.
-fn trimmed(mut pattern: Vec<Element>) -> Vec<Element> {
-    if let Some(Element::Text(text)) = pattern.first_mut() {
-        *text = text.trim_start().to_owned();
-    }
-    if let Some(Element::Text(text)) = pattern.last_mut() {
-        *text = text.trim_end().to_owned();
-    }
-    pattern.retain(|element| !matches!(element, Element::Text(text) if text.is_empty()));
-    pattern
 }
 
 /// Parses one locale's file.
@@ -712,7 +780,7 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
         }
         let text = value.join("\n");
         let mut parser = Parser { text: &text, at: 0, line: number };
-        let pattern = parser.pattern(0, false).map(trimmed);
+        let pattern = parser.pattern(0, false);
         let defined =
             if is_term { bundle.terms.contains_key(id) } else { bundle.messages.contains_key(id) };
         if defined {
@@ -962,28 +1030,32 @@ impl Catalogues {
     }
 
     /// The lengths of `locale`'s terms written out through its chain;
-    /// what is wrong with them goes to `errors`.
+    /// what is wrong with them goes to `errors`, each problem once.
     fn term_lengths(
         &self,
         locale: &str,
         bundle: &Bundle,
         errors: &mut Vec<String>,
     ) -> BTreeMap<String, usize> {
-        let chain = self.chain(locale);
-        let mut lengths = BTreeMap::new();
-        let mut names: Vec<&str> = bundle.terms.keys().map(String::as_str).collect();
-        for message in bundle.messages.values() {
-            names.extend(term_references(&message.pattern));
+        let mut terms =
+            Terms { chain: self.chain(locale), states: BTreeMap::new(), errors: Vec::new() };
+        for name in bundle.terms.keys() {
+            terms.measure(name, &mut Vec::new());
         }
-        for name in names {
-            if let Err(problem) = term_length(&chain, name, &mut lengths, &mut Vec::new()) {
-                let problem = format!("{locale}.ftl: {problem}");
-                if !errors.contains(&problem) {
-                    errors.push(problem);
-                }
+        for message in bundle.messages.values() {
+            for name in term_references(&message.pattern) {
+                terms.measure(name, &mut Vec::new());
             }
         }
-        lengths
+        errors.extend(terms.errors.into_iter().map(|problem| format!("{locale}.ftl: {problem}")));
+        terms
+            .states
+            .into_iter()
+            .filter_map(|(name, state)| match state {
+                Term::Measured { length, .. } => Some((name.to_owned(), length)),
+                Term::Measuring | Term::Failed => None,
+            })
+            .collect()
     }
 
     /// Terms, plural completeness, the translations against the source,
@@ -1106,51 +1178,104 @@ impl Catalogues {
     }
 }
 
-/// The length of term `name` written out through `chain`, remembered in
-/// `lengths`: its text is never built.
-fn term_length(
-    chain: &[(&str, &Bundle)],
-    name: &str,
-    lengths: &mut BTreeMap<String, usize>,
-    stack: &mut Vec<String>,
-) -> Result<usize, String> {
-    if let Some(length) = lengths.get(name) {
-        return Ok(*length);
-    }
-    if stack.iter().any(|seen| seen == name) {
-        return Err(format!("the terms `-{}` refer to each other in a cycle", stack.join("`, `-")));
-    }
-    if stack.len() >= MAX_DEPTH {
-        return Err(format!("`-{name}` is reached through more than {MAX_DEPTH} nested terms"));
-    }
-    let Some(pattern) = chain.iter().find_map(|(_, bundle)| bundle.terms.get(name)) else {
-        let tags: Vec<&str> = chain.iter().map(|(tag, _)| *tag).collect();
-        return Err(match stack.last() {
-            Some(user) => {
-                format!("`-{user}` uses `-{name}`, which none of {} defines", tags.join(", "))
+/// What the term check knows of one term.
+enum Term {
+    /// Being measured: reaching it again is a cycle.
+    Measuring,
+    /// Its length written out, and how many terms deep it nests (itself
+    /// counted).
+    Measured { length: usize, height: usize },
+    /// Refused; the reason is already in the errors.
+    Failed,
+}
+
+/// The term check for one locale. Each term is measured once, whether it
+/// passes or fails, and each problem is reported once where it is found,
+/// so the check takes steps in proportion to the terms' size however
+/// often they are referenced: a translator's file cannot make it slow.
+struct Terms<'a> {
+    chain: Vec<(&'a str, &'a Bundle)>,
+    states: BTreeMap<&'a str, Term>,
+    errors: Vec<String>,
+}
+
+impl<'a> Terms<'a> {
+    /// The length and height of term `name`, reached through `stack`; its
+    /// text is never built. `None` when it is refused.
+    fn measure(&mut self, name: &'a str, stack: &mut Vec<&'a str>) -> Option<(usize, usize)> {
+        step(1);
+        match self.states.get(name) {
+            Some(Term::Measured { length, height }) => return Some((*length, *height)),
+            Some(Term::Failed) => return None,
+            Some(Term::Measuring) => {
+                let from = stack.iter().position(|seen| *seen == name).unwrap_or(0);
+                let cycle = stack.get(from..).unwrap_or_default().join("`, `-");
+                self.errors.push(format!("the terms `-{cycle}` refer to each other in a cycle"));
+                return None;
             }
-            None => format!("`-{name}` is used, but none of {} defines it", tags.join(", ")),
-        });
-    };
-    stack.push(name.to_owned());
-    let mut length = 0_usize;
-    for element in pattern {
-        match element {
-            Element::Text(part) => length = length.saturating_add(part.len()),
-            Element::Term(inner) => {
-                length = length.saturating_add(term_length(chain, inner, lengths, stack)?);
+            None => {}
+        }
+        let found = self.chain.iter().find_map(|&(_, bundle)| bundle.terms.get(name));
+        let Some(pattern) = found else {
+            let tags: Vec<&str> = self.chain.iter().map(|(tag, _)| *tag).collect();
+            self.errors.push(match stack.last() {
+                Some(user) => {
+                    format!("`-{user}` uses `-{name}`, which none of {} defines", tags.join(", "))
+                }
+                None => format!("`-{name}` is used, but none of {} defines it", tags.join(", ")),
+            });
+            self.states.insert(name, Term::Failed);
+            return None;
+        };
+        self.states.insert(name, Term::Measuring);
+        stack.push(name);
+        let measured = self.add_up(name, pattern, stack);
+        stack.pop();
+        self.states.insert(
+            name,
+            measured.map_or(Term::Failed, |(length, height)| Term::Measured { length, height }),
+        );
+        measured
+    }
+
+    /// The length and height of term `name`'s `pattern`.
+    fn add_up(
+        &mut self,
+        name: &str,
+        pattern: &'a [Element],
+        stack: &mut Vec<&'a str>,
+    ) -> Option<(usize, usize)> {
+        let (mut length, mut height) = (0_usize, 1);
+        for element in pattern {
+            step(1);
+            match element {
+                Element::Text(part) => length = length.saturating_add(part.len()),
+                Element::Term(inner) => {
+                    // A term nested past the limit is refused without
+                    // going deeper, so the recursion stays shallow.
+                    if stack.len() >= MAX_DEPTH {
+                        self.errors
+                            .push(format!("`-{name}` nests terms more than {MAX_DEPTH} deep"));
+                        return None;
+                    }
+                    let (inner_length, inner_height) = self.measure(inner, stack)?;
+                    length = length.saturating_add(inner_length);
+                    height = height.max(inner_height + 1);
+                }
+                // `parse` refuses these in a term.
+                Element::Variable(_) | Element::Select { .. } => {}
             }
-            // `parse` refuses these in a term.
-            Element::Variable(_) | Element::Select { .. } => {}
+        }
+        if height > MAX_DEPTH {
+            self.errors.push(format!("`-{name}` nests terms more than {MAX_DEPTH} deep"));
+            return None;
         }
         if length > MAX_EXPANSION {
-            stack.pop();
-            return Err(format!("`-{name}` expands to more than {MAX_EXPANSION} bytes"));
+            self.errors.push(format!("`-{name}` expands to more than {MAX_EXPANSION} bytes"));
+            return None;
         }
+        Some((length, height))
     }
-    stack.pop();
-    lengths.insert(name.to_owned(), length);
-    Ok(length)
 }
 
 /// `value` rounded to `digits` fraction digits, as written and as read
@@ -1267,6 +1392,9 @@ impl Writer<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod cost_tests;
 
 #[cfg(test)]
 mod tests {
