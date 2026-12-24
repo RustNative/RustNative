@@ -150,13 +150,13 @@ macro_rules! export_sink {
     ($mixed:ty, $local:ty $(,)?) => {
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn sink_last_error() -> *const ::core::ffi::c_char {
+        pub extern "C" fn rn_sink_last_error() -> *const ::core::ffi::c_char {
             ::rustnative_interop::runtime::last_error()
         }
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_string_free(rn_value: *mut ::core::ffi::c_char) {
+        pub unsafe extern "C" fn rn_sink_string_free(rn_value: *mut ::core::ffi::c_char) {
             // SAFETY: the header's contract: `rn_value` is null or a string this library returned.
             unsafe { ::rustnative_interop::runtime::free_string(rn_value) }
         }
@@ -166,7 +166,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Mixed_new(rn_arg_flag: ::core::primitive::u8, rn_arg_small: ::core::primitive::i32, rn_arg_count: ::core::primitive::u32, rn_arg_big: ::core::primitive::i64, rn_arg_huge: ::core::primitive::u64, rn_arg_ratio: ::core::primitive::f64, rn_arg_label: *const ::core::ffi::c_char, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Mixed_new(rn_arg_flag: ::core::primitive::u8, rn_arg_small: ::core::primitive::i32, rn_arg_count: ::core::primitive::u32, rn_arg_big: ::core::primitive::i64, rn_arg_huge: ::core::primitive::u64, rn_arg_ratio: ::core::primitive::f64, rn_arg_label: *const ::core::ffi::c_char, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_arg_flag = rn_arg_flag != 0;
                 // SAFETY: the header's contract: a `string` argument is a NUL-terminated
@@ -184,13 +184,13 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn sink_Mixed_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_sink_Mixed_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_SINK_MIXED_INSTANCES.remove(rn_this))
         }
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Mixed_echo_bool(rn_this: ::core::primitive::u64, rn_arg_value: ::core::primitive::u8, rn_out: *mut ::core::primitive::u8) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Mixed_echo_bool(rn_this: ::core::primitive::u64, rn_arg_value: ::core::primitive::u8, rn_out: *mut ::core::primitive::u8) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_arg_value = rn_arg_value != 0;
                 let (rn_result, rn_raised) = RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
@@ -208,7 +208,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Mixed_echo_i32(rn_this: ::core::primitive::u64, rn_arg_value: ::core::primitive::i32, rn_out: *mut ::core::primitive::i32) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Mixed_echo_i32(rn_this: ::core::primitive::u64, rn_arg_value: ::core::primitive::i32, rn_out: *mut ::core::primitive::i32) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let (rn_result, rn_raised) = RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
                     let MixedInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -225,7 +225,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Mixed_echo_u32(rn_this: ::core::primitive::u64, rn_arg_value: ::core::primitive::u32, rn_out: *mut ::core::primitive::u32) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Mixed_echo_u32(rn_this: ::core::primitive::u64, rn_arg_value: ::core::primitive::u32, rn_out: *mut ::core::primitive::u32) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let (rn_result, rn_raised) = RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
                     let MixedInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -242,7 +242,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Mixed_echo_i64(rn_this: ::core::primitive::u64, rn_arg_value: ::core::primitive::i64, rn_out: *mut ::core::primitive::i64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Mixed_echo_i64(rn_this: ::core::primitive::u64, rn_arg_value: ::core::primitive::i64, rn_out: *mut ::core::primitive::i64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let (rn_result, rn_raised) = RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
                     let MixedInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -259,7 +259,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Mixed_echo_u64(rn_this: ::core::primitive::u64, rn_arg_value: ::core::primitive::u64, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Mixed_echo_u64(rn_this: ::core::primitive::u64, rn_arg_value: ::core::primitive::u64, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let (rn_result, rn_raised) = RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
                     let MixedInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -276,7 +276,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Mixed_echo_f64(rn_this: ::core::primitive::u64, rn_arg_value: ::core::primitive::f64, rn_out: *mut ::core::primitive::f64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Mixed_echo_f64(rn_this: ::core::primitive::u64, rn_arg_value: ::core::primitive::f64, rn_out: *mut ::core::primitive::f64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let (rn_result, rn_raised) = RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
                     let MixedInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -293,7 +293,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Mixed_echo_string(rn_this: ::core::primitive::u64, rn_arg_value: *const ::core::ffi::c_char, rn_out: *mut *mut ::core::ffi::c_char) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Mixed_echo_string(rn_this: ::core::primitive::u64, rn_arg_value: *const ::core::ffi::c_char, rn_out: *mut *mut ::core::ffi::c_char) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 // SAFETY: the header's contract: a `string` argument is a NUL-terminated
                 // UTF-8 string valid for the call.
@@ -313,7 +313,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Mixed_bump(rn_this: ::core::primitive::u64, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Mixed_bump(rn_this: ::core::primitive::u64, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let (rn_result, rn_raised) = RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Any, |rn_instance| {
                     let MixedInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -330,7 +330,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Mixed_total(rn_this: ::core::primitive::u64, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Mixed_total(rn_this: ::core::primitive::u64, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let (rn_result, rn_raised) = RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Any, |rn_instance| {
                     let MixedInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -347,7 +347,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Mixed_fire(rn_this: ::core::primitive::u64, rn_arg_label: *const ::core::ffi::c_char, rn_arg_flag: ::core::primitive::u8) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Mixed_fire(rn_this: ::core::primitive::u64, rn_arg_label: *const ::core::ffi::c_char, rn_arg_flag: ::core::primitive::u8) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 // SAFETY: the header's contract: a `string` argument is a NUL-terminated
                 // UTF-8 string valid for the call.
@@ -367,7 +367,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Mixed_explode(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Mixed_explode(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let ((), rn_raised) = RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
                     let MixedInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -383,7 +383,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn sink_Mixed_on_fired(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<MixedFiredFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_sink_Mixed_on_fired(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<MixedFiredFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -397,7 +397,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn sink_Mixed_off_fired(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<MixedFiredFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_sink_Mixed_off_fired(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<MixedFiredFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -426,7 +426,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn sink_Mixed_on_empty(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<MixedEmptyFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_sink_Mixed_on_empty(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<MixedEmptyFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -440,7 +440,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn sink_Mixed_off_empty(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<MixedEmptyFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_sink_Mixed_off_empty(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<MixedEmptyFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -472,7 +472,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Local_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Local_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$local as Local>::new();
                 let rn_handle = RN_SINK_LOCAL_INSTANCES.insert(LocalInstance {
@@ -486,13 +486,13 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn sink_Local_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_sink_Local_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_SINK_LOCAL_INSTANCES.remove(rn_this))
         }
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Local_label(rn_this: ::core::primitive::u64, rn_out: *mut *mut ::core::ffi::c_char) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Local_label(rn_this: ::core::primitive::u64, rn_out: *mut *mut ::core::ffi::c_char) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let (rn_result, rn_raised) = RN_SINK_LOCAL_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
                     let LocalInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -509,7 +509,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn sink_Local_rename(rn_this: ::core::primitive::u64, rn_arg_name: *const ::core::ffi::c_char) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_sink_Local_rename(rn_this: ::core::primitive::u64, rn_arg_name: *const ::core::ffi::c_char) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 // SAFETY: the header's contract: a `string` argument is a NUL-terminated
                 // UTF-8 string valid for the call.
@@ -528,7 +528,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn sink_Local_on_renamed(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<LocalRenamedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_sink_Local_on_renamed(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<LocalRenamedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -542,7 +542,7 @@ macro_rules! export_sink {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn sink_Local_off_renamed(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<LocalRenamedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_sink_Local_off_renamed(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<LocalRenamedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")

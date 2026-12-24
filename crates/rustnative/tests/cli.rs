@@ -479,7 +479,10 @@ fn a_mistake_in_app_css_fails_the_build_where_it_was_written() {
 fn bindgen_writes_each_language_from_one_description() {
     let description = workspace().join("examples/adoption-library/counter.ril");
     for (language, expected) in [
-        ("c", "int32_t counter_Counter_increment(counter_Counter self, uint32_t* out);"),
+        (
+            "c",
+            "int32_t rn_counter_Counter_increment(rn_counter_Counter rn_self, uint32_t* rn_out);",
+        ),
         ("csharp", "public uint Increment()"),
         ("rust", "macro_rules! export_counter"),
     ] {

@@ -46,7 +46,7 @@ pub fn check_snapshots(stem: &str) {
 /// A fresh folder holding `<stem>`'s snapshotted header and C# bindings,
 /// and `unit.c`: `prelude` (headers whose macros the generated names must
 /// survive), then the generated header, then a `main` returning
-/// `<LIBRARY>_OK`.
+/// `RN_<LIBRARY>_OK`.
 pub fn scratch(name: &str, stem: &str, prelude: &str) -> PathBuf {
     // Cargo's own scratch folder for integration tests (`target/tmp`).
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("interop-bindings").join(name);
@@ -62,7 +62,7 @@ pub fn scratch(name: &str, stem: &str, prelude: &str) -> PathBuf {
         std::fs::copy(snapshots().join(&file), directory.join(&file)).unwrap();
     }
     drop(files);
-    let ok = format!("{}_OK", description(stem).library.to_ascii_uppercase());
+    let ok = format!("RN_{}_OK", description(stem).library.to_ascii_uppercase());
     std::fs::write(
         directory.join("unit.c"),
         format!("{prelude}#include \"{stem}.h\"\nint main(void) {{ return {ok}; }}\n"),

@@ -108,7 +108,7 @@ fn every_export_but_two_runs_under_the_unwind_guard() {
         let name: String =
             export.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
         let (_, body) = export.split_once("{\n").unwrap();
-        if name.starts_with("sink_") {
+        if name.starts_with("rn_sink_") {
             exports += 1;
             if !body.trim_start().starts_with("::rustnative_interop::runtime::guard(") {
                 unguarded.push(name);
@@ -116,7 +116,7 @@ fn every_export_but_two_runs_under_the_unwind_guard() {
         }
     }
     assert_eq!(exports, 25, "{shims}");
-    assert_eq!(unguarded, ["sink_last_error", "sink_string_free"]);
+    assert_eq!(unguarded, ["rn_sink_last_error", "rn_sink_string_free"]);
 }
 
 /// L5d.6: the ABI is snapshotted, so a change to it is a reviewed diff.
@@ -129,14 +129,14 @@ fn new_mixed() -> u64 {
     let label = CString::new("sink").unwrap();
     let mut handle = 0;
     // SAFETY: a valid string and out-pointer.
-    let code = unsafe { sink_Mixed_new(1, -2, 3, -4, 5, 6.5, label.as_ptr(), &raw mut handle) };
+    let code = unsafe { rn_sink_Mixed_new(1, -2, 3, -4, 5, 6.5, label.as_ptr(), &raw mut handle) };
     assert_eq!(code, status::OK);
     handle
 }
 
 fn last_error() -> String {
     // SAFETY: this thread's live message.
-    unsafe { CStr::from_ptr(sink_last_error()) }.to_string_lossy().into_owned()
+    unsafe { CStr::from_ptr(rn_sink_last_error()) }.to_string_lossy().into_owned()
 }
 
 #[test]
@@ -145,12 +145,12 @@ fn every_type_round_trips_and_strings_are_owned_by_the_caller() {
     let (mut flag, mut small, mut count, mut big, mut huge, mut ratio) = (0, 0, 0, 0, 0, 0.0);
     // SAFETY: valid out-pointers throughout.
     unsafe {
-        assert_eq!(sink_Mixed_echo_bool(handle, 1, &raw mut flag), status::OK);
-        assert_eq!(sink_Mixed_echo_i32(handle, i32::MIN, &raw mut small), status::OK);
-        assert_eq!(sink_Mixed_echo_u32(handle, u32::MAX, &raw mut count), status::OK);
-        assert_eq!(sink_Mixed_echo_i64(handle, i64::MIN, &raw mut big), status::OK);
-        assert_eq!(sink_Mixed_echo_u64(handle, u64::MAX, &raw mut huge), status::OK);
-        assert_eq!(sink_Mixed_echo_f64(handle, -0.25, &raw mut ratio), status::OK);
+        assert_eq!(rn_sink_Mixed_echo_bool(handle, 1, &raw mut flag), status::OK);
+        assert_eq!(rn_sink_Mixed_echo_i32(handle, i32::MIN, &raw mut small), status::OK);
+        assert_eq!(rn_sink_Mixed_echo_u32(handle, u32::MAX, &raw mut count), status::OK);
+        assert_eq!(rn_sink_Mixed_echo_i64(handle, i64::MIN, &raw mut big), status::OK);
+        assert_eq!(rn_sink_Mixed_echo_u64(handle, u64::MAX, &raw mut huge), status::OK);
+        assert_eq!(rn_sink_Mixed_echo_f64(handle, -0.25, &raw mut ratio), status::OK);
     }
     assert_eq!((flag, small, count, big, huge), (1, i32::MIN, u32::MAX, i64::MIN, u64::MAX));
     assert!((ratio + 0.25_f64).abs() < f64::EPSILON);
@@ -158,35 +158,35 @@ fn every_type_round_trips_and_strings_are_owned_by_the_caller() {
     let mut echoed: *mut c_char = std::ptr::null_mut();
     // SAFETY: a valid string and out-pointer; the result is freed once.
     unsafe {
-        assert_eq!(sink_Mixed_echo_string(handle, text.as_ptr(), &raw mut echoed), status::OK);
+        assert_eq!(rn_sink_Mixed_echo_string(handle, text.as_ptr(), &raw mut echoed), status::OK);
         assert_eq!(CStr::from_ptr(echoed).to_str().unwrap(), "Zählwerk");
-        sink_string_free(echoed);
+        rn_sink_string_free(echoed);
         // Null and invalid UTF-8 are refused, never read as something else.
         assert_eq!(
-            sink_Mixed_echo_string(handle, std::ptr::null(), &raw mut echoed),
+            rn_sink_Mixed_echo_string(handle, std::ptr::null(), &raw mut echoed),
             status::INVALID_ARGUMENT
         );
         let invalid = [0xff_u8, 0];
         assert_eq!(
-            sink_Mixed_echo_string(handle, invalid.as_ptr().cast(), &raw mut echoed),
+            rn_sink_Mixed_echo_string(handle, invalid.as_ptr().cast(), &raw mut echoed),
             status::INVALID_ARGUMENT
         );
-        assert_eq!(sink_Mixed_total(handle, std::ptr::null_mut()), status::INVALID_ARGUMENT);
+        assert_eq!(rn_sink_Mixed_total(handle, std::ptr::null_mut()), status::INVALID_ARGUMENT);
     }
-    assert_eq!(sink_Mixed_free(handle), status::OK);
+    assert_eq!(rn_sink_Mixed_free(handle), status::OK);
 }
 
 /// L5d.4: double-destroy and use-after-destroy are error codes.
 #[test]
 fn a_freed_handle_is_refused_every_time() {
     let handle = new_mixed();
-    assert_eq!(sink_Mixed_free(handle), status::OK);
-    assert_eq!(sink_Mixed_free(handle), status::INVALID_HANDLE);
+    assert_eq!(rn_sink_Mixed_free(handle), status::OK);
+    assert_eq!(rn_sink_Mixed_free(handle), status::INVALID_HANDLE);
     let mut total = 0;
     // SAFETY: a valid out-pointer.
-    assert_eq!(unsafe { sink_Mixed_total(handle, &raw mut total) }, status::INVALID_HANDLE);
+    assert_eq!(unsafe { rn_sink_Mixed_total(handle, &raw mut total) }, status::INVALID_HANDLE);
     assert!(last_error().contains("not an instance"), "{}", last_error());
-    assert_eq!(sink_Mixed_free(0), status::INVALID_HANDLE);
+    assert_eq!(rn_sink_Mixed_free(0), status::INVALID_HANDLE);
 }
 
 /// L5d.7: owner-thread methods refuse other threads; `[thread = any]`
@@ -199,12 +199,12 @@ fn threads_follow_the_description() {
             std::thread::spawn(move || {
                 let mut flag = 0;
                 // SAFETY: a valid out-pointer.
-                let wrong = unsafe { sink_Mixed_echo_bool(handle, 1, &raw mut flag) };
+                let wrong = unsafe { rn_sink_Mixed_echo_bool(handle, 1, &raw mut flag) };
                 let mut worst = status::OK;
                 for _ in 0..2_000 {
                     let mut total = 0;
                     // SAFETY: a valid out-pointer.
-                    let code = unsafe { sink_Mixed_bump(handle, &raw mut total) };
+                    let code = unsafe { rn_sink_Mixed_bump(handle, &raw mut total) };
                     worst = worst.max(code);
                 }
                 (wrong, worst)
@@ -217,10 +217,10 @@ fn threads_follow_the_description() {
     assert!(codes.iter().all(|&codes| codes == (status::WRONG_THREAD, status::OK)), "{codes:?}");
     let mut total = 0;
     // SAFETY: a valid out-pointer.
-    assert_eq!(unsafe { sink_Mixed_total(handle, &raw mut total) }, status::OK);
+    assert_eq!(unsafe { rn_sink_Mixed_total(handle, &raw mut total) }, status::OK);
     assert_eq!(total, 3 + 8 * 2_000);
     // Freed from another thread: allowed, the value being `Send`.
-    assert_eq!(std::thread::spawn(move || sink_Mixed_free(handle)).join().unwrap(), status::OK);
+    assert_eq!(std::thread::spawn(move || rn_sink_Mixed_free(handle)).join().unwrap(), status::OK);
 }
 
 static FIRED: AtomicU32 = AtomicU32::new(0);
@@ -235,7 +235,7 @@ unsafe extern "C" fn on_fired(context: *mut c_void, label: *const c_char, flag: 
     // L5-F20: the handler reads the instance that raised the event.
     let mut total = 0;
     // SAFETY: a valid out-pointer.
-    READ_BACK.store(unsafe { sink_Mixed_total(handle, &raw mut total) }, Ordering::SeqCst);
+    READ_BACK.store(unsafe { rn_sink_Mixed_total(handle, &raw mut total) }, Ordering::SeqCst);
     FIRED.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -248,25 +248,25 @@ fn events_run_after_the_call_and_can_be_removed_and_a_panic_poisons() {
     let mut handle = new_mixed();
     let context = (&raw mut handle).cast::<c_void>();
     let label = CString::new("bang").unwrap();
-    assert_eq!(sink_Mixed_on_fired(handle, Some(on_fired), context), status::OK);
-    assert_eq!(sink_Mixed_on_empty(handle, Some(on_empty), context), status::OK);
-    assert_eq!(sink_Mixed_on_fired(handle, None, context), status::INVALID_ARGUMENT);
+    assert_eq!(rn_sink_Mixed_on_fired(handle, Some(on_fired), context), status::OK);
+    assert_eq!(rn_sink_Mixed_on_empty(handle, Some(on_empty), context), status::OK);
+    assert_eq!(rn_sink_Mixed_on_fired(handle, None, context), status::INVALID_ARGUMENT);
     // SAFETY: a valid string.
-    assert_eq!(unsafe { sink_Mixed_fire(handle, label.as_ptr(), 1) }, status::OK);
+    assert_eq!(unsafe { rn_sink_Mixed_fire(handle, label.as_ptr(), 1) }, status::OK);
     assert_eq!((FIRED.load(Ordering::SeqCst), READ_BACK.load(Ordering::SeqCst)), (1, status::OK));
-    assert_eq!(sink_Mixed_off_fired(handle, Some(on_fired), context), status::OK);
-    assert_eq!(sink_Mixed_off_fired(handle, Some(on_fired), context), status::INVALID_ARGUMENT);
+    assert_eq!(rn_sink_Mixed_off_fired(handle, Some(on_fired), context), status::OK);
+    assert_eq!(rn_sink_Mixed_off_fired(handle, Some(on_fired), context), status::INVALID_ARGUMENT);
     // SAFETY: a valid string.
-    assert_eq!(unsafe { sink_Mixed_fire(handle, label.as_ptr(), 1) }, status::OK);
+    assert_eq!(unsafe { rn_sink_Mixed_fire(handle, label.as_ptr(), 1) }, status::OK);
     assert_eq!(FIRED.load(Ordering::SeqCst), 1, "a removed handler is not called");
 
     // SAFETY: no arguments to violate.
-    assert_eq!(unsafe { sink_Mixed_explode(handle) }, status::PANICKED);
+    assert_eq!(unsafe { rn_sink_Mixed_explode(handle) }, status::PANICKED);
     assert!(last_error().contains("half-changed"), "{}", last_error());
     let mut total = 0;
     // SAFETY: a valid out-pointer.
-    assert_eq!(unsafe { sink_Mixed_total(handle, &raw mut total) }, status::POISONED);
-    assert_eq!(sink_Mixed_free(handle), status::OK);
+    assert_eq!(unsafe { rn_sink_Mixed_total(handle, &raw mut total) }, status::POISONED);
+    assert_eq!(rn_sink_Mixed_free(handle), status::OK);
 }
 
 /// What the first of two handlers does to the second, and what it saw.
@@ -299,9 +299,9 @@ unsafe extern "C" fn first_empty(context: *mut c_void) {
     // SAFETY: registered with an `Order` the test keeps alive.
     let order = unsafe { Order::from(context) };
     let code = if order.free {
-        sink_Mixed_free(order.handle)
+        rn_sink_Mixed_free(order.handle)
     } else {
-        sink_Mixed_off_empty(order.handle, Some(second_empty), context)
+        rn_sink_Mixed_off_empty(order.handle, Some(second_empty), context)
     };
     order.status.store(code, Ordering::SeqCst);
 }
@@ -315,9 +315,9 @@ unsafe extern "C" fn first_renamed(context: *mut c_void, _name: *const c_char) {
     // SAFETY: registered with an `Order` the test keeps alive.
     let order = unsafe { Order::from(context) };
     let code = if order.free {
-        sink_Local_free(order.handle)
+        rn_sink_Local_free(order.handle)
     } else {
-        sink_Local_off_renamed(order.handle, Some(second_renamed), context)
+        rn_sink_Local_off_renamed(order.handle, Some(second_renamed), context)
     };
     order.status.store(code, Ordering::SeqCst);
 }
@@ -336,28 +336,31 @@ fn a_handler_removed_or_freed_by_an_earlier_one_does_not_run() {
     for free in [false, true] {
         let handle = new_mixed();
         let order = Order::new(handle, free);
-        assert_eq!(sink_Mixed_on_empty(handle, Some(first_empty), order.context()), status::OK);
-        assert_eq!(sink_Mixed_on_empty(handle, Some(second_empty), order.context()), status::OK);
+        assert_eq!(rn_sink_Mixed_on_empty(handle, Some(first_empty), order.context()), status::OK);
+        assert_eq!(rn_sink_Mixed_on_empty(handle, Some(second_empty), order.context()), status::OK);
         // SAFETY: a valid string.
-        assert_eq!(unsafe { sink_Mixed_fire(handle, label.as_ptr(), 0) }, status::OK);
+        assert_eq!(unsafe { rn_sink_Mixed_fire(handle, label.as_ptr(), 0) }, status::OK);
         let seen = (order.status.load(Ordering::SeqCst), order.second_ran.load(Ordering::SeqCst));
         assert_eq!(seen, (status::OK, 0), "mixed, free: {free}");
-        assert_eq!(sink_Mixed_free(handle) == status::OK, !free);
+        assert_eq!(rn_sink_Mixed_free(handle) == status::OK, !free);
 
         let mut handle = 0;
         // SAFETY: a valid out-pointer.
-        assert_eq!(unsafe { sink_Local_new(&raw mut handle) }, status::OK);
+        assert_eq!(unsafe { rn_sink_Local_new(&raw mut handle) }, status::OK);
         let order = Order::new(handle, free);
-        assert_eq!(sink_Local_on_renamed(handle, Some(first_renamed), order.context()), status::OK);
         assert_eq!(
-            sink_Local_on_renamed(handle, Some(second_renamed), order.context()),
+            rn_sink_Local_on_renamed(handle, Some(first_renamed), order.context()),
+            status::OK
+        );
+        assert_eq!(
+            rn_sink_Local_on_renamed(handle, Some(second_renamed), order.context()),
             status::OK
         );
         // SAFETY: a valid string.
-        assert_eq!(unsafe { sink_Local_rename(handle, label.as_ptr()) }, status::OK);
+        assert_eq!(unsafe { rn_sink_Local_rename(handle, label.as_ptr()) }, status::OK);
         let seen = (order.status.load(Ordering::SeqCst), order.second_ran.load(Ordering::SeqCst));
         assert_eq!(seen, (status::OK, 0), "local, free: {free}");
-        assert_eq!(sink_Local_free(handle) == status::OK, !free);
+        assert_eq!(rn_sink_Local_free(handle) == status::OK, !free);
     }
 }
 
@@ -367,19 +370,19 @@ fn a_handler_removed_or_freed_by_an_earlier_one_does_not_run() {
 fn an_owner_only_service_stays_on_its_thread() {
     let mut handle = 0;
     // SAFETY: a valid out-pointer.
-    assert_eq!(unsafe { sink_Local_new(&raw mut handle) }, status::OK);
+    assert_eq!(unsafe { rn_sink_Local_new(&raw mut handle) }, status::OK);
     let codes = std::thread::spawn(move || {
         let mut label: *mut c_char = std::ptr::null_mut();
         // SAFETY: a valid out-pointer.
-        (unsafe { sink_Local_label(handle, &raw mut label) }, sink_Local_free(handle))
+        (unsafe { rn_sink_Local_label(handle, &raw mut label) }, rn_sink_Local_free(handle))
     })
     .join()
     .unwrap();
     assert_eq!(codes, (status::WRONG_THREAD, status::OK));
     let mut label: *mut c_char = std::ptr::null_mut();
     // SAFETY: a valid out-pointer.
-    assert_eq!(unsafe { sink_Local_label(handle, &raw mut label) }, status::INVALID_HANDLE);
-    assert_eq!(sink_Local_free(handle), status::INVALID_HANDLE);
+    assert_eq!(unsafe { rn_sink_Local_label(handle, &raw mut label) }, status::INVALID_HANDLE);
+    assert_eq!(rn_sink_Local_free(handle), status::INVALID_HANDLE);
 }
 
 /// L5d.2: the header compiles warning-free as C11 and as C++ with MSVC.

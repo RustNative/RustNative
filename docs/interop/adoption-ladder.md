@@ -34,8 +34,10 @@ threads wait their turn, first come first served, for at most
 is freed, by an earlier handler of the same call does not run. A call that
 panics leaves its instance `POISONED`: every later call is refused until it
 is freed. A name in the description stays a plain name in every binding (a
-parameter is `rn_arg_<name>` in C and Rust and `@<name>` in C#, and the
-generated code names every type by its full path); what no spelling can save
+parameter is `rn_arg_<name>` in C and Rust and `@<name>` in C#, every C
+name starts `rn_<library>_` or `RN_<LIBRARY>_` (a library name is lower-case
+letters and digits, so two libraries in one process never share a name), and
+the generated code names every type by its full path); what no spelling can save
 — a keyword, the `rn_` prefix, two names a binding would spell alike — is
 refused by the parser, as is documentation holding a character that could
 end a comment. A service whose every method is

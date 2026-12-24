@@ -12,10 +12,10 @@ public static class Host
     private const int InvalidHandle = 3;
 
     [DllImport("counter", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int counter_Counter_free(ulong handle);
+    private static extern int rn_counter_Counter_free(ulong handle);
 
     [DllImport("counter", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int counter_Counter_increment(ulong handle, out uint count);
+    private static extern int rn_counter_Counter_increment(ulong handle, out uint count);
 
     private static void Expect(bool condition, string what)
     {
@@ -65,8 +65,8 @@ public static class Host
             GC.Collect();
             GC.WaitForPendingFinalizers();
             uint ignored;
-            Expect(counter_Counter_increment(abandoned, out ignored) == InvalidHandle, "the finalizer freed the abandoned counter");
-            Expect(counter_Counter_free(abandoned) == InvalidHandle, "its handle stays ended");
+            Expect(rn_counter_Counter_increment(abandoned, out ignored) == InvalidHandle, "the finalizer freed the abandoned counter");
+            Expect(rn_counter_Counter_free(abandoned) == InvalidHandle, "its handle stays ended");
             using (Counter.Interop.Counter after = new Counter.Interop.Counter(7))
             {
                 Expect(after.Increment() == 8, "the library works after a finalizer's free");

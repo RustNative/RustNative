@@ -18,34 +18,34 @@ static void on_changed(void* context, uint32_t count) {
     do {                                                                   \
         if (!(condition)) {                                                \
             fprintf(stderr, "failed: %s (%s)\n", #condition,               \
-                    counter_last_error());                                  \
+                    rn_counter_last_error());                                  \
             return 1;                                                      \
         }                                                                  \
     } while (0)
 
 int main(void) {
-    counter_Counter counter = 0;
+    rn_counter_Counter counter = 0;
     uint32_t count = 0;
     char* label = NULL;
 
-    EXPECT(counter_Counter_new(40, &counter) == COUNTER_OK);
-    EXPECT(counter_Counter_on_changed(counter, on_changed, NULL) == COUNTER_OK);
-    EXPECT(counter_Counter_increment(counter, &count) == COUNTER_OK);
-    EXPECT(counter_Counter_increment(counter, &count) == COUNTER_OK);
+    EXPECT(rn_counter_Counter_new(40, &counter) == RN_COUNTER_OK);
+    EXPECT(rn_counter_Counter_on_changed(counter, on_changed, NULL) == RN_COUNTER_OK);
+    EXPECT(rn_counter_Counter_increment(counter, &count) == RN_COUNTER_OK);
+    EXPECT(rn_counter_Counter_increment(counter, &count) == RN_COUNTER_OK);
     EXPECT(count == 42);
     EXPECT(changes == 2 && last_changed == 42);
 
-    EXPECT(counter_Counter_rename(counter, "Tally") == COUNTER_OK);
-    EXPECT(counter_Counter_label(counter, &label) == COUNTER_OK);
+    EXPECT(rn_counter_Counter_rename(counter, "Tally") == RN_COUNTER_OK);
+    EXPECT(rn_counter_Counter_label(counter, &label) == RN_COUNTER_OK);
     EXPECT(strcmp(label, "Tally: 42") == 0);
-    counter_string_free(label);
+    rn_counter_string_free(label);
 
     /* Failures are status codes with a message, never a crash. */
-    EXPECT(counter_Counter_rename(counter, NULL) == COUNTER_INVALID_ARGUMENT);
-    EXPECT(strstr(counter_last_error(), "null") != NULL);
+    EXPECT(rn_counter_Counter_rename(counter, NULL) == RN_COUNTER_INVALID_ARGUMENT);
+    EXPECT(strstr(rn_counter_last_error(), "null") != NULL);
 
-    EXPECT(counter_Counter_free(counter) == COUNTER_OK);
-    EXPECT(counter_Counter_increment(counter, &count) == COUNTER_INVALID_HANDLE);
+    EXPECT(rn_counter_Counter_free(counter) == RN_COUNTER_OK);
+    EXPECT(rn_counter_Counter_increment(counter, &count) == RN_COUNTER_INVALID_HANDLE);
     printf("ok\n");
     return 0;
 }

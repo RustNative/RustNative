@@ -705,7 +705,7 @@ fn every_generated_interop_shim_enters_through_the_guard() {
     let source = std::fs::read_to_string(path).expect("the kitchen-sink description");
     let idl = rustnative_interop::parse_idl(&source).expect("it parses");
     let shims = rustnative_interop::generate::rust(&idl);
-    let prefix = format!("{}_", idl.library);
+    let prefix = format!("rn_{}_", idl.library);
     let mut entries = 0;
     let mut offenders = Vec::new();
     for export in shims.split("extern \"C\" fn ").skip(1) {

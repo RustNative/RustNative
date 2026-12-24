@@ -718,13 +718,13 @@ macro_rules! export_lib {
     ($send:ty, $sized:ty, $u8:ty, $str:ty, $i32:ty, $usize:ty, $ok:ty, $none:ty, $some:ty, $err:ty, $option:ty, $clone:ty, $from:ty, $action:ty, $intptr:ty, $gc:ty, $encoding:ty, $system:ty, $interop:ty, $lib:ty $(,)?) => {
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_last_error() -> *const ::core::ffi::c_char {
+        pub extern "C" fn rn_lib_last_error() -> *const ::core::ffi::c_char {
             ::rustnative_interop::runtime::last_error()
         }
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_string_free(rn_value: *mut ::core::ffi::c_char) {
+        pub unsafe extern "C" fn rn_lib_string_free(rn_value: *mut ::core::ffi::c_char) {
             // SAFETY: the header's contract: `rn_value` is null or a string this library returned.
             unsafe { ::rustnative_interop::runtime::free_string(rn_value) }
         }
@@ -734,7 +734,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Send_new(rn_arg_LIB_OK: ::core::primitive::u32, rn_arg_INT32_MAX: ::core::primitive::i32, rn_arg_UINT64_C: ::core::primitive::u64, rn_arg_LIB_H: ::core::primitive::u8, rn_arg_NULL: *const ::core::ffi::c_char, rn_arg_EOF: ::core::primitive::i64, rn_arg_LIB_SEND_INSTANCES: ::core::primitive::f64, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Send_new(rn_arg_LIB_OK: ::core::primitive::u32, rn_arg_INT32_MAX: ::core::primitive::i32, rn_arg_UINT64_C: ::core::primitive::u64, rn_arg_LIB_H: ::core::primitive::u8, rn_arg_NULL: *const ::core::ffi::c_char, rn_arg_EOF: ::core::primitive::i64, rn_arg_LIB_SEND_INSTANCES: ::core::primitive::f64, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_arg_LIB_H = rn_arg_LIB_H != 0;
                 // SAFETY: the header's contract: a `string` argument is a NUL-terminated
@@ -752,13 +752,13 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Send_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Send_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_SEND_INSTANCES.remove(rn_this))
         }
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Send_ok(rn_this: ::core::primitive::u64, rn_arg_Ok: ::core::primitive::u32, rn_arg_Err: ::core::primitive::i32, rn_arg_Some: ::core::primitive::u64, rn_arg_None: ::core::primitive::u8, rn_out: *mut ::core::primitive::u32) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Send_ok(rn_this: ::core::primitive::u64, rn_arg_Ok: ::core::primitive::u32, rn_arg_Err: ::core::primitive::i32, rn_arg_Some: ::core::primitive::u64, rn_arg_None: ::core::primitive::u8, rn_out: *mut ::core::primitive::u32) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_arg_None = rn_arg_None != 0;
                 let (rn_result, rn_raised) = RN_LIB_SEND_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Any, |rn_instance| {
@@ -776,7 +776,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Send_check(rn_this: ::core::primitive::u64, rn_arg_Native: *const ::core::ffi::c_char, rn_arg_IntPtr: ::core::primitive::u8, rn_arg_GC: ::core::primitive::f64, rn_arg_Action: ::core::primitive::i64, rn_out: *mut *mut ::core::ffi::c_char) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Send_check(rn_this: ::core::primitive::u64, rn_arg_Native: *const ::core::ffi::c_char, rn_arg_IntPtr: ::core::primitive::u8, rn_arg_GC: ::core::primitive::f64, rn_arg_Action: ::core::primitive::i64, rn_out: *mut *mut ::core::ffi::c_char) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 // SAFETY: the header's contract: a `string` argument is a NUL-terminated
                 // UTF-8 string valid for the call.
@@ -797,7 +797,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Send_native(rn_this: ::core::primitive::u64, rn_arg_events: ::core::primitive::u32, rn_arg_value: ::core::primitive::u32, rn_arg_handle: ::core::primitive::u32, rn_arg_result: ::core::primitive::u32, rn_arg_callback: ::core::primitive::u32, rn_arg_context: ::core::primitive::u32, rn_out: *mut ::core::primitive::u8) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Send_native(rn_this: ::core::primitive::u64, rn_arg_events: ::core::primitive::u32, rn_arg_value: ::core::primitive::u32, rn_arg_handle: ::core::primitive::u32, rn_arg_result: ::core::primitive::u32, rn_arg_callback: ::core::primitive::u32, rn_arg_context: ::core::primitive::u32, rn_out: *mut ::core::primitive::u8) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let (rn_result, rn_raised) = RN_LIB_SEND_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Any, |rn_instance| {
                     let SendInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -814,7 +814,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Send_keep_alive(rn_this: ::core::primitive::u64, rn_arg_min: ::core::primitive::i32, rn_arg_max: ::core::primitive::i32, rn_arg_near: ::core::primitive::i32, rn_arg_far: ::core::primitive::i32, rn_arg_IN: ::core::primitive::i32, rn_arg_OUT: ::core::primitive::i32, rn_arg_errno: ::core::primitive::i32, rn_arg_stdin: ::core::primitive::i32, rn_arg_assert: ::core::primitive::i32) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Send_keep_alive(rn_this: ::core::primitive::u64, rn_arg_min: ::core::primitive::i32, rn_arg_max: ::core::primitive::i32, rn_arg_near: ::core::primitive::i32, rn_arg_far: ::core::primitive::i32, rn_arg_IN: ::core::primitive::i32, rn_arg_OUT: ::core::primitive::i32, rn_arg_errno: ::core::primitive::i32, rn_arg_stdin: ::core::primitive::i32, rn_arg_assert: ::core::primitive::i32) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let ((), rn_raised) = RN_LIB_SEND_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Any, |rn_instance| {
                     let SendInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -830,7 +830,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Send_drop(rn_this: ::core::primitive::u64, rn_out: *mut ::core::primitive::f64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Send_drop(rn_this: ::core::primitive::u64, rn_out: *mut ::core::primitive::f64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let (rn_result, rn_raised) = RN_LIB_SEND_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
                     let SendInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -847,7 +847,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Send_on_value(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<SendValueFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Send_on_value(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<SendValueFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -861,7 +861,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Send_off_value(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<SendValueFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Send_off_value(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<SendValueFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -890,7 +890,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Send_on_raised(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<SendRaisedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Send_on_raised(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<SendRaisedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -904,7 +904,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Send_off_raised(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<SendRaisedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Send_off_raised(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<SendRaisedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -936,7 +936,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Sized_new(rn_arg_Sized: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Sized_new(rn_arg_Sized: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$sized as Sized>::new(rn_arg_Sized);
                 let rn_handle = RN_LIB_SIZED_INSTANCES.insert(SizedInstance {
@@ -950,13 +950,13 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Sized_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Sized_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_SIZED_INSTANCES.remove(rn_this))
         }
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Sized_clone(rn_this: ::core::primitive::u64, rn_out: *mut *mut ::core::ffi::c_char) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Sized_clone(rn_this: ::core::primitive::u64, rn_out: *mut *mut ::core::ffi::c_char) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let (rn_result, rn_raised) = RN_LIB_SIZED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
                     let SizedInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -973,7 +973,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Sized_on_take_raised(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<SizedTakeRaisedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Sized_on_take_raised(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<SizedTakeRaisedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -987,7 +987,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Sized_off_take_raised(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<SizedTakeRaisedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Sized_off_take_raised(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<SizedTakeRaisedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -1019,7 +1019,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_u8_new(rn_arg_u8: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_u8_new(rn_arg_u8: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$u8 as u8>::new(rn_arg_u8);
                 let rn_handle = RN_LIB_U8_INSTANCES.insert(u8Instance {
@@ -1033,13 +1033,13 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_u8_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_u8_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_U8_INSTANCES.remove(rn_this))
         }
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_u8_into(rn_this: ::core::primitive::u64, rn_arg_u8: ::core::primitive::u8, rn_out: *mut ::core::primitive::u8) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_u8_into(rn_this: ::core::primitive::u64, rn_arg_u8: ::core::primitive::u8, rn_out: *mut ::core::primitive::u8) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_arg_u8 = rn_arg_u8 != 0;
                 let (rn_result, rn_raised) = RN_LIB_U8_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
@@ -1060,7 +1060,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_str_new(rn_arg_str: *const ::core::ffi::c_char, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_str_new(rn_arg_str: *const ::core::ffi::c_char, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 // SAFETY: the header's contract: a `string` argument is a NUL-terminated
                 // UTF-8 string valid for the call.
@@ -1077,7 +1077,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_str_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_str_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_STR_INSTANCES.remove(rn_this))
         }
 
@@ -1086,7 +1086,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_i32_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_i32_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$i32 as i32>::new();
                 let rn_handle = RN_LIB_I32_INSTANCES.insert(i32Instance {
@@ -1100,7 +1100,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_i32_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_i32_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_I32_INSTANCES.remove(rn_this))
         }
 
@@ -1109,7 +1109,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_usize_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_usize_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$usize as usize>::new();
                 let rn_handle = RN_LIB_USIZE_INSTANCES.insert(usizeInstance {
@@ -1123,7 +1123,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_usize_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_usize_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_USIZE_INSTANCES.remove(rn_this))
         }
 
@@ -1132,7 +1132,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Ok_new(rn_arg_Ok: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Ok_new(rn_arg_Ok: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$ok as Ok>::new(rn_arg_Ok);
                 let rn_handle = RN_LIB_OK_INSTANCES.insert(OkInstance {
@@ -1146,7 +1146,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Ok_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Ok_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_OK_INSTANCES.remove(rn_this))
         }
 
@@ -1155,7 +1155,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_None_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_None_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$none as None>::new();
                 let rn_handle = RN_LIB_NONE_INSTANCES.insert(NoneInstance {
@@ -1169,7 +1169,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_None_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_None_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_NONE_INSTANCES.remove(rn_this))
         }
 
@@ -1178,7 +1178,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Some_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Some_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$some as Some>::new();
                 let rn_handle = RN_LIB_SOME_INSTANCES.insert(SomeInstance {
@@ -1192,7 +1192,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Some_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Some_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_SOME_INSTANCES.remove(rn_this))
         }
 
@@ -1201,7 +1201,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Err_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Err_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$err as Err>::new();
                 let rn_handle = RN_LIB_ERR_INSTANCES.insert(ErrInstance {
@@ -1215,7 +1215,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Err_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Err_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_ERR_INSTANCES.remove(rn_this))
         }
 
@@ -1224,7 +1224,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Option_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Option_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$option as Option>::new();
                 let rn_handle = RN_LIB_OPTION_INSTANCES.insert(OptionInstance {
@@ -1238,7 +1238,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Option_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Option_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_OPTION_INSTANCES.remove(rn_this))
         }
 
@@ -1247,7 +1247,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Clone_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Clone_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$clone as Clone>::new();
                 let rn_handle = RN_LIB_CLONE_INSTANCES.insert(CloneInstance {
@@ -1261,13 +1261,13 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Clone_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Clone_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_CLONE_INSTANCES.remove(rn_this))
         }
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Clone_fire(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Clone_fire(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let ((), rn_raised) = RN_LIB_CLONE_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
                     let CloneInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -1283,7 +1283,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Clone_on_changed(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<CloneChangedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Clone_on_changed(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<CloneChangedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -1297,7 +1297,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Clone_off_changed(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<CloneChangedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Clone_off_changed(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<CloneChangedFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -1329,7 +1329,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_From_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_From_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$from as From>::new();
                 let rn_handle = RN_LIB_FROM_INSTANCES.insert(FromInstance {
@@ -1343,13 +1343,13 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_From_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_From_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_FROM_INSTANCES.remove(rn_this))
         }
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_From_to(rn_this: ::core::primitive::u64, rn_arg_flag: ::core::primitive::u8, rn_out: *mut ::core::primitive::u8) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_From_to(rn_this: ::core::primitive::u64, rn_arg_flag: ::core::primitive::u8, rn_out: *mut ::core::primitive::u8) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_arg_flag = rn_arg_flag != 0;
                 let (rn_result, rn_raised) = RN_LIB_FROM_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
@@ -1370,7 +1370,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Action_new(rn_arg_Action: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Action_new(rn_arg_Action: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$action as Action>::new(rn_arg_Action);
                 let rn_handle = RN_LIB_ACTION_INSTANCES.insert(ActionInstance {
@@ -1384,13 +1384,13 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Action_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Action_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_ACTION_INSTANCES.remove(rn_this))
         }
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Action_fire(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Action_fire(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let ((), rn_raised) = RN_LIB_ACTION_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
                     let ActionInstance { value: rn_value, events: rn_events } = rn_instance;
@@ -1406,7 +1406,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Action_on_act(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<ActionActFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Action_on_act(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<ActionActFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -1420,7 +1420,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Action_off_act(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<ActionActFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Action_off_act(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<ActionActFn>, rn_context: *mut ::core::ffi::c_void) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_callback = rn_callback.ok_or_else(|| {
                     ::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "the callback is null")
@@ -1452,7 +1452,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_IntPtr_new(rn_arg_IntPtr: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_IntPtr_new(rn_arg_IntPtr: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$intptr as IntPtr>::new(rn_arg_IntPtr);
                 let rn_handle = RN_LIB_INTPTR_INSTANCES.insert(IntPtrInstance {
@@ -1466,7 +1466,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_IntPtr_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_IntPtr_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_INTPTR_INSTANCES.remove(rn_this))
         }
 
@@ -1475,7 +1475,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_GC_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_GC_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$gc as GC>::new();
                 let rn_handle = RN_LIB_GC_INSTANCES.insert(GCInstance {
@@ -1489,7 +1489,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_GC_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_GC_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_GC_INSTANCES.remove(rn_this))
         }
 
@@ -1498,7 +1498,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Encoding_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Encoding_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$encoding as Encoding>::new();
                 let rn_handle = RN_LIB_ENCODING_INSTANCES.insert(EncodingInstance {
@@ -1512,7 +1512,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Encoding_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Encoding_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_ENCODING_INSTANCES.remove(rn_this))
         }
 
@@ -1521,7 +1521,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_System_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_System_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$system as System>::new();
                 let rn_handle = RN_LIB_SYSTEM_INSTANCES.insert(SystemInstance {
@@ -1535,7 +1535,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_System_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_System_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_SYSTEM_INSTANCES.remove(rn_this))
         }
 
@@ -1544,7 +1544,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Interop_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Interop_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$interop as Interop>::new();
                 let rn_handle = RN_LIB_INTEROP_INSTANCES.insert(InteropInstance {
@@ -1558,7 +1558,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Interop_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Interop_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_INTEROP_INSTANCES.remove(rn_this))
         }
 
@@ -1567,7 +1567,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub unsafe extern "C" fn lib_Lib_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub unsafe extern "C" fn rn_lib_Lib_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$lib as Lib>::new();
                 let rn_handle = RN_LIB_LIB_INSTANCES.insert(LibInstance {
@@ -1581,7 +1581,7 @@ macro_rules! export_lib {
 
         #[unsafe(no_mangle)]
         #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
-        pub extern "C" fn lib_Lib_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
+        pub extern "C" fn rn_lib_Lib_free(rn_this: ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| RN_LIB_LIB_INSTANCES.remove(rn_this))
         }
 

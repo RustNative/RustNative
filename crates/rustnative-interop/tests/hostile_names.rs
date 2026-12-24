@@ -187,35 +187,35 @@ fn the_hostile_names_are_plain_names_at_run_time_too() {
     let null = CString::new("null").unwrap();
     let mut handle = 0;
     // SAFETY: a valid string and out-pointer.
-    let code = unsafe { lib::lib_Send_new(1, 2, 3, 1, null.as_ptr(), 5, 6.0, &raw mut handle) };
+    let code = unsafe { lib::rn_lib_Send_new(1, 2, 3, 1, null.as_ptr(), 5, 6.0, &raw mut handle) };
     assert_eq!(code, status::OK);
     let mut ok = 0;
     // SAFETY: a valid out-pointer.
-    assert_eq!(unsafe { lib::lib_Send_ok(handle, 7, 0, 0, 0, &raw mut ok) }, status::OK);
+    assert_eq!(unsafe { lib::rn_lib_Send_ok(handle, 7, 0, 0, 0, &raw mut ok) }, status::OK);
     assert_eq!(ok, 7);
-    assert_eq!(lib::lib_Send_on_value(handle, Some(on_value), std::ptr::null_mut()), status::OK);
+    assert_eq!(lib::rn_lib_Send_on_value(handle, Some(on_value), std::ptr::null_mut()), status::OK);
     let native = CString::new("native").unwrap();
     let mut echoed: *mut c_char = std::ptr::null_mut();
     // SAFETY: a valid string and out-pointer; the result is freed once.
     unsafe {
         assert_eq!(
-            lib::lib_Send_check(handle, native.as_ptr(), 0, 0.0, 0, &raw mut echoed),
+            lib::rn_lib_Send_check(handle, native.as_ptr(), 0, 0.0, 0, &raw mut echoed),
             status::OK
         );
-        lib::lib_string_free(echoed);
+        lib::rn_lib_string_free(echoed);
     }
     assert_eq!(VALUES.load(Ordering::SeqCst), 1);
-    assert_eq!(lib::lib_Send_free(handle), status::OK);
+    assert_eq!(lib::rn_lib_Send_free(handle), status::OK);
 
     let mut handle = 0;
     let mut flag = 0;
     // SAFETY: valid out-pointers.
     unsafe {
-        assert_eq!(lib::lib_u8_new(1, &raw mut handle), status::OK);
-        assert_eq!(lib::lib_u8_into(handle, 1, &raw mut flag), status::OK);
+        assert_eq!(lib::rn_lib_u8_new(1, &raw mut handle), status::OK);
+        assert_eq!(lib::rn_lib_u8_into(handle, 1, &raw mut flag), status::OK);
     }
     assert_eq!(flag, 1);
-    assert_eq!(lib::lib_u8_free(handle), status::OK);
+    assert_eq!(lib::rn_lib_u8_free(handle), status::OK);
 }
 
 #[test]
@@ -340,9 +340,19 @@ const MEMBERS: &[&str] = &[
     "free_all",
     "on",
     "x",
+    "MAX",
+    "MIN",
+    "t",
 ];
 
 const TYPES: &[&str] = &["bool", "i32", "u32", "i64", "u64", "f64", "string"];
+
+/// Libraries a random description draws from (RR1-1): upper-cased in a
+/// macro or joined with a service name, each could spell a platform name
+/// (`SIZE_MAX`, `STATUS_INVALID_HANDLE`, `ERROR_BUSY`, `int8_t`) were the C
+/// names not the generated code's own.
+const LIBRARIES: &[&str] =
+    &["lib", "int32", "size", "uint8", "ptrdiff", "wchar", "intptr", "status", "error", "int8"];
 
 /// A xorshift generator: the sample is the same on every run.
 struct Seed(u32);
@@ -376,8 +386,10 @@ impl Seed {
 
     /// A random description, which may or may not parse.
     fn description(&mut self) -> String {
-        let mut source =
-            "/// A random description: caf\u{e9} & <T> */ \\\nlibrary lib;\n".to_owned();
+        let mut source = format!(
+            "/// A random description: caf\u{e9} & <T> */ \\\nlibrary {};\n",
+            self.pick(LIBRARIES)
+        );
         for _ in 0..=self.next(3) {
             let any = if self.next(2) == 0 { " [thread = any]" } else { "" };
             writeln!(
@@ -455,7 +467,8 @@ fn implementation(idl: &rustnative_interop::Idl) -> String {
     }
     let types = vec!["super::RnUnit"; idl.services.len()].join(", ");
     out + &format!(
-        "pub mod lib {{\n    include!(\"bindings.rs\");\n    export_lib!({types});\n}}\n"
+        "pub mod lib {{\n    include!(\"bindings.rs\");\n    export_{}!({types});\n}}\n",
+        idl.library
     )
 }
 
@@ -498,6 +511,57 @@ fn check_rust(directory: &std::path::Path) {
     ]);
 }
 
+/// Generates `idl` (from `source`) in all three languages, in a fresh
+/// folder `name`, and compiles every binding: C after the C library
+/// headers, C#, and Rust with every warning an error.
+fn compile_every_binding(name: &str, source: &str, idl: &rustnative_interop::Idl) {
+    let directory =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("interop-bindings").join(name);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("lib.ril"), source).unwrap();
+    std::fs::write(directory.join("lib.h"), rustnative_interop::generate::c(idl)).unwrap();
+    std::fs::write(directory.join("lib.cs"), rustnative_interop::generate::csharp(idl)).unwrap();
+    std::fs::write(directory.join("bindings.rs"), rustnative_interop::generate::rust(idl)).unwrap();
+    std::fs::write(directory.join("check.rs"), implementation(idl)).unwrap();
+    let ok = format!("RN_{}_OK", idl.library.to_ascii_uppercase());
+    std::fs::write(
+        directory.join("unit.c"),
+        format!("{PRELUDE}#include \"lib.h\"\nint main(void) {{ return {ok}; }}\n"),
+    )
+    .unwrap();
+    check_rust(&directory);
+    #[cfg(windows)]
+    {
+        support::compile_header_with_msvc(&directory);
+        support::compile_csharp(&directory, "lib");
+    }
+    #[cfg(target_os = "linux")]
+    support::compile_header_with_cc(&directory);
+}
+
+/// RR1-1: a library and a service whose names, joined or upper-cased, are
+/// a platform macro or typedef — the header used to declare `#define
+/// STATUS_INVALID_HANDLE`, `#define ERROR_BUSY` and `typedef uint64_t
+/// int8_t;` (and, for `library INT32`, now refused, `typedef uint64_t
+/// INT32_MAX;`) — compile in every binding.
+#[test]
+fn a_library_and_service_that_spell_a_platform_name_compile_in_every_binding() {
+    for (library, service) in
+        [("int32", "MAX"), ("size", "MAX"), ("status", "Gate"), ("error", "Gate"), ("int8", "t")]
+    {
+        let source = format!(
+            "library {library};\nservice {service} [thread = any] {{\n    new();\n    fn f(&self);\n    event e(x: u32);\n}}\n"
+        );
+        let idl = rustnative_interop::parse_idl(&source).unwrap();
+        compile_every_binding(&format!("platform-{library}-{service}"), &source, &idl);
+    }
+}
+
 /// L5.7 (R2): a random sample of descriptions drawn from the same kinds of
 /// names — each that parses is generated in all three languages and every
 /// binding compiled: C (after the C library headers), C#, and Rust.
@@ -512,36 +576,8 @@ fn a_random_sample_of_descriptions_compiles_in_every_binding() {
         let source = seed.description();
         let Ok(idl) = rustnative_interop::parse_idl(&source) else { continue };
         accepted += 1;
-        let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("interop-bindings")
-            .join(format!("sample-{attempt}"));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
-        )]
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("lib.ril"), &source).unwrap();
-        std::fs::write(directory.join("lib.h"), rustnative_interop::generate::c(&idl)).unwrap();
-        std::fs::write(directory.join("lib.cs"), rustnative_interop::generate::csharp(&idl))
-            .unwrap();
-        std::fs::write(directory.join("bindings.rs"), rustnative_interop::generate::rust(&idl))
-            .unwrap();
-        std::fs::write(directory.join("check.rs"), implementation(&idl)).unwrap();
-        std::fs::write(
-            directory.join("unit.c"),
-            format!("{PRELUDE}#include \"lib.h\"\nint main(void) {{ return LIB_OK; }}\n"),
-        )
-        .unwrap();
         eprintln!("sample {attempt}:\n{source}");
-        check_rust(&directory);
-        #[cfg(windows)]
-        {
-            support::compile_header_with_msvc(&directory);
-            support::compile_csharp(&directory, "lib");
-        }
-        #[cfg(target_os = "linux")]
-        support::compile_header_with_cc(&directory);
+        compile_every_binding(&format!("sample-{attempt}"), &source, &idl);
     }
     assert_eq!(accepted, 6, "the sample has six descriptions that parse");
 }

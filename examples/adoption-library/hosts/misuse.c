@@ -16,7 +16,7 @@
 #include <pthread.h>
 #endif
 
-static counter_Counter shared = 0;
+static rn_counter_Counter shared = 0;
 static int32_t handler_read = -1;
 static int32_t other_increment = -1;
 static int32_t other_free = -1;
@@ -28,8 +28,8 @@ static void on_changed(void* context, uint32_t count) {
     char* label = NULL;
     (void)context;
     (void)count;
-    handler_read = counter_Counter_label(shared, &label);
-    counter_string_free(label);
+    handler_read = rn_counter_Counter_label(shared, &label);
+    rn_counter_string_free(label);
 }
 
 static void second_changed(void* context, uint32_t count) {
@@ -41,8 +41,8 @@ static void second_changed(void* context, uint32_t count) {
 /* Removes the second handler, or frees the instance, before its turn. */
 static void first_changed(void* context, uint32_t count) {
     (void)count;
-    first_status = first_frees ? counter_Counter_free(shared)
-                               : counter_Counter_off_changed(shared, second_changed, context);
+    first_status = first_frees ? rn_counter_Counter_free(shared)
+                               : rn_counter_Counter_off_changed(shared, second_changed, context);
 }
 
 #ifdef _WIN32
@@ -52,8 +52,8 @@ static void* other_thread(void* unused) {
 #endif
     uint32_t count = 0;
     (void)unused;
-    other_increment = counter_Counter_increment(shared, &count);
-    other_free = counter_Counter_free(shared);
+    other_increment = rn_counter_Counter_increment(shared, &count);
+    other_free = rn_counter_Counter_free(shared);
     return 0;
 }
 
@@ -75,51 +75,51 @@ static int run_other_thread(void) {
     do {                                                                   \
         if (!(condition)) {                                                \
             fprintf(stderr, "failed: %s (%s)\n", #condition,               \
-                    counter_last_error());                                 \
+                    rn_counter_last_error());                                 \
             return 1;                                                      \
         }                                                                  \
     } while (0)
 
 int main(void) {
-    counter_Counter counter = 0;
+    rn_counter_Counter counter = 0;
     uint32_t count = 0;
     char* label = NULL;
 
-    EXPECT(counter_Counter_new(1, &counter) == COUNTER_OK);
-    EXPECT(counter_Counter_free(counter) == COUNTER_OK);
-    EXPECT(counter_Counter_free(counter) == COUNTER_INVALID_HANDLE);
-    EXPECT(counter_Counter_increment(counter, &count) == COUNTER_INVALID_HANDLE);
-    EXPECT(counter_Counter_label(counter, &label) == COUNTER_INVALID_HANDLE && label == NULL);
-    EXPECT(counter_Counter_free(0) == COUNTER_INVALID_HANDLE);
-    EXPECT(counter_Counter_increment(123456789, &count) == COUNTER_INVALID_HANDLE);
+    EXPECT(rn_counter_Counter_new(1, &counter) == RN_COUNTER_OK);
+    EXPECT(rn_counter_Counter_free(counter) == RN_COUNTER_OK);
+    EXPECT(rn_counter_Counter_free(counter) == RN_COUNTER_INVALID_HANDLE);
+    EXPECT(rn_counter_Counter_increment(counter, &count) == RN_COUNTER_INVALID_HANDLE);
+    EXPECT(rn_counter_Counter_label(counter, &label) == RN_COUNTER_INVALID_HANDLE && label == NULL);
+    EXPECT(rn_counter_Counter_free(0) == RN_COUNTER_INVALID_HANDLE);
+    EXPECT(rn_counter_Counter_increment(123456789, &count) == RN_COUNTER_INVALID_HANDLE);
 
     /* A handler runs after the call that raised it, so it may read. */
-    EXPECT(counter_Counter_new(1, &shared) == COUNTER_OK);
-    EXPECT(counter_Counter_on_changed(shared, on_changed, NULL) == COUNTER_OK);
-    EXPECT(counter_Counter_increment(shared, &count) == COUNTER_OK && count == 2);
-    EXPECT(handler_read == COUNTER_OK);
-    EXPECT(counter_Counter_off_changed(shared, on_changed, NULL) == COUNTER_OK);
-    EXPECT(counter_Counter_off_changed(shared, on_changed, NULL) == COUNTER_INVALID_ARGUMENT);
-    EXPECT(counter_Counter_increment(shared, NULL) == COUNTER_INVALID_ARGUMENT);
+    EXPECT(rn_counter_Counter_new(1, &shared) == RN_COUNTER_OK);
+    EXPECT(rn_counter_Counter_on_changed(shared, on_changed, NULL) == RN_COUNTER_OK);
+    EXPECT(rn_counter_Counter_increment(shared, &count) == RN_COUNTER_OK && count == 2);
+    EXPECT(handler_read == RN_COUNTER_OK);
+    EXPECT(rn_counter_Counter_off_changed(shared, on_changed, NULL) == RN_COUNTER_OK);
+    EXPECT(rn_counter_Counter_off_changed(shared, on_changed, NULL) == RN_COUNTER_INVALID_ARGUMENT);
+    EXPECT(rn_counter_Counter_increment(shared, NULL) == RN_COUNTER_INVALID_ARGUMENT);
 
     /* Another thread may not call, but may free (a finalizer does): the
        handle ends at once and the owner drops the instance. */
     EXPECT(run_other_thread());
-    EXPECT(other_increment == COUNTER_WRONG_THREAD);
-    EXPECT(other_free == COUNTER_OK);
-    EXPECT(counter_Counter_increment(shared, &count) == COUNTER_INVALID_HANDLE);
+    EXPECT(other_increment == RN_COUNTER_WRONG_THREAD);
+    EXPECT(other_free == RN_COUNTER_OK);
+    EXPECT(rn_counter_Counter_increment(shared, &count) == RN_COUNTER_INVALID_HANDLE);
 
     /* A handler removed, or whose instance is freed, by an earlier handler
        of the same event does not run. */
     for (first_frees = 0; first_frees < 2; first_frees++) {
         first_status = -1;
         second_ran = 0;
-        EXPECT(counter_Counter_new(1, &shared) == COUNTER_OK);
-        EXPECT(counter_Counter_on_changed(shared, first_changed, NULL) == COUNTER_OK);
-        EXPECT(counter_Counter_on_changed(shared, second_changed, NULL) == COUNTER_OK);
-        EXPECT(counter_Counter_increment(shared, &count) == COUNTER_OK);
-        EXPECT(first_status == COUNTER_OK && second_ran == 0);
-        EXPECT(counter_Counter_free(shared) == (first_frees ? COUNTER_INVALID_HANDLE : COUNTER_OK));
+        EXPECT(rn_counter_Counter_new(1, &shared) == RN_COUNTER_OK);
+        EXPECT(rn_counter_Counter_on_changed(shared, first_changed, NULL) == RN_COUNTER_OK);
+        EXPECT(rn_counter_Counter_on_changed(shared, second_changed, NULL) == RN_COUNTER_OK);
+        EXPECT(rn_counter_Counter_increment(shared, &count) == RN_COUNTER_OK);
+        EXPECT(first_status == RN_COUNTER_OK && second_ran == 0);
+        EXPECT(rn_counter_Counter_free(shared) == (first_frees ? RN_COUNTER_INVALID_HANDLE : RN_COUNTER_OK));
     }
     printf("ok\n");
     return 0;

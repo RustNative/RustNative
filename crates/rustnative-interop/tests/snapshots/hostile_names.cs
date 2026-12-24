@@ -16,133 +16,133 @@ namespace Lib.Interop
         private const string rn_library = "lib";
 
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern global::System.IntPtr lib_last_error();
+        internal static extern global::System.IntPtr rn_lib_last_error();
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern void lib_string_free(global::System.IntPtr rn_value);
+        internal static extern void rn_lib_string_free(global::System.IntPtr rn_value);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Send_new(uint @LIB_OK, int @INT32_MAX, ulong @UINT64_C, byte @LIB_H, byte[] @NULL, long @EOF, double @LIB_SEND_INSTANCES, out ulong rn_handle);
+        internal static extern int rn_lib_Send_new(uint @LIB_OK, int @INT32_MAX, ulong @UINT64_C, byte @LIB_H, byte[] @NULL, long @EOF, double @LIB_SEND_INSTANCES, out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Send_free(ulong rn_self);
+        internal static extern int rn_lib_Send_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Send_ok(ulong rn_self, uint @Ok, int @Err, ulong @Some, byte @None, out uint rn_result);
+        internal static extern int rn_lib_Send_ok(ulong rn_self, uint @Ok, int @Err, ulong @Some, byte @None, out uint rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Send_check(ulong rn_self, byte[] @Native, byte @IntPtr, double @GC, long @Action, out global::System.IntPtr rn_result);
+        internal static extern int rn_lib_Send_check(ulong rn_self, byte[] @Native, byte @IntPtr, double @GC, long @Action, out global::System.IntPtr rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Send_native(ulong rn_self, uint @events, uint @value, uint @handle, uint @result, uint @callback, uint @context, out byte rn_result);
+        internal static extern int rn_lib_Send_native(ulong rn_self, uint @events, uint @value, uint @handle, uint @result, uint @callback, uint @context, out byte rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Send_keep_alive(ulong rn_self, int @min, int @max, int @near, int @far, int @IN, int @OUT, int @errno, int @stdin, int @assert);
+        internal static extern int rn_lib_Send_keep_alive(ulong rn_self, int @min, int @max, int @near, int @far, int @IN, int @OUT, int @errno, int @stdin, int @assert);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Send_drop(ulong rn_self, out double rn_result);
+        internal static extern int rn_lib_Send_drop(ulong rn_self, out double rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Send_on_value(ulong rn_self, global::Lib.Interop.SendValueFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_lib_Send_on_value(ulong rn_self, global::Lib.Interop.SendValueFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Send_off_value(ulong rn_self, global::Lib.Interop.SendValueFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_lib_Send_off_value(ulong rn_self, global::Lib.Interop.SendValueFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Send_on_raised(ulong rn_self, global::Lib.Interop.SendRaisedFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_lib_Send_on_raised(ulong rn_self, global::Lib.Interop.SendRaisedFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Send_off_raised(ulong rn_self, global::Lib.Interop.SendRaisedFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_lib_Send_off_raised(ulong rn_self, global::Lib.Interop.SendRaisedFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Sized_new(uint @Sized, out ulong rn_handle);
+        internal static extern int rn_lib_Sized_new(uint @Sized, out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Sized_free(ulong rn_self);
+        internal static extern int rn_lib_Sized_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Sized_clone(ulong rn_self, out global::System.IntPtr rn_result);
+        internal static extern int rn_lib_Sized_clone(ulong rn_self, out global::System.IntPtr rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Sized_on_take_raised(ulong rn_self, global::Lib.Interop.SizedTakeRaisedFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_lib_Sized_on_take_raised(ulong rn_self, global::Lib.Interop.SizedTakeRaisedFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Sized_off_take_raised(ulong rn_self, global::Lib.Interop.SizedTakeRaisedFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_lib_Sized_off_take_raised(ulong rn_self, global::Lib.Interop.SizedTakeRaisedFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_u8_new(uint @u8, out ulong rn_handle);
+        internal static extern int rn_lib_u8_new(uint @u8, out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_u8_free(ulong rn_self);
+        internal static extern int rn_lib_u8_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_u8_into(ulong rn_self, byte @u8, out byte rn_result);
+        internal static extern int rn_lib_u8_into(ulong rn_self, byte @u8, out byte rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_str_new(byte[] @str, out ulong rn_handle);
+        internal static extern int rn_lib_str_new(byte[] @str, out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_str_free(ulong rn_self);
+        internal static extern int rn_lib_str_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_i32_new(out ulong rn_handle);
+        internal static extern int rn_lib_i32_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_i32_free(ulong rn_self);
+        internal static extern int rn_lib_i32_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_usize_new(out ulong rn_handle);
+        internal static extern int rn_lib_usize_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_usize_free(ulong rn_self);
+        internal static extern int rn_lib_usize_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Ok_new(uint @Ok, out ulong rn_handle);
+        internal static extern int rn_lib_Ok_new(uint @Ok, out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Ok_free(ulong rn_self);
+        internal static extern int rn_lib_Ok_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_None_new(out ulong rn_handle);
+        internal static extern int rn_lib_None_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_None_free(ulong rn_self);
+        internal static extern int rn_lib_None_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Some_new(out ulong rn_handle);
+        internal static extern int rn_lib_Some_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Some_free(ulong rn_self);
+        internal static extern int rn_lib_Some_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Err_new(out ulong rn_handle);
+        internal static extern int rn_lib_Err_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Err_free(ulong rn_self);
+        internal static extern int rn_lib_Err_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Option_new(out ulong rn_handle);
+        internal static extern int rn_lib_Option_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Option_free(ulong rn_self);
+        internal static extern int rn_lib_Option_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Clone_new(out ulong rn_handle);
+        internal static extern int rn_lib_Clone_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Clone_free(ulong rn_self);
+        internal static extern int rn_lib_Clone_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Clone_fire(ulong rn_self);
+        internal static extern int rn_lib_Clone_fire(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Clone_on_changed(ulong rn_self, global::Lib.Interop.CloneChangedFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_lib_Clone_on_changed(ulong rn_self, global::Lib.Interop.CloneChangedFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Clone_off_changed(ulong rn_self, global::Lib.Interop.CloneChangedFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_lib_Clone_off_changed(ulong rn_self, global::Lib.Interop.CloneChangedFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_From_new(out ulong rn_handle);
+        internal static extern int rn_lib_From_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_From_free(ulong rn_self);
+        internal static extern int rn_lib_From_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_From_to(ulong rn_self, byte @flag, out byte rn_result);
+        internal static extern int rn_lib_From_to(ulong rn_self, byte @flag, out byte rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Action_new(uint @Action, out ulong rn_handle);
+        internal static extern int rn_lib_Action_new(uint @Action, out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Action_free(ulong rn_self);
+        internal static extern int rn_lib_Action_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Action_fire(ulong rn_self);
+        internal static extern int rn_lib_Action_fire(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Action_on_act(ulong rn_self, global::Lib.Interop.ActionActFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_lib_Action_on_act(ulong rn_self, global::Lib.Interop.ActionActFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Action_off_act(ulong rn_self, global::Lib.Interop.ActionActFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_lib_Action_off_act(ulong rn_self, global::Lib.Interop.ActionActFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_IntPtr_new(uint @IntPtr, out ulong rn_handle);
+        internal static extern int rn_lib_IntPtr_new(uint @IntPtr, out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_IntPtr_free(ulong rn_self);
+        internal static extern int rn_lib_IntPtr_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_GC_new(out ulong rn_handle);
+        internal static extern int rn_lib_GC_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_GC_free(ulong rn_self);
+        internal static extern int rn_lib_GC_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Encoding_new(out ulong rn_handle);
+        internal static extern int rn_lib_Encoding_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Encoding_free(ulong rn_self);
+        internal static extern int rn_lib_Encoding_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_System_new(out ulong rn_handle);
+        internal static extern int rn_lib_System_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_System_free(ulong rn_self);
+        internal static extern int rn_lib_System_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Interop_new(out ulong rn_handle);
+        internal static extern int rn_lib_Interop_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Interop_free(ulong rn_self);
+        internal static extern int rn_lib_Interop_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Lib_new(out ulong rn_handle);
+        internal static extern int rn_lib_Lib_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int lib_Lib_free(ulong rn_self);
+        internal static extern int rn_lib_Lib_free(ulong rn_self);
 
         internal static void Check(int status)
         {
-            if (status != 0) throw new InteropException(status, Utf8(lib_last_error()));
+            if (status != 0) throw new InteropException(status, Utf8(rn_lib_last_error()));
         }
 
         internal static byte[] Utf8Z(string value)
@@ -166,7 +166,7 @@ namespace Lib.Interop
 
         internal static string TakeUtf8(global::System.IntPtr pointer)
         {
-            try { return Utf8(pointer); } finally { lib_string_free(pointer); }
+            try { return Utf8(pointer); } finally { rn_lib_string_free(pointer); }
         }
     }
 
@@ -198,13 +198,13 @@ namespace Lib.Interop
 
         public Send(uint @LIB_OK, int @INT32_MAX, ulong @UINT64_C, bool @LIB_H, string @NULL, long @EOF, double @LIB_SEND_INSTANCES)
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Send_new(@LIB_OK, @INT32_MAX, @UINT64_C, (byte)(@LIB_H ? 1 : 0), global::Lib.Interop.Native.Utf8Z(@NULL), @EOF, @LIB_SEND_INSTANCES, out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Send_new(@LIB_OK, @INT32_MAX, @UINT64_C, (byte)(@LIB_H ? 1 : 0), global::Lib.Interop.Native.Utf8Z(@NULL), @EOF, @LIB_SEND_INSTANCES, out rn_handle));
         }
 
         public uint Ok(uint @Ok, int @Err, ulong @Some, bool @None)
         {
             uint rn_result;
-            int rn_status = global::Lib.Interop.Native.lib_Send_ok(rn_handle, @Ok, @Err, @Some, (byte)(@None ? 1 : 0), out rn_result);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Send_ok(rn_handle, @Ok, @Err, @Some, (byte)(@None ? 1 : 0), out rn_result);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
             return rn_result;
@@ -213,7 +213,7 @@ namespace Lib.Interop
         public string Check(string @Native, bool @IntPtr, double @GC, long @Action)
         {
             global::System.IntPtr rn_result;
-            int rn_status = global::Lib.Interop.Native.lib_Send_check(rn_handle, global::Lib.Interop.Native.Utf8Z(@Native), (byte)(@IntPtr ? 1 : 0), @GC, @Action, out rn_result);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Send_check(rn_handle, global::Lib.Interop.Native.Utf8Z(@Native), (byte)(@IntPtr ? 1 : 0), @GC, @Action, out rn_result);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
             return global::Lib.Interop.Native.TakeUtf8(rn_result);
@@ -222,7 +222,7 @@ namespace Lib.Interop
         public bool Native(uint @events, uint @value, uint @handle, uint @result, uint @callback, uint @context)
         {
             byte rn_result;
-            int rn_status = global::Lib.Interop.Native.lib_Send_native(rn_handle, @events, @value, @handle, @result, @callback, @context, out rn_result);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Send_native(rn_handle, @events, @value, @handle, @result, @callback, @context, out rn_result);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
             return rn_result != 0;
@@ -230,7 +230,7 @@ namespace Lib.Interop
 
         public void KeepAlive(int @min, int @max, int @near, int @far, int @IN, int @OUT, int @errno, int @stdin, int @assert)
         {
-            int rn_status = global::Lib.Interop.Native.lib_Send_keep_alive(rn_handle, @min, @max, @near, @far, @IN, @OUT, @errno, @stdin, @assert);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Send_keep_alive(rn_handle, @min, @max, @near, @far, @IN, @OUT, @errno, @stdin, @assert);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
         }
@@ -238,7 +238,7 @@ namespace Lib.Interop
         public double Drop()
         {
             double rn_result;
-            int rn_status = global::Lib.Interop.Native.lib_Send_drop(rn_handle, out rn_result);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Send_drop(rn_handle, out rn_result);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
             return rn_result;
@@ -248,7 +248,7 @@ namespace Lib.Interop
         public global::System.IDisposable OnValue(global::System.Action<uint, string, bool, long, double, ulong> rn_handler)
         {
             global::Lib.Interop.SendValueFn rn_callback = (rn_context, @Ok, @None, @events, @context, @callback, @LIB_OK) => rn_handler(@Ok, global::Lib.Interop.Native.Utf8(@None), @events != 0, @context, @callback, @LIB_OK);
-            int rn_status = global::Lib.Interop.Native.lib_Send_on_value(rn_handle, rn_callback, global::System.IntPtr.Zero);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Send_on_value(rn_handle, rn_callback, global::System.IntPtr.Zero);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
             rn_callbacks.Add(rn_callback);
@@ -256,7 +256,7 @@ namespace Lib.Interop
             {
                 if (rn_handle != 0)
                 {
-                    int rn_off_status = global::Lib.Interop.Native.lib_Send_off_value(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                    int rn_off_status = global::Lib.Interop.Native.rn_lib_Send_off_value(rn_handle, rn_callback, global::System.IntPtr.Zero);
                     global::System.GC.KeepAlive(this);
                     global::Lib.Interop.Native.Check(rn_off_status);
                 }
@@ -268,7 +268,7 @@ namespace Lib.Interop
         public global::System.IDisposable OnRaised(global::System.Action rn_handler)
         {
             global::Lib.Interop.SendRaisedFn rn_callback = (rn_context) => rn_handler();
-            int rn_status = global::Lib.Interop.Native.lib_Send_on_raised(rn_handle, rn_callback, global::System.IntPtr.Zero);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Send_on_raised(rn_handle, rn_callback, global::System.IntPtr.Zero);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
             rn_callbacks.Add(rn_callback);
@@ -276,7 +276,7 @@ namespace Lib.Interop
             {
                 if (rn_handle != 0)
                 {
-                    int rn_off_status = global::Lib.Interop.Native.lib_Send_off_raised(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                    int rn_off_status = global::Lib.Interop.Native.rn_lib_Send_off_raised(rn_handle, rn_callback, global::System.IntPtr.Zero);
                     global::System.GC.KeepAlive(this);
                     global::Lib.Interop.Native.Check(rn_off_status);
                 }
@@ -287,7 +287,7 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Send_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Send_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -297,7 +297,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~Send()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_Send_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_Send_free(rn_handle);
         }
     }
 
@@ -312,13 +312,13 @@ namespace Lib.Interop
 
         public Sized(uint @Sized)
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Sized_new(@Sized, out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Sized_new(@Sized, out rn_handle));
         }
 
         public string Clone()
         {
             global::System.IntPtr rn_result;
-            int rn_status = global::Lib.Interop.Native.lib_Sized_clone(rn_handle, out rn_result);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Sized_clone(rn_handle, out rn_result);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
             return global::Lib.Interop.Native.TakeUtf8(rn_result);
@@ -328,7 +328,7 @@ namespace Lib.Interop
         public global::System.IDisposable OnTakeRaised(global::System.Action<bool> rn_handler)
         {
             global::Lib.Interop.SizedTakeRaisedFn rn_callback = (rn_context, @Some) => rn_handler(@Some != 0);
-            int rn_status = global::Lib.Interop.Native.lib_Sized_on_take_raised(rn_handle, rn_callback, global::System.IntPtr.Zero);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Sized_on_take_raised(rn_handle, rn_callback, global::System.IntPtr.Zero);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
             rn_callbacks.Add(rn_callback);
@@ -336,7 +336,7 @@ namespace Lib.Interop
             {
                 if (rn_handle != 0)
                 {
-                    int rn_off_status = global::Lib.Interop.Native.lib_Sized_off_take_raised(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                    int rn_off_status = global::Lib.Interop.Native.rn_lib_Sized_off_take_raised(rn_handle, rn_callback, global::System.IntPtr.Zero);
                     global::System.GC.KeepAlive(this);
                     global::Lib.Interop.Native.Check(rn_off_status);
                 }
@@ -347,7 +347,7 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Sized_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Sized_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -357,7 +357,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~Sized()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_Sized_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_Sized_free(rn_handle);
         }
     }
 
@@ -369,13 +369,13 @@ namespace Lib.Interop
 
         public u8(uint @u8)
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_u8_new(@u8, out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_u8_new(@u8, out rn_handle));
         }
 
         public bool Into(bool @u8)
         {
             byte rn_result;
-            int rn_status = global::Lib.Interop.Native.lib_u8_into(rn_handle, (byte)(@u8 ? 1 : 0), out rn_result);
+            int rn_status = global::Lib.Interop.Native.rn_lib_u8_into(rn_handle, (byte)(@u8 ? 1 : 0), out rn_result);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
             return rn_result != 0;
@@ -384,7 +384,7 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_u8_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_u8_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -394,7 +394,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~u8()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_u8_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_u8_free(rn_handle);
         }
     }
 
@@ -406,13 +406,13 @@ namespace Lib.Interop
 
         public str(string @str)
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_str_new(global::Lib.Interop.Native.Utf8Z(@str), out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_str_new(global::Lib.Interop.Native.Utf8Z(@str), out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_str_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_str_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -422,7 +422,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~str()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_str_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_str_free(rn_handle);
         }
     }
 
@@ -434,13 +434,13 @@ namespace Lib.Interop
 
         public i32()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_i32_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_i32_new(out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_i32_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_i32_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -450,7 +450,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~i32()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_i32_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_i32_free(rn_handle);
         }
     }
 
@@ -462,13 +462,13 @@ namespace Lib.Interop
 
         public usize()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_usize_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_usize_new(out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_usize_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_usize_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -478,7 +478,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~usize()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_usize_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_usize_free(rn_handle);
         }
     }
 
@@ -490,13 +490,13 @@ namespace Lib.Interop
 
         public Ok(uint @Ok)
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Ok_new(@Ok, out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Ok_new(@Ok, out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Ok_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Ok_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -506,7 +506,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~Ok()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_Ok_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_Ok_free(rn_handle);
         }
     }
 
@@ -518,13 +518,13 @@ namespace Lib.Interop
 
         public None()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_None_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_None_new(out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_None_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_None_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -534,7 +534,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~None()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_None_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_None_free(rn_handle);
         }
     }
 
@@ -546,13 +546,13 @@ namespace Lib.Interop
 
         public Some()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Some_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Some_new(out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Some_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Some_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -562,7 +562,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~Some()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_Some_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_Some_free(rn_handle);
         }
     }
 
@@ -574,13 +574,13 @@ namespace Lib.Interop
 
         public Err()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Err_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Err_new(out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Err_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Err_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -590,7 +590,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~Err()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_Err_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_Err_free(rn_handle);
         }
     }
 
@@ -602,13 +602,13 @@ namespace Lib.Interop
 
         public Option()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Option_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Option_new(out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Option_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Option_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -618,7 +618,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~Option()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_Option_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_Option_free(rn_handle);
         }
     }
 
@@ -633,12 +633,12 @@ namespace Lib.Interop
 
         public Clone()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Clone_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Clone_new(out rn_handle));
         }
 
         public void Fire()
         {
-            int rn_status = global::Lib.Interop.Native.lib_Clone_fire(rn_handle);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Clone_fire(rn_handle);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
         }
@@ -647,7 +647,7 @@ namespace Lib.Interop
         public global::System.IDisposable OnChanged(global::System.Action<string> rn_handler)
         {
             global::Lib.Interop.CloneChangedFn rn_callback = (rn_context, @value) => rn_handler(global::Lib.Interop.Native.Utf8(@value));
-            int rn_status = global::Lib.Interop.Native.lib_Clone_on_changed(rn_handle, rn_callback, global::System.IntPtr.Zero);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Clone_on_changed(rn_handle, rn_callback, global::System.IntPtr.Zero);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
             rn_callbacks.Add(rn_callback);
@@ -655,7 +655,7 @@ namespace Lib.Interop
             {
                 if (rn_handle != 0)
                 {
-                    int rn_off_status = global::Lib.Interop.Native.lib_Clone_off_changed(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                    int rn_off_status = global::Lib.Interop.Native.rn_lib_Clone_off_changed(rn_handle, rn_callback, global::System.IntPtr.Zero);
                     global::System.GC.KeepAlive(this);
                     global::Lib.Interop.Native.Check(rn_off_status);
                 }
@@ -666,7 +666,7 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Clone_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Clone_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -676,7 +676,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~Clone()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_Clone_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_Clone_free(rn_handle);
         }
     }
 
@@ -688,13 +688,13 @@ namespace Lib.Interop
 
         public From()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_From_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_From_new(out rn_handle));
         }
 
         public bool To(bool @flag)
         {
             byte rn_result;
-            int rn_status = global::Lib.Interop.Native.lib_From_to(rn_handle, (byte)(@flag ? 1 : 0), out rn_result);
+            int rn_status = global::Lib.Interop.Native.rn_lib_From_to(rn_handle, (byte)(@flag ? 1 : 0), out rn_result);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
             return rn_result != 0;
@@ -703,7 +703,7 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_From_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_From_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -713,7 +713,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~From()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_From_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_From_free(rn_handle);
         }
     }
 
@@ -728,12 +728,12 @@ namespace Lib.Interop
 
         public Action(uint @Action)
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Action_new(@Action, out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Action_new(@Action, out rn_handle));
         }
 
         public void Fire()
         {
-            int rn_status = global::Lib.Interop.Native.lib_Action_fire(rn_handle);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Action_fire(rn_handle);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
         }
@@ -742,7 +742,7 @@ namespace Lib.Interop
         public global::System.IDisposable OnAct(global::System.Action<bool> rn_handler)
         {
             global::Lib.Interop.ActionActFn rn_callback = (rn_context, @Action) => rn_handler(@Action != 0);
-            int rn_status = global::Lib.Interop.Native.lib_Action_on_act(rn_handle, rn_callback, global::System.IntPtr.Zero);
+            int rn_status = global::Lib.Interop.Native.rn_lib_Action_on_act(rn_handle, rn_callback, global::System.IntPtr.Zero);
             global::System.GC.KeepAlive(this);
             global::Lib.Interop.Native.Check(rn_status);
             rn_callbacks.Add(rn_callback);
@@ -750,7 +750,7 @@ namespace Lib.Interop
             {
                 if (rn_handle != 0)
                 {
-                    int rn_off_status = global::Lib.Interop.Native.lib_Action_off_act(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                    int rn_off_status = global::Lib.Interop.Native.rn_lib_Action_off_act(rn_handle, rn_callback, global::System.IntPtr.Zero);
                     global::System.GC.KeepAlive(this);
                     global::Lib.Interop.Native.Check(rn_off_status);
                 }
@@ -761,7 +761,7 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Action_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Action_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -771,7 +771,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~Action()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_Action_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_Action_free(rn_handle);
         }
     }
 
@@ -783,13 +783,13 @@ namespace Lib.Interop
 
         public IntPtr(uint @IntPtr)
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_IntPtr_new(@IntPtr, out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_IntPtr_new(@IntPtr, out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_IntPtr_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_IntPtr_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -799,7 +799,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~IntPtr()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_IntPtr_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_IntPtr_free(rn_handle);
         }
     }
 
@@ -811,13 +811,13 @@ namespace Lib.Interop
 
         public GC()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_GC_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_GC_new(out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_GC_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_GC_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -827,7 +827,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~GC()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_GC_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_GC_free(rn_handle);
         }
     }
 
@@ -839,13 +839,13 @@ namespace Lib.Interop
 
         public Encoding()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Encoding_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Encoding_new(out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Encoding_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Encoding_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -855,7 +855,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~Encoding()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_Encoding_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_Encoding_free(rn_handle);
         }
     }
 
@@ -867,13 +867,13 @@ namespace Lib.Interop
 
         public System()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_System_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_System_new(out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_System_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_System_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -883,7 +883,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~System()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_System_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_System_free(rn_handle);
         }
     }
 
@@ -895,13 +895,13 @@ namespace Lib.Interop
 
         public Interop()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Interop_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Interop_new(out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Interop_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Interop_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -911,7 +911,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~Interop()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_Interop_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_Interop_free(rn_handle);
         }
     }
 
@@ -923,13 +923,13 @@ namespace Lib.Interop
 
         public Lib()
         {
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Lib_new(out rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Lib_new(out rn_handle));
         }
 
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.lib_Lib_free(rn_handle));
+            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Lib_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -939,7 +939,7 @@ namespace Lib.Interop
         // that thread's next call (L5-F20).
         ~Lib()
         {
-            if (rn_handle != 0) global::Lib.Interop.Native.lib_Lib_free(rn_handle);
+            if (rn_handle != 0) global::Lib.Interop.Native.rn_lib_Lib_free(rn_handle);
         }
     }
 

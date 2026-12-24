@@ -16,59 +16,59 @@ namespace Sink.Interop
         private const string rn_library = "sink";
 
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern global::System.IntPtr sink_last_error();
+        internal static extern global::System.IntPtr rn_sink_last_error();
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern void sink_string_free(global::System.IntPtr rn_value);
+        internal static extern void rn_sink_string_free(global::System.IntPtr rn_value);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_new(byte @flag, int @small, uint @count, long @big, ulong @huge, double @ratio, byte[] @label, out ulong rn_handle);
+        internal static extern int rn_sink_Mixed_new(byte @flag, int @small, uint @count, long @big, ulong @huge, double @ratio, byte[] @label, out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_free(ulong rn_self);
+        internal static extern int rn_sink_Mixed_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_echo_bool(ulong rn_self, byte @value, out byte rn_result);
+        internal static extern int rn_sink_Mixed_echo_bool(ulong rn_self, byte @value, out byte rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_echo_i32(ulong rn_self, int @value, out int rn_result);
+        internal static extern int rn_sink_Mixed_echo_i32(ulong rn_self, int @value, out int rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_echo_u32(ulong rn_self, uint @value, out uint rn_result);
+        internal static extern int rn_sink_Mixed_echo_u32(ulong rn_self, uint @value, out uint rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_echo_i64(ulong rn_self, long @value, out long rn_result);
+        internal static extern int rn_sink_Mixed_echo_i64(ulong rn_self, long @value, out long rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_echo_u64(ulong rn_self, ulong @value, out ulong rn_result);
+        internal static extern int rn_sink_Mixed_echo_u64(ulong rn_self, ulong @value, out ulong rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_echo_f64(ulong rn_self, double @value, out double rn_result);
+        internal static extern int rn_sink_Mixed_echo_f64(ulong rn_self, double @value, out double rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_echo_string(ulong rn_self, byte[] @value, out global::System.IntPtr rn_result);
+        internal static extern int rn_sink_Mixed_echo_string(ulong rn_self, byte[] @value, out global::System.IntPtr rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_bump(ulong rn_self, out ulong rn_result);
+        internal static extern int rn_sink_Mixed_bump(ulong rn_self, out ulong rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_total(ulong rn_self, out ulong rn_result);
+        internal static extern int rn_sink_Mixed_total(ulong rn_self, out ulong rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_fire(ulong rn_self, byte[] @label, byte @flag);
+        internal static extern int rn_sink_Mixed_fire(ulong rn_self, byte[] @label, byte @flag);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_explode(ulong rn_self);
+        internal static extern int rn_sink_Mixed_explode(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_on_fired(ulong rn_self, global::Sink.Interop.MixedFiredFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_sink_Mixed_on_fired(ulong rn_self, global::Sink.Interop.MixedFiredFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_off_fired(ulong rn_self, global::Sink.Interop.MixedFiredFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_sink_Mixed_off_fired(ulong rn_self, global::Sink.Interop.MixedFiredFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_on_empty(ulong rn_self, global::Sink.Interop.MixedEmptyFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_sink_Mixed_on_empty(ulong rn_self, global::Sink.Interop.MixedEmptyFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Mixed_off_empty(ulong rn_self, global::Sink.Interop.MixedEmptyFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_sink_Mixed_off_empty(ulong rn_self, global::Sink.Interop.MixedEmptyFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Local_new(out ulong rn_handle);
+        internal static extern int rn_sink_Local_new(out ulong rn_handle);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Local_free(ulong rn_self);
+        internal static extern int rn_sink_Local_free(ulong rn_self);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Local_label(ulong rn_self, out global::System.IntPtr rn_result);
+        internal static extern int rn_sink_Local_label(ulong rn_self, out global::System.IntPtr rn_result);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Local_rename(ulong rn_self, byte[] @name);
+        internal static extern int rn_sink_Local_rename(ulong rn_self, byte[] @name);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Local_on_renamed(ulong rn_self, global::Sink.Interop.LocalRenamedFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_sink_Local_on_renamed(ulong rn_self, global::Sink.Interop.LocalRenamedFn rn_callback, global::System.IntPtr rn_context);
         [global::System.Runtime.InteropServices.DllImport(rn_library, CallingConvention = global::System.Runtime.InteropServices.CallingConvention.Cdecl)]
-        internal static extern int sink_Local_off_renamed(ulong rn_self, global::Sink.Interop.LocalRenamedFn rn_callback, global::System.IntPtr rn_context);
+        internal static extern int rn_sink_Local_off_renamed(ulong rn_self, global::Sink.Interop.LocalRenamedFn rn_callback, global::System.IntPtr rn_context);
 
         internal static void Check(int status)
         {
-            if (status != 0) throw new InteropException(status, Utf8(sink_last_error()));
+            if (status != 0) throw new InteropException(status, Utf8(rn_sink_last_error()));
         }
 
         internal static byte[] Utf8Z(string value)
@@ -92,7 +92,7 @@ namespace Sink.Interop
 
         internal static string TakeUtf8(global::System.IntPtr pointer)
         {
-            try { return Utf8(pointer); } finally { sink_string_free(pointer); }
+            try { return Utf8(pointer); } finally { rn_sink_string_free(pointer); }
         }
     }
 
@@ -124,14 +124,14 @@ namespace Sink.Interop
 
         public Mixed(bool @flag, int @small, uint @count, long @big, ulong @huge, double @ratio, string @label)
         {
-            global::Sink.Interop.Native.Check(global::Sink.Interop.Native.sink_Mixed_new((byte)(@flag ? 1 : 0), @small, @count, @big, @huge, @ratio, global::Sink.Interop.Native.Utf8Z(@label), out rn_handle));
+            global::Sink.Interop.Native.Check(global::Sink.Interop.Native.rn_sink_Mixed_new((byte)(@flag ? 1 : 0), @small, @count, @big, @huge, @ratio, global::Sink.Interop.Native.Utf8Z(@label), out rn_handle));
         }
 
         /// <summary>Echoes a bool.</summary>
         public bool EchoBool(bool @value)
         {
             byte rn_result;
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_echo_bool(rn_handle, (byte)(@value ? 1 : 0), out rn_result);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_echo_bool(rn_handle, (byte)(@value ? 1 : 0), out rn_result);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             return rn_result != 0;
@@ -140,7 +140,7 @@ namespace Sink.Interop
         public int EchoI32(int @value)
         {
             int rn_result;
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_echo_i32(rn_handle, @value, out rn_result);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_echo_i32(rn_handle, @value, out rn_result);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             return rn_result;
@@ -149,7 +149,7 @@ namespace Sink.Interop
         public uint EchoU32(uint @value)
         {
             uint rn_result;
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_echo_u32(rn_handle, @value, out rn_result);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_echo_u32(rn_handle, @value, out rn_result);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             return rn_result;
@@ -158,7 +158,7 @@ namespace Sink.Interop
         public long EchoI64(long @value)
         {
             long rn_result;
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_echo_i64(rn_handle, @value, out rn_result);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_echo_i64(rn_handle, @value, out rn_result);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             return rn_result;
@@ -167,7 +167,7 @@ namespace Sink.Interop
         public ulong EchoU64(ulong @value)
         {
             ulong rn_result;
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_echo_u64(rn_handle, @value, out rn_result);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_echo_u64(rn_handle, @value, out rn_result);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             return rn_result;
@@ -176,7 +176,7 @@ namespace Sink.Interop
         public double EchoF64(double @value)
         {
             double rn_result;
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_echo_f64(rn_handle, @value, out rn_result);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_echo_f64(rn_handle, @value, out rn_result);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             return rn_result;
@@ -186,7 +186,7 @@ namespace Sink.Interop
         public string EchoString(string @value)
         {
             global::System.IntPtr rn_result;
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_echo_string(rn_handle, global::Sink.Interop.Native.Utf8Z(@value), out rn_result);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_echo_string(rn_handle, global::Sink.Interop.Native.Utf8Z(@value), out rn_result);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             return global::Sink.Interop.Native.TakeUtf8(rn_result);
@@ -196,7 +196,7 @@ namespace Sink.Interop
         public ulong Bump()
         {
             ulong rn_result;
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_bump(rn_handle, out rn_result);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_bump(rn_handle, out rn_result);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             return rn_result;
@@ -205,7 +205,7 @@ namespace Sink.Interop
         public ulong Total()
         {
             ulong rn_result;
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_total(rn_handle, out rn_result);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_total(rn_handle, out rn_result);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             return rn_result;
@@ -214,7 +214,7 @@ namespace Sink.Interop
         /// <summary>Raises `fired` and `empty`.</summary>
         public void Fire(string @label, bool @flag)
         {
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_fire(rn_handle, global::Sink.Interop.Native.Utf8Z(@label), (byte)(@flag ? 1 : 0));
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_fire(rn_handle, global::Sink.Interop.Native.Utf8Z(@label), (byte)(@flag ? 1 : 0));
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
         }
@@ -222,7 +222,7 @@ namespace Sink.Interop
         /// <summary>Panics, which poisons the instance.</summary>
         public void Explode()
         {
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_explode(rn_handle);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_explode(rn_handle);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
         }
@@ -232,7 +232,7 @@ namespace Sink.Interop
         public global::System.IDisposable OnFired(global::System.Action<string, bool, uint> rn_handler)
         {
             global::Sink.Interop.MixedFiredFn rn_callback = (rn_context, @label, @flag, @count) => rn_handler(global::Sink.Interop.Native.Utf8(@label), @flag != 0, @count);
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_on_fired(rn_handle, rn_callback, global::System.IntPtr.Zero);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_on_fired(rn_handle, rn_callback, global::System.IntPtr.Zero);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             rn_callbacks.Add(rn_callback);
@@ -240,7 +240,7 @@ namespace Sink.Interop
             {
                 if (rn_handle != 0)
                 {
-                    int rn_off_status = global::Sink.Interop.Native.sink_Mixed_off_fired(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                    int rn_off_status = global::Sink.Interop.Native.rn_sink_Mixed_off_fired(rn_handle, rn_callback, global::System.IntPtr.Zero);
                     global::System.GC.KeepAlive(this);
                     global::Sink.Interop.Native.Check(rn_off_status);
                 }
@@ -252,7 +252,7 @@ namespace Sink.Interop
         public global::System.IDisposable OnEmpty(global::System.Action rn_handler)
         {
             global::Sink.Interop.MixedEmptyFn rn_callback = (rn_context) => rn_handler();
-            int rn_status = global::Sink.Interop.Native.sink_Mixed_on_empty(rn_handle, rn_callback, global::System.IntPtr.Zero);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Mixed_on_empty(rn_handle, rn_callback, global::System.IntPtr.Zero);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             rn_callbacks.Add(rn_callback);
@@ -260,7 +260,7 @@ namespace Sink.Interop
             {
                 if (rn_handle != 0)
                 {
-                    int rn_off_status = global::Sink.Interop.Native.sink_Mixed_off_empty(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                    int rn_off_status = global::Sink.Interop.Native.rn_sink_Mixed_off_empty(rn_handle, rn_callback, global::System.IntPtr.Zero);
                     global::System.GC.KeepAlive(this);
                     global::Sink.Interop.Native.Check(rn_off_status);
                 }
@@ -271,7 +271,7 @@ namespace Sink.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Sink.Interop.Native.Check(global::Sink.Interop.Native.sink_Mixed_free(rn_handle));
+            global::Sink.Interop.Native.Check(global::Sink.Interop.Native.rn_sink_Mixed_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -281,7 +281,7 @@ namespace Sink.Interop
         // that thread's next call (L5-F20).
         ~Mixed()
         {
-            if (rn_handle != 0) global::Sink.Interop.Native.sink_Mixed_free(rn_handle);
+            if (rn_handle != 0) global::Sink.Interop.Native.rn_sink_Mixed_free(rn_handle);
         }
     }
 
@@ -297,13 +297,13 @@ namespace Sink.Interop
 
         public Local()
         {
-            global::Sink.Interop.Native.Check(global::Sink.Interop.Native.sink_Local_new(out rn_handle));
+            global::Sink.Interop.Native.Check(global::Sink.Interop.Native.rn_sink_Local_new(out rn_handle));
         }
 
         public string Label()
         {
             global::System.IntPtr rn_result;
-            int rn_status = global::Sink.Interop.Native.sink_Local_label(rn_handle, out rn_result);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Local_label(rn_handle, out rn_result);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             return global::Sink.Interop.Native.TakeUtf8(rn_result);
@@ -311,7 +311,7 @@ namespace Sink.Interop
 
         public void Rename(string @name)
         {
-            int rn_status = global::Sink.Interop.Native.sink_Local_rename(rn_handle, global::Sink.Interop.Native.Utf8Z(@name));
+            int rn_status = global::Sink.Interop.Native.rn_sink_Local_rename(rn_handle, global::Sink.Interop.Native.Utf8Z(@name));
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
         }
@@ -320,7 +320,7 @@ namespace Sink.Interop
         public global::System.IDisposable OnRenamed(global::System.Action<string> rn_handler)
         {
             global::Sink.Interop.LocalRenamedFn rn_callback = (rn_context, @name) => rn_handler(global::Sink.Interop.Native.Utf8(@name));
-            int rn_status = global::Sink.Interop.Native.sink_Local_on_renamed(rn_handle, rn_callback, global::System.IntPtr.Zero);
+            int rn_status = global::Sink.Interop.Native.rn_sink_Local_on_renamed(rn_handle, rn_callback, global::System.IntPtr.Zero);
             global::System.GC.KeepAlive(this);
             global::Sink.Interop.Native.Check(rn_status);
             rn_callbacks.Add(rn_callback);
@@ -328,7 +328,7 @@ namespace Sink.Interop
             {
                 if (rn_handle != 0)
                 {
-                    int rn_off_status = global::Sink.Interop.Native.sink_Local_off_renamed(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                    int rn_off_status = global::Sink.Interop.Native.rn_sink_Local_off_renamed(rn_handle, rn_callback, global::System.IntPtr.Zero);
                     global::System.GC.KeepAlive(this);
                     global::Sink.Interop.Native.Check(rn_off_status);
                 }
@@ -339,7 +339,7 @@ namespace Sink.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Sink.Interop.Native.Check(global::Sink.Interop.Native.sink_Local_free(rn_handle));
+            global::Sink.Interop.Native.Check(global::Sink.Interop.Native.rn_sink_Local_free(rn_handle));
             rn_handle = 0;
             global::System.GC.SuppressFinalize(this);
         }
@@ -349,7 +349,7 @@ namespace Sink.Interop
         // that thread's next call (L5-F20).
         ~Local()
         {
-            if (rn_handle != 0) global::Sink.Interop.Native.sink_Local_free(rn_handle);
+            if (rn_handle != 0) global::Sink.Interop.Native.rn_sink_Local_free(rn_handle);
         }
     }
 

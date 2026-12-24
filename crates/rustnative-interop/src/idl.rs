@@ -36,8 +36,10 @@
 //!   generated code names every type it uses by its full path — so what is
 //!   refused is only what no spelling can save: the keywords of C, C++, C#,
 //!   and Rust, the `rn_` prefix (the generated code's own), the types the
-//!   C# binding declares beside each service, and two names the bindings
-//!   would spell alike ([`check_names`]);
+//!   C# binding declares beside each service, two names the bindings
+//!   would spell alike ([`check_names`]), and a library name that is not
+//!   lower-case letters and digits (it begins every C name, `rn_<library>_`,
+//!   and must keep two libraries' names apart);
 //! - **documentation**: `///` text is escaped for each language's
 //!   comments; a control character, a line or paragraph separator, or a
 //!   bidirectional-text control in it is refused (C# ends a comment at
@@ -266,6 +268,20 @@ fn reserved(name: &str, kind: Declared) -> Option<String> {
     if keyword(name) || (kind == Declared::Service && keyword(&name.to_ascii_lowercase())) {
         return Some(format!("`{name}` is a keyword in a language a binding is generated in"));
     }
+    // The library begins every C name (`rn_<library>_…`): without `_` it
+    // ends at the next `_`, so two libraries' exports never meet, nor the
+    // framework's own (`rn_init`, `rn_kv_get`, at most three parts against
+    // the four of `rn_<library>_last_error`); lower case keeps two
+    // libraries from sharing `RN_<LIBRARY>_` macros, a C# namespace, or a
+    // file name where case is ignored (RR1-1).
+    if kind == Declared::Library
+        && !(name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+    {
+        return Some(format!(
+            "`{name}`: a library name is lower-case letters and digits, starting with a letter"
+        ));
+    }
     if kind == Declared::Service && CSHARP_TYPES.contains(&name) {
         return Some(format!("`{name}` is a type the C# binding declares"));
     }
@@ -291,6 +307,19 @@ pub fn pascal(name: &str) -> String {
         .collect()
 }
 
+/// The start of every C function and type name generated for `library`.
+/// A platform header owns names a library and service name could spell
+/// (`ERROR_BUSY`, `INT32_MAX`, `s_addr`, `int8_t`, `static_assert`); none
+/// starts `rn_` or `RN_` (RR1-1).
+pub(crate) fn c_name(library: &str) -> String {
+    format!("rn_{library}")
+}
+
+/// The start of every C macro generated for `library`: see [`c_name`].
+pub(crate) fn c_macro(library: &str) -> String {
+    format!("RN_{}", library.to_ascii_uppercase())
+}
+
 /// The first pair of names the bindings would spell alike, or `None` —
 /// L5-F19's collisions, each of which would fail to compile in one
 /// language: two C symbols the same (`Foo` + `bar_baz` and `Foo_bar` +
@@ -304,8 +333,8 @@ pub fn check_names(idl: &Idl) -> Option<String> {
         let mut seen = std::collections::BTreeSet::new();
         names.into_iter().find(|name| !seen.insert(name.clone()))
     }
-    let library = &idl.library;
-    let upper = library.to_ascii_uppercase();
+    let library = c_name(&idl.library);
+    let upper = c_macro(&idl.library);
     let mut symbols: Vec<String> = [
         "OK",
         "PANICKED",
@@ -716,6 +745,14 @@ mod tests {
             let message = refusal(&format!("library x;\n{services}\n"));
             assert!(message.contains(wanted), "{services}: {message:?}");
         }
+        // RR1-1: a library name keeps two libraries' C names apart: no `_`
+        // (`a_b` + `X` and `a` + `b_X` would export the same symbols), no
+        // upper case (`a` and `A` would share macros and a file name).
+        for library in ["a_b", "Lib", "INT32", "x_"] {
+            let message = refusal(&format!("library {library};\nservice S {{ new(); }}\n"));
+            assert!(message.contains("lower-case letters and digits"), "{library}: {message:?}");
+        }
+        assert_eq!(refusal("library int32;\nservice MAX { new(); }"), "");
         assert_eq!(
             refusal("library ok;\nservice Counter { new(); fn value(&self, value: u32); }"),
             ""

@@ -56,6 +56,29 @@
 //! - `runtime::OwnerTable` moves between threads only when its values may
 //!   (it stays `Sync`, for its `static`); `free` from another thread during
 //!   a call on the owner thread releases the instance instead of `BUSY`.
+//!
+//! # Migration (U39 fix round 2)
+//!
+//! Breaking: every exported symbol and header name changes.
+//!
+//! - Every C name starts with the generated code's own prefix: functions,
+//!   handle types and callback types `rn_<library>_…`
+//!   (`rn_counter_Counter_new`, `rn_counter_Counter`,
+//!   `rn_counter_Counter_changed_fn`, `rn_counter_last_error`,
+//!   `rn_counter_string_free`); macros `RN_<LIBRARY>_…` (`RN_COUNTER_OK` …
+//!   `RN_COUNTER_TIMED_OUT`, the include guard `RN_COUNTER_H`). A library
+//!   and service name can no longer spell a platform name (`INT32_MAX`,
+//!   `STATUS_INVALID_HANDLE`, `ERROR_BUSY`, `int8_t`).
+//! - A library name is lower-case ASCII letters and digits, starting with a
+//!   letter (`counter`, `int32`): it ends at the first `_` of every symbol,
+//!   so two libraries in one process never export the same name, and no
+//!   two share macros, a C# namespace, or a file name. Rename a library
+//!   such as `My_Lib` to `mylib` in its `.ril` file.
+//! - Regenerate the header and C# bindings. The generated C# calls the new
+//!   names itself; a host that declares the C functions by hand (a C
+//!   program, a C# `DllImport`, a `dlsym`/`GetProcAddress` lookup) renames
+//!   each `<library>_…` to `rn_<library>_…` and each `<LIBRARY>_…` macro to
+//!   `RN_<LIBRARY>_…`.
 #![deny(missing_docs)]
 
 pub mod generate;
