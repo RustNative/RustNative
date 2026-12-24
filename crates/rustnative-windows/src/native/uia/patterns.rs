@@ -25,17 +25,19 @@ use super::target::{Resolved, Target, invalid_operation};
 /// Whether `resolved` supports `pattern`, for a target that is `native`
 /// (backed by a system control whose own proxy may already provide it).
 ///
-/// A system control's own implementation always wins over a re-implemented
-/// one: a native button already invokes (and that invocation arrives as an
-/// ordinary click), and a native edit control already exposes and edits its
-/// value. Offering a second implementation would make assistive technology
-/// bypass the control's real behavior.
+/// A system control's own behaviour always wins over a re-implemented one:
+/// a native edit control already exposes and edits its value. A native
+/// button's Invoke is offered here, though, and performed as the button's
+/// own click (what its `BN_CLICKED` delivers): once this backend answers `WM_GETOBJECT` for the
+/// button's window, UI Automation no longer consults the system's button
+/// proxy, so without it a screen reader could not invoke a plain button
+/// (found by the conformance Invoke suite, U38 fix round 1).
 pub(crate) fn supports(resolved: &Resolved, native_proxy: bool, pattern: UIA_PATTERN_ID) -> bool {
     let info = &resolved.info;
     match pattern {
         UIA_InvokePatternId => {
             info.supports(AccessibleActionKind::Invoke)
-                && !(native_proxy && resolved.kind == NodeKind::Button)
+                || (native_proxy && resolved.kind == NodeKind::Button)
         }
         UIA_ValuePatternId => {
             let textual = matches!(info.value(), Some(AccessibleValue::Text(_)))
@@ -65,6 +67,28 @@ pub(crate) fn provider(target: Target, pattern: UIA_PATTERN_ID) -> Option<IUnkno
         _ => return None,
     };
     unknown.ok()
+}
+
+/// A native button clicks itself, so the invocation arrives as the
+/// ordinary click; anything else must have declared Invoke.
+fn invoke_target(target: &Target) -> Result<()> {
+    let resolved = target.resolve()?;
+    if resolved.kind != NodeKind::Button || !super::properties::has_native_proxy(target, &resolved)
+    {
+        return perform(target, AccessibleAction::Invoke);
+    }
+    if resolved.disabled {
+        return Err(invalid_operation());
+    }
+    // What the button's own `BN_CLICKED` delivers (`message_loop.rs`).
+    let node = target.node;
+    target.with_runtime(|runtime| {
+        if runtime.dispatch_or_quit(rustnative_core::Event::Click { target: node }) {
+            Ok(())
+        } else {
+            Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))
+        }
+    })
 }
 
 /// Requires `action` to have been declared, then delivers it.
@@ -131,7 +155,7 @@ mod com {
     impl IInvokeProvider_Impl for Patterns_Impl {
         fn Invoke(&self) -> Result<()> {
             guarded_com("IInvokeProvider::Invoke", self.target.window, || {
-                perform(&self.target, AccessibleAction::Invoke)
+                invoke_target(&self.target)
             })
         }
     }

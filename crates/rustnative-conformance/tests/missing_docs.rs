@@ -77,12 +77,49 @@ fn sources(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// What keeps the crate whose sources are in `src` from denying missing
-/// docs.
-fn problems(src: &Path) -> Vec<String> {
+/// The `path` a manifest's `[lib]` table names, if it names one.
+fn lib_path(manifest: &str) -> Option<String> {
+    let table = manifest.split("\n[lib]").nth(1)?;
+    let table = table.split("\n[").next().unwrap_or_default();
+    table.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "path").then(|| value.trim().trim_matches('"').to_owned())
+    })
+}
+
+/// The library root of the crate in `krate`, as Cargo finds it: `[lib]`'s
+/// `path`, else `src/lib.rs`. `Ok(None)` for a crate with no library;
+/// `Err` for one whose manifest declares a library Cargo would not find
+/// (U38 fix round 1, review L2: a custom path used to be skipped).
+fn library_root(krate: &Path) -> Result<Option<PathBuf>, String> {
+    let manifest = std::fs::read_to_string(krate.join("Cargo.toml")).unwrap_or_default();
+    let declared = manifest.starts_with("[lib]") || manifest.contains("\n[lib]");
+    let root = match lib_path(&format!("\n{manifest}")) {
+        Some(path) => krate.join(path),
+        None => krate.join("src").join("lib.rs"),
+    };
+    if root.is_file() {
+        Ok(Some(root))
+    } else if declared {
+        Err(format!(
+            "{}: declares a library whose root {} is missing",
+            krate.display(),
+            root.display()
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+/// What keeps the crate whose library root is `lib` from denying missing
+/// docs. Every source file beside the root and below it is read.
+fn problems(lib: &Path) -> Vec<String> {
     let mut problems = Vec::new();
-    let lib = src.join("lib.rs");
-    let Ok(source) = std::fs::read_to_string(&lib) else { return problems };
+    let Ok(source) = std::fs::read_to_string(lib) else {
+        problems.push(format!("{}: cannot be read", lib.display()));
+        return problems;
+    };
+    let src = lib.parent().unwrap_or(lib);
     let denies = syn::parse_file(&source).is_ok_and(|file| {
         file.attrs.iter().any(|attribute| {
             let text = attribute.to_token_stream().to_string().replace(' ', "");
@@ -127,7 +164,11 @@ fn every_library_crate_denies_missing_docs_in_effect() {
     paths.sort();
     for krate in paths {
         let name = krate.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let found = problems(&krate.join("src"));
+        let found = match library_root(&krate) {
+            Ok(Some(lib)) => problems(&lib),
+            Ok(None) => continue,
+            Err(problem) => vec![problem],
+        };
         let owed = OWED.iter().any(|(owed, _)| *owed == name);
         match (owed, found.is_empty()) {
             (true, true) => stale.push(name),
@@ -166,4 +207,35 @@ fn the_guard_reads_the_level_in_effect() {
     assert_eq!(check("#![cfg_attr(test, expect(missing_docs))]"), 1);
     assert_eq!(check("#![deny(missing_docs)]\n#![allow(clippy::too_many_lines)]"), 0);
     assert_eq!(check("/// Documented.\npub fn f() {}"), 0);
+}
+
+// U38 fix round 1 (review L2): a library at a custom `[lib] path` is read
+// from there, and one whose root is missing is reported, not skipped.
+#[test]
+fn a_custom_library_path_is_where_the_guard_reads() {
+    assert_eq!(
+        lib_path("\n[package]\nname = \"x\"\n[lib]\npath = \"code/root.rs\"\n"),
+        Some("code/root.rs".to_owned())
+    );
+    assert_eq!(lib_path("\n[package]\nname = \"x\"\n[lib]\nproc-macro = true\n"), None);
+    assert_eq!(lib_path("\n[package]\npath = \"not/a/lib.rs\"\n[dependencies]\n"), None);
+    let krate = std::env::temp_dir().join(format!("rn-missing-docs-{}", std::process::id()));
+    let code = krate.join("code");
+    std::fs::create_dir_all(&code).expect("a scratch crate");
+    std::fs::write(
+        krate.join("Cargo.toml"),
+        "[package]\nname = \"x\"\n\n[lib]\npath = \"code/root.rs\"\n",
+    )
+    .expect("its manifest");
+    let missing = library_root(&krate);
+    std::fs::write(code.join("root.rs"), "//! X.\n#![allow(missing_docs)]\n").expect("its root");
+    let found = library_root(&krate).map(|root| root.map(|root| problems(&root)));
+    let removed = std::fs::remove_dir_all(&krate);
+    assert!(removed.is_ok(), "the scratch crate is removed: {removed:?}");
+    assert!(
+        missing.is_err_and(|problem| problem.contains("is missing")),
+        "a missing root is reported"
+    );
+    let found = found.expect("the root is found").expect("it is a library");
+    assert_eq!(found.len(), 2, "no deny, and an allow, at the custom root: {found:?}");
 }

@@ -319,6 +319,47 @@ pub(crate) fn call(
     })
 }
 
+/// Makes a `class` (a JNI class name, `android/view/KeyEvent`) object
+/// with the constructor `signature`, for the device suite.
+#[cfg(feature = "device-tests")]
+pub(crate) fn construct(class: &str, signature: &str, args: &[Arg<'_>]) -> Result<JavaRef, Error> {
+    with_env(|env| {
+        let values = to_values(env, args)?;
+        let borrowed: Vec<JValue<'_, '_>> = values.iter().map(JValueOwned::borrow).collect();
+        let result = env.new_object(class, signature, &borrowed);
+        let object = checked(env, result, || format!("new {class}"))?;
+        global(env, &object)
+    })
+}
+
+/// Calls static method `name` of any `class` (a JNI class name), for the
+/// device suite.
+#[cfg(feature = "device-tests")]
+pub(crate) fn call_static_of(
+    class: &str,
+    name: &str,
+    signature: &str,
+    args: &[Arg<'_>],
+) -> Result<Ret, Error> {
+    with_env(|env| {
+        let values = to_values(env, args)?;
+        let borrowed: Vec<JValue<'_, '_>> = values.iter().map(JValueOwned::borrow).collect();
+        let result = env.call_static_method(class, name, signature, &borrowed);
+        let value = checked(env, result, || format!("{class}.{name}"))?;
+        from_value(env, value, signature)
+    })
+}
+
+/// Whether `a` and `b` are the same Java object, for the device suite.
+#[cfg(feature = "device-tests")]
+pub(crate) fn same_object(a: &JavaRef, b: &JavaRef) -> bool {
+    with_env(|env| {
+        env.is_same_object(a.as_obj(), b.as_obj())
+            .map_err(|error| jni_error("IsSameObject", &error))
+    })
+    .unwrap_or(false)
+}
+
 /// Sets static field `name` (a `boolean`) of `class`.
 pub(crate) fn set_static_bool(class_id: Class, name: &str, value: bool) -> Result<(), Error> {
     let class_ref = class(class_id)?;

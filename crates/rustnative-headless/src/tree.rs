@@ -320,11 +320,19 @@ impl HeadlessTree {
             _ => visible_rect,
         };
         let scroll_range = layout.scroll_ranges.get(&id).copied().unwrap_or(Size::new(0, 0));
-        let scroll = self
-            .scroll
-            .get(&id)
-            .copied()
-            .map_or(Point::new(0, 0), |offset| clamp_scroll(offset, scroll_range));
+        // The clamped offset is what the viewport now holds, so it is kept:
+        // content that grows back does not restore the offset it could no
+        // longer show (U38 fix round 1, review M7).
+        let scroll = match self.scroll.get(&id).copied() {
+            Some(offset) => {
+                let clamped = clamp_scroll(offset, scroll_range);
+                if clamped != offset {
+                    self.scroll.insert(id, clamped);
+                }
+                clamped
+            }
+            None => Point::new(0, 0),
+        };
         let text = if node.kind == NodeKind::TextInput {
             self.native_values.get(&id).cloned()
         } else {

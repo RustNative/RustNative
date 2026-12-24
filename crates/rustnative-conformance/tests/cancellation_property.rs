@@ -3,11 +3,19 @@
 //! delivers to a component instance after that instance unmounted — and
 //! every instance still mounted when its task comes due does receive it.
 //!
-//! Every way a component starts work that delivers is covered (L4-F12): a
-//! spawned task, a collected stream (two items, apart), work prepared off
-//! the UI thread, a supervised task whose first attempt panics and is
-//! restarted, and a deferred value (computed off the UI thread, delivered
-//! as a render).
+//! Each mount draws its way of starting work and its delay independently
+//! (L4-F12; U38 fix round 1): a spawned task, a `!Send` task on the UI
+//! thread, a task spawned under a suspension rule, a collected stream (two
+//! items, apart), work prepared off the UI thread, a supervised task whose
+//! first attempt panics and is restarted, work offloaded to the executor
+//! and awaited on the UI thread, a consumer of a provided value inside a
+//! provider that is itself unmounted, and a deferred value. A deferred
+//! value arrives as a render, which an unmounted instance never runs, so
+//! it is checked for delivery only; every other kind is also checked for
+//! never delivering late, and
+//! `every_kind_is_unmounted_while_its_work_is_pending` requires each of
+//! them to be unmounted with its work pending often enough that the
+//! property tests something.
 
 use std::cell::{Cell, RefCell};
 use std::pin::Pin;
@@ -18,9 +26,11 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use proptest::prelude::*;
+use proptest::strategy::ValueTree;
+use proptest::test_runner::{TestCaseError, TestRunner};
 use rustnative_core::scheduler::{Scheduler, SleepFuture};
 use rustnative_core::{
-    Component, ComponentContext, Event, Node, NodeId, Size, SupervisionPolicy, Window,
+    Component, ComponentContext, Event, Node, NodeId, Size, SupervisionPolicy, SuspendRule, Window,
 };
 use rustnative_headless::{HeadlessApp, Query};
 
@@ -28,14 +38,30 @@ use rustnative_headless::{HeadlessApp, Query};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Spawn,
+    SpawnLocal,
+    SpawnWith,
     Collect,
     Prepare,
     Supervised,
+    Offload,
+    Consumer,
     Deferred,
 }
 
-const KINDS: [Kind; 5] =
-    [Kind::Spawn, Kind::Collect, Kind::Prepare, Kind::Supervised, Kind::Deferred];
+const KINDS: [Kind; 9] = [
+    Kind::Spawn,
+    Kind::SpawnLocal,
+    Kind::SpawnWith,
+    Kind::Collect,
+    Kind::Prepare,
+    Kind::Supervised,
+    Kind::Offload,
+    Kind::Consumer,
+    Kind::Deferred,
+];
+
+/// The delays a mount may draw, in milliseconds.
+const DELAYS: [u64; 5] = [10, 27, 44, 61, 78];
 
 /// `count` items of `id`, `delay` apart, on the scheduler's clock.
 struct Ticks {
@@ -67,15 +93,28 @@ impl futures_core::Stream for Ticks {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Record {
-    Mounted(u32),
+    Mounted(u32, Kind),
     Delivered(u32),
     Unmounted(u32),
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Journal {
     records: Rc<RefCell<Vec<Record>>>,
     next: Rc<Cell<u32>>,
+    /// What the next mount starts, and its delay: set by the test before
+    /// each click that mounts.
+    plan: Rc<Cell<(Kind, u64)>>,
+}
+
+impl Default for Journal {
+    fn default() -> Self {
+        Self {
+            records: Rc::default(),
+            next: Rc::default(),
+            plan: Rc::new(Cell::new((Kind::Spawn, DELAYS[0]))),
+        }
+    }
 }
 
 impl PartialEq for Journal {
@@ -83,6 +122,10 @@ impl PartialEq for Journal {
         Rc::ptr_eq(&self.records, &other.records)
     }
 }
+
+/// What a provider gives its consumer: the consumer's delay.
+#[derive(Debug, Clone, Copy)]
+struct Provided(u64);
 
 struct Worker {
     props: (Journal, u64, Kind),
@@ -95,7 +138,7 @@ impl Component for Worker {
     fn new((journal, delay, kind): (Journal, u64, Kind)) -> Self {
         let id = journal.next.get();
         journal.next.set(id + 1);
-        journal.records.borrow_mut().push(Record::Mounted(id));
+        journal.records.borrow_mut().push(Record::Mounted(id, kind));
         Self { props: (journal, delay, kind), id }
     }
     fn props(&self) -> &(Journal, u64, Kind) {
@@ -106,7 +149,8 @@ impl Component for Worker {
         Node::label("worker", "working")
     }
     fn render(&mut self, context: &mut ComponentContext<'_, u32>) -> Node {
-        let (id, delay, kind) = (self.id, Duration::from_millis(self.props.1), self.props.2);
+        let (id, kind) = (self.id, self.props.2);
+        let mut delay = Duration::from_millis(self.props.1);
         if kind == Kind::Deferred {
             // Its result arrives as a render with the value present.
             if context.deferred("work", id, |id| id).current == Some(id) {
@@ -117,12 +161,33 @@ impl Component for Worker {
             }
             return self.view();
         }
+        if kind == Kind::Consumer {
+            // The delay comes from the provider this instance is mounted in.
+            let provided = context.scoped::<Provided>();
+            assert!(provided.is_some(), "a consumer is mounted inside its provider");
+            delay = Duration::from_millis(provided.map_or(0, |provided| provided.0));
+        }
         context.effect("work", (), move |effects| {
             let scope = effects.task_scope();
             match kind {
-                Kind::Spawn => {
+                Kind::Spawn | Kind::Consumer => {
                     let sleep = effects.sleep(delay);
                     effects.spawn(async move {
+                        sleep.await;
+                        id
+                    });
+                }
+                Kind::SpawnLocal => {
+                    // A `!Send` future: it holds an `Rc` across the await.
+                    let (sleep, held) = (effects.sleep(delay), Rc::new(id));
+                    scope.spawn_local(async move {
+                        sleep.await;
+                        *held
+                    });
+                }
+                Kind::SpawnWith => {
+                    let sleep = effects.sleep(delay);
+                    scope.spawn_with(SuspendRule::Defer, async move {
                         sleep.await;
                         id
                     });
@@ -139,6 +204,18 @@ impl Component for Worker {
                 }
                 Kind::Prepare => {
                     scope.prepare(move || id);
+                }
+                Kind::Offload => {
+                    // Computed on the executor, awaited on the UI thread.
+                    let (sleep, background) = (effects.sleep(delay), scope.background());
+                    scope.spawn_local(async move {
+                        background
+                            .offload(async move {
+                                sleep.await;
+                                id
+                            })
+                            .await
+                    });
                 }
                 Kind::Deferred => {}
                 Kind::Supervised => {
@@ -182,9 +259,38 @@ impl Component for Worker {
     }
 }
 
+/// Provides a value to the consumer it renders; unmounting the provider
+/// unmounts the consumer with it.
+struct Provider {
+    props: (Journal, u64),
+}
+
+impl Component for Provider {
+    type Props = (Journal, u64);
+    type Message = ();
+    fn new(props: (Journal, u64)) -> Self {
+        Self { props }
+    }
+    fn props(&self) -> &(Journal, u64) {
+        &self.props
+    }
+    fn set_props(&mut self, _: (Journal, u64)) {}
+    fn view(&self) -> Node {
+        Node::label("unused", "")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (journal, delay) = self.props.clone();
+        context.provide_scoped(Provided(delay));
+        let consumer =
+            context.child_with_props("consumer", (journal, delay, Kind::Consumer), Worker::new);
+        Node::column("provider", [consumer])
+    }
+    fn update(&mut self, _: Event) {}
+}
+
 struct Board {
     journal: Journal,
-    slots: [Option<u64>; 3],
+    slots: [Option<(Kind, u64)>; 3],
     generation: [u32; 3],
 }
 
@@ -206,16 +312,16 @@ impl Component for Board {
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let mut children: Vec<Node> =
             (0..3).map(|slot| Node::button(format!("toggle-{slot}"), "Toggle")).collect();
-        for (slot, delay) in self.slots.iter().enumerate() {
-            if let Some(delay) = delay {
+        for (slot, mounted) in self.slots.iter().enumerate() {
+            if let Some((kind, delay)) = *mounted {
                 // A fresh key per mount, so a remount is a new instance.
                 let key = format!("worker-{slot}-{}", self.generation[slot]);
-                let kind = KINDS[usize::try_from(self.generation[slot]).unwrap_or(0) % KINDS.len()];
-                children.push(context.child_with_props(
-                    key,
-                    (self.journal.clone(), *delay, kind),
-                    Worker::new,
-                ));
+                let journal = self.journal.clone();
+                children.push(if kind == Kind::Consumer {
+                    context.child_with_props(key, (journal, delay), Provider::new)
+                } else {
+                    context.child_with_props(key, (journal, delay, kind), Worker::new)
+                });
             }
         }
         Node::column("board", children)
@@ -228,7 +334,7 @@ impl Component for Board {
                     self.slots[slot] = None;
                 } else {
                     self.generation[slot] += 1;
-                    self.slots[slot] = Some(10 + 17 * u64::from(self.generation[slot] % 5));
+                    self.slots[slot] = Some(self.journal.plan.get());
                 }
             }
         }
@@ -237,12 +343,84 @@ impl Component for Board {
 
 #[derive(Debug, Clone)]
 enum Step {
-    Toggle(usize),
+    /// Toggles a slot; a mount starts `KINDS[.1]` with `DELAYS[.2]`.
+    Toggle(usize, usize, usize),
     Advance(u64),
 }
 
 fn step() -> impl Strategy<Value = Step> {
-    prop_oneof![(0..3_usize).prop_map(Step::Toggle), (0..60_u64).prop_map(Step::Advance)]
+    prop_oneof![
+        (0..3_usize, 0..KINDS.len(), 0..DELAYS.len())
+            .prop_map(|(slot, kind, delay)| Step::Toggle(slot, kind, delay)),
+        (0..60_u64).prop_map(Step::Advance),
+    ]
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    proptest::collection::vec(step(), 1..40)
+}
+
+/// Runs `steps`, checks the property, and returns the journal.
+fn run(steps: &[Step]) -> Result<Vec<Record>, TestCaseError> {
+    let journal = Journal::default();
+    let root = journal.clone();
+    let mut app = HeadlessApp::launch(Window::new("board", Size::new(300, 400)), move || {
+        Board::new(root.clone())
+    });
+    for step in steps {
+        match *step {
+            Step::Toggle(slot, kind, delay) => {
+                journal.plan.set((KINDS[kind], DELAYS[delay]));
+                let clicked = app.click(&Query::key(format!("toggle-{slot}")));
+                prop_assert!(clicked.is_ok(), "toggle-{slot}: {clicked:?}");
+            }
+            Step::Advance(ms) => app.advance(Duration::from_millis(ms)),
+        }
+    }
+    // Let everything still pending come due — in steps: one
+    // `advance` does not fire a delay armed during it (a supervised
+    // restart's backoff), though a real clock would (OWED.md, U38).
+    for _ in 0..50 {
+        app.advance(Duration::from_millis(10));
+    }
+    let records = journal.records.borrow().clone();
+    for (index, record) in records.iter().enumerate() {
+        if let Record::Unmounted(id) = record {
+            prop_assert!(
+                !records[index..].contains(&Record::Delivered(*id)),
+                "instance {id} received its task after unmounting: {records:?}"
+            );
+        }
+    }
+    // Not vacuous: every instance never unmounted received its task.
+    for record in &records {
+        if let Record::Mounted(id, _) = record {
+            let unmounted = records.contains(&Record::Unmounted(*id));
+            let delivered = records.contains(&Record::Delivered(*id));
+            prop_assert!(
+                unmounted || delivered,
+                "instance {id} neither delivered nor unmounted: {records:?}"
+            );
+        }
+    }
+    Ok(records)
+}
+
+/// How many instances of each kind unmounted before their work delivered —
+/// the case the property exists for.
+fn pending_at_unmount(records: &[Record], counts: &mut [u32; KINDS.len()]) {
+    for record in records {
+        if let Record::Mounted(id, kind) = record {
+            let unmounted = records.iter().position(|record| *record == Record::Unmounted(*id));
+            let delivered = records.iter().position(|record| *record == Record::Delivered(*id));
+            if unmounted.is_some() && delivered.is_none_or(|delivered| Some(delivered) > unmounted)
+            {
+                if let Some(index) = KINDS.iter().position(|known| known == kind) {
+                    counts[index] += 1;
+                }
+            }
+        }
+    }
 }
 
 // Selected by `-- property` (the nightly 100 000-case run).
@@ -253,39 +431,40 @@ mod property {
         #![proptest_config(ProptestConfig::with_cases(64))]
 
         #[test]
-        fn no_task_delivers_after_its_owner_unmounts(steps in proptest::collection::vec(step(), 1..40)) {
-            let journal = Journal::default();
-            let root = journal.clone();
-            let mut app = HeadlessApp::launch(Window::new("board", Size::new(300, 400)), move || Board::new(root.clone()));
-            for step in &steps {
-                match step {
-                    Step::Toggle(slot) => app.click(&Query::key(format!("toggle-{slot}"))).unwrap(),
-                    Step::Advance(ms) => app.advance(Duration::from_millis(*ms)),
-                }
-            }
-            // Let everything still pending come due — in steps: one
-            // `advance` does not fire a delay armed during it (a supervised
-            // restart's backoff), though a real clock would (OWED.md, U38).
-            for _ in 0..50 {
-                app.advance(Duration::from_millis(10));
-            }
-            let records = journal.records.borrow().clone();
-            for (index, record) in records.iter().enumerate() {
-                if let Record::Unmounted(id) = record {
-                    prop_assert!(
-                        !records[index..].contains(&Record::Delivered(*id)),
-                        "instance {id} received its task after unmounting: {records:?}"
-                    );
-                }
-            }
-            // Not vacuous: every instance never unmounted received its task.
-            for record in &records {
-                if let Record::Mounted(id) = record {
-                    let unmounted = records.contains(&Record::Unmounted(*id));
-                    let delivered = records.contains(&Record::Delivered(*id));
-                    prop_assert!(unmounted || delivered, "instance {id} neither delivered nor unmounted: {records:?}");
-                }
-            }
+        fn no_task_delivers_after_its_owner_unmounts(steps in steps()) {
+            run(&steps)?;
+        }
+    }
+}
+
+/// Fewest unmounts with work pending each kind must see in 64 fixed-seed
+/// cases. Two kinds are excepted. Deferred: an unmounted instance never
+/// renders, so its late delivery cannot be seen. Prepare: its work takes no
+/// time, so it is delivered before any later step can unmount it. The
+/// property still checks that neither delivers late.
+const AT_LEAST: u32 = 5;
+
+// U38 fix round 1 (review M1): the kind and the delay used to follow from
+// a slot's mount count, so a kind was tried only on the mounts that count
+// selected. The draw is fixed (deterministic) here, so the count is the
+// same on every machine.
+#[test]
+fn every_kind_is_unmounted_while_its_work_is_pending() {
+    let mut runner = TestRunner::deterministic();
+    let mut counts = [0_u32; KINDS.len()];
+    for _ in 0..64 {
+        let steps = steps().new_tree(&mut runner).map(|tree| tree.current());
+        let steps = steps.unwrap_or_else(|reason| panic!("no steps were drawn: {reason}"));
+        let records = run(&steps).unwrap_or_else(|failure| panic!("{failure}"));
+        pending_at_unmount(&records, &mut counts);
+    }
+    for (kind, count) in KINDS.iter().zip(counts) {
+        if !matches!(kind, Kind::Deferred | Kind::Prepare) {
+            assert!(
+                count >= AT_LEAST,
+                "{kind:?} was unmounted with its work pending {count} times in 64 cases, \
+                 fewer than {AT_LEAST}: the property barely tests it ({counts:?})"
+            );
         }
     }
 }

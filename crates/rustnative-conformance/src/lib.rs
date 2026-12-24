@@ -25,6 +25,36 @@
 //! - **service contracts** ([`services`]) — what every implementation of a
 //!   core service promises, run against the core's fakes in
 //!   `tests/services_fake.rs`.
+//!
+//! # Migration (layer-solidity U38)
+//!
+//! A backend that implements [`host::Driver`] outside this workspace needs
+//! these changes:
+//!
+//! - **`Driver::scroll_offset(&self, key) -> i32` is required.** Return how
+//!   far the container `key` is scrolled down, read back from the host's
+//!   own scroll object (a scroll view's offset, an adjustment's value), in
+//!   the host's units. Do not return what the driver last asked for: the
+//!   scrolling suite checks that the host moved, and an echo hides a host
+//!   that ignores the scroll. The suites compare an offset only with the
+//!   same host's earlier offsets, so any unit is fine.
+//! - **New driver methods, all defaulted:** `press`, `focused`, `resize`,
+//!   `lifecycle`, `request_close`, `hover`, `drag`, `compose`, `paste` and
+//!   `accessibility_action`. Each default answers [`host::Unsupported`],
+//!   and so does an implementation for an input its host cannot take (a
+//!   lifecycle transition other than suspend and resume, say).
+//! - **An unsupported input must be declared.** A suite that meets
+//!   [`host::Unsupported`] stops only when its backend and suite are listed
+//!   in [`gaps::GAPS`]; otherwise it fails. A suite that runs to the end
+//!   while its gap is still listed fails too, so remove the row when you
+//!   implement the method. A gap names its [`gaps::Kind`]: `Platform` when
+//!   no test can drive the input there, `Unwritten` when the driver could
+//!   and does not yet (counted by [`gaps::UNWRITTEN`]).
+//! - **Each suite runs its script exactly once.** `ConformanceHost::run`
+//!   must call the script it is given once; a host that skips it, or runs
+//!   it twice, fails every suite.
+//! - **[`suites::NAMES`]** lists every suite in [`suites::all`] by name,
+//!   for gap tables and reports.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 

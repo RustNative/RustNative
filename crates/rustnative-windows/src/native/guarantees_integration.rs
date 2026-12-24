@@ -7,18 +7,27 @@
 use std::time::{Duration, Instant};
 
 use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
-use rustnative_core::{Application, Component, KeyCode, KeyModifiers, Size, Window, WindowId};
+use rustnative_core::{
+    AccessibleAction, Application, Component, KeyCode, KeyModifiers, Lifecycle, Size, Window,
+    WindowId,
+};
+use windows::Win32::UI::Accessibility::{IUIAutomationInvokePattern, UIA_InvokePatternId};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_MENU, VK_RETURN, VK_SHIFT,
     VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL,
+    GetClientRect, GetWindowRect, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST,
 };
 
+use super::dpi;
 use super::harness::NativeHarness;
+use super::input_integration::client_point;
 use super::registry::NativeObject;
+use super::uia_integration::{element, with_client};
 
 /// The native harness as a conformance host.
 struct WindowsHost;
@@ -157,6 +166,90 @@ impl Driver for WindowsDriver<'_> {
 
     fn request_close(&mut self) -> Result<(), Unsupported> {
         self.harness.request_close(WindowId::PRIMARY);
+        Ok(())
+    }
+
+    // U38 fix round 1 (review H1): the window is really resized, so Windows
+    // itself sends the `WM_SIZE` the backend reads, as when a person drags
+    // the frame.
+    fn resize(&mut self, size: Size) -> Result<(), Unsupported> {
+        let window = self.harness.hwnd(WindowId::PRIMARY);
+        let dpi = dpi::dpi_of(window);
+        let outer = screen_rect(window);
+        let mut client = RECT::default();
+        // SAFETY: `window` is live; `client` is writable.
+        unsafe { GetClientRect(window, &raw mut client) };
+        // The frame: what the window is beyond its client area.
+        let frame_x = (outer.right - outer.left) - (client.right - client.left);
+        let frame_y = (outer.bottom - outer.top) - (client.bottom - client.top);
+        let width = dpi::to_device(i32::try_from(size.width).unwrap_or(i32::MAX), dpi) + frame_x;
+        let height = dpi::to_device(i32::try_from(size.height).unwrap_or(i32::MAX), dpi) + frame_y;
+        // SAFETY: `window` is live; plain values.
+        unsafe {
+            SetWindowPos(
+                window,
+                std::ptr::null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+            )
+        };
+        self.harness.pump();
+        Ok(())
+    }
+
+    // The power broadcast Windows sends before sleep and after waking,
+    // through the production window procedure (`message_loop.rs`).
+    fn lifecycle(&mut self, lifecycle: Lifecycle) -> Result<(), Unsupported> {
+        let event = match lifecycle {
+            Lifecycle::Suspending => PBT_APMSUSPEND,
+            Lifecycle::Resuming => PBT_APMRESUMEAUTOMATIC,
+            _ => return Err(Unsupported),
+        };
+        let window = self.harness.hwnd(WindowId::PRIMARY);
+        self.harness.send(window, WM_POWERBROADCAST, event as usize, 0);
+        Ok(())
+    }
+
+    // A press, a move and a release posted to the node's window, in its
+    // client coordinates (device pixels), as `input_integration.rs` drives
+    // pointer input.
+    fn drag(&mut self, key: &str, dx: i32, dy: i32) -> Result<(), Unsupported> {
+        let target = self.harness.expect_control(WindowId::PRIMARY, key);
+        let device = |value: i32| dpi::to_device(value, dpi::dpi_of(target));
+        let (x, y) = (device(10), device(10));
+        let (to_x, to_y) = (x + device(dx), y + device(dy));
+        self.harness.post(target, WM_LBUTTONDOWN, 0x0001, client_point(x, y));
+        self.harness.post(target, WM_MOUSEMOVE, 0x0001, client_point(to_x, to_y));
+        self.harness.post(target, WM_LBUTTONUP, 0, client_point(to_x, to_y));
+        Ok(())
+    }
+
+    // UI Automation's Invoke pattern, called from a client thread exactly
+    // as a screen reader calls it (`uia_integration.rs`).
+    fn accessibility_action(
+        &mut self,
+        key: &str,
+        action: AccessibleAction,
+    ) -> Result<(), Unsupported> {
+        if !matches!(action, AccessibleAction::Invoke) {
+            return Err(Unsupported);
+        }
+        let target = self.harness.expect_control(WindowId::PRIMARY, key) as usize;
+        let name = key.to_owned();
+        with_client(self.harness, move |automation| {
+            let element = element(automation, target);
+            // SAFETY: plain UI Automation client calls on a live element.
+            unsafe {
+                let invoke: IUIAutomationInvokePattern = element
+                    .GetCurrentPatternAs(UIA_InvokePatternId)
+                    .unwrap_or_else(|error| panic!("`{name}` offers no Invoke pattern: {error}"));
+                invoke.Invoke().unwrap_or_else(|error| panic!("invoking `{name}`: {error}"));
+            }
+        });
+        self.harness.pump();
         Ok(())
     }
 }

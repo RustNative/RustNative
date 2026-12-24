@@ -6,14 +6,15 @@
 
 use std::time::Duration;
 
-use rustnative_conformance::host::{ConformanceHost, Driver};
+use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
 use rustnative_core::{
-    Alignment, Application, CalendarDate, ColumnStyle, Component, ComponentContext, Event,
-    LayoutStyle, Node, NodeId, Overflow, Size, SizeMode, Window,
+    AccessibleAction, Alignment, Application, CalendarDate, ColumnStyle, Component,
+    ComponentContext, Event, KeyCode, KeyModifiers, LayoutStyle, Lifecycle, Node, NodeId, Overflow,
+    Size, SizeMode, Window, WindowId,
 };
 
 use super::harness::{Harness, Instrumentation, java, on_main};
-use crate::jni_host::{Arg, Class};
+use crate::jni_host::{Arg, Class, JavaRef, Ret};
 use crate::units::to_px;
 
 /// Every kind of node the mapping names.
@@ -495,6 +496,328 @@ impl Driver for AndroidDriver<'_> {
     fn realized_objects(&self) -> usize {
         self.harness.realized()
     }
+
+    // U38 fix round 1 (review H1): keys are real KeyEvents dispatched to the
+    // activity, as the window delivers them: the backend's shortcut check
+    // (`RnActivity.dispatchKeyEvent`) sees each first, then the focused
+    // view. Tab is then the focus navigation the view root performs for an
+    // unconsumed Tab (`ViewRootImpl`'s `performFocusNavigation`).
+    fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
+        let code = match key {
+            KeyCode::Tab => KEYCODE_TAB,
+            // KEYCODE_A is 29, and the alphabet follows it.
+            KeyCode::Character(character) if character.is_ascii_lowercase() => {
+                29 + i32::from(u8::try_from(character).unwrap_or(b'a') - b'a')
+            }
+            _ => return Err(Unsupported),
+        };
+        let meta = if modifiers.shift { META_SHIFT_ON } else { 0 }
+            | if modifiers.ctrl { META_CTRL_ON } else { 0 }
+            | if modifiers.alt { META_ALT_ON } else { 0 };
+        let activity = super::harness::test_activity();
+        let mut consumed = false;
+        for action in [0, 1] {
+            let event = new_object(
+                "android/view/KeyEvent",
+                "(JJIIII)V",
+                &[
+                    Arg::Long(0),
+                    Arg::Long(0),
+                    Arg::Int(action),
+                    Arg::Int(code),
+                    Arg::Int(0),
+                    Arg::Int(meta),
+                ],
+            );
+            consumed |= crate::jni_host::call(
+                &activity,
+                "dispatchKeyEvent",
+                "(Landroid/view/KeyEvent;)Z",
+                &[Arg::Obj(&event)],
+            )
+            .is_ok_and(Ret::bool);
+            self.harness.pump();
+        }
+        if code == KEYCODE_TAB && !consumed {
+            let direction = if modifiers.shift { FOCUS_BACKWARD } else { FOCUS_FORWARD };
+            let root = self.harness.root().ok_or(Unsupported)?;
+            let focused = call_obj(&root, "findFocus", "()Landroid/view/View;", &[]);
+            let next = match &focused {
+                Some(focused) => call_obj(
+                    focused,
+                    "focusSearch",
+                    "(I)Landroid/view/View;",
+                    &[Arg::Int(direction)],
+                ),
+                None => None,
+            };
+            let moved = match next.or(focused.is_none().then(|| root.clone())) {
+                Some(view) => {
+                    crate::jni_host::call(&view, "requestFocus", "(I)Z", &[Arg::Int(direction)])
+                        .is_ok_and(Ret::bool)
+                }
+                None => false,
+            };
+            assert!(moved || focused.is_some(), "Tab focused something");
+            self.harness.pump();
+        }
+        Ok(())
+    }
+
+    fn focused(&self) -> Result<Option<String>, Unsupported> {
+        let root = self.harness.root().ok_or(Unsupported)?;
+        let Some(focused) = call_obj(&root, "findFocus", "()Landroid/view/View;", &[]) else {
+            return Ok(None);
+        };
+        // The focus may be inside a node's view; walk up to the first view
+        // that realizes a node.
+        let keys: Vec<String> = self.harness.with_registry(|registry| {
+            registry
+                .windows
+                .get(&WindowId::PRIMARY)
+                .and_then(|runtime| runtime.renderer.as_ref())
+                .map(|renderer| {
+                    renderer.snapshot.nodes().filter_map(|node| node.id.local_key()).collect()
+                })
+                .unwrap_or_default()
+        });
+        let mut view = Some(focused);
+        while let Some(current) = view {
+            for key in &keys {
+                if self.harness.view(key).is_some_and(|realized| same(&realized, &current)) {
+                    return Ok(Some(key.clone()));
+                }
+            }
+            view = call_obj(&current, "getParent", "()Landroid/view/ViewParent;", &[]);
+        }
+        Ok(None)
+    }
+
+    // What `Activity.onPause` and `onResume` report to the backend
+    // (`RnActivity`'s `nativeLifecycle`), on the primary window.
+    fn lifecycle(&mut self, lifecycle: Lifecycle) -> Result<(), Unsupported> {
+        let what = match lifecycle {
+            Lifecycle::Suspending => crate::protocol::LC_PAUSE,
+            Lifecycle::Resuming => crate::protocol::LC_RESUME,
+            _ => return Err(Unsupported),
+        };
+        crate::backend::post(crate::backend::Work::Lifecycle(WindowId::PRIMARY, what, 0));
+        self.harness.pump();
+        Ok(())
+    }
+
+    // Pointer frames enter where the root layout hands every MotionEvent to
+    // the backend (`RnLayout.dispatchTouchEvent` → `RnPointer.offer` →
+    // `nativePointer`), as a mouse (`TOOL_TYPE_MOUSE`), in root pixels.
+    fn hover(&mut self, key: &str) -> Result<(), Unsupported> {
+        let (x, y) = self.origin(key);
+        let at = |offset: f32| (x + offset, y + offset);
+        self.pointer(ACTION_HOVER_ENTER, at(10.0), 0);
+        self.pointer(ACTION_HOVER_MOVE, at(12.0), 0);
+        Ok(())
+    }
+
+    fn drag(&mut self, key: &str, dx: i32, dy: i32) -> Result<(), Unsupported> {
+        let (x, y) = self.origin(key);
+        let density = self.harness.density();
+        #[expect(clippy::cast_precision_loss, reason = "a drag of a few hundred pixels")]
+        let (to_x, to_y) = (x + 10.0 + dx as f32 * density, y + 10.0 + dy as f32 * density);
+        self.pointer(ACTION_HOVER_MOVE, (x + 10.0, y + 10.0), 0);
+        self.pointer(ACTION_DOWN, (x + 10.0, y + 10.0), BUTTON_PRIMARY);
+        self.pointer(ACTION_MOVE, (to_x, to_y), BUTTON_PRIMARY);
+        self.pointer(ACTION_UP, (to_x, to_y), 0);
+        Ok(())
+    }
+
+    // An input method composes through the field's own InputConnection
+    // (`onCreateInputConnection`), the object the system's keyboard holds.
+    fn compose(&mut self, key: &str, preedit: &str, commit: &str) -> Result<(), Unsupported> {
+        let field = self.at_end(key);
+        let info = new_object("android/view/inputmethod/EditorInfo", "()V", &[]);
+        let connection = call_obj(
+            &field,
+            "onCreateInputConnection",
+            "(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/InputConnection;",
+            &[Arg::Obj(&info)],
+        )
+        .unwrap_or_else(|| panic!("`{key}` gives an input method no connection"));
+        for (method, text) in [("setComposingText", preedit), ("commitText", commit)] {
+            let done = crate::jni_host::call(
+                &connection,
+                method,
+                "(Ljava/lang/CharSequence;I)Z",
+                &[Arg::Str(text), Arg::Int(1)],
+            )
+            .is_ok_and(Ret::bool);
+            assert!(done, "`{key}` took {method}");
+            self.harness.pump();
+        }
+        Ok(())
+    }
+
+    // The field's own Paste (`onTextContextMenuItem(android.R.id.paste)`)
+    // from the system clipboard, which is put back as it was afterwards.
+    fn paste(&mut self, key: &str, text: &str) -> Result<(), Unsupported> {
+        const PASTE: i32 = 0x0102_0022;
+        let field = self.at_end(key);
+        let clipboard = call_obj(
+            &super::harness::test_activity(),
+            "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            &[Arg::Str("clipboard")],
+        )
+        .expect("the clipboard service");
+        let previous = call_obj(&clipboard, "getPrimaryClip", "()Landroid/content/ClipData;", &[]);
+        let clip = static_obj(
+            "android/content/ClipData",
+            "newPlainText",
+            "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;",
+            &[Arg::Str("conformance"), Arg::Str(text)],
+        );
+        let set = |clip: &JavaRef| {
+            crate::jni_host::call(
+                &clipboard,
+                "setPrimaryClip",
+                "(Landroid/content/ClipData;)V",
+                &[Arg::Obj(clip)],
+            )
+            .is_ok()
+        };
+        assert!(set(&clip), "the clipboard took the text");
+        let pasted =
+            crate::jni_host::call(&field, "onTextContextMenuItem", "(I)Z", &[Arg::Int(PASTE)])
+                .is_ok_and(Ret::bool);
+        self.harness.pump();
+        let restored = match &previous {
+            Some(previous) => set(previous),
+            None => crate::jni_host::call(&clipboard, "clearPrimaryClip", "()V", &[]).is_ok(),
+        };
+        assert!(pasted, "`{key}` took the paste");
+        assert!(restored, "the clipboard is put back");
+        Ok(())
+    }
+
+    // U38 fix round 1 (review H1): ACTION_CLICK through the view's own
+    // `performAccessibilityAction` — the call the system makes on the
+    // main thread when a screen reader acts (`RnAccess` is the delegate
+    // that turns it into the portable action). UiAutomation's route
+    // (`Instrumentation::perform_accessibility_action`) waits on the main
+    // thread, which runs these suites.
+    fn accessibility_action(
+        &mut self,
+        key: &str,
+        action: AccessibleAction,
+    ) -> Result<(), Unsupported> {
+        const ACTION_CLICK: i32 = 16;
+        if !matches!(action, AccessibleAction::Invoke) {
+            return Err(Unsupported);
+        }
+        let view = self.harness.expect(key);
+        let taken = crate::jni_host::call(
+            &view,
+            "performAccessibilityAction",
+            "(ILandroid/os/Bundle;)Z",
+            &[Arg::Int(ACTION_CLICK), Arg::Null],
+        )
+        .is_ok_and(crate::jni_host::Ret::bool);
+        assert!(taken, "`{key}` took ACTION_CLICK");
+        self.harness.pump();
+        Ok(())
+    }
+}
+
+const KEYCODE_TAB: i32 = 61;
+const META_SHIFT_ON: i32 = 0x1;
+const META_ALT_ON: i32 = 0x2;
+const META_CTRL_ON: i32 = 0x1000;
+const FOCUS_BACKWARD: i32 = 1;
+const FOCUS_FORWARD: i32 = 2;
+const ACTION_DOWN: i32 = 0;
+const ACTION_UP: i32 = 1;
+const ACTION_MOVE: i32 = 2;
+const ACTION_HOVER_MOVE: i32 = 7;
+const ACTION_HOVER_ENTER: i32 = 9;
+const TOOL_TYPE_MOUSE: i32 = 3;
+const BUTTON_PRIMARY: i32 = 1;
+
+impl AndroidDriver<'_> {
+    /// Where `key`'s view starts, in its root's pixels: its offsets in each
+    /// parent up to the root, less what each parent scrolled.
+    fn origin(&self, key: &str) -> (f32, f32) {
+        let root = self.harness.root().expect("the window has a root");
+        let int = |view: &JavaRef, method: &str| {
+            crate::jni_host::call(view, method, "()I", &[]).map_or(0, Ret::int)
+        };
+        let (mut x, mut y) = (0, 0);
+        let mut view = self.harness.expect(key);
+        while !same(&view, &root) {
+            x += int(&view, "getLeft");
+            y += int(&view, "getTop");
+            let Some(parent) = call_obj(&view, "getParent", "()Landroid/view/ViewParent;", &[])
+            else {
+                panic!("`{key}` is not inside the root");
+            };
+            x -= int(&parent, "getScrollX");
+            y -= int(&parent, "getScrollY");
+            view = parent;
+        }
+        #[expect(clippy::cast_precision_loss, reason = "a screen's pixels")]
+        (x as f32, y as f32)
+    }
+
+    fn pointer(&self, action: i32, (x, y): (f32, f32), buttons: i32) {
+        let frame = crate::input::PointerFrame {
+            action,
+            action_index: 0,
+            ids: vec![0],
+            tools: vec![TOOL_TYPE_MOUSE],
+            values: vec![x, y, 0.5, 0.0, 0.0, 0.0, 0.0],
+            buttons,
+            meta: 0,
+            time: 0,
+        };
+        crate::backend::answer(WindowId::PRIMARY, |registry| {
+            crate::input::pointer(registry, WindowId::PRIMARY, &frame)
+        });
+        self.harness.pump();
+    }
+
+    /// Focuses the text field `key` with the caret after its text.
+    fn at_end(&self, key: &str) -> JavaRef {
+        let field = self.harness.expect(key);
+        let length = crate::jni_host::call(&field, "length", "()I", &[]).map_or(0, Ret::int);
+        let focused =
+            crate::jni_host::call(&field, "requestFocus", "()Z", &[]).is_ok_and(Ret::bool);
+        assert!(focused, "`{key}` takes focus");
+        let placed = crate::jni_host::call(&field, "setSelection", "(I)V", &[Arg::Int(length)]);
+        assert!(placed.is_ok(), "the caret moves to the end of `{key}`");
+        self.harness.pump();
+        field
+    }
+}
+
+/// Whether `a` and `b` are the same Java object.
+fn same(a: &JavaRef, b: &JavaRef) -> bool {
+    crate::jni_host::same_object(a, b)
+}
+
+/// Calls `method` on `target` for an object result.
+fn call_obj(target: &JavaRef, method: &str, signature: &str, args: &[Arg<'_>]) -> Option<JavaRef> {
+    crate::jni_host::call(target, method, signature, args).ok().and_then(Ret::obj)
+}
+
+/// A new `class` object, made with the constructor `signature`.
+fn new_object(class: &str, signature: &str, args: &[Arg<'_>]) -> JavaRef {
+    crate::jni_host::construct(class, signature, args)
+        .unwrap_or_else(|error| panic!("cannot make a {class}: {error}"))
+}
+
+/// Calls the static `method` of `class`, for an object result.
+fn static_obj(class: &str, method: &str, signature: &str, args: &[Arg<'_>]) -> JavaRef {
+    crate::jni_host::call_static_of(class, method, signature, args)
+        .ok()
+        .and_then(Ret::obj)
+        .unwrap_or_else(|| panic!("{class}.{method} gave nothing"))
 }
 
 impl ConformanceHost for AndroidHost {

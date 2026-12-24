@@ -20,39 +20,25 @@ suite whose gap is not declared fails on that backend; a suite that runs to
 the end while its gap is still declared fails too, so a closed gap cannot
 stay listed. The headless reference has no gaps.
 
-| Backend | Suite | Why, and what closes it |
-| --- | --- | --- |
-| android | `a_close_request_reaches_the_root` | the device harness has no way to finish the activity as the system's back or recents gesture does |
-| android | `a_composition_commits_into_the_field` | the device harness cannot drive the system input method; it needs an InputConnection driver |
-| android | `a_drag_reports_its_movement` | the device harness injects no MotionEvent sequences yet |
-| android | `a_lifecycle_change_reaches_the_root` | the device harness cannot move the activity through onPause and onResume |
-| android | `a_paste_inserts_into_the_field` | the device harness does not drive the system clipboard |
-| android | `a_resize_reaches_the_window_width` | the device harness cannot resize the activity's window (multi-window needs the system) |
-| android | `a_shortcut_reaches_its_command_before_the_focused_field` | the device harness injects no KeyEvents yet |
-| android | `an_accessibility_invoke_reaches_the_node` | the device harness does not call performAccessibilityAction yet |
-| android | `hovering_enters_the_node` | the device harness injects no hover MotionEvents yet |
-| android | `tab_moves_focus_in_order` | the device harness injects no KeyEvents yet |
-| linux | `a_close_request_reaches_the_root` | the GTK harness does not emit close-request on the window yet |
-| linux | `a_composition_commits_into_the_field` | the GTK harness cannot drive a GtkIMContext |
-| linux | `a_drag_reports_its_movement` | the GTK harness synthesizes no GdkEvents (GTK 4 offers no public way to inject them) |
-| linux | `a_lifecycle_change_reaches_the_root` | a desktop session raises no suspend or resume a harness can trigger |
-| linux | `a_paste_inserts_into_the_field` | the GTK harness does not drive the display server's clipboard |
-| linux | `a_resize_reaches_the_window_width` | the GTK harness does not resize its window under a display server yet |
-| linux | `a_shortcut_reaches_its_command_before_the_focused_field` | the GTK harness synthesizes no key events (GTK 4 offers no public way to inject them) |
-| linux | `an_accessibility_invoke_reaches_the_node` | the GTK harness does not drive AT-SPI actions yet |
-| linux | `hovering_enters_the_node` | the GTK harness synthesizes no motion events (GTK 4 offers no public way to inject them) |
-| linux | `tab_moves_focus_in_order` | the GTK harness synthesizes no key events (GTK 4 offers no public way to inject them) |
-| terminal | `a_close_request_reaches_the_root` | a terminal window's close button hangs up the session (SIGHUP), which ends the process rather than asking |
-| terminal | `a_composition_commits_into_the_field` | a terminal's input method composes outside the application and sends only committed text |
-| terminal | `a_lifecycle_change_reaches_the_root` | the synthetic terminal raises no lifecycle transition for job control yet |
-| terminal | `an_accessibility_invoke_reaches_the_node` | a terminal exposes no accessibility tree to assistive technology |
-| windows | `a_composition_commits_into_the_field` | the native harness cannot drive an IME composition (WM_IME_* needs a real input context) |
-| windows | `a_drag_reports_its_movement` | the native harness posts no mouse button and move sequences yet |
-| windows | `a_lifecycle_change_reaches_the_root` | the native harness cannot raise a suspend or resume (WM_POWERBROADCAST) yet |
-| windows | `a_paste_inserts_into_the_field` | the native harness does not drive the system clipboard (WM_PASTE needs clipboard ownership) |
-| windows | `a_resize_reaches_the_window_width` | the native harness does not resize its window yet |
-| windows | `an_accessibility_invoke_reaches_the_node` | the native harness does not call UI Automation's Invoke pattern yet |
-| windows | `hovering_enters_the_node` | the native harness posts no WM_MOUSEMOVE yet |
+A gap is one of two kinds. **platform**: the platform gives a test no way
+to drive the category, so no harness can close it. **unwritten**: the
+harness could drive it and does not yet; that is owed work, and
+`gaps::UNWRITTEN` records how many there are, so the count can only be
+lowered.
+
+| Backend | Suite | Kind | Why, and what closes it |
+| --- | --- | --- | --- |
+| android | `a_close_request_reaches_the_root` | platform | Android does not ask an activity before it finishes; the system's back is the navigation command (`BACK`), not a close request |
+| android | `a_resize_reaches_the_window_width` | platform | an activity's window takes the size the system gives it; only the system's multi-window mode resizes it |
+| linux | `a_composition_commits_into_the_field` | unwritten | the field is a GtkEntry, whose input-method context is private to its GtkText; driving it needs a test input-method module loaded through GTK_IM_MODULE |
+| linux | `a_paste_inserts_into_the_field` | unwritten | a paste reads the display's clipboard, which under WSLg is the Windows session's; it needs the private X server (RUSTNATIVE_PRIVATE_X) as a condition the gap table can express |
+| linux | `a_resize_reaches_the_window_width` | unwritten | GTK 4 has no call to resize a mapped window; it needs the X server driven directly (xdotool under the private X server), as a condition the gap table can express |
+| terminal | `a_close_request_reaches_the_root` | platform | a terminal window's close button hangs up the session (SIGHUP), which ends the process rather than asking |
+| terminal | `a_composition_commits_into_the_field` | platform | a terminal's input method composes outside the application and sends only committed text |
+| terminal | `an_accessibility_invoke_reaches_the_node` | platform | a terminal exposes no accessibility tree to assistive technology |
+| windows | `a_composition_commits_into_the_field` | platform | an IME composition needs an installed input method, which the test machine need not have; WM_IME_COMPOSITION carries no text of its own |
+| windows | `a_paste_inserts_into_the_field` | unwritten | WM_PASTE reads the system clipboard, which is the session's; the harness must save every format on it and put them back, or own a clipboard of its own |
+| windows | `hovering_enters_the_node` | platform | Windows decides hover from where the real cursor is (WM_MOUSELEAVE tracking), which an unattended test does not own; native_pointer_hover_follows_the_real_cursor covers it on an interactive desktop |
 
 ## Behavioural differences
 

@@ -24,6 +24,13 @@ thread_local! {
     static RUNNING: RefCell<Option<std::rc::Rc<Backend>>> = const { RefCell::new(None) };
 }
 
+/// The test activity (main thread).
+pub(crate) fn test_activity() -> JavaRef {
+    ACTIVITY
+        .with(|slot| slot.borrow().as_ref().map(|(activity, _)| activity.clone()))
+        .expect("the test activity exists")
+}
+
 /// The test activity was created.
 pub(crate) fn activity_ready(activity: JavaRef, root: JavaRef) {
     ACTIVITY.with(|slot| *slot.borrow_mut() = Some((activity, root)));

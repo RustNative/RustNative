@@ -20,6 +20,23 @@
 //!
 //! [`StaticServer`] serves fixed responses on a loopback port, for pages a
 //! test builds itself.
+//!
+//! # Migration (layer-solidity U38)
+//!
+//! - A browser runs under a hard limit, ten minutes unless
+//!   `RUSTNATIVE_BROWSER_TIMEOUT` (whole seconds) says otherwise; a test
+//!   that ran a browser longer sets the variable or calls
+//!   [`Browser::set_hard_limit`]. A setting that is not a number, or too
+//!   large to be a point in time, fails [`Browser::launch`] before any
+//!   browser starts.
+//! - One protocol call waits at most 30 seconds
+//!   ([`Browser::set_call_timeout`]) and then fails with [`Error::Timeout`].
+//! - [`Page::console`] also returns what the browser reported about the
+//!   page (Content Security Policy violations, failed loads), and a line
+//!   counting dropped events when the bounded queue overflowed; a test that
+//!   expected only the page's own messages filters them.
+//! - [`StaticServer`] refuses a malformed or oversized request (400, 413,
+//!   431) instead of reading it to the end.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -287,7 +304,7 @@ impl Connection {
 
 /// A running headless browser.
 pub struct Browser {
-    child: Arc<Mutex<Child>>,
+    child: Reaper,
     profile: PathBuf,
     connection: Arc<Mutex<Connection>>,
     version: String,
@@ -308,17 +325,39 @@ impl std::fmt::Debug for Browser {
 }
 
 /// The hard limit `RUSTNATIVE_BROWSER_TIMEOUT` sets, in seconds.
-fn hard_limit(setting: Option<std::ffi::OsString>) -> Duration {
+fn hard_limit(setting: Option<std::ffi::OsString>) -> Result<Duration> {
     match setting {
-        None => HARD_LIMIT,
-        Some(value) => {
-            let seconds = value.to_str().and_then(|text| text.trim().parse::<u64>().ok());
-            assert!(
-                seconds.is_some(),
-                "RUSTNATIVE_BROWSER_TIMEOUT is not a number of seconds: {value:?}"
-            );
-            Duration::from_secs(seconds.unwrap_or_default())
-        }
+        None => Ok(HARD_LIMIT),
+        Some(value) => value
+            .to_str()
+            .and_then(|text| text.trim().parse::<u64>().ok())
+            .map(Duration::from_secs)
+            .ok_or_else(|| {
+                invalid(format!("RUSTNATIVE_BROWSER_TIMEOUT is not a number of seconds: {value:?}"))
+            }),
+    }
+}
+
+/// When a browser started now must be killed, `limit` from now.
+fn deadline_after(limit: Duration) -> Result<Instant> {
+    Instant::now()
+        .checked_add(limit)
+        .ok_or_else(|| invalid(format!("a hard limit of {limit:?} is past the end of time")))
+}
+
+fn invalid(message: String) -> Error {
+    Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, message))
+}
+
+/// Owns the browser process from the moment it is spawned: dropping it, on
+/// any path, kills and reaps the process, so no later step can leak it.
+struct Reaper(Arc<Mutex<Child>>);
+
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        let mut child = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        best_effort(child.kill());
+        best_effort(child.wait());
     }
 }
 
@@ -380,6 +419,18 @@ impl Browser {
     ///
     /// It did not start or did not open its `DevTools` endpoint.
     pub fn launch_with(executable: &Path, extra: &[&str]) -> Result<Self> {
+        Self::launch_with_limit(executable, extra, std::env::var_os("RUSTNATIVE_BROWSER_TIMEOUT"))
+    }
+
+    /// [`Browser::launch_with`], with the hard-limit setting passed in.
+    fn launch_with_limit(
+        executable: &Path,
+        extra: &[&str],
+        limit: Option<std::ffi::OsString>,
+    ) -> Result<Self> {
+        // Read and checked before anything starts, so a bad setting leaves
+        // nothing running (L4-F14, U38 fix round 1).
+        let deadline = deadline_after(hard_limit(limit)?)?;
         let profile = std::env::temp_dir().join(format!(
             "rustnative-browser-{}-{}",
             std::process::id(),
@@ -411,17 +462,16 @@ impl Browser {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let child = Arc::new(Mutex::new(command.spawn()?));
+        let child = Reaper(Arc::new(Mutex::new(command.spawn()?)));
         // From here on, the watchdog kills the browser at its hard limit
-        // whatever happens to this launch (L4.5).
+        // whatever happens to this launch (L4.5), and any early return or
+        // panic drops `child`, which kills it.
         let expired = Arc::new(AtomicBool::new(false));
-        let deadline = Arc::new(Mutex::new(
-            Instant::now() + hard_limit(std::env::var_os("RUSTNATIVE_BROWSER_TIMEOUT")),
-        ));
+        let deadline = Arc::new(Mutex::new(deadline));
         let (stop, stopped) = mpsc::channel();
         {
             let (child, deadline, expired) =
-                (Arc::clone(&child), Arc::clone(&deadline), Arc::clone(&expired));
+                (Arc::clone(&child.0), Arc::clone(&deadline), Arc::clone(&expired));
             std::thread::spawn(move || watch(&child, &deadline, &expired, &stopped));
         }
         let socket = match Self::connect(&expired, &profile.join("DevToolsActivePort")) {
@@ -429,9 +479,7 @@ impl Browser {
             Err(error) => {
                 // A browser that never answered is not left running.
                 drop(stop);
-                let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
-                best_effort(child.kill());
-                best_effort(child.wait());
+                drop(child);
                 best_effort(std::fs::remove_dir_all(&profile));
                 return Err(error);
             }
@@ -506,8 +554,13 @@ impl Browser {
 
     /// Kills the browser `limit` from now, unless it is dropped first; every
     /// step after that fails with [`Error::Timeout`].
-    pub fn set_hard_limit(&self, limit: Duration) {
-        *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now() + limit;
+    ///
+    /// # Errors
+    ///
+    /// `limit` is too large to be a point in time; the limit is unchanged.
+    pub fn set_hard_limit(&self, limit: Duration) -> Result<()> {
+        *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = deadline_after(limit)?;
+        Ok(())
     }
 
     /// How long one protocol call waits for its answer.
@@ -557,7 +610,7 @@ impl Drop for Browser {
             )]
             let _ = connection.call(None, "Browser.close", &json!({}));
         }
-        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut child = self.child.0.lock().unwrap_or_else(PoisonError::into_inner);
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if matches!(child.try_wait(), Ok(Some(_))) {
@@ -1361,9 +1414,13 @@ pub fn browser_or_skip(test: &str) -> Option<Browser> {
 mod tests {
     use std::collections::VecDeque;
     use std::io::{Read as _, Write as _};
+    use std::path::Path;
     use std::time::Duration;
 
-    use super::{StaticServer, best_effort, browser_in, hard_limit, node_in, push_bounded};
+    use super::{
+        Browser, StaticServer, best_effort, browser_in, deadline_after, hard_limit, node_in,
+        push_bounded,
+    };
 
     /// What the server answers to `request`, up to its status line.
     fn status_for(request: &[u8]) -> String {
@@ -1411,14 +1468,30 @@ mod tests {
 
     #[test]
     fn the_hard_limit_is_read_in_seconds() {
-        assert_eq!(hard_limit(None), Duration::from_secs(600));
-        assert_eq!(hard_limit(Some("5".into())), Duration::from_secs(5));
+        assert_eq!(hard_limit(None).ok(), Some(Duration::from_secs(600)));
+        assert_eq!(hard_limit(Some("5".into())).ok(), Some(Duration::from_secs(5)));
     }
 
     #[test]
-    #[should_panic(expected = "RUSTNATIVE_BROWSER_TIMEOUT")]
     fn a_hard_limit_that_is_not_a_number_fails() {
-        let _ = hard_limit(Some("soon".into()));
+        let error = hard_limit(Some("soon".into())).err().map(|error| error.to_string());
+        assert!(error.is_some_and(|error| error.contains("RUSTNATIVE_BROWSER_TIMEOUT")));
+    }
+
+    // U38 fix round 1 (review M2): the limit is checked before the browser
+    // is spawned. On master, `launch_with` spawned first, so a missing
+    // executable failed on spawning and a bad or huge limit then panicked
+    // with a live browser; here the limit fails first, with nothing started.
+    #[test]
+    fn a_hard_limit_past_the_end_of_time_fails_before_anything_starts() {
+        assert!(deadline_after(Duration::MAX).is_err());
+        let launched = Browser::launch_with_limit(
+            Path::new("no-such-browser.exe"),
+            &[],
+            Some(u64::MAX.to_string().into()),
+        );
+        let error = launched.err().map(|error| error.to_string()).unwrap_or_default();
+        assert!(error.contains("past the end of time"), "{error}");
     }
 
     // L11-F2/L4-F13: CI sets `RUSTNATIVE_BROWSER_REQUIRED` where a browser is

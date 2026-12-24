@@ -18,14 +18,16 @@ use std::time::Duration;
 use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
 use rustnative_conformance::reference::{ReferenceScreen, Variant};
 use rustnative_core::{
-    Component, IntrinsicMeasurer, KeyCode, KeyModifiers, Node, NodeKind, Size, Window,
+    Component, IntrinsicMeasurer, KeyCode, KeyModifiers, Lifecycle, Node, NodeKind, Size, Window,
 };
 use rustnative_drawlist::GridRect;
+use rustnative_tui::term::Signal;
 use rustnative_tui::{TuiHarness, TuiMeasurer};
 
 struct TuiHost;
 
-struct TuiDriver(TuiHarness);
+/// The harness, and whether a job-control stop has been continued since.
+struct TuiDriver(TuiHarness, bool);
 
 impl Driver for TuiDriver {
     fn click(&mut self, key: &str) {
@@ -94,6 +96,26 @@ impl Driver for TuiDriver {
         Ok(())
     }
 
+    // U38 fix round 1 (review H1): job control. A stop (`SIGTSTP`) makes the
+    // session raise Suspending, give the terminal back, and — once the
+    // process is continued — retake it and raise Resuming
+    // (`Session::suspend`); so Resuming is the second half of that stop and
+    // is reached only after one.
+    fn lifecycle(&mut self, lifecycle: Lifecycle) -> Result<(), Unsupported> {
+        match lifecycle {
+            Lifecycle::Suspending => {
+                self.0.signal(Signal::Suspend);
+                self.1 = true;
+                Ok(())
+            }
+            Lifecycle::Resuming if self.1 => {
+                self.1 = false;
+                Ok(())
+            }
+            _ => Err(Unsupported),
+        }
+    }
+
     fn paste(&mut self, key: &str, text: &str) -> Result<(), Unsupported> {
         if self.0.focused_key().as_deref() != Some(key) {
             self.0.click_key(key);
@@ -122,7 +144,7 @@ impl ConformanceHost for TuiHost {
         C: Component,
         F: Fn() -> C + 'static,
     {
-        let mut driver = TuiDriver(TuiHarness::launch(window, 100, 60, root));
+        let mut driver = TuiDriver(TuiHarness::launch(window, 100, 60, root), false);
         script(&mut driver);
     }
 }

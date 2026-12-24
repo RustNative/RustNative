@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use rustnative_conformance::gaps::GAPS;
+use rustnative_conformance::gaps::{GAPS, Kind, UNWRITTEN};
 use rustnative_conformance::suites;
 
 const BACKENDS: &[&str] = &["android", "headless", "linux", "terminal", "windows"];
@@ -15,8 +15,9 @@ fn page() -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-/// The rows of the page's "Driver gaps" table: backend, suite, reason.
-fn documented(page: &str) -> Vec<(String, String, String)> {
+/// The rows of the page's "Driver gaps" table: backend, suite, kind,
+/// reason.
+fn documented(page: &str) -> Vec<(String, String, String, String)> {
     let section = page.split("## Driver gaps").nth(1).unwrap_or_default();
     let section = section.split("\n## ").next().unwrap_or_default();
     section
@@ -26,9 +27,10 @@ fn documented(page: &str) -> Vec<(String, String, String)> {
         .filter_map(|line| {
             let cells: Vec<&str> = line.trim_matches('|').split(" | ").map(str::trim).collect();
             match cells.as_slice() {
-                [backend, suite, reason] => Some((
+                [backend, suite, kind, reason] => Some((
                     (*backend).to_owned(),
                     suite.trim_matches('`').to_owned(),
+                    (*kind).to_owned(),
                     (*reason).to_owned(),
                 )),
                 _ => None,
@@ -41,9 +43,15 @@ fn documented(page: &str) -> Vec<(String, String, String)> {
 fn the_page_lists_exactly_the_declared_gaps() {
     let Some(page) = page() else { return };
     let documented = documented(&page);
-    let declared: Vec<(String, String, String)> = GAPS
+    let declared: Vec<(String, String, String, String)> = GAPS
         .iter()
-        .map(|gap| (gap.backend.to_owned(), gap.suite.to_owned(), gap.reason.to_owned()))
+        .map(|gap| {
+            let kind = match gap.kind {
+                Kind::Platform => "platform",
+                Kind::Unwritten => "unwritten",
+            };
+            (gap.backend.to_owned(), gap.suite.to_owned(), kind.to_owned(), gap.reason.to_owned())
+        })
         .collect();
     assert_eq!(documented, declared, "docs/conformance/divergences.md and gaps::GAPS differ");
 }
@@ -64,4 +72,16 @@ fn every_gap_names_a_backend_and_a_suite_that_exist() {
     assert_eq!(keys, sorted, "gaps are listed by backend, then suite");
     keys.dedup();
     assert_eq!(keys.len(), GAPS.len(), "a gap is listed once");
+}
+
+// U38 fix round 1 (review H1): the gaps a harness could close are counted,
+// so the count is lowered as each closes and cannot rise unnoticed.
+#[test]
+fn the_unwritten_gaps_are_counted() {
+    let unwritten = GAPS.iter().filter(|gap| gap.kind == Kind::Unwritten).count();
+    assert_eq!(
+        unwritten, UNWRITTEN,
+        "gaps::UNWRITTEN records {UNWRITTEN} gaps a harness could close, and the table holds \
+         {unwritten}: lower the record when one closes; a new one is owed work, in OWED.md"
+    );
 }

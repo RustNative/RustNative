@@ -121,6 +121,9 @@ pub enum Mutation {
     /// One action does nothing (U36: an action no suite witnesses is an
     /// action no suite tests).
     Skip(Action),
+    /// The host never runs the suite's script, so no assertion is reached:
+    /// every suite must still fail.
+    NeverRuns,
 }
 
 /// The headless backend with one [`Mutation`].
@@ -149,9 +152,10 @@ impl MutantHost {
     }
 }
 
-/// What a suite runs against: its own name, the suite, and the host that
-/// breaks what it checks.
-pub type Case = (&'static str, fn(&mut MutantHost), fn() -> MutantHost);
+/// What a suite runs against: its own name, the suite, the host that
+/// breaks what it checks, and part of the message the suite fails with
+/// there — so a mutant that fails for another reason is noticed.
+pub type Case = (&'static str, fn(&mut MutantHost), fn() -> MutantHost, &'static str);
 
 /// Every suite of [`crate::suites::all`], with the mutant that breaks it.
 pub const ALL: &[Case] = &[
@@ -159,52 +163,91 @@ pub const ALL: &[Case] = &[
         "typing_renders_only_the_owning_component",
         suites::typing_renders_only_the_owning_component,
         || MutantHost::new(Mutation::RenderOnTyping),
+        "the form did not re-render",
     ),
-    ("scrolling_renders_nothing", suites::scrolling_renders_nothing, || {
-        MutantHost::new(Mutation::RenderOnScroll)
-    }),
-    ("one_message_is_one_render", suites::one_message_is_one_render, || {
-        MutantHost::new(Mutation::RenderAfterClick)
-    }),
-    ("no_message_after_unmount", suites::no_message_after_unmount, || {
-        MutantHost::new(Mutation::TaskOutlivesUnmount)
-    }),
-    ("mount_unmount_returns_to_baseline", suites::mount_unmount_returns_to_baseline, || {
-        MutantHost::new(Mutation::LeakPerClick)
-    }),
-    ("tab_moves_focus_in_order", suites::tab_moves_focus_in_order, || {
-        MutantHost::new(Mutation::TabBackwards)
-    }),
+    (
+        "scrolling_renders_nothing",
+        suites::scrolling_renders_nothing,
+        || MutantHost::new(Mutation::RenderOnScroll),
+        "scrolling rendered",
+    ),
+    (
+        "one_message_is_one_render",
+        suites::one_message_is_one_render,
+        || MutantHost::new(Mutation::RenderAfterClick),
+        "one render per message",
+    ),
+    (
+        "no_message_after_unmount",
+        suites::no_message_after_unmount,
+        || MutantHost::new(Mutation::TaskOutlivesUnmount),
+        "nothing after unmount",
+    ),
+    (
+        "mount_unmount_returns_to_baseline",
+        suites::mount_unmount_returns_to_baseline,
+        || MutantHost::new(Mutation::LeakPerClick),
+        "back to baseline",
+    ),
+    (
+        "tab_moves_focus_in_order",
+        suites::tab_moves_focus_in_order,
+        || MutantHost::new(Mutation::TabBackwards),
+        "Tab follows the order",
+    ),
     (
         "a_shortcut_reaches_its_command_before_the_focused_field",
         suites::a_shortcut_reaches_its_command_before_the_focused_field,
         || MutantHost::new(Mutation::ShortcutToField),
+        "Ctrl+S ran Save",
     ),
-    ("a_resize_reaches_the_window_width", suites::a_resize_reaches_the_window_width, || {
-        MutantHost::new(Mutation::ResizeShort)
-    }),
-    ("a_lifecycle_change_reaches_the_root", suites::a_lifecycle_change_reaches_the_root, || {
-        MutantHost::new(Mutation::LifecycleAsLowMemory)
-    }),
-    ("a_close_request_reaches_the_root", suites::a_close_request_reaches_the_root, || {
-        MutantHost::new(Mutation::CloseTwice)
-    }),
-    ("hovering_enters_the_node", suites::hovering_enters_the_node, || {
-        MutantHost::new(Mutation::HoverParent)
-    }),
-    ("a_drag_reports_its_movement", suites::a_drag_reports_its_movement, || {
-        MutantHost::new(Mutation::DragShort)
-    }),
-    ("a_composition_commits_into_the_field", suites::a_composition_commits_into_the_field, || {
-        MutantHost::new(Mutation::CommitPreedit)
-    }),
-    ("a_paste_inserts_into_the_field", suites::a_paste_inserts_into_the_field, || {
-        MutantHost::new(Mutation::PasteReplaces)
-    }),
+    (
+        "a_resize_reaches_the_window_width",
+        suites::a_resize_reaches_the_window_width,
+        || MutantHost::new(Mutation::ResizeShort),
+        "the window width followed the resize",
+    ),
+    (
+        "a_lifecycle_change_reaches_the_root",
+        suites::a_lifecycle_change_reaches_the_root,
+        || MutantHost::new(Mutation::LifecycleAsLowMemory),
+        "both transitions, in order",
+    ),
+    (
+        "a_close_request_reaches_the_root",
+        suites::a_close_request_reaches_the_root,
+        || MutantHost::new(Mutation::CloseTwice),
+        "heard the close request once",
+    ),
+    (
+        "hovering_enters_the_node",
+        suites::hovering_enters_the_node,
+        || MutantHost::new(Mutation::HoverParent),
+        "the pad was entered",
+    ),
+    (
+        "a_drag_reports_its_movement",
+        suites::a_drag_reports_its_movement,
+        || MutantHost::new(Mutation::DragShort),
+        "the drag moved",
+    ),
+    (
+        "a_composition_commits_into_the_field",
+        suites::a_composition_commits_into_the_field,
+        || MutantHost::new(Mutation::CommitPreedit),
+        "the committed text",
+    ),
+    (
+        "a_paste_inserts_into_the_field",
+        suites::a_paste_inserts_into_the_field,
+        || MutantHost::new(Mutation::PasteReplaces),
+        "the paste was inserted",
+    ),
     (
         "an_accessibility_invoke_reaches_the_node",
         suites::an_accessibility_invoke_reaches_the_node,
         || MutantHost::new(Mutation::ActionToParent),
+        "Invoke reached `go` once",
     ),
 ];
 
@@ -494,6 +537,8 @@ impl ConformanceHost for MutantHost {
         };
         let mut driver =
             MutantDriver { inner: HeadlessDriver(app), faults, mutation: self.mutation };
-        script(&mut driver);
+        if self.mutation != Mutation::NeverRuns {
+            script(&mut driver);
+        }
     }
 }

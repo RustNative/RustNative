@@ -9,6 +9,17 @@
 //! whose gap is still declared fails too, so the table cannot keep claiming
 //! a gap that has closed.
 
+/// Why a backend's driver cannot reach a category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The platform offers no way to drive it from a test: what the
+    /// backend's users do there cannot be reproduced by a harness.
+    Platform,
+    /// The harness could drive it and does not yet: work owed, counted by
+    /// [`UNWRITTEN`] so the number can only fall.
+    Unwritten,
+}
+
 /// One declared gap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gap {
@@ -16,166 +27,84 @@ pub struct Gap {
     pub backend: &'static str,
     /// The suite in [`crate::suites`] that cannot run there.
     pub suite: &'static str,
+    /// Whether the platform or the harness is the obstacle.
+    pub kind: Kind,
     /// Why, and what would close it.
     pub reason: &'static str,
 }
+
+/// How many gaps are [`Kind::Unwritten`]: `tests/divergences.rs` fails when
+/// the table holds a different number, so closing one lowers this and
+/// opening one is a visible change to it (U38 fix round 1).
+pub const UNWRITTEN: usize = 4;
 
 /// Every declared gap, by backend and then suite.
 pub const GAPS: &[Gap] = &[
     Gap {
         backend: "android",
         suite: "a_close_request_reaches_the_root",
-        reason: "the device harness has no way to finish the activity as the system's back or recents gesture does",
-    },
-    Gap {
-        backend: "android",
-        suite: "a_composition_commits_into_the_field",
-        reason: "the device harness cannot drive the system input method; it needs an InputConnection driver",
-    },
-    Gap {
-        backend: "android",
-        suite: "a_drag_reports_its_movement",
-        reason: "the device harness injects no MotionEvent sequences yet",
-    },
-    Gap {
-        backend: "android",
-        suite: "a_lifecycle_change_reaches_the_root",
-        reason: "the device harness cannot move the activity through onPause and onResume",
-    },
-    Gap {
-        backend: "android",
-        suite: "a_paste_inserts_into_the_field",
-        reason: "the device harness does not drive the system clipboard",
+        kind: Kind::Platform,
+        reason: "Android does not ask an activity before it finishes; the system's back is the navigation command (`BACK`), not a close request",
     },
     Gap {
         backend: "android",
         suite: "a_resize_reaches_the_window_width",
-        reason: "the device harness cannot resize the activity's window (multi-window needs the system)",
-    },
-    Gap {
-        backend: "android",
-        suite: "a_shortcut_reaches_its_command_before_the_focused_field",
-        reason: "the device harness injects no KeyEvents yet",
-    },
-    Gap {
-        backend: "android",
-        suite: "an_accessibility_invoke_reaches_the_node",
-        reason: "the device harness does not call performAccessibilityAction yet",
-    },
-    Gap {
-        backend: "android",
-        suite: "hovering_enters_the_node",
-        reason: "the device harness injects no hover MotionEvents yet",
-    },
-    Gap {
-        backend: "android",
-        suite: "tab_moves_focus_in_order",
-        reason: "the device harness injects no KeyEvents yet",
-    },
-    Gap {
-        backend: "linux",
-        suite: "a_close_request_reaches_the_root",
-        reason: "the GTK harness does not emit close-request on the window yet",
+        kind: Kind::Platform,
+        reason: "an activity's window takes the size the system gives it; only the system's multi-window mode resizes it",
     },
     Gap {
         backend: "linux",
         suite: "a_composition_commits_into_the_field",
-        reason: "the GTK harness cannot drive a GtkIMContext",
-    },
-    Gap {
-        backend: "linux",
-        suite: "a_drag_reports_its_movement",
-        reason: "the GTK harness synthesizes no GdkEvents (GTK 4 offers no public way to inject them)",
-    },
-    Gap {
-        backend: "linux",
-        suite: "a_lifecycle_change_reaches_the_root",
-        reason: "a desktop session raises no suspend or resume a harness can trigger",
+        kind: Kind::Unwritten,
+        reason: "the field is a GtkEntry, whose input-method context is private to its GtkText; driving it needs a test input-method module loaded through GTK_IM_MODULE",
     },
     Gap {
         backend: "linux",
         suite: "a_paste_inserts_into_the_field",
-        reason: "the GTK harness does not drive the display server's clipboard",
+        kind: Kind::Unwritten,
+        reason: "a paste reads the display's clipboard, which under WSLg is the Windows session's; it needs the private X server (RUSTNATIVE_PRIVATE_X) as a condition the gap table can express",
     },
     Gap {
         backend: "linux",
         suite: "a_resize_reaches_the_window_width",
-        reason: "the GTK harness does not resize its window under a display server yet",
-    },
-    Gap {
-        backend: "linux",
-        suite: "a_shortcut_reaches_its_command_before_the_focused_field",
-        reason: "the GTK harness synthesizes no key events (GTK 4 offers no public way to inject them)",
-    },
-    Gap {
-        backend: "linux",
-        suite: "an_accessibility_invoke_reaches_the_node",
-        reason: "the GTK harness does not drive AT-SPI actions yet",
-    },
-    Gap {
-        backend: "linux",
-        suite: "hovering_enters_the_node",
-        reason: "the GTK harness synthesizes no motion events (GTK 4 offers no public way to inject them)",
-    },
-    Gap {
-        backend: "linux",
-        suite: "tab_moves_focus_in_order",
-        reason: "the GTK harness synthesizes no key events (GTK 4 offers no public way to inject them)",
+        kind: Kind::Unwritten,
+        reason: "GTK 4 has no call to resize a mapped window; it needs the X server driven directly (xdotool under the private X server), as a condition the gap table can express",
     },
     Gap {
         backend: "terminal",
         suite: "a_close_request_reaches_the_root",
+        kind: Kind::Platform,
         reason: "a terminal window's close button hangs up the session (SIGHUP), which ends the process rather than asking",
     },
     Gap {
         backend: "terminal",
         suite: "a_composition_commits_into_the_field",
+        kind: Kind::Platform,
         reason: "a terminal's input method composes outside the application and sends only committed text",
     },
     Gap {
         backend: "terminal",
-        suite: "a_lifecycle_change_reaches_the_root",
-        reason: "the synthetic terminal raises no lifecycle transition for job control yet",
-    },
-    Gap {
-        backend: "terminal",
         suite: "an_accessibility_invoke_reaches_the_node",
+        kind: Kind::Platform,
         reason: "a terminal exposes no accessibility tree to assistive technology",
     },
     Gap {
         backend: "windows",
         suite: "a_composition_commits_into_the_field",
-        reason: "the native harness cannot drive an IME composition (WM_IME_* needs a real input context)",
-    },
-    Gap {
-        backend: "windows",
-        suite: "a_drag_reports_its_movement",
-        reason: "the native harness posts no mouse button and move sequences yet",
-    },
-    Gap {
-        backend: "windows",
-        suite: "a_lifecycle_change_reaches_the_root",
-        reason: "the native harness cannot raise a suspend or resume (WM_POWERBROADCAST) yet",
+        kind: Kind::Platform,
+        reason: "an IME composition needs an installed input method, which the test machine need not have; WM_IME_COMPOSITION carries no text of its own",
     },
     Gap {
         backend: "windows",
         suite: "a_paste_inserts_into_the_field",
-        reason: "the native harness does not drive the system clipboard (WM_PASTE needs clipboard ownership)",
-    },
-    Gap {
-        backend: "windows",
-        suite: "a_resize_reaches_the_window_width",
-        reason: "the native harness does not resize its window yet",
-    },
-    Gap {
-        backend: "windows",
-        suite: "an_accessibility_invoke_reaches_the_node",
-        reason: "the native harness does not call UI Automation's Invoke pattern yet",
+        kind: Kind::Unwritten,
+        reason: "WM_PASTE reads the system clipboard, which is the session's; the harness must save every format on it and put them back, or own a clipboard of its own",
     },
     Gap {
         backend: "windows",
         suite: "hovering_enters_the_node",
-        reason: "the native harness posts no WM_MOUSEMOVE yet",
+        kind: Kind::Platform,
+        reason: "Windows decides hover from where the real cursor is (WM_MOUSELEAVE tracking), which an unattended test does not own; native_pointer_hover_follows_the_real_cursor covers it on an interactive desktop",
     },
 ];
 

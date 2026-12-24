@@ -79,7 +79,7 @@ fn a_browser_past_its_hard_limit_is_killed() {
     let Some(browser) = browser_or_skip("a_browser_past_its_hard_limit_is_killed") else { return };
     let page = browser.page().unwrap();
     assert_eq!(page.eval("1 + 1").unwrap(), serde_json::json!(2));
-    browser.set_hard_limit(Duration::from_millis(200));
+    assert!(browser.set_hard_limit(Duration::from_millis(200)).is_ok());
     pause(600);
     match page.eval("1 + 1") {
         Err(Error::Timeout(what)) => assert!(what.contains("hard time limit"), "{what}"),

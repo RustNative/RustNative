@@ -287,3 +287,68 @@ fn a_theme_change_updates_existing_objects_and_creates_none() {
     assert_eq!(after.created, before.created, "a theme change is a re-resolution, not a rebuild");
     assert_eq!(after.destroyed, before.destroyed);
 }
+
+/// A scrolling column whose content the button shortens and lengthens.
+struct Shrinking {
+    long: bool,
+}
+
+impl Component for Shrinking {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { long: true }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let rows = (0..if self.long { 20 } else { 2 }).map(|index| {
+            Node::row_with_layout(
+                format!("line-{index}"),
+                [Node::label(format!("line-{index}-text"), format!("Line {index}"))],
+                LayoutStyle::new().height(SizeMode::Fixed(40)),
+                rustnative_core::RowStyle::new(),
+            )
+        });
+        Node::column(
+            "root",
+            [
+                Node::button("toggle", "Toggle"),
+                Node::column_with_layout(
+                    "lines",
+                    rows,
+                    LayoutStyle::new().height(SizeMode::Fixed(100)),
+                    rustnative_core::ColumnStyle::new().overflow(rustnative_core::Overflow::Scroll),
+                ),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(&event, Event::Click { target } if *target == NodeId::from_key("toggle")) {
+            self.long = !self.long;
+        }
+    }
+}
+
+// U38 fix round 1 (review M7): realizing clamped only the node's copy of the
+// offset, so the offset a shrink took away came back when the content grew.
+#[test]
+fn an_offset_clamped_by_shrinking_content_stays_clamped_when_it_grows_back()
+-> Result<(), QueryError> {
+    let mut app =
+        HeadlessApp::launch(Window::new("Lines", Size::new(300, 400)), || Shrinking::new(()));
+    app.scroll(&Query::key("lines"), 400)?;
+    assert_eq!(app.find(&Query::key("lines"))?.scroll.y, 400, "scrolled down");
+    app.click(&Query::key("toggle"))?;
+    let clamped = app.find(&Query::key("lines"))?.scroll.y;
+    assert!(clamped < 400, "the shorter content cannot scroll as far: {clamped}");
+    app.click(&Query::key("toggle"))?;
+    assert_eq!(
+        app.find(&Query::key("lines"))?.scroll.y,
+        clamped,
+        "the viewport stays where the shrink left it"
+    );
+    Ok(())
+}

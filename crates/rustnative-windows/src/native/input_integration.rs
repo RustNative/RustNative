@@ -210,7 +210,7 @@ impl Fixture {
     }
 }
 
-fn client_point(x: i32, y: i32) -> LPARAM {
+pub(super) fn client_point(x: i32, y: i32) -> LPARAM {
     // `MAKELPARAM`: two 16-bit coordinates, x in the low word.
     #[allow(
         clippy::cast_sign_loss,

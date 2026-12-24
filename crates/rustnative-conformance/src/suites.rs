@@ -28,7 +28,32 @@ use rustnative_core::{
     SizeMode, Window,
 };
 
-use crate::host::ConformanceHost;
+use crate::host::{ConformanceHost, Driver};
+
+/// Runs `script` on `host` showing `root`, and fails unless the host ran
+/// the script exactly once: a host that never runs it would otherwise pass
+/// every suite, whose assertions all live in the script (U38 fix round 1).
+///
+/// # Panics
+///
+/// The host ran the script no times, or more than once.
+pub(crate) fn run<C, F>(
+    host: &mut impl ConformanceHost,
+    window: Window,
+    root: F,
+    script: &mut dyn FnMut(&mut dyn Driver),
+) where
+    C: Component,
+    F: Fn() -> C + 'static,
+{
+    let name = host.name();
+    let mut runs = 0_u32;
+    host.run(window, root, &mut |driver| {
+        runs += 1;
+        script(driver);
+    });
+    assert_eq!(runs, 1, "{name}: the host ran the suite's script {runs} times, not once");
+}
 
 /// What a suite's components report back: how often each rendered, and
 /// what reached them.
@@ -159,7 +184,7 @@ pub fn typing_renders_only_the_owning_component(host: &mut impl ConformanceHost)
     let probe = Probe::default();
     let root = probe.clone();
     let name = host.name();
-    host.run(window(), move || Form::new(root.clone()), &mut |driver| {
+    run(host, window(), move || Form::new(root.clone()), &mut |driver| {
         let form_before = probe.renders("form");
         let field_before = probe.renders("field");
         driver.type_text("field", "hello");
@@ -226,7 +251,7 @@ pub fn scrolling_renders_nothing(host: &mut impl ConformanceHost) {
     let probe = Probe::default();
     let root = probe.clone();
     let name = host.name();
-    host.run(window(), move || Scroller::new(root.clone()), &mut |driver| {
+    run(host, window(), move || Scroller::new(root.clone()), &mut |driver| {
         let before = probe.renders("scroller");
         let top = driver.scroll_offset("list");
         driver.scroll("list", 120);
@@ -303,7 +328,7 @@ pub fn one_message_is_one_render(host: &mut impl ConformanceHost) {
     let probe = Probe::default();
     let root = probe.clone();
     let name = host.name();
-    host.run(window(), move || Triple::new(root.clone()), &mut |driver| {
+    run(host, window(), move || Triple::new(root.clone()), &mut |driver| {
         let renders = probe.renders("triple");
         let messages = probe.renders("triple-message");
         driver.click("bump");
@@ -401,7 +426,7 @@ pub fn no_message_after_unmount(host: &mut impl ConformanceHost) {
     let probe = Probe::default();
     let root = probe.clone();
     let name = host.name();
-    host.run(window(), move || Host::new(root.clone()), &mut |driver| {
+    run(host, window(), move || Host::new(root.clone()), &mut |driver| {
         driver.click("unmount");
         driver.advance(Duration::from_millis(200));
         // On a real host the task may win the race and deliver before the
@@ -419,7 +444,7 @@ pub fn no_message_after_unmount(host: &mut impl ConformanceHost) {
     // vacuous.
     let probe = Probe::default();
     let root = probe.clone();
-    host.run(window(), move || Loader::new(root.clone()), &mut |driver| {
+    run(host, window(), move || Loader::new(root.clone()), &mut |driver| {
         driver.advance(Duration::from_millis(200));
         assert_eq!(
             probe.events(),
@@ -475,7 +500,7 @@ impl Component for Toggler {
 /// When the guarantee does not hold on the host.
 pub fn mount_unmount_returns_to_baseline(host: &mut impl ConformanceHost) {
     let name = host.name();
-    host.run(window(), || Toggler::new(()), &mut |driver| {
+    run(host, window(), || Toggler::new(()), &mut |driver| {
         let baseline = driver.realized_objects();
         driver.click("toggle");
         let mounted = driver.realized_objects();

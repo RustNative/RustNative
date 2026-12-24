@@ -12,7 +12,7 @@ use rustnative_core::{
     SizeMode,
 };
 
-use super::{Probe, is, window};
+use super::{Probe, is, run, window};
 use crate::gaps;
 use crate::host::{ConformanceHost, Driver, Unsupported};
 
@@ -140,7 +140,7 @@ fn run_scene(
     let root = probe.clone();
     let name = host.name();
     let mut outcome = Ok(());
-    host.run(window(), move || Recorder::new((root.clone(), scene)), &mut |driver| {
+    run(host, window(), move || Recorder::new((root.clone(), scene)), &mut |driver| {
         outcome = script(driver, &probe);
     });
     match outcome {

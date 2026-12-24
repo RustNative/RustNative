@@ -342,11 +342,28 @@ fn the_reference_screen_holds_at_every_scale_language_and_direction() {
 /// checkbox's and a link's label does not wrap, and a row of a label and a
 /// button overflows instead of wrapping or shrinking its label. Each must
 /// still occur — the list shrinks as layout is fixed.
-const KNOWN: &[(&str, &str)] = &[
-    ("scale 2, Variant { pseudo: true", "`remember` clips"),
-    ("scale 2, Variant { pseudo: true", "`help` clips"),
-    ("scale 2, Variant { pseudo: true", "lies outside `item-"),
+///
+/// The row's fault is matched exactly (U38 fix round 1, review L4): a
+/// row's trailing child outside that row's content box — its `Open` button
+/// left to right, its name label right to left — and nothing else in any
+/// row.
+const KNOWN: &[(&str, Fault)] = &[
+    ("scale 2, Variant { pseudo: true", |problem| problem.contains("`remember` clips")),
+    ("scale 2, Variant { pseudo: true", |problem| problem.contains("`help` clips")),
+    ("scale 2, Variant { pseudo: true", row_overflows),
 ];
+
+/// Whether a problem is a known fault.
+type Fault = fn(&str) -> bool;
+
+/// Whether `problem` is row N's trailing child lying outside `item-N`.
+fn row_overflows(problem: &str) -> bool {
+    let trailing = if problem.contains("right_to_left: true") { "name" } else { "open" };
+    (0..12).any(|row| {
+        problem.contains(&format!(": `item-{row}-{trailing}` at "))
+            && problem.ends_with(&format!(" lies outside `item-{row}`'s content box"))
+    })
+}
 
 #[test]
 fn every_control_and_a_scrolled_list_hold_at_every_scale_language_and_direction() {
@@ -361,12 +378,12 @@ fn every_control_and_a_scrolled_list_hold_at_every_scale_language_and_direction(
         }));
     }
     let known = |problem: &String| {
-        KNOWN.iter().any(|(context, fault)| problem.starts_with(context) && problem.contains(fault))
+        KNOWN.iter().any(|(context, fault)| problem.starts_with(context) && fault(problem))
     };
-    for (context, fault) in KNOWN {
+    for (index, (context, fault)) in KNOWN.iter().enumerate() {
         assert!(
-            problems.iter().any(|problem| problem.starts_with(context) && problem.contains(fault)),
-            "fixed now; remove from KNOWN (and OWED.md): {fault}"
+            problems.iter().any(|problem| problem.starts_with(context) && fault(problem)),
+            "fixed now; remove KNOWN[{index}] (and its OWED.md line)"
         );
     }
     problems.retain(|problem| !known(problem));

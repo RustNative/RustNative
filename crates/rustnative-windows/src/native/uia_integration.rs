@@ -179,7 +179,7 @@ fn application(log: &Log) -> Application {
 
 /// Runs `client` on a fresh multithreaded-apartment thread with a UI
 /// Automation client, pumping the UI thread until it finishes.
-fn with_client<R: Send + 'static>(
+pub(super) fn with_client<R: Send + 'static>(
     harness: &mut NativeHarness,
     client: impl FnOnce(&IUIAutomation) -> R + Send + 'static,
 ) -> R {
@@ -219,7 +219,7 @@ fn pump_until<T>(harness: &mut NativeHarness, receiver: &Receiver<T>, timeout: D
     }
 }
 
-fn element(automation: &IUIAutomation, hwnd: usize) -> IUIAutomationElement {
+pub(super) fn element(automation: &IUIAutomation, hwnd: usize) -> IUIAutomationElement {
     // SAFETY: `hwnd` is a live window of the application under test.
     unsafe { automation.ElementFromHandle(HWND(hwnd as *mut core::ffi::c_void)) }
         .expect("an element for a realized node's window")
