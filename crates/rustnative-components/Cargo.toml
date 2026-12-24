@@ -10,7 +10,7 @@ homepage.workspace = true
 readme.workspace = true
 keywords = ["gui", "components", "charts", "accessibility", "framework"]
 categories = ["gui"]
-include = ["src/**", "Cargo.toml", "build.rs", "rustnative.toml", "components.css"]
+include = ["src/**", "Cargo.toml", "build.rs", "rustnative.toml", "components.css", "LICENSE-*"]
 
 [lints]
 workspace = true

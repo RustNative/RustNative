@@ -2385,19 +2385,25 @@ invisible to a Linux-only pass.
 **RLS-1 — Releases are cut from CI, never from a laptop.** A tag on the
 default branch triggers the release workflow. It builds, signs with a
 timestamp (CRY-6), writes provenance and an SBOM (SUP-8), and publishes.
-- *Enforcement:* E3 **[Owed]**.
+The crates.io upload, which cannot be undone, is a job of the same workflow
+that a maintainer starts and approves.
+- *Enforcement:* E3, `release.yml`; `tools/release/publish.py --execute`
+  refuses to upload outside its `publish-crates` job **[Partial]**: no
+  release has run yet, and nothing is signed.
 
 **RLS-2 — Every release has notes.** Notes list breaking changes with their
 codemods (CMP-4), deprecations, MSRV and toolchain changes, host-support
 changes, security fixes with advisory IDs, and budget changes. Notes are
 written from the changes' own descriptions, so each pull request states its
 user-visible effect.
-- *Enforcement:* E5, with a release checklist **[Owed]**.
+- *Enforcement:* E3, a tag without its section in `CHANGELOG.md` fails
+  `release.yml`. E5 for what the section says **[Partial]**.
 
 **RLS-3 — The crates release together under one version.** A seam count of
 one, per `docs/policy/stability.md`.
-- *Enforcement:* E3, a version-consistency check over the workspace
-  **[Owed]**. Today the workspace dependencies pin one version.
+- *Enforcement:* E3, `tools/release/publish.py --check` in `gate.sh lint`:
+  one version for every published crate, and for what they ask of each
+  other **[Enforced]**.
 
 **RLS-4 — Packages follow each host's rules.** Signing, store policies, and
 update rules are those in `docs/deploy/update-rules.md`. The updater never
@@ -2420,7 +2426,11 @@ revision (`x-revision`) is restricted to authorized callers.
 `categories`, plus `include`/`exclude` so tests and goldens are not
 shipped needlessly, and `cargo publish --dry-run` passes.
 - *Enforcement:* E2, `clippy::cargo` (`cargo_common_metadata`)
-  **[Enforced]**, plus a `publish --dry-run` job **[Owed]**.
+  **[Enforced]**. E3, `tools/release/publish.py --check` in
+  `gate.sh lint` (publish order, licences, the files the code names, stray
+  files, no test data) **[Enforced]**. CI's `publish-dry-run`
+  job does not block yet, and compiles no Android device, wasm32 or Apple
+  code **[Partial]**.
 
 ---
 

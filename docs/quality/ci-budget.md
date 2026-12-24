@@ -41,6 +41,7 @@ figure. A job's `timeout-minutes` caps it whatever the estimate says.
 | fuzz smoke (18 legs, U23) | ~4 each (build + 60 s) | estimate |
 | feature combinations (2 legs) | ~25 | estimate: 111 `cargo check`s on Ubuntu |
 | claimed targets (3 legs) | ~10 | estimate |
+| cargo publish --dry-run (2 legs, master only, U50) | ~25 | estimate: the 29 packages built one after another |
 | Windows cross + Wine | ~20 | estimate |
 | terminal tests (macOS) | ~5 | estimate |
 | coverage | ~20 | estimate: an instrumented workspace test run |

@@ -8,6 +8,7 @@ description = "The markup syntax of Rust Native: one grammar, parsed and lowered
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "markup", "rsx", "native", "framework"]
 categories = ["gui", "development-tools::procedural-macro-helpers"]
 

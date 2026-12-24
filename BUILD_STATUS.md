@@ -744,8 +744,8 @@ the parts it owes:
   - `rustnative add <path|name>` reads the package's
     `[package.metadata.rustnative]`, refuses an incompatible package with
     the reason, and adds the dependency.
-  - `rustnative search` reads the index, `docs/packages/index.json` or
-    `--index`.
+  - `rustnative search` reads the index the tool ships
+    (`crates/rustnative/src/packages.json`) or `--index`.
   - `examples/package-battery` is a third-party-style package: a portable
     `BatteryService`, with Windows code (`GetSystemPowerStatus`) and
     headless code.

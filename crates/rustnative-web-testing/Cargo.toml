@@ -8,6 +8,7 @@ description = "Browser tests for Rust Native's Web backend: a headless Chromium-
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["testing", "web", "browser", "devtools"]
 categories = ["development-tools::testing", "web-programming"]
 

@@ -8,6 +8,7 @@ description = "The application data layer for Rust Native: queries with caching 
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "data", "cache", "forms", "framework"]
 categories = ["gui", "caching"]
 

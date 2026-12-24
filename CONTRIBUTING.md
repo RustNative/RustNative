@@ -54,6 +54,12 @@ must not share the Windows build's target directory.
 - `tools/ratchets/count.py` caps counted patterns (`unsafe`, `allow`,
   `unwrap`, `let _ =` and others) per crate in library code. A count can
   go down (`--update` lowers the limits), never up.
+- `tools/ratchets/core-layering.txt` lists the core's references that point
+  down its module map; `rustnative-conformance`'s architecture test fails on
+  a new one, so the list only shrinks.
+- `docs/api/sealing-audit.md` holds a decision for every exhaustive public
+  enum and unsealed public trait (`sealing.py`, in CI's `public-api` job).
+- `tools/ratchets/modes.py` fails when a script loses its executable bit.
 - `tools/ratchets/quarantine.toml` lists the tests CI skips and the CI jobs
   that do not block, each with an owner, an expiry and a reason.
   `quarantine.py` fails once an entry expires, and when a job is
@@ -103,6 +109,67 @@ Each backend is verified on its own host:
 `cargo test --workspace` on a Linux machine without a display excludes the
 GTK backend's own tests (`--exclude rustnative-linux`); run them through
 `tools/linux-session.sh` instead.
+
+## Releasing
+
+Every crate under `crates/` goes to crates.io, all under one version; every
+example is `publish = false`. `tools/release/publish.py --check`, part of
+`gate.sh lint`, derives the order and reads each crate's package list. The
+rules that follow from it:
+
+- A crate on crates.io holds only its own directory. Keep a file the code
+  includes inside the crate, and give a new crate copies of `LICENSE-APACHE`
+  and `LICENSE-MIT` (and name them in its `include`, if it has one).
+- A dev-dependency on a workspace crate that itself needs this one takes a
+  `path` and no `version`. Cargo then leaves it out of the published
+  manifest; with a version, neither crate could be published first.
+- A package leaves out `tests/`, `benches/` and `proptest-regressions/`: a
+  new crate takes `exclude.workspace = true`, or lists what it ships in
+  `include`.
+- Name an included file with one plain literal. The check refuses a form it
+  cannot read; code that generates an `include!` is counted in the script's
+  `UNREAD`.
+
+CI's `publish-dry-run` job builds the packages on each push to master, on
+Linux and Windows, and a release needs both. Neither compiles the Android
+backend's device code, or the code for `wasm32` and Apple's systems; for
+those only the file lists are checked.
+
+To release:
+
+1. Set the version in every `crates/*/Cargo.toml` and in the root
+   `[workspace.dependencies]`. In `CHANGELOG.md`, move the notes under a
+   heading named after the tag (`## v0.1.0`); `STANDARDS.md`, RLS-2, lists
+   what they cover. Push. The first release also turns on `semver-checks`
+   (`docs/policy/stability.md`).
+2. Tag that commit, once it is on master, `v<version>` and push the tag.
+   `release.yml` builds the CLI, repeats the publish dry run, and makes the
+   GitHub release with those notes.
+3. Once that run is green, start `release.yml` by hand on master (Actions,
+   Release, Run workflow) with the tag as input, and approve its `crates-io`
+   environment. Its `publish-crates` job uploads the crates. Nobody uploads
+   from their own machine (RLS-1), and `publish.py --execute` refuses to.
+
+The approval of `crates-io` is the only thing between push rights to this
+repository and the crates.io token; the workflow's other checks prevent
+mistakes. The environment must exist, with a required reviewer and for the
+branch `master` only, before the token is added to it. The workflow stops if
+it finds no reviewer or no branch rule.
+
+An upload cannot be undone, only yanked, so the job looks at crates.io
+before it sends anything. It stops when a name belongs to somebody else, or
+when a crate is already there from another commit. When it stops half-way:
+
+- If nothing in the repository has to change (a network failure, the job's
+  time limit), use "Re-run failed jobs" on the same run, and approve it
+  again. It keeps the finished dry run, skips the crates that are there and
+  goes on. A new run would repeat the dry run while some crates are already
+  on crates.io, which nobody has tried. crates.io limits how fast new crates
+  may be created, and the job waits, so a first release can take hours.
+- If something has to change (the eleventh crate cannot be published as it
+  is), release a new version from step 1. Never move the tag: ten crates
+  would then come from one commit and the rest from another, and the job
+  refuses to continue. Yank the crates of the abandoned version.
 
 ## Design rules
 

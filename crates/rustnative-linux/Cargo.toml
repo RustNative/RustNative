@@ -8,6 +8,7 @@ description = "The Linux backend for Rust Native: GTK 4 widgets, Pango text, AT-
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "linux", "gtk", "native", "framework"]
 categories = ["gui", "os::linux-apis"]
 

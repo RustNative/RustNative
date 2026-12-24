@@ -16,6 +16,11 @@ description = "A Rust-first, native-control-oriented cross-platform application 
 repository = "https://github.com/RustNative/RustNative"
 homepage = "https://github.com/RustNative/RustNative"
 readme = "README.md"
+# RLS-6: a published crate leaves its tests and goldens out. Each crate takes
+# this line, or lists what it ships in `include`; `tools/release/publish.py`
+# fails on one that does neither. Not `tests*`: a build script can need a
+# file such as rustnative-windows' `tests.manifest`.
+exclude = ["/tests/", "/benches/", "/proptest-regressions/"]
 keywords = ["gui", "native", "cross-platform", "framework", "ui"]
 categories = ["gui"]
 

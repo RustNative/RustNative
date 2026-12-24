@@ -8,6 +8,7 @@ description = "The signed update manifest, its verifier, and the update decision
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["update", "ed25519", "rollout", "native", "framework"]
 categories = ["cryptography", "gui"]
 

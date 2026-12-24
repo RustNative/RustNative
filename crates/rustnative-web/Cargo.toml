@@ -8,6 +8,7 @@ description = "The Web backend of Rust Native: semantic HTML, CSS, and compile-t
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "web", "html", "native", "framework"]
 categories = ["gui", "web-programming", "wasm"]
 

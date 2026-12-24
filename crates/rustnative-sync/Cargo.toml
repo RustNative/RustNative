@@ -8,6 +8,7 @@ description = "Rust Native reconciliation beyond the screen: local-first sync an
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["sync", "crdt", "local-first", "websocket", "framework"]
 categories = ["web-programming", "data-structures"]
 

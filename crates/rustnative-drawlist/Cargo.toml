@@ -8,6 +8,7 @@ description = "Rust Native's draw-list platform group: rasterizing a DrawList on
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "terminal", "embedded", "rasterization", "framework"]
 categories = ["gui", "graphics"]
 

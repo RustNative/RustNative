@@ -8,6 +8,7 @@ description = "The headless reference backend for Rust Native: realizes the tree
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "testing", "headless", "native", "framework"]
 categories = ["gui", "development-tools::testing"]
 

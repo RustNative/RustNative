@@ -5,11 +5,19 @@ name: Release
 # provenance, and attaches all of it to the GitHub release. `reproducible`
 # builds the Linux CLI twice, from two checkout paths, and fails unless the
 # two binaries are byte-identical; a mismatch leaves a diffoscope report.
-# `workflow_dispatch` runs everything but the release upload, as a dry run.
+# `workflow_dispatch` without a tag runs everything but the release upload,
+# as a dry run. With a tag it does one thing: upload that release's crates
+# to crates.io (`publish-crates`). Pushing a tag never uploads crates.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Upload this released tag's crates to crates.io (v0.1.0). Leave empty for a dry run.
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -42,8 +50,10 @@ jobs:
     name: CLI (${{ matrix.os }})
     needs: soak
     # Runs after a passed gate, or a skipped one (a dry run); not after one
-    # that failed, timed out, or was cancelled.
-    if: ${{ needs.soak.result == 'success' || needs.soak.result == 'skipped' }}
+    # that failed, timed out, or was cancelled. Not for an upload of crates.
+    # `!cancelled()`: without a status function GitHub adds `success()`,
+    # which is false when a job this one needs, at any distance, was skipped.
+    if: ${{ !cancelled() && !inputs.tag && (needs.soak.result == 'success' || needs.soak.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -85,12 +95,117 @@ jobs:
           name: ${{ matrix.asset }}
           path: dist
 
+  commit:
+    # Which commit this run is about, once for every job after it. For a tag
+    # it runs before any code of that tag does, and runs none itself.
+    name: the commit to release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The tag's release run, and the environment's rules.
+      actions: read
+    env:
+      TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - name: crates are uploaded from master's workflow only
+        if: inputs.tag && github.ref != 'refs/heads/master'
+        run: |
+          echo "::error::start this workflow on master, not on $GITHUB_REF, to upload a tag's crates"
+          exit 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: the tag's commit is on master
+        if: env.TAG != ''
+        # In full: a tag may be called `origin/master` too.
+        run: |
+          git merge-base --is-ancestor HEAD refs/remotes/origin/master || {
+            echo "::error::the commit of $TAG is not on master"
+            exit 1
+          }
+      - id: commit
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: the push of this tag, at this commit, was released
+        if: inputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --event push --branch "$TAG" \
+            --commit "$(git rev-parse HEAD)" --status success --limit 1 --json databaseId --jq length)"
+          [ "$runs" = 1 ] || {
+            echo "::error::no successful release.yml run for the push of $TAG at $(git rev-parse HEAD)"
+            exit 1
+          }
+      - name: the environment crates-io is protected
+        if: inputs.tag
+        # Its approval is what stands between push rights and the token. An
+        # answer that cannot be read counts as unprotected.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          protected="$(gh api "repos/$GITHUB_REPOSITORY/environments/crates-io" | python3 -I -c '
+          import json, sys
+          environment = json.load(sys.stdin)
+          rules = [rule for rule in environment["protection_rules"] if rule["type"] == "required_reviewers"]
+          print(any(rule["reviewers"] for rule in rules) and bool(environment["deployment_branch_policy"]))
+          ')" || protected=unreadable
+          [ "$protected" = True ] || {
+            echo "::error::the environment crates-io needs a required reviewer and a branch rule (protected: $protected; CONTRIBUTING.md, Releasing)"
+            exit 1
+          }
+
+  packages:
+    # The crates of a tagged version can be published to crates.io: they
+    # carry the tag's version, CHANGELOG.md has its notes, and every package
+    # builds from its own files on Linux and on Windows. Compiled on neither:
+    # the Android device code and the code for wasm32 and Apple's systems.
+    # Uploads nothing. `publish-crates` uploads the same commit.
+    name: crates.io packages (dry run, ${{ matrix.os }})
+    needs: [soak, commit]
+    if: ${{ !cancelled() && needs.commit.result == 'success' && (needs.soak.result == 'success' || needs.soak.result == 'skipped') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: python3
+          - os: windows-latest
+            python: python
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.commit.outputs.commit }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: the tag is the crates' version, and has its notes
+        if: env.TAG != ''
+        run: ${{ matrix.python }} -I tools/release/publish.py --check --tag "$TAG"
+      - name: cargo publish --dry-run, every crate
+        run: ${{ matrix.python }} -I tools/release/publish.py --dry-run
+
   reproducible:
     # The same commit built twice, in two directories, must give the same
     # bytes: paths are remapped and every timestamp comes from the commit.
     name: reproducible Linux CLI
     needs: soak
-    if: ${{ needs.soak.result == 'success' || needs.soak.result == 'skipped' }}
+    if: ${{ !cancelled() && !inputs.tag && (needs.soak.result == 'success' || needs.soak.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -129,12 +244,17 @@ jobs:
     name: attach to the release
     # A tag publishes only after the soak gate itself passed.
     if: ${{ startsWith(github.ref, 'refs/tags/v') && needs.soak.result == 'success' }}
-    needs: [soak, build, reproducible]
+    needs: [soak, build, packages, reproducible]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: the notes, from CHANGELOG.md
+        run: python3 -I tools/release/publish.py --notes --tag "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
@@ -144,5 +264,51 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md."
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
           gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+
+  publish-crates:
+    # Uploads the crates of a released tag to crates.io, which cannot be
+    # undone. Only by hand (Actions > Release > Run workflow, on master, with
+    # the tag), and only once somebody approves the `crates-io` environment.
+    # "Re-run failed jobs" goes on where it stopped.
+    name: upload to crates.io
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.tag && needs.commit.result == 'success' && needs.packages.result == 'success' }}
+    needs: [commit, packages]
+    runs-on: ubuntu-latest
+    environment: crates-io
+    # Two uploads must not run at once.
+    concurrency:
+      group: crates-io
+      cancel-in-progress: false
+    # A first release waits hours for crates.io's limit on new crates.
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      # The commit `packages` built, with every branch and tag as they are
+      # now: the checks below read those, so none needs a credential.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.commit.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: the commit is the tag's, and on master
+        # Before anything of the checkout runs, its publish.py included: the
+        # token is for code that reached master.
+        run: |
+          [ "$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)" ] &&
+            git merge-base --is-ancestor HEAD refs/remotes/origin/master || {
+            echo "::error::$(git rev-parse HEAD) is not the commit of $TAG, or not on master"
+            exit 1
+          }
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - name: upload
+        # The only step that sees the token; it builds nothing.
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+        run: python3 -I tools/release/publish.py --execute --tag "$TAG"

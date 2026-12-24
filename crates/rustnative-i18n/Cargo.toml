@@ -10,7 +10,7 @@ homepage.workspace = true
 readme.workspace = true
 keywords = ["gui", "i18n", "l10n", "fluent", "framework"]
 categories = ["internationalization", "localization"]
-include = ["src/**", "data/**", "Cargo.toml", "VENDORED.md"]
+include = ["src/**", "data/**", "Cargo.toml", "VENDORED.md", "LICENSE-*"]
 
 [lints]
 workspace = true

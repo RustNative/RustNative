@@ -11,8 +11,9 @@ use crate::error::{Error, Result};
 use crate::project::Project;
 
 /// The index shipped with this version of the tool; `--index` names
-/// another (a file an organization keeps, say).
-const BUILT_IN_INDEX: &str = include_str!("../../../docs/packages/index.json");
+/// another (a file an organization keeps, say). Beside this file: a crate
+/// on crates.io holds only its own directory.
+const BUILT_IN_INDEX: &str = include_str!("packages.json");
 
 /// The backends a project built with this tool has today.
 const PROJECT_BACKENDS: [&str; 1] = ["windows"];

@@ -8,6 +8,7 @@ description = "The Windows backend for Rust Native: Win32 windows and common con
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "windows", "win32", "native", "framework"]
 categories = ["gui", "os::windows-apis"]
 

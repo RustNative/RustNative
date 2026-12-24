@@ -8,6 +8,7 @@ description = "The conformance suites of Rust Native: syntax and style equivalen
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "testing", "conformance", "native", "framework"]
 categories = ["gui", "development-tools::testing"]
 # Published: a backend built outside this repository proves itself against

@@ -8,6 +8,7 @@ description = "Procedural macros for Rust Native: rsx!, the markup syntax's in-f
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "markup", "rsx", "macro", "framework"]
 categories = ["gui", "development-tools::procedural-macro-helpers"]
 

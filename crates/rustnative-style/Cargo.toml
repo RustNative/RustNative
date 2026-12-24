@@ -10,7 +10,7 @@ homepage.workspace = true
 readme.workspace = true
 keywords = ["gui", "style", "css", "tailwind", "framework"]
 categories = ["gui"]
-include = ["src/**", "vendor/**", "Cargo.toml", "VENDORED.md"]
+include = ["src/**", "vendor/**", "Cargo.toml", "VENDORED.md", "LICENSE-*"]
 
 [lints]
 workspace = true

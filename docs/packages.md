@@ -85,8 +85,9 @@ the grants the package asks for.
 
 ## The index
 
-An index is a JSON array. The tool ships one, `docs/packages/index.json`,
-and `--index <file>` names another, such as an organization's own:
+An index is a JSON array. The tool ships one,
+`crates/rustnative/src/packages.json`, and `--index <file>` names
+another, such as an organization's own:
 
 ```json
 [{

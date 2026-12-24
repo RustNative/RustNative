@@ -55,6 +55,13 @@ expires = 2027-01-31
 reason = "new (gap E11): blocking after the first green run"
 
 [[gate]]
+workflow = "ci.yml"
+job = "publish-dry-run"
+owner = "omar"
+expires = 2027-01-31
+reason = "new (U50, task 9.4): blocking after the first green runs; the order and the package lists already block, in lint"
+
+[[gate]]
 workflow = "nightly.yml"
 job = "latest-stable"
 owner = "omar"

@@ -8,6 +8,7 @@ description = "The portable runtime of Rust Native: components, the tree and its
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "native", "cross-platform", "framework", "ui"]
 categories = ["gui"]
 

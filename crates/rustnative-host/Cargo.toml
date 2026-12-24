@@ -8,6 +8,7 @@ description = "Rust Native's host selection: the native backend for the target b
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "native", "cross-platform", "framework"]
 categories = ["gui"]
 

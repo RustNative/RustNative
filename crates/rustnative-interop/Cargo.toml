@@ -8,6 +8,7 @@ description = "Library-only mode for Rust Native: one interface description (.ri
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["ffi", "bindings", "interop", "idl", "framework"]
 categories = ["development-tools::ffi"]
 

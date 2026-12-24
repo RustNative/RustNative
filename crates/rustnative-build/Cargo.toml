@@ -8,6 +8,7 @@ description = "Build-script support for Rust Native applications: icons, manifes
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "windows", "build-dependencies", "resources", "manifest"]
 categories = ["development-tools::build-utils", "gui"]
 

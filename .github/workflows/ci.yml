@@ -661,6 +661,41 @@ jobs:
         if: always()
         run: python3 -I tools/ratchets/sealing.py --self-test && python3 -I tools/ratchets/sealing.py
 
+  publish-dry-run:
+    # Task 9.4 (L11.5): every push to master packages all the crates as for
+    # crates.io and builds each package from its own files, uploading
+    # nothing (`tools/release/publish.py`). One `cargo publish --dry-run`
+    # for all of them: run crate by crate, it fails until the crate's
+    # dependencies are on crates.io. Each runner builds its own host's
+    # backend; the Android device, wasm32 and Apple code is compiled from no
+    # package, only its file lists are checked (lint).
+    name: cargo publish --dry-run (${{ matrix.os }})
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: python3
+          - os: windows-latest
+            python: python
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: publish-dry-run
+      - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: cargo publish --dry-run, every crate
+        run: ${{ matrix.python }} -I tools/release/publish.py --dry-run
+
   semver-checks:
     # Task 1.12 step 3: semver checks against the last release. Off until
     # the first `v0.1.0` tag (there is no release to compare with before

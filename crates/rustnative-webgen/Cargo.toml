@@ -8,6 +8,7 @@ description = "Rust Native's client-subset translator: client logic in restricte
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["web", "javascript", "codegen", "native", "framework"]
 categories = ["development-tools::procedural-macro-helpers", "web-programming"]
 

@@ -8,6 +8,7 @@ description = "The Rust Native server: typed handlers, secure defaults, sessions
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["web", "server", "http", "framework", "native"]
 categories = ["web-programming::http-server"]
 
@@ -51,7 +52,10 @@ sha2 = "0.10"
 hyper = { version = "1", features = ["client", "server", "http1"] }
 # Pages in a real browser, and live subtrees served on the application's port.
 rustnative-web-testing.workspace = true
-rustnative-sync = { workspace = true, features = ["server"] }
+# By path only: the sync crate needs this one, and cargo drops a
+# dev-dependency without a version from the published manifest. With one,
+# neither crate could be published first (`tools/release/publish.py`).
+rustnative-sync = { path = "../rustnative-sync", features = ["server"] }
 # WebAssembly subtrees, built for the browser by the test.
 web-subtree = { path = "../../examples/web-subtree" }
 aes-gcm = "0.10"

@@ -8,6 +8,7 @@ description = "The terminal backend for Rust Native: the terminal's cell grid as
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "terminal", "tui", "native", "framework"]
 categories = ["command-line-interface", "gui"]
 

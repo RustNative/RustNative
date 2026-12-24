@@ -8,6 +8,7 @@ description = "no_std value types shared by every Rust Native target: geometry, 
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "no-std", "geometry", "native", "framework"]
 categories = ["gui", "no-std"]
 

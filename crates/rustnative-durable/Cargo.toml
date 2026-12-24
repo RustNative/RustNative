@@ -8,6 +8,7 @@ description = "Rust Native durable execution: replayed workflows, event handlers
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["workflow", "durable", "actor", "serverless", "framework"]
 categories = ["asynchronous"]
 

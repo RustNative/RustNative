@@ -8,6 +8,7 @@ description = "The rustnative command: create, check, build, run, and diagnose R
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["gui", "cli", "windows", "native", "framework"]
 categories = ["command-line-utilities", "gui"]
 

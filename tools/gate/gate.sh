@@ -6,7 +6,7 @@
 #   lint    (or `quick`) fmt, clippy (and release clippy for the crates with
 #           debug-only code), the ratchets and quarantine, the documents'
 #           claims, the public-API ratchets' self-test, the scripts' modes,
-#           pinned actions, and the claimed-targets list — what CI's `lint`
+#           the crates' publish order and package lists, pinned actions, and the claimed-targets list — what CI's `lint`
 #           job runs
 #   notest  lint, then rustdoc, the MSRV build, and cargo-deny
 #   full    notest plus the workspace tests; on Linux the GTK backend's
@@ -104,6 +104,13 @@ modes() {
     "$PYTHON" -I tools/ratchets/modes.py --self-test && "$PYTHON" -I tools/ratchets/modes.py
 }
 
+# The crates can be published in an order, and each package holds what it
+# needs and nothing stray (Task 9.4). Compiles nothing; CI's
+# `publish-dry-run` job builds the packages.
+publishable() {
+    "$PYTHON" -I tools/release/publish.py --self-test && "$PYTHON" -I tools/release/publish.py --check
+}
+
 quarantine() {
     "$PYTHON" -I tools/ratchets/quarantine.py --self-test &&
         "$PYTHON" -I tools/ratchets/quarantine.py &&
@@ -134,6 +141,7 @@ step quarantine quarantine
 step claims claims
 step sealing sealing
 step modes modes
+step publishable publishable
 step pinned-actions pinned_actions
 step toolchains toolchains_agree
 step ci-scripts ci_scripts

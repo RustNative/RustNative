@@ -8,6 +8,7 @@ description = "Rust Native's web macros: #[client] (client logic compiled to Jav
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
+exclude.workspace = true
 keywords = ["web", "macro", "javascript", "native", "framework"]
 categories = ["development-tools::procedural-macro-helpers", "web-programming"]
 
