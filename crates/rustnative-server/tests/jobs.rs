@@ -386,17 +386,19 @@ fn hold_a_write_transaction(path: &str, length: Duration) -> tokio::task::JoinHa
     })
 }
 
-/// The time in whole seconds, kept by the monotonic clock: a machine whose
+/// The time in whole seconds, kept by the runtime's timer: a machine whose
 /// wall clock is stepped (a virtual machine's, every half minute) would
 /// otherwise cut a lease of a few seconds short.
 fn steady_clock() -> Arc<AtomicU64> {
-    let begun = std::time::Instant::now();
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let ticking = Arc::downgrade(&clock);
-    std::thread::spawn(move || {
-        while let Some(clock) = ticking.upgrade() {
-            clock.store(1_000_000 + begun.elapsed().as_secs(), Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(10));
+    tokio::spawn(async move {
+        let mut second = tokio::time::interval(Duration::from_secs(1));
+        second.tick().await; // The first is at once.
+        loop {
+            second.tick().await;
+            let Some(clock) = ticking.upgrade() else { break };
+            clock.fetch_add(1, Ordering::SeqCst);
         }
     });
     clock
