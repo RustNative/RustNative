@@ -124,9 +124,12 @@ responses, replayed against the same program, reach the same state.
   into it as `withheld`, unless the field's key contains a pattern the
   `RecordingPolicy` reveals (`--reveal`; `--redact` withholds a key even
   then). A paste, a drop, or an opened link is noted by its kind alone.
-  Authorization and cookie headers are never recorded; the HTTP tape keeps a
-  URL without its query string (`?[redacted]`, which a replay matches against
-  any query) and no response body unless made `HttpTape::with_bodies()`.
+  The final state keeps a string or a number only under a key the policy
+  reveals. Authorization and cookie headers are never recorded; the HTTP tape
+  keeps a URL, in the request and in any response header (`Location`,
+  `Link`), without its query string (`?[redacted]`, which a replay matches
+  against any query) and no response body unless made
+  `HttpTape::with_bodies()`.
   A recording keeps at most 100 000 inputs and a tape 10 000 exchanges. A
   redacted input refuses to replay, rather than typing `[redacted]` into the
   field. The trace keeps each event's kind and target key, never its payload.

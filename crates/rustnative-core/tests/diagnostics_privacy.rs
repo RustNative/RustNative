@@ -241,6 +241,25 @@ fn a_recording_keeps_no_typed_text_in_its_final_state() {
     );
 }
 
+// U37 fix round 2 (R3): a PIN typed with a leading zero and kept as a
+// number no longer reads as the text typed; every number is withheld
+// unless revealed.
+#[test]
+fn a_number_parsed_from_typed_text_is_withheld() {
+    let mut app = Application::new(Login::default(), Window::new("Login", Size::new(320, 200)));
+    app.start_recording(RecordingPolicy::default());
+    let pin = app.components().find_node(None, "pin").unwrap();
+    app.dispatch(Event::TextChanged { target: pin, value: "0731".into() });
+    let recording = app.stop_recording().unwrap();
+    let text = serde_json::to_string(&recording.final_state).unwrap();
+    assert!(!text.contains("731"), "{text}");
+    assert_eq!(
+        recording.kept_state(app.components().relative_states()),
+        recording.final_state,
+        "the live state matches on what was kept"
+    );
+}
+
 /// Answers every request with `status` and `headers`.
 struct Answer(u16, Vec<(String, String)>);
 
@@ -289,4 +308,29 @@ fn the_http_tape_keeps_no_userinfo_or_query_from_an_error() {
     let recorded = serde_json::to_string(&tape.take()).unwrap();
     assert!(!recorded.contains(MARKER), "{recorded}");
     assert!(recorded.contains("myapp:callback?[redacted]"), "the error's kind stays: {recorded}");
+}
+
+// U37 fix round 2 (R2): a URL in any response header (a redirect's
+// Location, Content-Location, Link, Refresh) keeps no query on the tape.
+#[test]
+fn the_http_tape_keeps_no_query_in_a_header() {
+    let headers = vec![
+        ("Location".into(), format!("myapp://cb?code={MARKER}")),
+        ("Content-Location".into(), format!("/r?token={MARKER}")),
+        ("Link".into(), format!("<https://api.example/p?after={MARKER}>; rel=\"next\"")),
+        ("Refresh".into(), format!("0; url=https://api.example/?s={MARKER}")),
+        ("Content-Type".into(), "text/plain".into()),
+    ];
+    let tape = HttpTape::new();
+    let http = RecordingHttp::new(Arc::new(Answer(302, headers)), tape.clone());
+    drop(futures_lite_block_on(
+        http.execute(
+            HttpRequest::get("https://auth.example/authorize")
+                .redirects(rustnative_core::Redirects::Stop),
+        ),
+    ));
+    let recorded = serde_json::to_string(&tape.take()).unwrap();
+    assert!(!recorded.contains(MARKER), "{recorded}");
+    assert!(recorded.contains("myapp://cb?[redacted]"), "{recorded}");
+    assert!(recorded.contains("text/plain"), "a header with no URL stays: {recorded}");
 }

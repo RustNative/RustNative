@@ -257,6 +257,56 @@ fn the_http_suite_catches_http_that_drops_headers() {
     catches(services::http, &host, "HTTP that drops headers");
 }
 
+/// HTTP that refuses a redirect it was told not to follow, as the browser
+/// bridge does.
+struct RedirectBlind;
+
+#[async_trait::async_trait]
+impl rustnative_core::HttpService for RedirectBlind {
+    async fn execute(
+        &self,
+        request: rustnative_core::HttpRequest,
+    ) -> Result<rustnative_core::HttpResponse, ServiceError> {
+        let stop = request.redirect_policy() == rustnative_core::Redirects::Stop;
+        let response = services::FixtureHttp.execute(request).await?;
+        if stop && response.status() == 302 {
+            return Err(ServiceError::new("the server redirected"));
+        }
+        Ok(response)
+    }
+}
+
+/// A host that declares, or not, that it cannot see redirects.
+struct Declares(Broken, Option<&'static str>);
+
+impl ServiceHost for Declares {
+    fn services(&self) -> Services {
+        self.0.services()
+    }
+    fn http_origin(&self) -> Option<String> {
+        self.0.http_origin()
+    }
+    fn http_redirects_hidden(&self) -> Option<&'static str> {
+        self.1
+    }
+}
+
+// U37 fix round 2 (R4): a host that cannot see redirects says so, and the
+// suite holds it to that, both ways.
+#[test]
+fn the_http_suite_holds_a_host_to_its_redirect_declaration() {
+    let blind = || broken("http-blind", |services| services.with_http(Arc::new(RedirectBlind)));
+    let declared = Declares(blind(), Some("a browser hides where a redirect goes"));
+    assert_eq!(services::http(&declared), Outcome::Passed);
+    let undeclared = Declares(blind(), None);
+    let caught =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| services::http(&undeclared)));
+    assert!(caught.is_err(), "the suite passed an undeclared redirect gap");
+    let closed = Declares(broken("http-sees", |services| services), Some("no longer true"));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| services::http(&closed)));
+    assert!(caught.is_err(), "the suite passed a declared redirect gap that has closed");
+}
+
 /// A system service that reports a notification posted and shows nothing.
 struct Silent;
 

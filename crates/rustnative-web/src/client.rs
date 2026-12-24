@@ -913,7 +913,8 @@ pub fn event_json(event: &Event) -> Option<serde_json::Value> {
 
 /// The event `json` describes, as the runtime delivers it ([`event_json`]'s
 /// inverse): how a WebAssembly subtree receives its events. Targets are
-/// local keys.
+/// local keys; an event whose target names no node this thread made is
+/// `None`.
 #[must_use]
 pub fn event_from_json(json: &serde_json::Value) -> Option<Event> {
     use rustnative_core::{
@@ -922,7 +923,10 @@ pub fn event_from_json(json: &serde_json::Value) -> Option<Event> {
     };
     use serde_json::Value;
     let text = |field: &str| json.get(field).and_then(Value::as_str).map(str::to_owned);
-    let node = |value: Option<&Value>| value.and_then(Value::as_str).map(NodeId::from_key);
+    // A key the page sends is looked up, never interned: a key no node of
+    // this subtree was made with names nothing and costs nothing (U32's
+    // review, U37 fix round 2).
+    let node = |value: Option<&Value>| value.and_then(Value::as_str).and_then(NodeId::lookup_key);
     let target = || node(json.get("target"));
     let key_code = |value: &Value| -> KeyCode {
         match value {
@@ -1934,5 +1938,17 @@ mod event_tests {
             let json = super::event_json(&event).expect("a browser event");
             assert_eq!(super::event_from_json(&json), Some(event), "{json}");
         }
+    }
+
+    // U37 fix round 2 (U32's review): targets a page makes up are not
+    // interned, and the event names nothing.
+    #[test]
+    fn a_made_up_target_names_nothing_and_interns_nothing() {
+        let before = rustnative_core::NodeId::interned_keys();
+        for index in 0..1_000 {
+            let json = serde_json::json!({ "type": "Click", "target": format!("made-up-{index}") });
+            assert_eq!(super::event_from_json(&json), None);
+        }
+        assert_eq!(rustnative_core::NodeId::interned_keys(), before);
     }
 }

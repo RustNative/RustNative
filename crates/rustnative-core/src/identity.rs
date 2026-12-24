@@ -117,8 +117,8 @@ thread_local! {
 ///   round 1).** A wire key that is not a plain root key (a component's
 ///   node, `owner~key`, or a node without a key, `#n`) gets an id in a
 ///   namespace of its own, so it never aliases a key the receiver's code
-///   wrote and [`crate::wire::key_of`] gives back exactly the key it arrived
-///   under. Every key `into_node` interns is unpinned whether or not a
+///   wrote and [`crate::wire::arrived_key`] gives back exactly the key it
+///   arrived under. Every key `into_node` interns is unpinned whether or not a
 ///   render is running: a tree off a wire costs what is mounted, like a
 ///   rendered one, never the table for good.
 struct KeyInterner {
@@ -384,6 +384,14 @@ impl NodeId {
         KEY_INTERNER.with(|interner| {
             interner.borrow().entries.get(&local).is_some_and(|entry| entry.pinned)
         })
+    }
+
+    /// Whether this node was read off a wire under a key that is not a root
+    /// key (one [`Self::wire_key`] gives back), without copying the key.
+    pub(crate) fn is_wire(self) -> bool {
+        let local = self.local_part();
+        KEY_INTERNER
+            .with(|interner| interner.borrow().entries.get(&local).is_some_and(|entry| entry.wire))
     }
 
     /// The wire key this node arrived under, for a node read off a wire

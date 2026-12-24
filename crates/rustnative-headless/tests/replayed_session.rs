@@ -103,7 +103,7 @@ fn replays_the_recorded_greeting() {
   "final_state": {
     "": {
       "greeting": "[redacted]",
-      "loads": 1,
+      "loads": "[redacted]",
       "name": "Ada"
     }
   }

@@ -221,7 +221,8 @@ pub struct RecordedHttp {
     pub url: String,
     /// The response's status, or `None` when the request failed.
     pub status: Option<u16>,
-    /// The response's headers, secrets removed.
+    /// The response's headers, secrets removed and every URL in a value
+    /// without its query or credentials.
     pub headers: Vec<(String, String)>,
     /// The response's body, as UTF-8 (lossily); empty unless the tape
     /// keeps bodies ([`HttpTape::with_bodies`]).
@@ -575,15 +576,20 @@ impl Recorder {
     /// Withholds from the state `value`, found under the map key `under`,
     /// what may hold typed text: every string unless `under` is a key the
     /// policy reveals (state mirrors what was typed under names of its
-    /// own, so only a string the policy names is known not to), a number
-    /// that was typed into a field not revealed (a parsed PIN), and a map
-    /// key that holds typed text ([`Self::typed_into`]).
+    /// own, so only a string the policy names is known not to), every
+    /// number on the same terms (a parsed PIN), and a map key that holds
+    /// typed text ([`Self::typed_into`]).
     fn withhold(&self, value: &mut serde_json::Value, under: Option<&str>) {
         use serde_json::Value;
         let withheld = match &*value {
-            Value::String(_) => !under.is_some_and(|key| self.policy.reveals(key)),
-            Value::Number(number) => self.typed_into(&number.to_string()),
-            _ => false,
+            // A number is withheld as a string is: a PIN parsed into a
+            // `u32` drops its leading zero, and a typed amount its
+            // formatting, so matching typed text misses them (U37 fix
+            // round 2, R3). A bool carries one bit and is kept.
+            Value::String(_) | Value::Number(_) => {
+                !under.is_some_and(|key| self.policy.reveals(key))
+            }
+            Value::Bool(_) | Value::Null | Value::Array(_) | Value::Object(_) => false,
         };
         if withheld {
             *value = Value::String(REDACTED.to_owned());
@@ -804,7 +810,13 @@ impl HttpService for RecordingHttp {
                     .filter(|(name, _)| {
                         !SECRET_HEADERS.contains(&name.to_ascii_lowercase().as_str())
                     })
-                    .cloned()
+                    // Every value goes through the URL scrubber, not a list
+                    // of URL-valued headers: `Location`, `Content-Location`,
+                    // `Link` and `Refresh` carry URLs (an OAuth callback's
+                    // code), and so may a header nobody listed (U37 fix
+                    // round 2, R2). Request headers (`Referer`, `Origin`)
+                    // are never taped.
+                    .map(|(name, value)| (name.clone(), scrubbed(value)))
                     .collect(),
                 body: if bodies {
                     String::from_utf8_lossy(response.body_bytes()).into_owned()

@@ -266,7 +266,13 @@ fn a_recording_redacts_replays_and_becomes_a_test() {
     let mut app = screen();
     let _: Value = ask(
         &mut app,
-        &Request::StartRecording { redact: vec!["password".into()], reveal: vec!["name".into()] },
+        // A number is withheld unless revealed, as a string is (U37 fix
+        // round 2, R3): the count is named so the final state can be
+        // compared below.
+        &Request::StartRecording {
+            redact: vec!["password".into()],
+            reveal: vec!["name".into(), "count".into()],
+        },
     );
     let name = app.components().find_node(None, "name").unwrap();
     let password = app.components().find_node(None, "password").unwrap();

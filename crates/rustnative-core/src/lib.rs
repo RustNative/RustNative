@@ -203,9 +203,19 @@
 //!   does not resolve (a dangling link), and through an entry the process
 //!   cannot read.
 //! - **Trees read off a wire** (U37 fix round 1) keep each node's wire key:
-//!   `wire::key_of` gives it back unchanged and `wire::arrived_key` names a
-//!   node the way its sender did, wherever it is mounted; their keys are
-//!   never pinned, so keep a key rather than an id across renders.
+//!   `wire::arrived_key` names a node the way its sender did, wherever it
+//!   is mounted; their keys are never pinned, so keep a key rather than an
+//!   id across renders.
+//! - **A mounted wire node's `wire::key_of`** (U37 fix round 2) is
+//!   `owner~#~key`, its mount's component (the root's included) before
+//!   the key it arrived under, so two mounts of one server node, or a
+//!   server key and one of the receiver's own, never share a key. A tree
+//!   off a wire that is not mounted keeps the arrived key. Code that sent a
+//!   mounted node's `key_of` back to the server it came from sends
+//!   `arrived_key` instead.
+//! - **Recordings withhold every number** (U37 fix round 2) in their final
+//!   state unless the policy reveals its key, as they do strings: reveal a
+//!   counter to compare it after a replay.
 //!
 //! # Documentation coverage
 //!

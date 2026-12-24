@@ -45,6 +45,18 @@ pub trait ServiceHost {
         None
     }
 
+    /// Why the host's HTTP service cannot hand back a redirect it was told
+    /// not to follow (a browser's `fetch` answers one with an opaque
+    /// response that names no `Location`), if it cannot: a declared gap,
+    /// as `crate::gaps` declares a driver's (U37 fix round 2, R4). The
+    /// [`http`] suite then requires [`Redirects::Stop`] to fail with an
+    /// error, never to hand back an empty success, and fails if the
+    /// redirect comes back after all, so the declaration cannot outlive
+    /// the gap. `None` (the default): the redirect must come back as sent.
+    fn http_redirects_hidden(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The notifications the host shows, oldest first (title, body), if it
     /// can tell.
     fn notifications_shown(&self) -> Option<Vec<(String, String)>> {
@@ -227,7 +239,9 @@ pub fn work<H: ServiceHost>(host: &H) -> Outcome {
 /// HTTP (U37 fix round 1): against the host's fixture server
 /// ([`ServiceHost::http_origin`]), a response arrives with its status,
 /// headers, and body as the server sent them; a redirect is followed by
-/// default and handed back as it is under [`Redirects::Stop`].
+/// default and handed back as it is under [`Redirects::Stop`], or refused
+/// with an error by a host that declares it cannot see one
+/// ([`ServiceHost::http_redirects_hidden`]).
 ///
 /// # Panics
 ///
@@ -252,11 +266,19 @@ pub fn http<H: ServiceHost>(host: &H) -> Outcome {
     let moved = format!("{origin}/conformance/moved");
     let followed = ok(host.block_on(http.execute(HttpRequest::get(moved.clone()))), "GET moved");
     assert_eq!((followed.status(), followed.body_bytes()), (200, &b"hello"[..]), "followed");
-    let stopped = ok(
-        host.block_on(http.execute(HttpRequest::get(moved).redirects(Redirects::Stop))),
-        "GET moved, not following",
-    );
-    assert_eq!(stopped.status(), 302, "a redirect not followed is handed back");
+    let stopped = host.block_on(http.execute(HttpRequest::get(moved).redirects(Redirects::Stop)));
+    match (host.http_redirects_hidden(), stopped) {
+        (None, stopped) => {
+            let stopped = ok(stopped, "GET moved, not following");
+            assert_eq!(stopped.status(), 302, "a redirect not followed is handed back");
+        }
+        (Some(reason), Err(_)) => eprintln!("http: a redirect not followed is refused: {reason}"),
+        (Some(reason), Ok(stopped)) => panic!(
+            "the host declares it cannot see redirects ({reason}), but handed back status {}: \
+             a redirect it sees must be a 302, and a declared gap that closed must go",
+            stopped.status()
+        ),
+    }
     Outcome::Passed
 }
 

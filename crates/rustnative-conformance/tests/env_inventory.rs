@@ -159,11 +159,34 @@ const OS_CALLS: [&str; 4] =
 
 /// The argument text of every environment read in `text` (U37 fix round 1:
 /// spaces, a turbofish, `vars_os`, imported functions, and the operating
-/// system's calls).
+/// system's calls; U37 fix round 2: `std::env` under another name, and a
+/// nested import).
 fn reads(original: &str) -> Vec<String> {
-    let text: String = original.split_whitespace().collect::<Vec<_>>().join("");
     let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut found = Vec::new();
+    // `env::` and every name `std::env` is imported as.
+    let mut modules = vec!["env".to_owned()];
+    let spaced = original.split_whitespace().collect::<Vec<_>>().join(" ").replace(" ::", "::");
+    let spaced = spaced.replace(":: ", "::");
+    for statement in spaced.split(';') {
+        let Some(at) = statement.find("use std") else { continue };
+        let path = statement.get(at..).unwrap_or_default();
+        if let Some((_, alias)) = path.split_once("env as ") {
+            modules.push(alias.chars().take_while(|&c| ident(c)).collect());
+        }
+        // `std::env::var`, `std::env::{var, args}`, `std::{env::var_os}`.
+        let imports = path.split("env::").skip(1).any(|after| {
+            let list = after
+                .strip_prefix('{')
+                .map_or(after, |list| list.split('}').next().unwrap_or(list));
+            let named = |item: &str| item.split_whitespace().next().unwrap_or_default().to_owned();
+            list.split([',', '}']).any(|item| ENV_CALLS.contains(&named(item).as_str()))
+        });
+        if imports {
+            found.push(path.to_owned());
+        }
+    }
+    let text: String = original.split_whitespace().collect::<Vec<_>>().join("");
     let mut at = 0;
     while let Some(start) = text.get(at..).and_then(|rest| rest.find(|c: char| ident(c))) {
         let start = at + start;
@@ -171,7 +194,13 @@ fn reads(original: &str) -> Vec<String> {
         let name: String = rest.chars().take_while(|&c| ident(c)).collect();
         at = start + name.len();
         let before = text.get(..start).unwrap_or_default();
-        let is_call = (before.ends_with("env::") && ENV_CALLS.contains(&name.as_str()))
+        let through = |module: &String| {
+            before
+                .strip_suffix("::")
+                .and_then(|path| path.strip_suffix(module.as_str()))
+                .is_some_and(|path| !path.ends_with(ident))
+        };
+        let is_call = (modules.iter().any(through) && ENV_CALLS.contains(&name.as_str()))
             || (OS_CALLS.contains(&name.as_str()) && !before.ends_with("fn"));
         if !is_call {
             continue;
@@ -183,17 +212,6 @@ fn reads(original: &str) -> Vec<String> {
         if let Some(arguments) = after.strip_prefix('(') {
             let argument = arguments.split_once(')').map_or(arguments, |(argument, _)| argument);
             found.push(argument.to_owned());
-        }
-    }
-    let spaced = original.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut rest = spaced.as_str();
-    while let Some((_, after)) = rest.split_once("use std::env::") {
-        rest = after;
-        let list = after.split_once(';').map_or(after, |(list, _)| list);
-        let items = list.trim_start_matches('{').trim_end_matches('}');
-        let named = |item: &str| item.split_whitespace().next().unwrap_or_default().to_owned();
-        if items.split(',').any(|item| ENV_CALLS.contains(&named(item).as_str())) {
-            found.push(format!("use std::env::{list}"));
         }
     }
     found
@@ -210,12 +228,18 @@ fn the_scan_sees_every_form_of_read() {
         let c = unsafe { libc::getenv(name) };
         let d = GetEnvironmentVariableW(w, buffer, 0);
         let e = env :: var_os ( "E" );
+        use std::env as host;
+        let f = host::var("F");
+        use std::{env::var_os, fs};
     "#;
     let found = reads(text);
     assert!(found.contains(&"\"A\"".to_owned()), "{found:?}");
     assert!(found.contains(&"\"E\"".to_owned()), "{found:?}");
+    assert!(found.contains(&"\"F\"".to_owned()), "an alias of std::env: {found:?}");
     assert!(found.iter().any(|read| read.starts_with("use std::env::")), "{found:?}");
-    assert_eq!(found.len(), 6, "{found:?}");
+    assert!(found.iter().any(|read| read.starts_with("use std::{env::var_os")), "{found:?}");
+    assert_eq!(found.len(), 8, "{found:?}");
+    assert_eq!(reads("let v = myenv::var(\"X\"); use std::env;"), Vec::<String>::new());
     assert_eq!(reads("let v = variable(\"X\"); fn getenv_like() {}"), Vec::<String>::new());
 }
 
