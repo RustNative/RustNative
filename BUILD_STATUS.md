@@ -613,7 +613,7 @@ export, element}.rs`, `the_ui_is_the_same_in_every_mode`, and
 
   | Budget | Key | Value |
   |---|---|---|
-  | `web.toml` | route script | 122.7 KB |
+  | `web.toml` | route script | 132.6 KB |
   | `web.toml` | unrelated-route growth | 0 |
   | `web.toml` | startup | 1.9 s |
   | `web.toml` | LCP | 916 ms |

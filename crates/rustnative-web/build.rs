@@ -1,0 +1,71 @@
+//! Ships the browser runtime without what only its readers need: lines that
+//! are wholly a comment, blank lines, and leading indentation. The route's
+//! script budget (`budgets/web.toml`) counts these bytes.
+//!
+//! Only whole lines and leading whitespace go, so no two lines join and
+//! automatic semicolon insertion sees the same line breaks. A comment after
+//! code stays. A template literal that spans lines is kept as written: a
+//! line with an odd number of backticks opens one and the next such line
+//! closes it (the runtime writes no backtick inside a string or a regular
+//! expression). A `//@`, `//#`, `@license` or `@preserve` line stays.
+//! `tests/runtime_text.rs` checks the result.
+
+use std::io::{Error, Result};
+use std::path::Path;
+
+fn main() -> Result<()> {
+    let out = std::env::var_os("OUT_DIR").ok_or_else(|| Error::other("no OUT_DIR"))?;
+    for name in ["rn.js", "sw.js"] {
+        let source = format!("src/runtime/{name}");
+        println!("cargo:rerun-if-changed={source}");
+        let text = std::fs::read_to_string(&source)?;
+        std::fs::write(Path::new(&out).join(name), strip(&text)?)?;
+    }
+    Ok(())
+}
+
+fn strip(text: &str) -> Result<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut template = false;
+    let mut comment = false;
+    for line in text.lines() {
+        let odd = line.matches('`').count() % 2 == 1;
+        if template {
+            out.push_str(line);
+            out.push('\n');
+            template = !odd;
+            continue;
+        }
+        let code = line.trim_start();
+        if comment {
+            if let Some((_, after)) = code.split_once("*/") {
+                if !after.trim().is_empty() {
+                    return Err(Error::other(format!("code after a block comment: {line}")));
+                }
+                comment = false;
+            }
+            continue;
+        }
+        if code.is_empty() {
+            continue;
+        }
+        if let Some(rest) = code.strip_prefix("//") {
+            let kept = rest.starts_with(['#', '@'])
+                || rest.contains("@license")
+                || rest.contains("@preserve");
+            if !kept {
+                continue;
+            }
+        } else if code.starts_with("/*") && !code.contains("*/") {
+            comment = true;
+            continue;
+        }
+        out.push_str(code);
+        out.push('\n');
+        template = odd && !code.starts_with("//");
+    }
+    if template || comment {
+        return Err(Error::other("a template literal or block comment never closes"));
+    }
+    Ok(out)
+}

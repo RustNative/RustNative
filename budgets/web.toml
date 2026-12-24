@@ -6,7 +6,7 @@ target = "web"
 [budget]
 # The JavaScript the home route (one island) loads: the runtime and the
 # island's module.
-route_script_kb = { max = 140, tolerance = 0.05 }            # 122.7
+route_script_kb = { max = 140, tolerance = 0.05 }            # 132.6
 # What ten unrelated routes with a heavy module add to it: nothing, since
 # each route loads only its own modules.
 unrelated_routes_script_growth_kb = { max = 0, tolerance = 0 }  # 0

@@ -7,12 +7,13 @@
 //! runtime: attaching generated modules to server-rendered markup,
 //! delivering events, and carrying out effects.
 
-/// `rn.js`.
-pub const RUNTIME_JS: &str = include_str!("runtime/rn.js");
+/// `rn.js`, as shipped: `build.rs` drops its whole-line comments, blank
+/// lines and indentation.
+pub const RUNTIME_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rn.js"));
 
-/// `sw.js`, the service worker (`crate::pwa`), before its build's
-/// values are written in.
-pub const SW_JS: &str = include_str!("runtime/sw.js");
+/// `sw.js`, the service worker (`crate::pwa`), shipped as `rn.js` is,
+/// before its build's values are written in.
+pub const SW_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/sw.js"));
 
 /// The runtime's URL below `base` (`/_rn/`): its name carries its hash, so
 /// it is cached forever and replaced by a new URL when it changes.
