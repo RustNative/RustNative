@@ -73,9 +73,10 @@ pub struct ClassString {
     reason = "every index is a `find` position, or a marker's length past one"
 )]
 pub fn class_string_at(text: &str, offset: usize, rsx_file: bool) -> Option<ClassString> {
+    // A string left open runs to the end of the text (`content_end`).
     let literal = |value: (usize, usize)| {
         (text.as_bytes().get(value.0) == Some(&b'"') && value.1 > value.0 + 1)
-            .then_some((value.0 + 1, value.1 - 1))
+            .then(|| (value.0 + 1, markup_edit::content_end(text.as_bytes(), value.1, b'"')))
     };
     // An attribute of an element.
     let elements = markup_edit::scan(text, rsx_file);
@@ -359,6 +360,23 @@ mod tests {
     use super::*;
 
     const FILE: &str = "fn view() -> Node {\n    rsx! {\n        <Column key=\"root\" class=\"p-4 bg-blue-500\">\n            <Label key=\"a\" text=\"A\" />\n        </Column>\n    }\n}\nconst X: DeclarationSet = classes!(\"text-lg font-bold\");\n";
+
+    #[test]
+    fn a_class_string_left_open_before_a_multibyte_character_is_read_to_the_end() {
+        for text in ["<Label class=\"p-2 é", "<Label class=\"é", "rsx! { <Label class=\"\u{1F600}"]
+        {
+            let rsx_file = !text.starts_with("rsx!");
+            for at in (0..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+                if let Some(string) = class_string_at(text, at, rsx_file) {
+                    assert!(
+                        text.is_char_boundary(string.start) && text.is_char_boundary(string.end)
+                    );
+                    let (class, typed) = class_at(text, string, at);
+                    assert!(class.len() <= text.len() && typed.len() <= text.len());
+                }
+            }
+        }
+    }
 
     #[test]
     fn class_strings_are_found_in_attributes_and_macro_calls() {

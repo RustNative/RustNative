@@ -59,7 +59,7 @@ impl ElementRange {
 #[must_use]
 #[allow(
     clippy::string_slice,
-    reason = "a byte scanner: every offset is at or just past an ASCII byte"
+    reason = "a byte scanner: every offset is at or just past an ASCII byte, or the end of the text (`content_end`)"
 )]
 pub fn regions(text: &str, rsx_file: bool) -> Vec<(usize, usize)> {
     if rsx_file {
@@ -114,6 +114,15 @@ fn skip_string(bytes: &[u8], start: usize) -> usize {
         }
     }
     bytes.len()
+}
+
+/// Where the content of a delimited run (a string or a braced block) that
+/// [`skip_string`] or [`skip_braces`] ended at `end` stops: just before its
+/// closing `close`, or at `end` itself when the run was left open to the end
+/// of the text. Never `end - 1` blindly: an open run's last byte may be the
+/// end of a multibyte character, and one byte back is inside it.
+pub(crate) fn content_end(bytes: &[u8], end: usize, close: u8) -> usize {
+    if end > 0 && bytes.get(end - 1) == Some(&close) { end - 1 } else { end }
 }
 
 /// The index just past the braced block starting at `start` (a `{`).
@@ -173,7 +182,7 @@ fn element_starts(bytes: &[u8], index: usize, region_start: usize) -> bool {
 #[must_use]
 #[allow(
     clippy::string_slice,
-    reason = "a byte scanner: every offset is at or just past an ASCII byte"
+    reason = "a byte scanner: every offset is at or just past an ASCII byte, or the end of the text (`content_end`)"
 )]
 pub fn elements(text: &str, start: usize, end: usize) -> Vec<ElementRange> {
     let bytes = text.as_bytes();
@@ -201,7 +210,7 @@ pub fn elements(text: &str, start: usize, end: usize) -> Vec<ElementRange> {
 /// The element whose `<` is at `start`.
 #[allow(
     clippy::string_slice,
-    reason = "a byte scanner: every offset is at or just past an ASCII byte"
+    reason = "a byte scanner: every offset is at or just past an ASCII byte, or the end of the text (`content_end`)"
 )]
 fn element(text: &str, start: usize, limit: usize) -> Option<ElementRange> {
     let bytes = text.as_bytes();
@@ -280,7 +289,7 @@ fn element(text: &str, start: usize, limit: usize) -> Option<ElementRange> {
             b'"' => index = skip_string(bytes, index),
             b'{' => {
                 let block_end = skip_braces(bytes, index);
-                children.extend(elements(text, index + 1, block_end.saturating_sub(1)));
+                children.extend(elements(text, index + 1, content_end(bytes, block_end, b'}')));
                 index = block_end;
             }
             b'<' if text[index..].starts_with(&closing) => {
@@ -587,5 +596,102 @@ fn view(items: Vec<String>) -> Node {
         assert!(title > moved.find("key=\"save\"").unwrap(), "moved to the end: {moved}");
         assert_eq!(moved.matches("key=\"title\"").count(), 1);
         assert!(move_element(FILE, &root, &root.children[0], 0).is_err());
+    }
+
+    /// Every offset `scan` reports is a char boundary, so the edits and the
+    /// LSP can slice at it. A block or string left open runs to the end of
+    /// the text; its content must not end one byte before that, inside a
+    /// character.
+    fn assert_boundaries(text: &str, elements: &[ElementRange]) {
+        for element in elements {
+            let mut offsets = vec![element.start, element.open_end, element.end];
+            for attr in &element.attrs {
+                offsets.extend([attr.name_start, attr.value.0, attr.value.1]);
+            }
+            for offset in offsets {
+                assert!(text.is_char_boundary(offset), "{offset} in {text:?}");
+            }
+            assert_boundaries(text, &element.children);
+        }
+    }
+
+    #[test]
+    fn markup_left_open_before_a_multibyte_character_scans_at_char_boundaries() {
+        for text in [
+            "<Column key=\"a\">{<Label />//é",
+            "<Column>{<Label text=\"é",
+            "<Column>{é",
+            "<Label text=\"\\é",
+            "<Label text={é",
+            "<Label text=é",
+        ] {
+            assert_boundaries(text, &scan(text, true));
+        }
+    }
+
+    mod property {
+        use super::*;
+        use proptest::prelude::*;
+
+        const PIECES: &[&str] = &[
+            "<Column key=\"a\">",
+            "</Column>",
+            "<Label text=\"x\" />",
+            "<Button",
+            "\"",
+            "{",
+            "}",
+            "\\",
+            "//",
+            "\n",
+            " ",
+            "<",
+            "/>",
+            ">",
+            "=",
+            "é",
+            "\u{1F600}",
+            "class=\"",
+            "</",
+            "rsx! {",
+            "a",
+        ];
+
+        fn document() -> impl Strategy<Value = String> {
+            prop::collection::vec(prop::sample::select(PIECES), 0..40)
+                .prop_map(|pieces| pieces.concat())
+        }
+
+        proptest! {
+            #[test]
+            fn every_scanned_offset_and_edit_is_at_a_char_boundary(
+                text in document(),
+                rsx in any::<bool>(),
+                index in 0usize..4,
+            ) {
+                let elements = scan(&text, rsx);
+                assert_boundaries(&text, &elements);
+                let mut all = Vec::new();
+                let mut pending: Vec<&ElementRange> = elements.iter().collect();
+                while let Some(element) = pending.pop() {
+                    all.push(element);
+                    pending.extend(&element.children);
+                }
+                for element in &all {
+                    let mut edits = vec![
+                        set_attribute(&text, element, "text", "\"B\""),
+                        set_attribute(&text, element, "new", "{x}"),
+                        remove_element(&text, element),
+                    ];
+                    edits.extend(insert_element(&text, element, index, "<A />"));
+                    for parent in &all {
+                        edits.extend(move_element(&text, element, parent, index).into_iter().flatten());
+                    }
+                    for edit in edits {
+                        prop_assert!(text.is_char_boundary(edit.start) && text.is_char_boundary(edit.end));
+                    }
+                }
+            }
+        }
     }
 }

@@ -114,7 +114,9 @@ fn the_executable_carries_the_version_information_rf_toml_declares() {
     // SAFETY: `value`/`length` describe a wide string inside `buffer`.
     let text = unsafe { std::slice::from_raw_parts(value.cast::<u16>(), length as usize) };
     let product_version = String::from_utf16_lossy(text).trim_end_matches('\0').to_owned();
-    assert_eq!(product_version, "0.1.0.0", "the version rustnative.toml declares");
+    // ProductVersion is the version as `rustnative.toml` writes it (since
+    // 3eeb7e2; FILEVERSION keeps the four-part number).
+    assert_eq!(product_version, "0.1.0", "the version rustnative.toml declares");
 }
 
 #[test]

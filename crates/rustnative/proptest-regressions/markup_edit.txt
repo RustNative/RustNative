@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d7180b3e3f4d8ddc4fd20ddee98e62c55c655458050701ac87fbd0aafada949a # shrinks to text = "<Column key=\"a\">{\"\"//é", rsx = true, index = 0

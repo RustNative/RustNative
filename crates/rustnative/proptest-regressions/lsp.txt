@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc bda2b67867c845bfc650e2e5b759e46c987b467e3e9eae78c47d36e4c67bac31 # shrinks to rsx = true, text = "¹\n", requests = [("textDocument/hover", Object {"character": Number(2), "line": Number(0)}, Object {"character": Number(0), "line": Number(0)}, Object {"character": Number(0), "line": Number(0)}, 0, "")], frame = []
+cc 177b7071b657031919c8de943e006f5d04f3ce1868f2e11c37b40864906d060b # shrinks to rsx = true, text = "<Column key=\"a\" gap=4>\"<Button text={label} class=\"p-2 hover:bg-fn view() -> Node {\n<Button text={label} class=\"p-2 hover:bg-<Button text={label} class=\"p-2 hover:bg-//é", requests = [("rustnative/setAttribute", Object {"character": Number(0), "line": Number(0)}, Object {"character": Number(0), "line": Number(0)}, Object {"character": Number(0), "line": Number(0)}, 0, "")], frame = []
