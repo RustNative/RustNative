@@ -262,6 +262,10 @@ fn hashing_and_number_formatting_agree_with_rust() {
     }
     // A deterministic spread of doubles: halves and ties, tiny and huge
     // magnitudes, negatives, and the classic 0.1 + 0.2.
+    #[expect(
+        clippy::excessive_precision,
+        reason = "the ties are exact: their last digit is the one in question"
+    )]
     let mut values: Vec<f64> = vec![
         0.0,
         -0.0,
@@ -285,6 +289,19 @@ fn hashing_and_number_formatting_agree_with_rust() {
         3.141_592_653_589_793,
         2.675,
         1.005,
+        // Exactly halfway between two shortest forms: Rust takes the one away
+        // from zero, JavaScript's `String` the even one. The first is the
+        // generated test's seed 777 value (`0.1 * 9007199254740992.0`).
+        900_719_925_474_099.25,
+        -900_719_925_474_099.25,
+        249_982_661_704_812.125,
+        2_961_913_118_793.906_25,
+        f64::from_bits(0x3f12_a000_0000_0000),
+        // `f32` powers of two whose shortest form is the decimal above the
+        // nearest one of its length (the interval is wider above).
+        f64::from(f32::from_bits(0x0f80_0000)),
+        f64::from(f32::from_bits(0x6b00_0000)),
+        -f64::from(f32::from_bits(0x6c80_0000)),
     ];
     let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
     for _ in 0..400 {
@@ -303,6 +320,7 @@ fn hashing_and_number_formatting_agree_with_rust() {
                 "value": value,
                 "negative_zero": value.to_bits() == (-0.0_f64).to_bits(),
                 "display": format!("{value}"),
+                "debug": format!("{value:?}"),
                 "p0": format!("{value:.0}"),
                 "p2": format!("{value:.2}"),
                 "p5": format!("{value:.5}"),
@@ -332,7 +350,7 @@ import { readFileSync } from "node:fs";
 const input = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const floats = input.floats.map((c) => {
   const v = c.negative_zero ? -0 : c.value;
-  return { display: rn.float(v, "f64"), p0: rn.fixed(v, 0), p2: rn.fixed(v, 2), p5: rn.fixed(v, 5), f32: rn.float(Math.fround(v), "f32") };
+  return { display: rn.float(v, "f64"), debug: rn.debugFloat(v), p0: rn.fixed(v, 0), p2: rn.fixed(v, 2), p5: rn.fixed(v, 5), f32: rn.float(Math.fround(v), "f32") };
 });
 const text = input.text.map((c) => ({ hash: rn.cyrb53(c.text), len: rn.utf8len(c.text), chars: rn.charCount(c.text),
   trim: rn.trim(c.text), upper: c.text.toUpperCase(), lower: c.text.toLowerCase(), debug: rn.debugString(c.text, '"') }));
@@ -341,7 +359,7 @@ process.stdout.write(JSON.stringify({ floats, text }));
     let results = run_node(script, &json!({ "floats": expected, "text": text }));
     let mut failures = Vec::new();
     for (case, result) in expected.iter().zip(results["floats"].as_array().unwrap()) {
-        for field in ["display", "p0", "p2", "p5", "f32"] {
+        for field in ["display", "debug", "p0", "p2", "p5", "f32"] {
             if case[field] != result[field] {
                 failures.push(format!(
                     "{} {field}: rust {} js {}",

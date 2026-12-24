@@ -136,13 +136,34 @@ export function float(value, kind) {
   if (value === 0) return Object.is(value, -0) ? "-0" : "0";
   let text;
   if (kind === "f32") {
+    // At a power of two the interval above is twice as wide as below, so
+    // where the nearest decimal of a length lies below and does not read
+    // back, the next one up may. Elsewhere it is farther than the nearest.
+    const magnitude = Math.abs(value);
+    const power = magnitude === 2 ** Math.round(Math.log2(magnitude));
     for (let precision = 1; precision <= 9; precision++) {
       text = value.toPrecision(precision);
       if (Math.fround(Number(text)) === value) break;
+      if (power && Math.abs(Number(text)) < magnitude) {
+        const [digits, exponent] = Math.abs(Number(text)).toExponential(precision - 1).replace(".", "").split("e");
+        const up = `${value < 0 ? "-" : ""}${Number(digits) + 1}e${Number(exponent) - precision + 1}`;
+        if (Math.fround(Number(up)) === value) { text = up; break; }
+      }
     }
     text = String(Number(text));
   } else {
     text = String(value);
+    // Where two shortest forms are equally near, JavaScript takes the even
+    // one and Rust the one away from zero, as `toPrecision` does. A tie is
+    // m / 2^s whose exact decimal has 17 or 18 digits (so s <= 25), written
+    // in 16 or 17 digits; JavaScript has then picked an even last digit.
+    if (!Number.isInteger(value) && Math.abs(value) >= 2 ** -25) {
+      const digits = text.replace(/e.*|\D/g, "").replace(/^0+|0+$/g, "");
+      if (digits.length >= 16 && digits.charCodeAt(digits.length - 1) % 2 === 0) {
+        const away = value.toPrecision(digits.length);
+        if (Number(away) === value) text = away;
+      }
+    }
   }
   return positional(text);
 }
@@ -705,8 +726,11 @@ export function debugFloat(value, kind = "f64") {
   }
   const magnitude = Math.abs(value);
   if (magnitude < 1e-4 || magnitude >= 1e16) {
-    const digits = kind === "f32" ? Number(float(value, kind)) : value;
-    return digits.toExponential().replace("e+", "e");
+    // `float`'s own digits, moved into exponent form without rounding again.
+    const [, sign, whole, fraction] = /^(-?)(\d+)\.?(\d*)$/.exec(float(value, kind));
+    const exponent = whole === "0" ? -1 - fraction.search(/[1-9]/) : whole.length - 1;
+    const digits = (whole + fraction).replace(/^0+|0+$/g, "");
+    return `${sign}${digits[0]}${digits.length > 1 ? "." + digits.slice(1) : ""}e${exponent}`;
   }
   const text = float(value, kind);
   return text.includes(".") ? text : text + ".0";
