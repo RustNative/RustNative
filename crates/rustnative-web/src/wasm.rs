@@ -309,7 +309,9 @@ pub mod host {
             .with_clipboard(Arc::new(Bridge));
         let props = input.get("props").cloned().unwrap_or(Value::Null);
         let Some(mut tree) = start(props, services, scheduler) else { return 0 };
-        let _ = tree.render();
+        // A render error is kept in the tree's `last_render_error`; the page
+        // reads the view either way.
+        drop(tree.render());
         let options = json!({ "scope": input.get("scope"), "flow": input.get("flow") });
         HOST.with(|host| *host.borrow_mut() = Some(Host { tree, executor, options }));
         1

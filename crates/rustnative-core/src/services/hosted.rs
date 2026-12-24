@@ -179,10 +179,14 @@ async fn off_thread<T: Send + 'static>(
     receiver.await.map_err(|_| ServiceError::new("the file thread stopped without answering"))?
 }
 
-/// Without threads there is nowhere else to run it.
+/// Without threads there is nowhere else to run it: the work runs here,
+/// and its result is a future that is already ready, as the threaded
+/// version's callers await.
 #[cfg(not(feature = "threads"))]
-async fn off_thread<T>(work: impl FnOnce() -> Result<T, ServiceError>) -> Result<T, ServiceError> {
-    work()
+fn off_thread<T>(
+    work: impl FnOnce() -> Result<T, ServiceError>,
+) -> std::future::Ready<Result<T, ServiceError>> {
+    std::future::ready(work())
 }
 
 #[cfg(test)]

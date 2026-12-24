@@ -74,6 +74,23 @@ pub fn write_atomic_private(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<
     write(path.as_ref(), bytes, true)
 }
 
+/// Writes `bytes` into the temporary `file` while it is owner-only, gives
+/// it its final mode only then, before the rename makes it visible, and
+/// flushes it. It owns the file, so the file is closed when it returns,
+/// before the rename (a `drop` is no call at all where `File` holds
+/// nothing, the browser's, and clippy refuses one there).
+fn fill(
+    mut file: std::fs::File,
+    bytes: &[u8],
+    permissions: Option<std::fs::Permissions>,
+) -> io::Result<()> {
+    file.write_all(bytes)?;
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions)?;
+    }
+    file.sync_all()
+}
+
 fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let path = destination(path)?;
     let directory = match path.parent() {
@@ -83,18 +100,8 @@ fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
-    let (temporary, mut file) = create_temporary(&directory, name)?;
-    let mut written = || {
-        // Written while the file is owner-only; given its final mode only
-        // then, before the rename makes it visible, and flushed with it.
-        file.write_all(bytes)?;
-        if let Some(permissions) = final_permissions(&path, private) {
-            file.set_permissions(permissions)?;
-        }
-        file.sync_all()
-    };
-    let written = written();
-    drop(file);
+    let (temporary, file) = create_temporary(&directory, name)?;
+    let written = fill(file, bytes, final_permissions(&path, private));
     if let Err(error) = written.and_then(|()| retry_sharing(|| std::fs::rename(&temporary, &path)))
     {
         #[expect(

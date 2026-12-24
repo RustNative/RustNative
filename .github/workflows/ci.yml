@@ -64,6 +64,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.1
+          components: clippy
           # The serverless and web tests build these.
           targets: wasm32-unknown-unknown, wasm32-wasip1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -71,6 +72,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev desktop-file-utils appstream
       - name: cargo check
         run: cargo check --workspace --all-targets
+      # The browser's code (`rustnative-web`'s `wasm` module, and the
+      # core's `cfg(target_arch = "wasm32")` paths) compiles only for this
+      # target, so the native clippy runs never see it (U37 fix round 2).
+      - name: cargo clippy (wasm32-unknown-unknown)
+        run: cargo clippy -p rustnative-web --target wasm32-unknown-unknown -- -D warnings
       - name: cargo test
         # The GTK backend's own tests need a display; `linux-backend` runs them.
         run: cargo test --workspace --exclude rustnative-linux
