@@ -39,7 +39,8 @@
 //!   C# binding declares beside each service, two names the bindings
 //!   would spell alike ([`check_names`]), and a library name that is not
 //!   lower-case letters and digits (it begins every C name, `rn_<library>_`,
-//!   and must keep two libraries' names apart);
+//!   and must keep two libraries' names apart) or is a Windows device name
+//!   (`con`, `nul`, `com1`…: Windows cannot load a DLL of that name);
 //! - **documentation**: `///` text is escaped for each language's
 //!   comments; a control character, a line or paragraph separator, or a
 //!   bidirectional-text control in it is refused (C# ends a comment at
@@ -262,6 +263,15 @@ enum Declared {
     Param,
 }
 
+/// Whether `name` (lower case) is a Windows device name: `con`, `prn`,
+/// `aux`, `nul`, `com1`…`com9`, `lpt1`…`lpt9`.
+fn is_windows_device(name: &str) -> bool {
+    matches!(name, "con" | "prn" | "aux" | "nul")
+        || (name.len() == 4
+            && (name.starts_with("com") || name.starts_with("lpt"))
+            && name.ends_with(|c: char| ('1'..='9').contains(&c)))
+}
+
 /// Why `name`, declared as `kind`, cannot be used, if it cannot.
 fn reserved(name: &str, kind: Declared) -> Option<String> {
     let keyword = is_keyword;
@@ -280,6 +290,15 @@ fn reserved(name: &str, kind: Declared) -> Option<String> {
     {
         return Some(format!(
             "`{name}`: a library name is lower-case letters and digits, starting with a letter"
+        ));
+    }
+    // Windows reserves its device names in every directory, with any
+    // extension: it cannot create or load `con.dll`, and the C# binding
+    // loads `DllImport("<library>")`.
+    if kind == Declared::Library && is_windows_device(name) {
+        return Some(format!(
+            "`{name}` is a Windows device name: Windows cannot create or load a library \
+             called `{name}.dll`, which the C# binding loads"
         ));
     }
     if kind == Declared::Service && CSHARP_TYPES.contains(&name) {
@@ -751,6 +770,19 @@ mod tests {
         for library in ["a_b", "Lib", "INT32", "x_"] {
             let message = refusal(&format!("library {library};\nservice S {{ new(); }}\n"));
             assert!(message.contains("lower-case letters and digits"), "{library}: {message:?}");
+        }
+        // A Windows device name is no DLL name: Windows cannot create or
+        // load `con.dll`, and the C# binding loads `DllImport("<library>")`.
+        let devices = ["con", "prn", "aux", "nul"]
+            .map(String::from)
+            .into_iter()
+            .chain((1..=9).flat_map(|n| [format!("com{n}"), format!("lpt{n}")]));
+        for library in devices {
+            let message = refusal(&format!("library {library};\nservice S {{ new(); }}\n"));
+            assert!(message.contains("Windows device name"), "{library}: {message:?}");
+        }
+        for library in ["con1", "com0", "com10", "lpt", "nuls", "aux2"] {
+            assert_eq!(refusal(&format!("library {library};\nservice S {{ new(); }}\n")), "");
         }
         assert_eq!(refusal("library int32;\nservice MAX { new(); }"), "");
         assert_eq!(

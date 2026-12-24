@@ -25,8 +25,9 @@
 //!
 //! # Migration (layer solidity, U39)
 //!
-//! - The ABI gains `<library>_<Service>_off_<event>` and the status
-//!   `POISONED` (6); the C header's own parameter names start with `rn_`.
+//! - The ABI gains `rn_<library>_<Service>_off_<event>` (spelled without
+//!   `rn_` until fix round 2) and the status `RN_<LIBRARY>_POISONED` (6);
+//!   the C header's own parameter names start with `rn_`.
 //! - Events run after the call that raised them returns (a handler may
 //!   call back into the instance), and `free` may be called from any
 //!   thread; `[thread = any]` calls wait rather than return `BUSY`.
@@ -73,7 +74,9 @@
 //!   letter (`counter`, `int32`): it ends at the first `_` of every symbol,
 //!   so two libraries in one process never export the same name, and no
 //!   two share macros, a C# namespace, or a file name. Rename a library
-//!   such as `My_Lib` to `mylib` in its `.ril` file.
+//!   such as `My_Lib` to `mylib` in its `.ril` file. A Windows device name
+//!   (`con`, `prn`, `aux`, `nul`, `com1`…`com9`, `lpt1`…`lpt9`) is refused
+//!   too: Windows cannot create or load a DLL of that name.
 //! - Regenerate the header and C# bindings. The generated C# calls the new
 //!   names itself; a host that declares the C functions by hand (a C
 //!   program, a C# `DllImport`, a `dlsym`/`GetProcAddress` lookup) renames

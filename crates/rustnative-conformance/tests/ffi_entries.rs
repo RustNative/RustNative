@@ -858,3 +858,87 @@ fn the_scan_reads_signatures_bodies_and_entries() {
     assert!(!is_one_call("let guard = lock();", &ENTRIES));
     assert!(!is_one_call("guard(\"a\", || ()); risky()", &ENTRIES));
 }
+
+/// Every `rn_` function the framework's own sources (`crates/*/src`)
+/// export or import under that name: an `extern` function or one marked
+/// `no_mangle` (the wasm exports `rn_alloc`, `rn_dispatch`), and every
+/// function of an `extern` block (the wasm imports `rn_now`, `rn_kv_get`).
+/// Each is `(file:line, name)`.
+fn framework_rn_symbols() -> Vec<(String, String)> {
+    let root = workspace();
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(root.join("crates")).into_iter().flatten().filter_map(Result::ok)
+    {
+        rust_files(&entry.path().join("src"), &mut files);
+    }
+    let mut found = Vec::new();
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let code = blank(&text);
+        let file = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
+        // The bodies of `extern` blocks (`unsafe extern "C" { … }`).
+        let mut blocks = Vec::new();
+        let mut from = 0;
+        while let Some(at) = code[from..].find("extern").map(|n| from + n) {
+            from = at + "extern".len();
+            let bounded = (at == 0 || !ident(code.as_bytes()[at - 1]))
+                && !code.as_bytes().get(from).copied().is_some_and(ident);
+            let mut rest = code[from..].trim_start();
+            if let Some((_, after)) = rest.strip_prefix('"').and_then(|abi| abi.split_once('"')) {
+                rest = after.trim_start();
+            }
+            if bounded && rest.starts_with('{') {
+                let open = code.len() - rest.len();
+                blocks.extend(matching(code.as_bytes(), open).map(|close| (open, close)));
+            }
+        }
+        let mut offset = 0;
+        let mut no_mangle = false;
+        for (index, line) in code.split_inclusive('\n').enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("#[") {
+                no_mangle |= trimmed.contains("no_mangle");
+            } else if !trimmed.is_empty() {
+                let words: Vec<&str> = trimmed.split_whitespace().collect();
+                let external = words
+                    .iter()
+                    .position(|word| *word == "fn")
+                    .is_some_and(|at| words[..at].contains(&"extern"));
+                let imported = blocks.iter().any(|&(open, close)| open < offset && offset < close);
+                if let Some(name) = declared(trimmed).filter(|name| name.starts_with("rn_")) {
+                    if external || imported || no_mangle {
+                        found.push((format!("{file}:{}", index + 1), name));
+                    }
+                }
+                no_mangle = false;
+            }
+            offset += line.len();
+        }
+    }
+    found
+}
+
+/// The framework's own `rn_` symbols stay apart from every interop
+/// library's (U39): an interop export is `rn_<library>_last_error` or
+/// `rn_<library>_<Service>_<method>`, four or more `_`-separated parts, so
+/// a framework export or import of that shape (`rn_kv_get_all` is library
+/// `kv`, service `get`, method `all`) could equal one. Read from the
+/// sources, so a new export is checked without being listed here.
+#[test]
+fn framework_rn_symbols_never_take_the_interop_shape() {
+    let symbols = framework_rn_symbols();
+    for known in ["rn_alloc", "rn_dispatch", "rn_complete", "rn_now", "rn_kv_get", "rn_http_send"] {
+        assert!(
+            symbols.iter().any(|(_, name)| name == known),
+            "the scan no longer finds `{known}`: {symbols:?}"
+        );
+    }
+    let offenders: Vec<_> =
+        symbols.iter().filter(|(_, name)| name.split('_').count() >= 4).collect();
+    assert_eq!(
+        offenders,
+        Vec::<&(String, String)>::new(),
+        "a framework symbol of the shape rn_<library>_<service>_<rest> can equal a generated \
+         interop export; give it at most three `_`-separated parts"
+    );
+}
