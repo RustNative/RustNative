@@ -642,7 +642,31 @@ fn starts_element(tokens: &[TokenTree]) -> bool {
 
 /// `<T>::item` or `<T as Trait>::item`: whether `input` begins a
 /// qualified path, by `syn`'s own reading of one (L2-F5), read on a fork.
+/// `syn` recurses once per `<` of the type, which no group bound sees, so
+/// angle brackets nested past [`crate::MAX_DEPTH`] are not read as one
+/// (U32 fix round 2, N3).
 fn is_qualified_path(input: ParseStream<'_>) -> bool {
+    let mut cursor = input.cursor();
+    let mut depth = 0_usize;
+    let mut arrow = false;
+    while let Some((tree, next)) = cursor.token_tree() {
+        if let TokenTree::Punct(punct) = &tree {
+            match punct.as_char() {
+                '<' => depth += 1,
+                '>' if !arrow => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        // The `>` of a `->` closes nothing.
+        arrow = matches!(&tree, TokenTree::Punct(punct) if punct.as_char() == '-');
+        if depth > crate::MAX_DEPTH {
+            return false;
+        }
+        if depth == 0 {
+            break;
+        }
+        cursor = next;
+    }
     input.fork().parse::<syn::ExprPath>().is_ok_and(|path| path.qself.is_some())
 }
 
@@ -867,6 +891,28 @@ mod tests {
                 assert!(errors[0].message.contains("nested too deeply"), "{kind}: {errors:?}");
             });
         }
+    }
+
+    // U32 fix round 2, N2/N3 in a `.rsx` file: angle brackets nested past
+    // the budget in a qualified path (`syn` recursed once per `<`), and a
+    // spread with generics past it, are errors, not a stack overflow; at
+    // the budget a qualified path still reads as one.
+    #[test]
+    fn deep_angle_brackets_and_generic_spreads_are_errors_on_a_small_stack() {
+        on_small_stack(|| {
+            let n = 20_000;
+            let path =
+                format!("fn f() -> u8 {{ <{}u8{}>::MAX }}\n", "Vec<".repeat(n), ">".repeat(n));
+            assert!(compile_here(&path, &options()).is_err());
+            let fine = "fn f() -> u8 { <u8>::MAX }\n";
+            compile_here(fine, &options()).unwrap_or_else(|errors| panic!("{errors:?}"));
+            let spread = format!(
+                "fn f() -> Node {{ <Label key=\"l\" ..f::<{}u8{}> /> }}\n",
+                "Vec<".repeat(n),
+                ">".repeat(n)
+            );
+            assert!(compile_here(&spread, &options()).is_err());
+        });
     }
 
     // U32 fix round 1 (review F-10): the rewrite of a `mod` declaration split

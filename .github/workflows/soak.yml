@@ -16,7 +16,8 @@ name: Soak
 # fails only when its slope is over the limit and its minimum over the
 # last few minutes is above its minimum over the first judged minutes, so
 # pool workers coming and going pass and one leaked thread that stays
-# fails. The churn scenarios plateau since U32 bounded the data-keyed
+# fails — unless it leaked in the unjudged first fifth of the run or in
+# the last window (about the first 13 or last 4 minutes of an hour). The churn scenarios plateau since U32 bounded the data-keyed
 # caches (node keys, the inspector registry, the terminal harness's output).
 on:
   schedule:

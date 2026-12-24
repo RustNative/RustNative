@@ -40,9 +40,11 @@ use rustnative_style::{ANDROID, LINUX, StyleSupport, StyleValue, Vocabulary, WIN
 /// Markup nests within a budget of `rustnative_markup::MAX_DEPTH`: each
 /// element, fragment, and `if`/`match`/`for` level costs 1, and each
 /// bracket of the Rust inside markup costs
-/// `rustnative_markup::parse::RUST_GROUP_COST`. Past it, the markup is the
-/// error "markup is nested too deeply" (since U32), never a stack overflow
-/// in the compiler.
+/// `rustnative_markup::parse::RUST_GROUP_COST`. The Rust itself is kept as
+/// written for rustc to parse; where a condition, guard, or pattern ends is
+/// found by the macro, and past its first 8 tokens each token costs a level.
+/// Past the budget, the markup is the error "markup is nested too deeply"
+/// (since U32), never a stack overflow in the compiler.
 #[proc_macro]
 pub fn rsx(input: TokenStream) -> TokenStream {
     match rustnative_markup::expand(input.into()) {

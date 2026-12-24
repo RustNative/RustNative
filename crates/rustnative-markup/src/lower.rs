@@ -25,7 +25,7 @@
 //!   them has no effect to order, and a closure needs the parameter it is
 //!   passed to for its argument types.
 
-use proc_macro2::{Ident, Span, TokenStream};
+use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote, quote_spanned};
 use syn::{Expr, Lit};
 
@@ -396,12 +396,43 @@ impl Values {
 
 /// Whether a value is evaluated before the builder runs: everything but a
 /// closure (which takes its argument types from where it is passed) and a
-/// literal (whose evaluation does nothing).
+/// literal (whose evaluation does nothing). Values are kept as written
+/// (`Expr::Verbatim`, U32 fix round 2), so this reads their first tokens.
 fn evaluated_up_front(expr: &Expr) -> bool {
     match expr {
         Expr::Closure(_) | Expr::Lit(_) => false,
         Expr::Unary(unary) => !matches!(&*unary.expr, Expr::Lit(_)),
+        Expr::Verbatim(tokens) => {
+            let tokens: Vec<TokenTree> = tokens.clone().into_iter().take(3).collect();
+            !(is_closure(&tokens) || is_literal(&tokens))
+        }
         _ => true,
+    }
+}
+
+/// Whether tokens starting so begin a closure: `|…|`, `||`, `move |…|`,
+/// `async |…|`, `async move |…|`.
+fn is_closure(tokens: &[TokenTree]) -> bool {
+    let bar = |token: Option<&TokenTree>| matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == '|');
+    let word = |token: Option<&TokenTree>, name: &str| matches!(token, Some(TokenTree::Ident(ident)) if ident == name);
+    bar(tokens.first())
+        || (word(tokens.first(), "move") && bar(tokens.get(1)))
+        || (word(tokens.first(), "async") && bar(tokens.get(1)))
+        || (word(tokens.first(), "async") && word(tokens.get(1), "move") && bar(tokens.get(2)))
+}
+
+/// Whether tokens are a literal alone (`3`, `"x"`, `true`), or one after a
+/// unary operator (`-3`, `!true`).
+fn is_literal(tokens: &[TokenTree]) -> bool {
+    let literal = |token: &TokenTree| match token {
+        TokenTree::Literal(_) => true,
+        TokenTree::Ident(ident) => ident == "true" || ident == "false",
+        _ => false,
+    };
+    match tokens {
+        [only] => literal(only),
+        [TokenTree::Punct(op), only] => matches!(op.as_char(), '-' | '!' | '*') && literal(only),
+        _ => false,
     }
 }
 
@@ -586,4 +617,31 @@ fn lower_component(element: &Element, context: Option<&Expr>) -> syn::Result<Tok
             #node
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // U32 fix round 2: values are kept as written, and which run up front
+    // is read from their first tokens as it was from `syn`'s parse.
+    #[test]
+    fn closures_and_literals_written_as_values_are_not_evaluated_up_front() {
+        for (value, up_front) in [
+            ("|x| x", false),
+            ("move || 1", false),
+            ("async move |x| x", false),
+            ("3", false),
+            ("-3", false),
+            ("true", false),
+            ("count", true),
+            ("f(1)", true),
+            ("-x", true),
+            ("(1)", true),
+            ("3 + 4", true),
+        ] {
+            let expr = Expr::Verbatim(value.parse().expect("tokenizes"));
+            assert_eq!(evaluated_up_front(&expr), up_front, "{value}");
+        }
+    }
 }

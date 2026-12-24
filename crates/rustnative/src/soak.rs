@@ -145,8 +145,14 @@ const FLOOR_WINDOW_HOURS: f64 = 4.0 / 60.0;
 /// first, each window a fifth of the judged span and at most
 /// [`FLOOR_WINDOW_HOURS`]. A pool worker that comes and goes leaves the
 /// floor where it was, however steep its slope; a thread that leaked and
-/// stayed raises it, wherever in the run it leaked (U32 fix round 1: a fit's
-/// rise missed a leak near either end of the run).
+/// stayed raises it if it leaked inside the judged span and before the last
+/// window (U32 fix round 1: a fit's rise missed a leak near either end).
+/// Two blind spots remain, by design: the first fifth of the run is never
+/// judged (warm-up), and a leak inside the last window leaves that
+/// window's minimum where it was. On an hour's run that is a leak in about
+/// the first 13 or the last 4 minutes, which passes (U32 fix round 2, N5);
+/// a longer window would read a pool worker's run of a minute or two as a
+/// leak.
 fn floor_rise(points: &[(f64, f64)]) -> f64 {
     let judged = &points[points.len() / 5..];
     let (Some(first), Some(last)) = (judged.first(), judged.last()) else { return 0.0 };

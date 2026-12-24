@@ -240,6 +240,16 @@ renders every script (`TextProfile::full()`).
   overflow the compiler's or a build script's stack. The budget is 160
   (U32 fix round 1; it was 256 levels of any kind, which did not fit the
   stack for nested `if`s): split deeper markup into components.
+- `rsx!` keeps the Rust inside markup as written and leaves parsing it to
+  rustc, as `.rsx` files always did (U32 fix round 2): a syntax error in an
+  attribute value or a braced child is now rustc's error at the same span,
+  not the macro's "expected one expression inside the braces". A
+  condition, scrutinee, iterated expression, guard, or pattern still has
+  its end found by the macro, and past its first 8 tokens each token costs
+  a level of the budget: bind a long one to a name before the markup.
+  `rsx!(in context, …)`'s context runs to the first `,` outside brackets.
+  A spread outside braces is a plain path (`..defaults::label`); one with
+  generic arguments goes in braces (`..{props::<T>()}`).
 - `rustnative_markup::Markup` no longer implements `syn::parse::Parse`:
   call `rustnative_markup::parse_markup`, which bounds the nesting first
   (U32 fix round 1).

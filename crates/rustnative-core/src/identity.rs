@@ -347,6 +347,13 @@ impl NodeId {
     /// through a `RefCell`, can go stale (U32; see the migration notes in
     /// `docs/components.md`).
     ///
+    /// This holds whatever the id is used for: an id made during a render
+    /// lives only while a node with that key is mounted, even when the
+    /// render keeps it for something else (a command list, a lookup table
+    /// it owns). Make such an id outside the render — when the component is
+    /// created, or in `update` — or keep the key and look it up with
+    /// [`Self::is_key`] (U32 fix round 2, N4).
+    ///
     /// ```
     /// use rustnative_core::NodeId;
     ///
@@ -754,6 +761,22 @@ mod tests {
         assert_eq!(rendered, asked);
         churn(2_000);
         assert_eq!(NodeId::lookup_key("rendered-then-asked"), Some(asked));
+    }
+
+    // U32 fix round 2, N4 (the reviewer's probe): an id a render made for
+    // its own use, with no node mounted under that key, is forgotten like
+    // any rendered key; one made outside a render is kept.
+    #[test]
+    fn an_id_a_render_keeps_for_its_own_use_lives_only_while_a_node_has_it() {
+        let made_in_render = {
+            let _rendering = Rendering::enter();
+            NodeId::from_key("palette.copy")
+        };
+        let made_outside = NodeId::from_key("palette.paste");
+        churn(2_000);
+        assert_eq!(NodeId::lookup_key("palette.copy"), None, "documented on `from_key`");
+        assert!(!made_in_render.is_key("palette.copy"));
+        assert_eq!(NodeId::lookup_key("palette.paste"), Some(made_outside));
     }
 
     #[test]
