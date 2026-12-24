@@ -599,7 +599,11 @@ impl Jobs {
     /// (1.25 s at the floor), each retried while the database is busy. A
     /// worker that cannot renew in time stops the job (see [`heartbeat`]).
     /// A write transaction held for longer than the lease blocks renewals:
-    /// keep transactions short.
+    /// keep transactions short. The lease is read against the system clock,
+    /// which is all that workers in different processes share: a clock
+    /// stepped forward by more than what is left of it lets another worker
+    /// take the job early, so leave seconds to spare on a machine that
+    /// corrects its clock in steps.
     #[must_use]
     pub fn lease(mut self, lease: Duration) -> Self {
         self.lease = lease.max(Duration::from_secs(6));

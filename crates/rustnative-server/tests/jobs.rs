@@ -386,6 +386,22 @@ fn hold_a_write_transaction(path: &str, length: Duration) -> tokio::task::JoinHa
     })
 }
 
+/// The time in whole seconds, kept by the monotonic clock: a machine whose
+/// wall clock is stepped (a virtual machine's, every half minute) would
+/// otherwise cut a lease of a few seconds short.
+fn steady_clock() -> Arc<AtomicU64> {
+    let begun = std::time::Instant::now();
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let ticking = Arc::downgrade(&clock);
+    std::thread::spawn(move || {
+        while let Some(clock) = ticking.upgrade() {
+            clock.store(1_000_000 + begun.elapsed().as_secs(), Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    clock
+}
+
 static PATIENT_RUNS: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Serialize, Deserialize)]
@@ -408,13 +424,16 @@ impl Job for Patient {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_renewal_waits_out_a_write_transaction_shorter_than_the_lease() {
     let (path, clean) = file_database("busy-renewal");
+    let clock = steady_clock();
     let first = Jobs::new(Db::open(&path, 2).unwrap())
         .unwrap()
+        .with_clock(Arc::clone(&clock))
         .lease(Duration::from_secs(6))
         .register::<Patient>();
     first.enqueue(&Patient, None).unwrap();
     let second = Jobs::new(Db::open(&path, 2).unwrap())
         .unwrap()
+        .with_clock(Arc::clone(&clock))
         .lease(Duration::from_secs(6))
         .register::<Patient>();
     let working = tokio::spawn(async move { first.work_until_idle().await });
@@ -473,17 +492,22 @@ async fn a_worker_that_cannot_renew_stops_the_job_before_its_lease_runs_out() {
     let (path, clean) = file_database("lost-lease");
     let jobs = Jobs::new(Db::open(&path, 2).unwrap())
         .unwrap()
+        .with_clock(steady_clock())
         .lease(Duration::from_secs(6))
         .register::<Stuck>();
     jobs.enqueue(&Stuck, None).unwrap();
     let working = tokio::spawn(async move { jobs.work_until_idle().await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     let blocking = hold_a_write_transaction(&path, Duration::from_secs(9));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the test only waits for the work to settle; whether it finished in time is checked after"
-    )]
-    let _ = tokio::time::timeout(Duration::from_secs(20), working).await.unwrap();
+    let stopped = async {
+        while STUCK_STOPPED.lock().unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), stopped).await.expect("the job was stopped");
+    // The worker ends here: once the transaction does, the job is due again,
+    // and a worker still polling would rightly start its second run.
+    working.abort();
     blocking.await.unwrap();
     assert_eq!(STUCK_FINISHED.load(Ordering::SeqCst), 0, "the job was stopped");
     let started = STUCK_STARTED.lock().unwrap().unwrap();
