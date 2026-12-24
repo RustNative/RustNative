@@ -339,19 +339,6 @@ fn checked_receiver(call: &mut syn::ExprMethodCall) {
         syn::parse_quote_spanned!(span=> ::rustnative_web::client::rt::Checked(#receiver));
 }
 
-impl Cx<'_> {
-    /// [`checked_receiver`] for a method whose argument has the receiver's
-    /// integer type: `rt::Checked`'s method is generic over it, so an
-    /// unsuffixed literal argument would no longer be inferred from the
-    /// receiver; it is written at `kind` instead.
-    fn checked_receiver_typed(&mut self, call: &mut syn::ExprMethodCall, kind: IntK) {
-        checked_receiver(call);
-        for arg in &mut call.args {
-            *arg = self.literal_slot(arg, kind);
-        }
-    }
-}
-
 /// Arguments of a call, each translated against its expected type, in
 /// written order; the operands are read after the last one is added.
 fn arguments(
@@ -500,20 +487,9 @@ impl Cx<'_> {
     }
 }
 
-/// Whether an iterator chain maps with a closure before it is collected:
-/// `a.iter().map(f).rev()`.
-fn maps_before(mut expr: &syn::Expr) -> bool {
-    loop {
-        match expr {
-            syn::Expr::MethodCall(call) => match call.method.to_string().as_str() {
-                "map" => return true,
-                "collect" => return false,
-                _ => expr = &call.receiver,
-            },
-            syn::Expr::Paren(inner) => expr = &inner.expr,
-            _ => return false,
-        }
-    }
+/// Whether pulling `ty`, an iterator, runs a `map` closure.
+fn runs_a_map(ty: &Ty) -> bool {
+    matches!(ty, Ty::Iter(_, true))
 }
 
 fn result_of(ty: &Ty) -> Ty {
@@ -1363,7 +1339,7 @@ impl Cx<'_> {
             ("IntoIterator", "into_iter") => {
                 let (pre, args, types) = arguments(self, &mut call.args, &[])?;
                 let element = types[0].element().unwrap_or(Ty::Opaque("_".into()));
-                Ok(pre.finish(format!("rn.it({})", args[0]), Ty::Iter(Box::new(element))))
+                Ok(pre.finish(format!("rn.it({})", args[0]), Ty::iter_over(element)))
             }
             ("Into" | "From", "into" | "from") => {
                 let (pre, args, types) = arguments(
@@ -1718,7 +1694,7 @@ impl Cx<'_> {
         // Methods every value has.
         match method {
             "clone" | "to_owned" | "cloned" | "copied"
-                if !matches!(ty, Ty::Iter(_) | Ty::Opt(_)) =>
+                if !matches!(ty, Ty::Iter(..) | Ty::Opt(_)) =>
             {
                 if ty.is_primitive() {
                     done!(r, ty);
@@ -1808,11 +1784,11 @@ impl Cx<'_> {
                 }
                 "split" => {
                     let (args, _) = args!(Ty::Str);
-                    done!(format!("rn.it(rn.split({r}, {}))", args[0]), Ty::Iter(Box::new(Ty::Str)));
+                    done!(format!("rn.it(rn.split({r}, {}))", args[0]), Ty::iter_over(Ty::Str));
                 }
-                "split_whitespace" => done!(format!("rn.it(rn.splitWhitespace({r}))"), Ty::Iter(Box::new(Ty::Str))),
-                "lines" => done!(format!("rn.it(rn.lines({r}))"), Ty::Iter(Box::new(Ty::Str))),
-                "chars" => done!(format!("rn.it([...{r}])"), Ty::Iter(Box::new(Ty::Char))),
+                "split_whitespace" => done!(format!("rn.it(rn.splitWhitespace({r}))"), Ty::iter_over(Ty::Str)),
+                "lines" => done!(format!("rn.it(rn.lines({r}))"), Ty::iter_over(Ty::Str)),
+                "chars" => done!(format!("rn.it([...{r}])"), Ty::iter_over(Ty::Char)),
                 "parse" => {
                     let target = turbofish.first().map(|ty| self.module.read(ty)).or_else(|| match expect {
                         Some(Ty::Res(ok, _)) => Some((**ok).clone()),
@@ -1877,14 +1853,14 @@ impl Cx<'_> {
                     "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem" => {
                         let (args, _) = args!(Ty::Int(kind));
                         if matches!(method, "checked_add" | "checked_sub" | "checked_mul") {
-                            self.checked_receiver_typed(call, kind);
+                            checked_receiver(call);
                         }
                         let operation = method.strip_prefix("checked_").unwrap_or(method);
                         done!(format!("rn.checked(\"{operation}\", {r}, {}, {k})", args[0]), Ty::Opt(Box::new(Ty::Int(kind))));
                     }
                     "saturating_add" | "saturating_sub" | "saturating_mul" => {
                         let (args, _) = args!(Ty::Int(kind));
-                        self.checked_receiver_typed(call, kind);
+                        checked_receiver(call);
                         let operation = method.strip_prefix("saturating_").unwrap_or(method);
                         done!(format!("rn.saturating(\"{operation}\", {r}, {}, {k})", args[0]), Ty::Int(kind));
                     }
@@ -1903,7 +1879,7 @@ impl Cx<'_> {
                             other => other,
                         };
                         let k = self.kind_js(unsigned);
-                        self.checked_receiver_typed(call, kind);
+                        checked_receiver(call);
                         done!(format!("rn.absDiff({r}, {}, {k})", args[0]), Ty::Int(unsigned));
                     }
                     "is_power_of_two" => done!(format!("rn.isPowerOfTwo({r})"), Ty::Bool),
@@ -2042,7 +2018,7 @@ impl Cx<'_> {
                         let js = if method == "cloned" && !inner.is_primitive() { format!("rn.clone({r})") } else { r };
                         done!(js, Ty::Opt(Box::new(inner)));
                     }
-                    "iter" | "into_iter" => done!(format!("rn.it({r} === null ? [] : [{r}])"), Ty::Iter(Box::new(inner))),
+                    "iter" | "into_iter" => done!(format!("rn.it({r} === null ? [] : [{r}])"), Ty::iter_over(inner)),
                     _ => unknown(self, &Ty::Opt(Box::new(inner))),
                 }
             }
@@ -2104,7 +2080,7 @@ impl Cx<'_> {
                 }
             }
             Ty::Vec(element) | Ty::Array(element) => self.vec_method(all, &r, *element, method, turbofish, call, expect, span),
-            Ty::Iter(element) => self.iter_method(all, &r, *element, method, turbofish, call, expect, span),
+            Ty::Iter(element, pulls) => self.iter_method(all, &r, *element, pulls, method, turbofish, call, expect, span),
             Ty::Tuple(_) => unknown(self, &ty),
             Ty::Node => self.node_method(all, &r, method, call, span),
             Ty::Layout | Ty::Container | Ty::Grid | Ty::Constraints | Ty::VirtualList | Ty::A11y | Ty::Visual | Ty::Placement | Ty::Input => {
@@ -2405,21 +2381,22 @@ impl Cx<'_> {
                 if method == "drain" {
                     let taken = self.temp();
                     all.statement(format!("const {taken} = {r}.splice(0);"));
-                    return Ok(all.finish(format!("rn.it({taken})"), Ty::Iter(Box::new(element))));
+                    return Ok(all.finish(format!("rn.it({taken})"), Ty::iter_over(element)));
                 }
                 if method == "iter_mut" {
                     return Ok(all.finish(
                         format!("rn.itMut({r})"),
-                        Ty::Iter(Box::new(Ty::Mut(Box::new(element)))),
+                        Ty::iter_over(Ty::Mut(Box::new(element))),
                     ));
                 }
-                all.finish(format!("rn.it({r})"), Ty::Iter(Box::new(element)))
+                all.finish(format!("rn.it({r})"), Ty::iter_over(element))
             }
             _ => {
                 return self.iter_method(
                     all,
                     &format!("[...{r}]"),
                     element,
+                    false,
                     method,
                     turbofish,
                     call,
@@ -2430,12 +2407,15 @@ impl Cx<'_> {
         })
     }
 
+    /// A method of an iterator over `element`; `pulls`: pulling it runs a
+    /// `map` closure (see [`Ty::Iter`]).
     #[allow(clippy::too_many_arguments, reason = "a method's receiver, name, and call site")]
     fn iter_method(
         &mut self,
         mut all: Seq,
         r: &str,
         element: Ty,
+        pulls: bool,
         method: &str,
         turbofish: &[syn::Type],
         call: &mut syn::ExprMethodCall,
@@ -2445,7 +2425,8 @@ impl Cx<'_> {
         // An iterator is an `rn.It`, pulled lazily as Rust pulls one
         // (L7-F12): `it` reads the receiver as one.
         let it = format!("rn.it({r})");
-        let iter = |ty: Ty| Ty::Iter(Box::new(ty));
+        // An adapter keeps whether pulling it runs a `map` closure.
+        let iter = |ty: Ty| Ty::Iter(Box::new(ty), pulls);
         let mut function = |cx: &mut Self, params: &[Ty], all: &mut Seq| -> R<V> {
             let Some(argument) = call.args.first_mut() else { return Err(()) };
             let value = closure_arg(cx, argument, params)?;
@@ -2454,7 +2435,10 @@ impl Cx<'_> {
         Ok(match method {
             "map" => {
                 let f = function(self, &[element], &mut all)?;
-                all.finish(format!("{it}.map({})", f.js), iter(result_of(&f.ty)))
+                all.finish(
+                    format!("{it}.map({})", f.js),
+                    Ty::Iter(Box::new(result_of(&f.ty)), true),
+                )
             }
             "filter" => {
                 let f = function(self, std::slice::from_ref(&element), &mut all)?;
@@ -2490,24 +2474,31 @@ impl Cx<'_> {
                 all.finish(format!("{it}.{adapter}({})", args[0]), iter(element))
             }
             "chain" => {
-                let (args, _) =
+                let (args, types) =
                     arguments_once(self, &mut all, &mut call.args, &[iter(element.clone())])?;
-                all.finish(format!("{it}.chain({})", args[0]), iter(element))
+                let pulls = pulls || types.first().is_some_and(runs_a_map);
+                all.finish(format!("{it}.chain({})", args[0]), Ty::Iter(Box::new(element), pulls))
             }
             "zip" => {
-                if maps_before(&call.receiver) {
+                if pulls {
                     // Rust's `Zip` of random-access iterators skips the
-                    // longer side's extra item, so a `map` closure there runs
-                    // once fewer than the generic pull order calls it.
+                    // receiver's extra item, so a `map` closure there runs
+                    // once fewer than the generic pull order calls it. The
+                    // type carries the `map`, through bindings, blocks and
+                    // adapters, so no spelling of it reaches `zip`.
                     return self.fail(
                         span,
-                        "a `map` before `zip`",
+                        "a `zip` of an iterator that runs a `map` closure",
                         "`zip` first and map the pairs, or collect the mapped values before zipping",
                     );
                 }
                 let (args, types) = arguments_once(self, &mut all, &mut call.args, &[])?;
                 let other = types[0].element().unwrap_or(Ty::Opaque("_".into()));
-                all.finish(format!("{it}.zip({})", args[0]), iter(Ty::Tuple(vec![element, other])))
+                let pulls = types.first().is_some_and(runs_a_map);
+                all.finish(
+                    format!("{it}.zip({})", args[0]),
+                    Ty::Iter(Box::new(Ty::Tuple(vec![element, other])), pulls),
+                )
             }
             "count" => all.finish(format!("{it}.count()"), USIZE),
             "sum" | "product" => {
@@ -2626,7 +2617,7 @@ impl Cx<'_> {
             _ => {
                 return self.fail(
                     span,
-                    &format!("`.{method}()` on {}", Ty::Iter(Box::new(element))),
+                    &format!("`.{method}()` on {}", Ty::Iter(Box::new(element), pulls)),
                     "not in the subset",
                 );
             }

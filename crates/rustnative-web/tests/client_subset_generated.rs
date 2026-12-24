@@ -203,7 +203,70 @@ fn int(kind: K, depth: u32) -> BoxedStrategy<String> {
                 .boxed(),
         ),
     ];
+    // Operands and arguments whose integer type Rust infers from the
+    // other operand, the receiver or the result: an unsuffixed literal, an
+    // untyped `let`, a block, an `if` (U40 re-review 2, N2).
+    let op = || proptest::sample::select(&["+", "-", "*", "/", "%"][..]);
+    options.extend([
+        (1, (sub(), op(), 0_u8..=50).prop_map(|(a, op, d)| format!("({a} {op} {d})")).boxed()),
+        (
+            1,
+            (sub(), op(), 0_u8..=50)
+                .prop_map(|(a, op, d)| format!("{{ let d = {d}; ({a} {op} d) }}"))
+                .boxed(),
+        ),
+        (
+            1,
+            (sub(), 0_u8..=50, 1_u8..=9)
+                .prop_map(|(a, d, e)| format!("{{ let d = {d}; let e = d % {e}; ({a} + e / 1) }}"))
+                .boxed(),
+        ),
+        (
+            1,
+            (0_u8..=50, 1_u8..=9, 0_u8..=50)
+                .prop_map(move |(a, b, c)| format!("{{ let y: {name} = {a} % {b} / 1 + {c}; y }}"))
+                .boxed(),
+        ),
+        (
+            1,
+            (sub(), 0_u8..=50)
+                .prop_map(|(a, d)| format!("{{ let d = {d}; ({a}).saturating_sub(d) }}"))
+                .boxed(),
+        ),
+        (
+            1,
+            (sub(), bool_(depth - 1), 0_u8..=50, 0_u8..=50)
+                .prop_map(|(a, c, t, e)| {
+                    format!("{a}.saturating_add(if {c} {{ {t} }} else {{ {e} }})")
+                })
+                .boxed(),
+        ),
+        (
+            1,
+            (sub(), 0_u8..=50, sub())
+                .prop_map(|(a, d, b)| format!("{a}.checked_sub({{ {d} }}).unwrap_or({b})"))
+                .boxed(),
+        ),
+        (
+            1,
+            (sub(), 0_u8..=50, sub())
+                .prop_map(|(a, d, b)| {
+                    format!("{{ let t = (1, {d}); ({a}).checked_mul(t.1).unwrap_or({b}) }}")
+                })
+                .boxed(),
+        ),
+    ]);
+    if !kind.signed() {
+        options.push((
+            1,
+            (sub(), 0_u8..=50).prop_map(|(a, d)| format!("{a}.abs_diff({{ {d} }})")).boxed(),
+        ));
+    }
     if kind.signed() {
+        options.push((
+            1,
+            (sub(), 1_u8..=50).prop_map(|(a, d)| format!("{{ let d = -{d}; ({a} * d) }}")).boxed(),
+        ));
         options.push((1, sub().prop_map(|a| format!("(-{a})")).boxed()));
         options.push((1, sub().prop_map(|a| format!("{a}.abs()")).boxed()));
         options.push((1, (sub(), sub()).prop_map(|(a, b)| format!("{a}.rem_euclid({b})")).boxed()));
@@ -283,6 +346,14 @@ fn int(kind: K, depth: u32) -> BoxedStrategy<String> {
                 "v.iter().filter_map(|e| if *e > 0 { Some(e % 4) } else { None }).sum::<i32>()",
                 "{ let mut seen = 0i32; let any = v.iter().map(|e| { seen += 1; *e }).any(|e| e < 0); if any { seen } else { -seen } }",
                 "v.iter().enumerate().rev().map(|(i, e)| (i as i32) * 10 + e % 10).fold(0i32, |acc, e| acc % 1000 * 7 + e)",
+                // Iterators bound before `zip`, through a `let`, a block,
+                // `enumerate` and a `for` loop; a `map` on the argument's
+                // side (U40 re-review 2, N3).
+                "{ let mut hits = 0i32; let m = v.iter().filter(|e| { hits += 1; **e > 0 }); let k = m.zip(w.v.iter()).count() as i32; k * 100 + hits }",
+                "{ let mut hits = 0i32; let k = { v.iter().filter(|e| { hits += 1; **e != 0 }) }.zip(w.v.iter()).count() as i32; k * 100 + hits }",
+                "{ let m = v.iter().enumerate(); m.zip(w.v.iter()).map(|((i, x2), y2)| i as i32 + x2 % 10 - y2 % 10).sum::<i32>() }",
+                "{ let mut t = 0i32; let m = w.v.iter().rev(); for (x2, y2) in v.iter().zip(m) { t = (t + x2 % 10 - y2 % 10) % 1000; } t }",
+                "{ let mut hits = 0i32; let m = w.v.iter().map(|e| { hits += 1; e % 10 }); let k: i32 = v.iter().zip(m).map(|(x2, y2)| x2 % 10 + y2).sum(); k * 100 + hits }",
             ] {
                 options.push((1, Just(chain.to_owned()).boxed()));
             }

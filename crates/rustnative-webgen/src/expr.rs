@@ -34,10 +34,12 @@ fn bare(mut expr: &syn::Expr) -> &syn::Expr {
     expr
 }
 
-fn rt_call(name: &str, span: Span, args: &[&syn::Expr]) -> syn::Expr {
+/// `rt::name::<kind>(args)`: the operator's integer type is named, so Rust
+/// infers each operand from it as it does for the operator.
+fn rt_call(name: &str, kind: &syn::Type, span: Span, args: &[&syn::Expr]) -> syn::Expr {
     let name = syn::Ident::new(name, span);
     let args = args.iter().map(|arg| bare(arg));
-    syn::parse_quote_spanned!(span=> ::rustnative_web::client::rt::#name(#(#args),*))
+    syn::parse_quote_spanned!(span=> ::rustnative_web::client::rt::#name::<#kind>(#(#args),*))
 }
 
 /// Flattens statements and a value: `pre` then `js`.
@@ -61,30 +63,12 @@ impl Cx<'_> {
         text.trim_end().to_owned()
     }
 
-    /// An unsuffixed integer literal operand, as a placeholder whose type
-    /// suffix is written once the function's integer kinds are resolved
-    /// (the checked-arithmetic functions take references too, so a bare
-    /// literal would not infer); any other operand as written.
-    pub fn literal_slot(&mut self, operand: &syn::Expr, kind: IntK) -> syn::Expr {
-        let digits = match operand {
-            syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(int), .. })
-                if int.suffix().is_empty() =>
-            {
-                int.base10_digits().to_owned()
-            }
-            syn::Expr::Unary(syn::ExprUnary { op: syn::UnOp::Neg(_), expr, .. }) => match &**expr {
-                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(int), .. })
-                    if int.suffix().is_empty() =>
-                {
-                    format!("-{}", int.base10_digits())
-                }
-                _ => return operand.clone(),
-            },
-            syn::Expr::Paren(inner) => return self.literal_slot(&inner.expr, kind),
-            _ => return operand.clone(),
-        };
-        self.lits.push((digits, kind));
-        let name = syn::Ident::new(&format!("__rn_lit_{}", self.lits.len() - 1), operand.span());
+    /// An integer kind as a Rust type: a placeholder the function's
+    /// resolved kind replaces when it ends, as a literal's kind may be
+    /// decided by later use.
+    pub fn kind_type(&mut self, kind: IntK, span: Span) -> syn::Type {
+        self.kinds.push(kind);
+        let name = syn::Ident::new(&format!("__rn_int_{}", self.kinds.len() - 1), span);
         syn::parse_quote!(#name)
     }
 
@@ -396,7 +380,7 @@ impl Cx<'_> {
         if !mut_allowed(&value.ty) {
             return self.fail(
                 expr.span(),
-                &described(&value.ty),
+                &described_mut(&value.ty),
                 "a `&mut` is passed to a function, bound to a variable, or yielded by `iter_mut`; it is not stored",
             );
         }
@@ -724,7 +708,7 @@ impl Cx<'_> {
             syn::Expr::Cast(_) => self.cast(expr),
             syn::Expr::Range(range) => {
                 let kind = match expect {
-                    Some(Ty::Iter(inner)) | Some(Ty::Vec(inner)) => match **inner {
+                    Some(Ty::Iter(inner, _)) | Some(Ty::Vec(inner)) => match **inner {
                         Ty::Int(kind) => kind,
                         _ => self.fresh_int(),
                     },
@@ -748,7 +732,7 @@ impl Cx<'_> {
                 let inclusive = matches!(range.limits, syn::RangeLimits::Closed(_));
                 let _ = kind;
                 let js = format!("rn.range({}, {}, {inclusive})", seq.get(start), seq.get(end));
-                Ok(seq.finish(js, Ty::Iter(Box::new(Ty::Int(kind)))))
+                Ok(seq.finish(js, Ty::iter_over(Ty::Int(kind))))
             }
             syn::Expr::Let(_) => self.fail(span, "`let` outside an `if` or `while` condition", "bind with `let` in a statement"),
             syn::Expr::Try(_) => self.fail(span, "the `?` operator", "match on the `Option` or `Result`"),
@@ -968,8 +952,8 @@ impl Cx<'_> {
                     Ty::Int(kind) => {
                         let kind_js = self.kind_js(kind);
                         let operand = (*unary.expr).clone();
-                        let operand = self.literal_slot(&operand, kind);
-                        *expr = rt_call("neg", span, &[&operand]);
+                        let kind_ty = self.kind_type(kind, span);
+                        *expr = rt_call("neg", &kind_ty, span, &[&operand]);
                         Ok(value.map(|js| format!("rn.neg({js}, {kind_js})")))
                     }
                     Ty::Float(_) => Ok(value.map(|js| format!("(-{})", paren(js)))),
@@ -1043,9 +1027,10 @@ impl Cx<'_> {
                 // The Rust keeps that order too: the right side into a
                 // local first.
                 let left = (*binary.left).clone();
-                let rhs = self.literal_slot(&binary.right, *kind);
+                let rhs = (*binary.right).clone();
                 let local = syn::Ident::new("__rn_rhs", span);
-                let call = rt_call(name, span, &[&left, &syn::parse_quote!(#local)]);
+                let kind_ty = self.kind_type(*kind, span);
+                let call = rt_call(name, &kind_ty, span, &[&left, &syn::parse_quote!(#local)]);
                 *expr = syn::parse_quote_spanned!(span=> { let #local = #rhs; #left = #call; });
             } else if !(matches!(ty, Ty::Float(_)) || ty == Ty::Str && name == "add") {
                 return self.fail(
@@ -1094,11 +1079,9 @@ impl Cx<'_> {
             return match &ty {
                 Ty::Int(kind) => {
                     let js = format!("rn.{name}({a}, {b}, {})", self.kind_js(*kind));
-                    let (l, r) = (
-                        self.literal_slot(&binary.left, *kind),
-                        self.literal_slot(&binary.right, *kind),
-                    );
-                    *expr = rt_call(name, span, &[&l, &r]);
+                    let (l, r) = ((*binary.left).clone(), (*binary.right).clone());
+                    let kind_ty = self.kind_type(*kind, span);
+                    *expr = rt_call(name, &kind_ty, span, &[&l, &r]);
                     Ok(pre.map(|_| js).typed(Ty::Int(*kind)))
                 }
                 Ty::Float(f32) => {
@@ -1494,7 +1477,7 @@ impl Cx<'_> {
                         let place = place.clone();
                         iterable
                             .map(|_| format!("rn.itMut({place})"))
-                            .typed(Ty::Iter(Box::new(Ty::Mut(element))))
+                            .typed(Ty::iter_over(Ty::Mut(element)))
                     }
                     _ => iterable,
                 };
@@ -1765,16 +1748,48 @@ fn tail_macro(block: &mut syn::Block) {
 /// Whether a value read from `expr` may be a place's own object: a
 /// variable, a field, an element, `*r`, or what a method returns
 /// (`o`, unwrapped). Any other expression makes a new value.
-/// A type as the subject of a refusal: "a `Vec<&mut i32>`", "an
-/// `Option<()>`", or the description itself ("an iterator over ..").
+/// A type as the subject of a refusal: "an `Option<()>`", "a `u8`", "an
+/// `f64`", or the description itself ("an iterator over ..").
 fn described(ty: &Ty) -> String {
     let text = ty.to_string();
     if text.starts_with("a ") || text.starts_with("an ") {
-        text
-    } else if text.starts_with(['A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u']) {
-        format!("an `{text}`")
-    } else {
-        format!("a `{text}`")
+        return text;
+    }
+    // By sound: "an `i32`", "an `f64`", "a `u8`", "a `usize`".
+    let mut chars = text.chars();
+    let first = chars.next().unwrap_or('_');
+    let vowel = matches!(first, 'A' | 'E' | 'I' | 'O' | 'a' | 'e' | 'i' | 'o')
+        || (first == 'f' && chars.next().is_some_and(|second| second.is_ascii_digit()));
+    if vowel { format!("an `{text}`") } else { format!("a `{text}`") }
+}
+
+/// A value holding a `&mut` as the subject of a refusal: "a `&mut i32`",
+/// "a `Vec` holding a `&mut i32`". The rest of the type is not written, as
+/// the types the translator reads a shared `&` through do not keep it.
+fn described_mut(ty: &Ty) -> String {
+    fn held(ty: &Ty) -> Option<&Ty> {
+        match ty {
+            Ty::Mut(_) => Some(ty),
+            Ty::Vec(inner) | Ty::Array(inner) | Ty::Opt(inner) | Ty::Iter(inner, _) => held(inner),
+            Ty::Res(ok, err) => held(ok).or_else(|| held(err)),
+            Ty::Tuple(items) => items.iter().find_map(held),
+            Ty::Fn(params, output) => params.iter().find_map(held).or_else(|| held(output)),
+            _ => None,
+        }
+    }
+    let shape = match ty {
+        Ty::Vec(_) => "a `Vec`",
+        Ty::Array(_) => "an array",
+        Ty::Opt(_) => "an `Option`",
+        Ty::Res(..) => "a `Result`",
+        Ty::Tuple(_) => "a tuple",
+        Ty::Iter(..) => "an iterator",
+        Ty::Fn(..) => "a function",
+        _ => return described(ty),
+    };
+    match held(ty) {
+        Some(inner) => format!("{shape} holding {}", described(inner)),
+        None => described(ty),
     }
 }
 
@@ -1825,7 +1840,7 @@ pub fn mut_allowed(ty: &Ty) -> bool {
     fn none(ty: &Ty) -> bool {
         match ty {
             Ty::Mut(_) => false,
-            Ty::Vec(inner) | Ty::Array(inner) | Ty::Opt(inner) | Ty::Iter(inner) => none(inner),
+            Ty::Vec(inner) | Ty::Array(inner) | Ty::Opt(inner) | Ty::Iter(inner, _) => none(inner),
             // A function may take a `&mut`; it is called with a cell.
             Ty::Fn(params, output) => params.iter().all(item) && none(output),
             Ty::Res(ok, err) => none(ok) && none(err),
@@ -1843,7 +1858,7 @@ pub fn mut_allowed(ty: &Ty) -> bool {
     match ty {
         Ty::Opt(inner) => item(inner),
         // `iter_mut()`, and its `enumerate()` and `zip(..)`.
-        Ty::Iter(inner) => match &**inner {
+        Ty::Iter(inner, _) => match &**inner {
             Ty::Tuple(items) => items.iter().all(item),
             other => item(other),
         },

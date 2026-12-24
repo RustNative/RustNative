@@ -1511,8 +1511,8 @@ pub mod rt {
         }
     }
 
-    /// An integer operand: the integer, or a reference to one (an iterator's
-    /// item, a pattern's binding), as Rust's operators accept both.
+    /// An integer the type of which is known: a receiver (`Checked(x)`) or
+    /// a cast's source, the integer or a reference to one.
     pub trait Value {
         /// The integer type.
         type Int: Int;
@@ -1530,22 +1530,46 @@ pub mod rt {
     }
     value!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
+    /// An operand of an operator: the integer, or a reference to one (an
+    /// iterator's item, a pattern's binding), as Rust's operators accept
+    /// both. Its integer type is the trait's parameter rather than an
+    /// associated type, so an operand whose type Rust infers (`let step =
+    /// 1; count + step`) is inferred from the other operand or from the
+    /// result, as it is for the operator itself (L7-F12). `#[client]` names
+    /// `T`, the operator's type as the translator resolved it
+    /// (`rt::add::<u8>(a, b)`), so operands nested in operators whose type
+    /// only the result decides (`let y: i64 = 7 % 4 / 1`) agree with it too.
+    pub trait Operand<T: Int> {
+        /// The integer.
+        fn int(self) -> T;
+    }
+
+    macro_rules! operand {
+        ($($type:ty),*) => {$(
+            impl Operand<$type> for $type { fn int(self) -> $type { self } }
+            impl Operand<$type> for &$type { fn int(self) -> $type { *self } }
+            impl Operand<$type> for &&$type { fn int(self) -> $type { **self } }
+            impl Operand<$type> for &mut $type { fn int(self) -> $type { *self } }
+        )*};
+    }
+    operand!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+
     /// `a + b`.
     #[track_caller]
-    pub fn add<A: Value, B: Value<Int = A::Int>>(a: A, b: B) -> A::Int {
-        checked(a.get().checked_add(b.get()), "add")
+    pub fn add<T: Int>(a: impl Operand<T>, b: impl Operand<T>) -> T {
+        checked(a.int().checked_add(b.int()), "add")
     }
 
     /// `a - b`.
     #[track_caller]
-    pub fn sub<A: Value, B: Value<Int = A::Int>>(a: A, b: B) -> A::Int {
-        checked(a.get().checked_sub(b.get()), "subtract")
+    pub fn sub<T: Int>(a: impl Operand<T>, b: impl Operand<T>) -> T {
+        checked(a.int().checked_sub(b.int()), "subtract")
     }
 
     /// `a * b`.
     #[track_caller]
-    pub fn mul<A: Value, B: Value<Int = A::Int>>(a: A, b: B) -> A::Int {
-        checked(a.get().checked_mul(b.get()), "multiply")
+    pub fn mul<T: Int>(a: impl Operand<T>, b: impl Operand<T>) -> T {
+        checked(a.int().checked_mul(b.int()), "multiply")
     }
 
     /// `a / b`, truncated toward zero.
@@ -1555,8 +1579,8 @@ pub mod rt {
     /// `b` is zero, or the quotient overflows.
     #[track_caller]
     #[allow(clippy::panic, reason = "division by zero is the error Rust itself raises")]
-    pub fn div<A: Value, B: Value<Int = A::Int>>(a: A, b: B) -> A::Int {
-        let (a, b) = (a.get(), b.get());
+    pub fn div<T: Int>(a: impl Operand<T>, b: impl Operand<T>) -> T {
+        let (a, b) = (a.int(), b.int());
         match a.checked_div(b) {
             Some(value) if value.is_safe() => value,
             None if a.checked_sub(a).is_some_and(|zero| b == zero) => {
@@ -1573,8 +1597,8 @@ pub mod rt {
     /// `b` is zero.
     #[track_caller]
     #[allow(clippy::panic, reason = "a remainder by zero is the error Rust itself raises")]
-    pub fn rem<A: Value, B: Value<Int = A::Int>>(a: A, b: B) -> A::Int {
-        let (a, b) = (a.get(), b.get());
+    pub fn rem<T: Int>(a: impl Operand<T>, b: impl Operand<T>) -> T {
+        let (a, b) = (a.int(), b.int());
         match a.checked_rem(b) {
             Some(value) => value,
             None if a.checked_sub(a).is_some_and(|zero| b == zero) => {
@@ -1586,8 +1610,8 @@ pub mod rt {
 
     /// `-a`.
     #[track_caller]
-    pub fn neg<A: Value>(a: A) -> A::Int {
-        checked(a.get().checked_neg(), "negate")
+    pub fn neg<T: Int>(a: impl Operand<T>) -> T {
+        checked(a.int().checked_neg(), "negate")
     }
 
     /// The integer methods `#[client]` rewrites to checked ones:
@@ -1613,41 +1637,43 @@ pub mod rt {
         }
 
         /// `a.checked_add(b)`: `None` beyond the type, an overflow beyond
-        /// ±(2⁵³ − 1).
+        /// ±(2⁵³ − 1). `b` has the receiver's type, as for the inherent
+        /// method, so an argument whose type Rust infers (`let step = 1`, a
+        /// block, an `if`) is inferred from the receiver (L7-F12).
         #[track_caller]
-        pub fn checked_add<B: Value<Int = A::Int>>(self, b: B) -> Option<A::Int> {
-            self.0.get().checked_add(b.get()).map(|value| safe(value, "add"))
+        pub fn checked_add(self, b: A::Int) -> Option<A::Int> {
+            self.0.get().checked_add(b).map(|value| safe(value, "add"))
         }
 
         /// `a.checked_sub(b)`, as [`Checked::checked_add`].
         #[track_caller]
-        pub fn checked_sub<B: Value<Int = A::Int>>(self, b: B) -> Option<A::Int> {
-            self.0.get().checked_sub(b.get()).map(|value| safe(value, "subtract"))
+        pub fn checked_sub(self, b: A::Int) -> Option<A::Int> {
+            self.0.get().checked_sub(b).map(|value| safe(value, "subtract"))
         }
 
         /// `a.checked_mul(b)`, as [`Checked::checked_add`].
         #[track_caller]
-        pub fn checked_mul<B: Value<Int = A::Int>>(self, b: B) -> Option<A::Int> {
-            self.0.get().checked_mul(b.get()).map(|value| safe(value, "multiply"))
+        pub fn checked_mul(self, b: A::Int) -> Option<A::Int> {
+            self.0.get().checked_mul(b).map(|value| safe(value, "multiply"))
         }
 
         /// `a.saturating_add(b)`: saturating at the type's bounds, an
         /// overflow beyond ±(2⁵³ − 1).
         #[track_caller]
-        pub fn saturating_add<B: Value<Int = A::Int>>(self, b: B) -> A::Int {
-            safe(self.0.get().saturating_add(b.get()), "add")
+        pub fn saturating_add(self, b: A::Int) -> A::Int {
+            safe(self.0.get().saturating_add(b), "add")
         }
 
         /// `a.saturating_sub(b)`, as [`Checked::saturating_add`].
         #[track_caller]
-        pub fn saturating_sub<B: Value<Int = A::Int>>(self, b: B) -> A::Int {
-            safe(self.0.get().saturating_sub(b.get()), "subtract")
+        pub fn saturating_sub(self, b: A::Int) -> A::Int {
+            safe(self.0.get().saturating_sub(b), "subtract")
         }
 
         /// `a.saturating_mul(b)`, as [`Checked::saturating_add`].
         #[track_caller]
-        pub fn saturating_mul<B: Value<Int = A::Int>>(self, b: B) -> A::Int {
-            safe(self.0.get().saturating_mul(b.get()), "multiply")
+        pub fn saturating_mul(self, b: A::Int) -> A::Int {
+            safe(self.0.get().saturating_mul(b), "multiply")
         }
     }
 
@@ -1678,8 +1704,8 @@ pub mod rt {
         /// `a.abs_diff(b)`: an overflow beyond ±(2⁵³ − 1) (L7-F12).
         #[track_caller]
         #[must_use]
-        pub fn abs_diff<B: Value<Int = A::Int>>(self, b: B) -> <A::Int as AbsDiff>::Output {
-            safe(AbsDiff::abs_diff(self.0.get(), b.get()), "subtract")
+        pub fn abs_diff(self, b: A::Int) -> <A::Int as AbsDiff>::Output {
+            safe(AbsDiff::abs_diff(self.0.get(), b), "subtract")
         }
     }
 
@@ -1701,19 +1727,19 @@ pub mod rt {
         #[track_caller]
         pub fn sum<S: Cast>(self) -> S
         where
-            I::Item: Value<Int = S>,
+            I::Item: Operand<S>,
         {
-            self.0.fold(S::narrow(0), |total, item| checked(total.checked_add(item.get()), "add"))
+            self.0.fold(S::narrow(0), |total, item| checked(total.checked_add(item.int()), "add"))
         }
 
         /// `iterator.product()` of integers.
         #[track_caller]
         pub fn product<S: Cast>(self) -> S
         where
-            I::Item: Value<Int = S>,
+            I::Item: Operand<S>,
         {
             self.0.fold(S::narrow(1), |total, item| {
-                checked(total.checked_mul(item.get()), "multiply")
+                checked(total.checked_mul(item.int()), "multiply")
             })
         }
     }

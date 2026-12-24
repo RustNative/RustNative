@@ -75,7 +75,7 @@ pub const ORDER_REFUSAL: &str = "the subset orders numbers, strings, characters,
 pub fn orderable(ty: &Ty) -> bool {
     match ty {
         Ty::Int(_) | Ty::Float(_) | Ty::Str | Ty::Char | Ty::Bool => true,
-        Ty::Vec(inner) | Ty::Array(inner) | Ty::Iter(inner) | Ty::Opt(inner) => orderable(inner),
+        Ty::Vec(inner) | Ty::Array(inner) | Ty::Iter(inner, _) | Ty::Opt(inner) => orderable(inner),
         Ty::Tuple(items) => items.iter().all(orderable),
         _ => false,
     }
@@ -251,8 +251,9 @@ pub struct Cx<'a> {
     pub break_target: Option<Option<String>>,
     /// The type a value-`break` gave.
     pub break_ty: Option<Ty>,
-    /// Integer literals in rewritten arithmetic, with their kinds.
-    pub lits: Vec<(String, IntK)>,
+    /// The integer kinds rewritten arithmetic names (`rt::add::<K>`), by
+    /// placeholder index.
+    pub kinds: Vec<IntK>,
     /// The `move` closures being translated, innermost last: the scope
     /// depth each starts at, and the outer bindings it reads (L7-F21).
     pub moves: std::cell::RefCell<Vec<(usize, Vec<Binding>)>>,
@@ -280,7 +281,7 @@ impl<'a> Cx<'a> {
             self_ty: None,
             break_target: None,
             break_ty: None,
-            lits: Vec::new(),
+            kinds: Vec::new(),
             moves: std::cell::RefCell::new(Vec::new()),
         }
     }
@@ -424,6 +425,9 @@ impl<'a> Cx<'a> {
             (Ty::Array(x), Ty::Vec(y) | Ty::Array(y)) => Ty::Array(Box::new(self.unify(x, y))),
             (Ty::Mut(x), Ty::Mut(y)) => Ty::Mut(Box::new(self.unify(x, y))),
             (Ty::Opt(x), Ty::Opt(y)) => Ty::Opt(Box::new(self.unify(x, y))),
+            (Ty::Iter(x, x_pulls), Ty::Iter(y, y_pulls)) => {
+                Ty::Iter(Box::new(self.unify(x, y)), *x_pulls || *y_pulls)
+            }
             (Ty::Opaque(_), other) | (other, Ty::Opaque(_)) => other.clone(),
             (a, _) => a.clone(),
         }
@@ -805,71 +809,58 @@ fn signature(sig: &syn::Signature, local: &dyn Fn(&str) -> bool) -> FnSig {
     FnSig { params, ret, receiver }
 }
 
-/// Writes resolved literals in place of their placeholders.
-struct Literals<'a>(&'a [String]);
+/// Writes resolved integer kinds in place of their placeholders.
+struct Kinds<'a>(&'a [&'static str]);
 
-impl syn::visit_mut::VisitMut for Literals<'_> {
-    fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
-        if let syn::Expr::Path(path) = expr {
-            if let Some(index) = path.path.get_ident().and_then(|ident| {
-                ident
-                    .to_string()
-                    .strip_prefix("__rn_lit_")
-                    .and_then(|index| index.parse::<usize>().ok())
-            }) {
-                if let Some(literal) = self.0.get(index) {
-                    let span = path.span();
-                    if let Ok(parsed) = syn::parse_str::<syn::Expr>(literal) {
-                        *expr = syn::parse_quote_spanned!(span=> #parsed);
-                        return;
+impl Kinds<'_> {
+    /// The kind a placeholder identifier stands for.
+    fn kind(&self, ident: &proc_macro2::Ident) -> Option<&'static str> {
+        let index = ident.to_string().strip_prefix("__rn_int_")?.parse::<usize>().ok()?;
+        self.0.get(index).copied()
+    }
+
+    fn tokens(&self, tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+        tokens
+            .into_iter()
+            .map(|token| match token {
+                proc_macro2::TokenTree::Ident(ident) => match self.kind(&ident) {
+                    Some(kind) => {
+                        proc_macro2::TokenTree::Ident(proc_macro2::Ident::new(kind, ident.span()))
                     }
+                    None => proc_macro2::TokenTree::Ident(ident),
+                },
+                proc_macro2::TokenTree::Group(group) => {
+                    let mut inner =
+                        proc_macro2::Group::new(group.delimiter(), self.tokens(group.stream()));
+                    inner.set_span(group.span());
+                    proc_macro2::TokenTree::Group(inner)
                 }
+                other => other,
+            })
+            .collect()
+    }
+}
+
+impl syn::visit_mut::VisitMut for Kinds<'_> {
+    fn visit_type_mut(&mut self, ty: &mut syn::Type) {
+        let kind = match &*ty {
+            syn::Type::Path(path) if path.qself.is_none() => {
+                path.path.get_ident().and_then(|ident| self.kind(ident))
             }
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            let kind = syn::Ident::new(kind, ty.span());
+            *ty = syn::parse_quote!(#kind);
+            return;
         }
-        syn::visit_mut::visit_expr_mut(self, expr);
+        syn::visit_mut::visit_type_mut(self, ty);
     }
 
     // An operand inside a macro's arguments (`format!("{}", n + 1)`) is a
     // placeholder in its tokens.
     fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
         mac.tokens = self.tokens(std::mem::take(&mut mac.tokens));
-    }
-}
-
-impl Literals<'_> {
-    fn tokens(&self, tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
-        tokens
-            .into_iter()
-            .flat_map(|token| -> Vec<proc_macro2::TokenTree> {
-                match token {
-                    proc_macro2::TokenTree::Ident(ident) => {
-                        let literal = ident
-                            .to_string()
-                            .strip_prefix("__rn_lit_")
-                            .and_then(|index| index.parse::<usize>().ok())
-                            .and_then(|index| self.0.get(index))
-                            .and_then(|literal| literal.parse::<proc_macro2::TokenStream>().ok());
-                        match literal {
-                            Some(literal) => literal
-                                .into_iter()
-                                .map(|mut token| {
-                                    token.set_span(ident.span());
-                                    token
-                                })
-                                .collect(),
-                            None => vec![proc_macro2::TokenTree::Ident(ident)],
-                        }
-                    }
-                    proc_macro2::TokenTree::Group(group) => {
-                        let mut inner =
-                            proc_macro2::Group::new(group.delimiter(), self.tokens(group.stream()));
-                        inner.set_span(group.span());
-                        vec![proc_macro2::TokenTree::Group(inner)]
-                    }
-                    other => vec![other],
-                }
-            })
-            .collect()
     }
 }
 
@@ -946,12 +937,8 @@ fn function(
     let ret = cx.ret.clone();
     cx.body(&mut function.block, &ret);
     cx.w.close("}");
-    let literals: Vec<String> = cx
-        .lits
-        .iter()
-        .map(|(digits, kind)| format!("{digits}{}", cx.resolve(*kind).name()))
-        .collect();
-    syn::visit_mut::VisitMut::visit_block_mut(&mut Literals(&literals), &mut function.block);
+    let kinds: Vec<&'static str> = cx.kinds.iter().map(|kind| cx.resolve(*kind).name()).collect();
+    syn::visit_mut::VisitMut::visit_block_mut(&mut Kinds(&kinds), &mut function.block);
     let (written, mut refusals) = cx.finish();
     out.append(written);
     errors.append(&mut refusals);
@@ -1080,7 +1067,11 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
             syn::Item::Const(item) => {
                 let mut cx = Cx::new(&info, &mut css, &mut tokens, &mut server_fns);
                 let ty = info.read(&item.ty);
-                match cx.expr(&mut item.expr, Some(&ty)) {
+                // The Rust stays as written: a constant is evaluated when
+                // it compiles, where an overflow is already an error, and a
+                // checked `rt::` call is not `const`.
+                let mut expr = item.expr.clone();
+                match cx.expr(&mut expr, Some(&ty)) {
                     Ok(value) if !value.has_statements() => {
                         let line =
                             format!("const {} = {};", ident(&item.ident.to_string()), value.js);

@@ -85,7 +85,10 @@ the 64-bit types (`i64`, `u64`, `isize`, `usize`) must stay within
 ±(2⁵³ − 1), the range a JavaScript number holds exactly; beyond it is an
 overflow, in Rust as well, so the two never disagree. Division truncates
 toward zero; `%` keeps the dividend's sign; `as` wraps and saturates as Rust
-does.
+does. Rust infers an operand's or argument's integer type as it does without
+the translator — an unsuffixed literal, an untyped `let`, a block or an `if`
+takes the type of the other operand, the receiver of `checked_*`,
+`saturating_*` and `abs_diff`, or the result.
 
 **Formatting.** `format!`, `println!` and the other print macros, with
 width, fill, alignment, sign, `#`, zero padding, precision (rounded half to
@@ -228,7 +231,7 @@ forward.
 | `unwrap` and `expect` of a `Result` whose error is not a string, number, `char`, `bool`, `()` or parse error | the panic message writes the error with `{:?}`; match on the `Result` |
 | a `sort_by_key` key function or `sort_by` comparator that assigns or pushes | the browser's sort calls it a different number of times, on other elements, than Rust's; use `sort_by_cached_key`, or record outside the sort |
 | `.clone()` of an iterator | an iterator is pulled once; collect it, or build it twice |
-| a `map` before `zip` (`a.iter().map(f).zip(b)`) | Rust's `Zip` of two random-access iterators does not pull the longer side's extra item, so `f` runs once fewer than the generic order calls it; `zip` first and map the pairs |
+| `zip` on an iterator that runs a `map` closure — `a.iter().map(f).zip(b)`, or the mapped iterator bound to a variable, returned from a block, or adapted (`enumerate`, `rev`, `skip`, ..) before `zip` | Rust's `Zip` of two random-access iterators does not pull the receiver's extra item, so `f` runs once fewer than the generic order calls it; `zip` first and map the pairs. The `map` is part of the iterator's type, so the refusal also covers the cases where Rust's count happens to agree (`chars().map(f)`, `map(f).skip(1)`); a `map` on `zip`'s argument is in the subset |
 | a `&mut` passed to a closure or function value whose parameter types the translator does not know | the call must know the parameter is `&mut T` to pass the place; type the closure's parameter |
 | byte string and C string literals | client data is text and numbers (`b'0'` is a `u8`) |
 | a `move` closure capturing a loop's borrowed element | the closure takes copies of what it captures; copy the element into a variable first |
@@ -300,16 +303,21 @@ refused, or mean what Rust means where it did not before:
   cannot write with `{:?}` is refused; `match` on it. `.clone()` of an
   iterator is refused, and so is a `sort_by_key` key function or `sort_by`
   comparator that assigns or pushes (count calls with `sort_by_cached_key`,
-  which calls its key once per element). A `map` before `zip` is refused
-  (`zip` first, then map the pairs).
+  which calls its key once per element). `zip` on an iterator that runs a
+  `map` closure is refused, however the iterator reaches it (`zip` first,
+  then map the pairs). A `&mut` passed to a closure or function value whose
+  parameter types the translator does not know (an untyped closure that
+  forwards to a `&mut` function) is refused; type its parameter.
 - **Accepted now.** A short-circuiting consumer after a closure adapter
   (`.map(f).find(g)`, `.filter(f).take(n)`), which was refused while
   iterators were eager; `&mut` parameters, `&mut self` methods that assign
   `*self`, `get_mut`, `iter_mut` over any element type, and with
   `enumerate()` and `zip(..)` in a `for` pattern or closure (a collection of
   those items is still refused); closures and `fn` values with a typed
-  `&mut` parameter; `checked_*`/`saturating_*`/`abs_diff` with an
-  unsuffixed literal argument on any integer type; `b'0'`.
+  `&mut` parameter; operands and `checked_*`/`saturating_*`/`abs_diff`
+  arguments whose integer type Rust infers (an unsuffixed literal, an
+  untyped `let`, a block, an `if`, a `match`, a closure call, a tuple
+  field) on any integer type; `b'0'`.
 - **Different results, now Rust's.** A `&mut` argument writes back to the
   caller; a `Copy` struct, array or tuple read from a place is a copy; a
   local named like a module function no longer throws a `ReferenceError`;

@@ -59,7 +59,7 @@ fn the_subset_accepts_ordinary_client_logic() {
 }
 
 #[test]
-fn a_literal_inside_a_macros_arguments_gets_its_type() {
+fn an_operator_inside_a_macros_arguments_names_its_type() {
     let module = quote! {
         mod sample {
             use rustnative_core::{Event, Node};
@@ -77,8 +77,8 @@ fn a_literal_inside_a_macros_arguments_gets_its_type() {
     let mut module: syn::ItemMod = syn::parse2(module).unwrap();
     rustnative_webgen::translate(&mut module).unwrap();
     let rust = quote!(#module).to_string();
-    assert!(!rust.contains("__rn_lit"), "{rust}");
-    assert!(rust.contains("1usize") || rust.contains("1_usize"), "{rust}");
+    assert!(!rust.contains("__rn_int"), "{rust}");
+    assert!(rust.contains("add :: < usize >"), "{rust}");
 }
 
 #[test]
@@ -345,13 +345,87 @@ fn a_move_closure_capturing_a_borrowed_element_is_refused() {
 }
 
 #[test]
-fn a_map_before_zip_is_refused() {
-    // U40 re-review N3: Rust's `Zip` of random-access iterators skips the
-    // longer side's extra item, so the `map` closure runs once fewer.
+fn a_zip_of_an_iterator_that_runs_a_map_closure_is_refused_however_it_arrives() {
+    // U40 re-review N3 and re-review 2: Rust's `Zip` of random-access
+    // iterators skips the receiver's extra item, so its `map` closure runs
+    // once fewer. The `map` is in the iterator's type, so a binding, a
+    // block, an adapter after it, or a `for` loop does not hide it.
+    let zipped = "a `zip` of an iterator that runs a `map` closure";
     refused(
         quote! { let _ = (&event, &fx); let b = vec![1]; let _n = self.items.iter().map(|x| x * 2).zip(b.iter()).count(); },
-        "a `map` before `zip`",
+        zipped,
     );
+    refused(
+        quote! { let _ = (&event, &fx); let b = vec![1]; let m = self.items.iter().map(|x| x * 2); let _n = m.zip(b.iter()).count(); },
+        zipped,
+    );
+    refused(
+        quote! { let _ = (&event, &fx); let b = vec![1]; let m = self.items.iter().map(|x| x * 2).enumerate(); let _n = m.zip(b.iter()).count(); },
+        zipped,
+    );
+    refused(
+        quote! { let _ = (&event, &fx); let b = vec![1]; let m = self.items.iter().map(|x| x * 2); for (x, y) in m.zip(b.iter()) { self.count += x + y; } },
+        zipped,
+    );
+    refused(
+        quote! { let _ = (&event, &fx); let b = vec![1]; let _n = { self.items.iter().map(|x| x * 2) }.zip(b.iter()).count(); },
+        zipped,
+    );
+    refused(
+        quote! { let _ = (&event, &fx); let b = vec![1]; let m = self.items.iter().map(|x| x * 2).rev().skip(1); let _n = m.zip(b.iter()).count(); },
+        zipped,
+    );
+    refused(
+        quote! { let _ = (&event, &fx); let b = vec![1]; let m = b.iter().map(|x| x * 2); let _n = self.items.iter().zip(m).zip(b.iter()).count(); },
+        zipped,
+    );
+    // A `map` on the argument's side, and a `filter` before `zip`, run their
+    // closures as Rust does.
+    let errors = refusals(quote! {
+        let _ = (&event, &fx);
+        let b = vec![1];
+        let m = b.iter().map(|x| x * 2);
+        let _n = self.items.iter().zip(m).count();
+        let f = self.items.iter().filter(|x| **x > 0);
+        let _k = f.zip(b.iter()).count();
+        let _j = self.items.iter().zip(b.iter()).map(|(x, y)| x + y).count();
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn arithmetic_names_its_integer_type_so_rust_infers_untyped_operands() {
+    // U40 re-review 2, N2: the checked functions were generic over their
+    // operands, so an operand whose type Rust infers (`let step = 1`) fell
+    // back to `i32`. The rewritten Rust names the type the translator
+    // resolved, and `Checked`'s methods take the receiver's type.
+    let module = quote! {
+        mod sample {
+            use rustnative_core::{Event, Node};
+            use rustnative_web::Effects;
+            #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+            pub struct State { pub small: u8, pub big: i64 }
+            impl State {
+                pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) {
+                    let step = 1;
+                    self.small = self.small.saturating_sub(step);
+                    let d = 3;
+                    let e = d % 2;
+                    self.big = self.big + e / 1;
+                    self.small = self.small.checked_add(if self.big > 0 { 1 } else { 2 }).unwrap_or(0);
+                }
+                pub fn view(&self) -> Node { Node::label("x", "x") }
+            }
+        }
+    };
+    let mut module: syn::ItemMod = syn::parse2(module).unwrap();
+    rustnative_webgen::translate(&mut module).unwrap();
+    let rust = quote!(#module).to_string();
+    assert!(!rust.contains("__rn_int"), "{rust}");
+    assert!(rust.contains("rem :: < i64 >"), "{rust}");
+    assert!(rust.contains("div :: < i64 >"), "{rust}");
+    assert!(rust.contains("add :: < i64 >"), "{rust}");
+    assert!(rust.contains(". saturating_sub (step)"), "{rust}");
 }
 
 #[test]

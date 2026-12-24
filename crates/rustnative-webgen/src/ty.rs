@@ -84,8 +84,13 @@ pub enum Ty {
     Tuple(Vec<Ty>),
     /// A struct or enum defined in the client module.
     Adt(String),
-    /// A value computed eagerly as a JavaScript array: an iterator.
-    Iter(Box<Ty>),
+    /// An iterator, pulled lazily as Rust pulls one (an `rn.It`), and
+    /// whether pulling it runs a `map` closure. Rust's `Zip` of
+    /// random-access sides skips the receiver's extra pull, so its closure
+    /// runs once fewer than the order every other adapter pulls in; `zip`
+    /// refuses such a receiver however it arrives (a binding, a block, an
+    /// adapter after the `map`) (L7-F12).
+    Iter(Box<Ty>, bool),
     /// A function value (a closure, a variant constructor, a `fn`): its
     /// parameters, where they are known (empty where not), and its result.
     /// An indirect call lowers its arguments against the parameters, so a
@@ -168,7 +173,7 @@ impl fmt::Display for Ty {
                 write!(f, "({})", items.join(", "))
             }
             Self::Adt(name) | Self::Opaque(name) => f.write_str(name),
-            Self::Iter(inner) => write!(f, "an iterator over {inner}"),
+            Self::Iter(inner, _) => write!(f, "an iterator over {inner}"),
             Self::Fn(_, output) => write!(f, "a function returning {output}"),
             Self::Effects(message) => write!(f, "Effects<{message}>"),
             other => write!(f, "{other:?}"),
@@ -177,6 +182,11 @@ impl fmt::Display for Ty {
 }
 
 impl Ty {
+    /// An iterator over `item` whose pulls run no `map` closure.
+    pub fn iter_over(item: Ty) -> Self {
+        Self::Iter(Box::new(item), false)
+    }
+
     pub fn is_numeric(&self) -> bool {
         matches!(self, Self::Int(_) | Self::Float(_))
     }
@@ -187,7 +197,7 @@ impl Ty {
     pub fn collapsing_option(&self, nullable: &dyn Fn(&Ty) -> bool) -> bool {
         match self {
             Self::Opt(inner) => nullable(inner) || inner.collapsing_option(nullable),
-            Self::Vec(inner) | Self::Array(inner) | Self::Iter(inner) | Self::Mut(inner) => {
+            Self::Vec(inner) | Self::Array(inner) | Self::Iter(inner, _) | Self::Mut(inner) => {
                 inner.collapsing_option(nullable)
             }
             Self::Fn(params, output) => {
@@ -240,7 +250,7 @@ impl Ty {
     /// The element type of an iterable.
     pub fn element(&self) -> Option<Ty> {
         match self {
-            Self::Vec(inner) | Self::Array(inner) | Self::Iter(inner) => Some((**inner).clone()),
+            Self::Vec(inner) | Self::Array(inner) | Self::Iter(inner, _) => Some((**inner).clone()),
             Self::Opt(inner) => Some((**inner).clone()),
             Self::Str => Some(Self::Char),
             _ => None,
