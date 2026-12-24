@@ -312,6 +312,86 @@ pub(super) fn a_task_on_another_thread_wakes_the_main_looper(_: &Instrumentation
     });
 }
 
+static YIELDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Waits for an answer from another thread, then yields 1,000 times on the
+/// main thread, counting.
+struct Yielder {
+    started: bool,
+}
+
+impl Component for Yielder {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { started: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("still", "a screen nothing changes")
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if !std::mem::replace(&mut self.started, true) {
+            let (reply, answer) = tokio::sync::oneshot::channel::<()>();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
+                )]
+                let _ = reply.send(());
+            });
+            context.spawn_local(async move {
+                let _answered = answer.await;
+                for _ in 0..1_000 {
+                    YIELDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let mut yielded = false;
+                    std::future::poll_fn(|cx| {
+                        if std::mem::replace(&mut yielded, true) {
+                            std::task::Poll::Ready(())
+                        } else {
+                            cx.waker().wake_by_ref();
+                            std::task::Poll::Pending
+                        }
+                    })
+                    .await;
+                }
+            });
+        }
+        self.view()
+    }
+}
+
+/// R1: a local task that yields 1,000 times, started by a completion on
+/// another thread, finishes on a still screen with no input. Its pumps go
+/// on through the idle handler, and nothing but that handler's own message
+/// wakes the looper: this thread only watches a counter, since anything it
+/// sent to the main thread (`on_main`, `waitForIdleSync`) would wake the
+/// looper itself and hide a stall.
+pub(super) fn a_yielding_task_finishes_on_a_still_screen(_: &Instrumentation) {
+    YIELDS.store(0, std::sync::atomic::Ordering::SeqCst);
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Yielder::new(()),
+            Window::new("Yielder", Size::new(200, 100)),
+        ));
+        super::harness::keep(harness);
+    });
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while YIELDS.load(std::sync::atomic::Ordering::SeqCst) < 1_000 {
+        let yields = YIELDS.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            std::time::Instant::now() < until,
+            "the task stalled after {yields} of 1000 yields with nothing to wake the looper"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Labels of growing length, one of them constrained.
 struct Labels;
 

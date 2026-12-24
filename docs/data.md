@@ -91,6 +91,11 @@ failure never cancels its siblings.
 - `context.prepare(|| build_index(rows))` computes off the UI thread and
   delivers the result, moved, as one message. The component applies it in
   one update (`C09-2`).
+  - It runs as blocking work, as `Background::compute` and `deferred` do:
+    a few pieces at once (one per core but one, at least two), the rest in
+    line.
+  - The work must not wait for other blocking work of the same executor.
+    Pieces that wait for each other can take every place and wait forever.
 
 ## Queries
 

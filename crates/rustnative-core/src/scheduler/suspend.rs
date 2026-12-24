@@ -30,14 +30,14 @@
 //! waits — so they never delay the response to input, and each slice
 //! commits whole.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use parking_lot::Mutex;
-
+use super::lock::{Lock, call_out};
 use super::{TaskHandle, TaskScope};
 
 /// What happens to a task while its scope is suspended; see the [module
@@ -71,8 +71,14 @@ pub enum Priority {
 #[derive(Default)]
 pub(crate) struct Suspension {
     suspended: AtomicBool,
-    parked: Mutex<Vec<Waker>>,
-    cancel_on_suspend: Mutex<Vec<TaskHandle>>,
+    /// One waker per paused task, by its key (L3-F28: a waker per poll
+    /// used to pile up while a paused task was woken again and again).
+    /// Keys are allocated in the order tasks first paused, and a resume
+    /// wakes them in that order: wake order is run order, so a map with no
+    /// order would resume them differently in every process (L3).
+    parked: Lock<BTreeMap<u64, Waker>>,
+    next_key: AtomicU64,
+    cancel_on_suspend: Lock<Vec<TaskHandle>>,
 }
 
 impl Suspension {
@@ -81,7 +87,10 @@ impl Suspension {
             let _parked = self.parked.lock();
             self.suspended.store(true, Ordering::Release);
         }
-        for task in self.cancel_on_suspend.lock().drain(..) {
+        // Taken, then cancelled with no lock held: a cancel wakes the host
+        // and settles the task (L3-F25).
+        let cancelled = std::mem::take(&mut *self.cancel_on_suspend.lock());
+        for task in cancelled {
             task.cancel();
         }
     }
@@ -92,7 +101,8 @@ impl Suspension {
             self.suspended.store(false, Ordering::Release);
             std::mem::take(&mut *parked)
         };
-        for waker in wakers {
+        for waker in wakers.into_values() {
+            call_out("a paused task's waker");
             waker.wake();
         }
     }
@@ -106,22 +116,41 @@ impl Suspension {
 pub(super) struct Gated<F> {
     pub(super) future: Pin<Box<F>>,
     pub(super) suspension: Arc<Suspension>,
+    /// Its entry in `parked`, once it has paused.
+    pub(super) key: Option<u64>,
 }
 
 impl<F: Future> Future for Gated<F> {
     type Output = F::Output;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-        {
-            // Checked and parked under one lock, so a resume between the two
-            // cannot be missed.
-            let mut parked = self.suspension.parked.lock();
-            if self.suspension.suspended.load(Ordering::Acquire) {
-                parked.push(cx.waker().clone());
+        if self.suspension.suspended.load(Ordering::Acquire) {
+            // Cloned, and the replaced waker dropped, with no lock held.
+            let waker = cx.waker().clone();
+            let this = &mut *self;
+            let key = *this
+                .key
+                .get_or_insert_with(|| this.suspension.next_key.fetch_add(1, Ordering::Relaxed));
+            // Checked again and parked under one lock, so a resume between
+            // the two cannot be missed.
+            let mut parked = this.suspension.parked.lock();
+            if this.suspension.suspended.load(Ordering::Acquire) {
+                let replaced = parked.insert(key, waker);
+                drop(parked);
+                drop(replaced);
                 return Poll::Pending;
             }
         }
         self.future.as_mut().poll(cx)
+    }
+}
+
+impl<F> Drop for Gated<F> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key {
+            let parked = self.suspension.parked.lock().remove(&key);
+            drop(parked);
+        }
     }
 }
 
@@ -158,17 +187,81 @@ impl TaskScope {
             SuspendRule::Defer => self.spawn(Gated {
                 future: Box::pin(future),
                 suspension: Arc::clone(&self.inner.suspension),
+                key: None,
             }),
             SuspendRule::Cancel => {
                 let handle = self.spawn(future);
-                let mut cancellable = self.inner.suspension.cancel_on_suspend.lock();
-                cancellable.retain(|task| !task.is_finished() && !task.is_cancelled());
-                cancellable.push(handle.clone());
+                let settled = {
+                    let mut cancellable = self.inner.suspension.cancel_on_suspend.lock();
+                    let (live, settled): (Vec<_>, Vec<_>) = std::mem::take(&mut *cancellable)
+                        .into_iter()
+                        .partition(|task| !task.is_finished() && !task.is_cancelled());
+                    *cancellable = live;
+                    cancellable.push(handle.clone());
+                    settled
+                };
+                // Dropped, and the new task cancelled, with no lock held.
+                drop(settled);
                 if self.is_suspended() {
                     handle.cancel();
                 }
                 handle
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // L3-F28: a paused task woken again and again parked a waker per poll,
+    // and a dropped one left its wakers behind until resume.
+    #[test]
+    fn a_gated_task_parks_one_waker_however_often_it_is_polled() {
+        let suspension = Arc::new(Suspension::default());
+        let mut gated = Gated {
+            future: Box::pin(std::future::pending::<()>()),
+            suspension: Arc::clone(&suspension),
+            key: None,
+        };
+        suspension.suspend();
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..100 {
+            assert!(Pin::new(&mut gated).poll(&mut cx).is_pending());
+        }
+        let parked = suspension.parked.lock().len();
+        drop(gated);
+        assert_eq!((parked, suspension.parked.lock().len()), (1, 0));
+    }
+
+    struct Record(usize, Arc<Lock<Vec<usize>>>);
+
+    impl std::task::Wake for Record {
+        fn wake(self: Arc<Self>) {
+            self.1.lock().push(self.0);
+        }
+    }
+
+    // L3 (U35 review): a resume woke paused tasks in hash order, which
+    // differs between processes; wake order is run order.
+    #[test]
+    fn a_resume_wakes_paused_tasks_in_the_order_they_paused() {
+        let suspension = Arc::new(Suspension::default());
+        suspension.suspend();
+        let woken = Arc::new(Lock::new(Vec::new()));
+        let mut tasks: Vec<_> = (0..32)
+            .map(|_| Gated {
+                future: Box::pin(std::future::pending::<()>()),
+                suspension: Arc::clone(&suspension),
+                key: None,
+            })
+            .collect();
+        for (index, gated) in tasks.iter_mut().enumerate() {
+            let waker = Waker::from(Arc::new(Record(index, Arc::clone(&woken))));
+            assert!(Pin::new(gated).poll(&mut Context::from_waker(&waker)).is_pending());
+        }
+        suspension.resume();
+        assert_eq!(*woken.lock(), (0..32).collect::<Vec<_>>());
     }
 }

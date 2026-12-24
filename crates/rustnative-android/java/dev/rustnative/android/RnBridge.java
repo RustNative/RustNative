@@ -111,8 +111,25 @@ public final class RnBridge {
         muted = value;
     }
 
-    /** Runs {@link #nativeIdle} once the main thread has nothing else to do. */
-    static void scheduleIdle() {
+    /** A message that does nothing: see {@link #scheduleIdle}. */
+    private static final Runnable NOTHING = new Runnable() {
+        @Override
+        public void run() {}
+    };
+
+    /**
+     * Runs {@link #nativeIdle} once the main thread has nothing else to do.
+     *
+     * <p>Adding an idle handler wakes nothing: a looper already blocked in
+     * {@code MessageQueue.next()} has counted its idle handlers for this
+     * wait and blocks until a message arrives (R1). So an empty message
+     * follows, which ends the wait; the next {@code next()} finds the queue
+     * empty and runs the handler, after whatever input and frames were
+     * already waiting. Returns whether the message was queued: without it
+     * a blocked looper never runs the handler, so the caller treats
+     * {@code false} as refused (S1).
+     */
+    static boolean scheduleIdle() {
         Looper.myQueue().addIdleHandler(new MessageQueue.IdleHandler() {
             @Override
             public boolean queueIdle() {
@@ -120,6 +137,7 @@ public final class RnBridge {
                 return false;
             }
         });
+        return main.post(NOTHING);
     }
 
     /** Runs {@link #nativeFrame} at the next display frame. */

@@ -223,15 +223,17 @@ fn writes_are_flushed_once_they_go_quiet() {
 
 #[test]
 fn a_second_launch_hands_its_link_to_the_first_instance() {
-    let app_id = format!("rust-native-test.{}", std::process::id());
-    let Claim::First(_instance) = claim(&app_id) else { panic!("this process is the first") };
-    assert!(matches!(claim(&app_id), Claim::AlreadyRunning), "a second claim sees the first");
-
     let log = Log::default();
     let store = MemoryStateStore::new();
     let mut application = application(&log, &store);
     // SAFETY: `application` is declared first, so it outlives the harness.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    // Claimed under the harness's lock, and released before it (declared
+    // after it): the listener is a window, a USER object
+    // (`harness::exclusive`).
+    let app_id = format!("rust-native-test.{}", std::process::id());
+    let Claim::First(_instance) = claim(&app_id) else { panic!("this process is the first") };
+    assert!(matches!(claim(&app_id), Claim::AlreadyRunning), "a second claim sees the first");
 
     // What `run_application` does in a second process: hand the URL over.
     assert!(forward(&app_id, "myapp://open/7"), "the running instance's listener was found");

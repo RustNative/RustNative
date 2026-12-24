@@ -22,3 +22,35 @@ fn tree_holding_types_cannot_cross_threads() {
     assert_not_send::<_, UiThread>();
     assert_not_send::<_, NativeHandle<Unchecked>>();
 }
+
+struct Probe;
+
+impl rustnative_core::Component for Probe {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> rustnative_core::Node {
+        rustnative_core::Node::column("root", [])
+    }
+    fn update(&mut self, _event: rustnative_core::Event) {}
+}
+
+/// Review Focus 5 / Appendix-1 D3: the proof is issued by the application,
+/// for the thread it was built on (`UiThread::claim` is crate-private; the
+/// compile-fail case `claim_is_private` in rustnative-conformance holds
+/// that).
+#[test]
+fn the_application_issues_the_proof_for_the_thread_it_was_built_on() {
+    let application = Application::new(
+        Probe,
+        rustnative_core::Window::new("affinity", rustnative_core::Size::new(10, 10)),
+    );
+
+    assert_eq!(application.ui_thread().id(), std::thread::current().id());
+}

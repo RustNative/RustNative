@@ -1076,7 +1076,7 @@ fn native_handle_validates_and_goes_stale() {
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     harness.pump();
-    let ui = rustnative_core::UiThread::claim();
+    let ui = application.ui_thread().clone();
     let (id, hwnd) = harness.with_runtime(WindowId::PRIMARY, |runtime| {
         let node = runtime
             .renderer

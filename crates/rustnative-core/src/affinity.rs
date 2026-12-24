@@ -6,8 +6,9 @@
 //! it to another thread, which is the strongest enforcement Rust offers and
 //! the one this crate relies on first. [`UiThread`] extends it to APIs that
 //! are not themselves tree-holding types: a function that must run on the
-//! UI thread takes a `&UiThread`, which only the thread that claimed it can
-//! produce. Where a type must be `Send` for other reasons, a
+//! UI thread takes a `&UiThread`, which only [`crate::Application`] issues
+//! ([`crate::Application::ui_thread`]), for the thread it was built on.
+//! Where a type must be `Send` for other reasons, a
 //! [`ThreadAffinity`] records its home thread and debug builds assert every
 //! use is from there (`PLAN.md` Milestone 39).
 
@@ -16,18 +17,24 @@ use std::thread::ThreadId;
 
 /// Proof that the holder is on the UI thread of the application that
 /// issued it. `!Send` and `!Sync`, so it cannot leave that thread.
-#[derive(Debug)]
+///
+/// Only an [`crate::Application`] issues one
+/// ([`crate::Application::ui_thread`]), claimed on the thread that built
+/// it; the application is `!Send`, so that is the thread that runs it. A
+/// clone is made from a proof already held, so on the same thread.
+#[derive(Debug, Clone)]
 pub struct UiThread {
     home: ThreadId,
     _not_send: PhantomData<*const ()>,
 }
 
 impl UiThread {
-    /// Claims the current thread as a UI thread. A backend calls this once,
-    /// on the thread that runs its message loop, and lends out `&UiThread`
-    /// to the code that needs it.
+    /// Claims the current thread as a UI thread. Crate-private (Review
+    /// Focus 5, Appendix-1 D3): a public, unconditional `claim` proved only
+    /// "a thread", so any thread could mint the proof. The application
+    /// claims it once, when it is built.
     #[must_use]
-    pub fn claim() -> Self {
+    pub(crate) fn claim() -> Self {
         Self { home: std::thread::current().id(), _not_send: PhantomData }
     }
 

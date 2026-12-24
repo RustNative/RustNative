@@ -518,8 +518,157 @@ pub fn mount_unmount_returns_to_baseline(host: &mut impl ConformanceHost) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// A task that wakes itself (L3-F22)
+// ---------------------------------------------------------------------------
+
+/// What a [`Spinner`]'s task and the suite share: whether to stop, and how
+/// often it has been polled.
+#[derive(Debug, Default)]
+struct SpinState {
+    stop: Cell<bool>,
+    spins: Cell<u32>,
+}
+
+/// A shared handle on a [`SpinState`], equal to itself only.
+#[derive(Debug, Clone, Default)]
+struct Spin(Rc<SpinState>);
+
+impl PartialEq for Spin {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Spin {
+    /// How many times the task has been polled.
+    fn spins(&self) -> u32 {
+        self.0.spins.get()
+    }
+}
+
+/// Ready once it has been polled once: the `yield_now` idiom.
+struct YieldNow(bool);
+
+impl std::future::Future for YieldNow {
+    type Output = ();
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0 {
+            return std::task::Poll::Ready(());
+        }
+        self.0 = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }
+}
+
+/// Starts, once, a task on the window's thread that wakes itself on every
+/// poll until told to stop; shows whether it was poked.
+struct Spinner {
+    props: (Probe, Spin),
+    started: bool,
+    poked: bool,
+}
+
+impl Component for Spinner {
+    type Props = (Probe, Spin);
+    type Message = ();
+    fn new(props: (Probe, Spin)) -> Self {
+        Self { props, started: false, poked: false }
+    }
+    fn props(&self) -> &(Probe, Spin) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (Probe, Spin)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column(
+            "spinner",
+            [
+                Node::label("state", if self.poked { "poked" } else { "spinning" }),
+                Node::button("poke", "Poke"),
+                Node::button("stop", "Stop"),
+            ],
+        )
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.props.0.rendered("spinner");
+        if !self.started {
+            self.started = true;
+            let spin = self.props.1.clone();
+            context.task_scope().spawn_local(async move {
+                while !spin.0.stop.get() {
+                    spin.0.spins.set(spin.0.spins.get() + 1);
+                    YieldNow(false).await;
+                }
+            });
+        }
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { target } if is(target, "poke")) {
+            self.poked = true;
+            self.props.0.record("poke");
+        }
+        if matches!(event, Event::Click { target } if is(target, "stop")) {
+            self.props.1.0.stop.set(true);
+            self.props.0.record("stop");
+        }
+    }
+    fn message(&mut self, (): ()) {
+        self.props.0.record("stopped");
+    }
+}
+
+/// A task that wakes itself on every poll keeps running while the window
+/// takes input and renders it: the host goes on after each pump through
+/// its event queue, behind input and paint, never by pumping again from
+/// inside its own loop (L3-F22, L3-RP2; [`rustnative_core::HostWake`]).
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host.
+pub fn a_task_that_wakes_itself_leaves_input_and_paint(host: &mut impl ConformanceHost) {
+    let probe = Probe::default();
+    let spin = Spin::default();
+    let props = (probe.clone(), spin.clone());
+    let name = host.name();
+    run(host, window(), move || Spinner::new(props.clone()), &mut |driver| {
+        driver.advance(Duration::from_millis(50));
+        let before = spin.spins();
+        assert!(before > 0, "{name}: the task is running");
+        let renders = probe.renders("spinner");
+        driver.click("poke");
+        assert!(
+            probe.events().iter().any(|event| event == "poke"),
+            "{name}: the click reached the window while the task spun"
+        );
+        assert!(
+            probe.renders("spinner") > renders,
+            "{name}: the window rendered the click while the task spun"
+        );
+        driver.advance(Duration::from_millis(50));
+        assert!(spin.spins() > before, "{name}: the task kept running after the click");
+        assert!(
+            !probe.events().iter().any(|event| event == "stopped"),
+            "{name}: the task did not stop before it was told to"
+        );
+        driver.click("stop");
+        driver.advance(Duration::from_millis(50));
+        assert!(
+            probe.events().iter().any(|event| event == "stopped"),
+            "{name}: the task stopped once told"
+        );
+    });
+}
+
 /// Every suite, in order: the five behavioural guarantees, then one suite
-/// per input category of the driver (L4-F8).
+/// per input category of the driver (L4-F8), then the responsiveness of a
+/// window whose task wakes itself.
 pub fn all(host: &mut impl ConformanceHost) {
     typing_renders_only_the_owning_component(host);
     scrolling_renders_nothing(host);
@@ -536,6 +685,7 @@ pub fn all(host: &mut impl ConformanceHost) {
     a_composition_commits_into_the_field(host);
     a_paste_inserts_into_the_field(host);
     an_accessibility_invoke_reaches_the_node(host);
+    a_task_that_wakes_itself_leaves_input_and_paint(host);
 }
 
 /// The name of every suite [`all`] runs, in order.
@@ -555,4 +705,5 @@ pub const NAMES: &[&str] = &[
     "a_composition_commits_into_the_field",
     "a_paste_inserts_into_the_field",
     "an_accessibility_invoke_reaches_the_node",
+    "a_task_that_wakes_itself_leaves_input_and_paint",
 ];

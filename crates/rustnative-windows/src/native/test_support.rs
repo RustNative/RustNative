@@ -54,6 +54,9 @@ unsafe extern "system" fn minimal_wndproc(
 /// cleanup).
 pub(crate) struct TestWindow {
     pub(crate) hwnd: HWND,
+    /// The harness lock, held from before the window exists until after it
+    /// is destroyed, so a test that counts USER objects never sees it (M2).
+    _exclusive: super::harness::Exclusive,
 }
 
 impl TestWindow {
@@ -90,6 +93,7 @@ impl TestWindow {
     /// As [`Self::new`], or if the crate's window classes cannot be
     /// registered.
     pub(crate) fn top_level_class() -> Self {
+        let exclusive = super::harness::exclusive();
         super::message_loop::register_window_classes(module_instance())
             .expect("registering this backend's window classes");
         let class_name = wide(super::WINDOW_CLASS_NAME);
@@ -114,10 +118,11 @@ impl TestWindow {
             )
         };
         assert!(!hwnd.is_null(), "CreateWindowExW failed for a top-level-class test window");
-        Self { hwnd }
+        Self { hwnd, _exclusive: exclusive }
     }
 
     fn create(parent: HWND, extra_style: u32) -> Self {
+        let exclusive = super::harness::exclusive();
         let class_name = wide(format!(
             "rustnative-test-window-{}",
             CLASS_COUNTER.fetch_add(1, Ordering::Relaxed)
@@ -161,7 +166,7 @@ impl TestWindow {
             )
         };
         assert!(!hwnd.is_null(), "CreateWindowExW failed for a test-only message-only window");
-        Self { hwnd }
+        Self { hwnd, _exclusive: exclusive }
     }
 }
 
@@ -175,4 +180,21 @@ impl Drop for TestWindow {
             DestroyWindow(self.hwnd);
         }
     }
+}
+
+/// M2: a test window holds the USER-object lock from creation to drop, so
+/// another thread's harness or counting test waits for it.
+#[test]
+fn a_test_window_holds_the_user_object_lock() {
+    let window = TestWindow::new();
+    let held = std::thread::spawn(|| {
+        matches!(
+            super::harness::harness_lock().try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    })
+    .join()
+    .expect("the probing thread");
+    assert!(held, "another thread took the lock while a test window was alive");
+    drop(window);
 }

@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rustnative_core::{Application, Event, Lifecycle, NodeId, Size, WindowId};
 
 use crate::backend::{Flow, Work, post};
-use crate::jni_host::{Arg, Class, JavaRef, call_static};
+use crate::idle::idle_pass;
+use crate::jni_host::{Arg, Class, JavaRef, Ret, call_static};
 use crate::rendering::realization::Renderer;
 use crate::{Error, NativeContext, protocol};
 
@@ -76,8 +77,11 @@ pub(crate) struct WindowRegistry {
     pub(crate) windows: HashMap<WindowId, WindowRuntime>,
     /// The host's traits, last read.
     pub(crate) traits: crate::host_traits::HostTraits,
-    /// Whether an idle callback has been asked for.
-    idle_scheduled: bool,
+    /// An idle callback has been asked for and has not run: shared with
+    /// every window's resume (`ask_idle`), so one is queued at a time for
+    /// the whole application. Per registry, so an application started
+    /// again in the same process begins clean (R8).
+    idle_asked: Arc<AtomicBool>,
     /// Whether visible-range changes are being reported.
     reporting_ranges: bool,
 }
@@ -88,7 +92,7 @@ impl WindowRegistry {
             application: RefCell::new(application),
             windows: HashMap::new(),
             traits: crate::host_traits::HostTraits::default(),
-            idle_scheduled: false,
+            idle_asked: Arc::new(AtomicBool::new(false)),
             reporting_ranges: false,
         }
     }
@@ -183,16 +187,23 @@ impl WindowRegistry {
         runtime.menu = None;
         crate::posture::watch(runtime);
         let wake_pending = Arc::clone(&runtime.wake_pending);
+        let idle_asked = Arc::clone(&self.idle_asked);
         // A task finishing on another thread wakes this window through the
-        // main looper.
-        let waker = Arc::new(move || {
-            if !wake_pending.swap(true, Ordering::AcqRel) {
-                crate::looper::post(move || post(Work::Pump(window)));
-            }
-        });
+        // main looper. A pump that leaves tasks ready goes on through an
+        // idle handler instead: the looper runs those only once no input
+        // or frame is waiting, where its own queue would run the pump
+        // ahead of them (L3-F22; `Registry::idle` pumps ready windows).
+        let host = rustnative_core::HostWake::new(
+            move || {
+                if !wake_pending.swap(true, Ordering::AcqRel) {
+                    crate::looper::post(move || post(Work::Pump(window)));
+                }
+            },
+            move || ask_idle(&idle_asked),
+        );
         self.with_application(|application| {
             if let Some(scheduler) = application.scheduler_for(window) {
-                scheduler.set_waker(waker);
+                scheduler.set_host(host);
             }
         });
         self.refresh_host_traits()?;
@@ -305,33 +316,47 @@ impl WindowRegistry {
         crate::input::apply_requests(self, window)?;
         crate::animation::apply_requests(self, window)?;
         crate::input::sync_back(self, window)?;
-        if self.with_application(|application| application.has_deferred_work(window)) {
-            self.schedule_idle()?;
-        }
+        // Through the window's one resume (R2): the idle handler serves both.
+        self.with_application(|application| application.request_deferred_pump_for(window));
         self.sync()?;
         crate::surfaces::apply(self)
     }
 
-    fn schedule_idle(&mut self) -> Result<(), Error> {
-        if !self.idle_scheduled {
-            self.idle_scheduled = true;
-            call_static(Class::Bridge, "scheduleIdle", "()V", &[])?;
-        }
-        Ok(())
-    }
-
-    /// The main thread is idle: run deferred work, one window at a time.
+    /// The main thread is idle: run ready tasks and deferred work, one
+    /// window at a time. This is every window's resume running (R2): all
+    /// are reported before any is pumped, so a pump that leaves work ready
+    /// asks for the next idle callback, only one is queued at a time, and
+    /// a window's pump that unwinds leaves no other window's slot taken
+    /// (S2). If one does unwind, idle is asked for again, so the windows
+    /// after it still get their pump ([`idle_pass`]).
     fn idle(&mut self) -> Result<(), Error> {
-        self.idle_scheduled = false;
+        self.idle_asked.store(false, Ordering::Release);
         startup_settled();
         let windows: Vec<WindowId> = self.windows.keys().copied().collect();
-        for window in windows {
-            if self.with_application(|application| application.pump_deferred_for(window)) {
-                self.render(window)?;
-            }
-            self.after_change(window)?;
+        let asked = Arc::clone(&self.idle_asked);
+        idle_pass(
+            self,
+            &windows,
+            |registry, window| {
+                registry.with_application(|application| application.resume_fired_for(window));
+            },
+            Self::idle_window,
+            move || {
+                let _resumed = ask_idle(&asked);
+            },
+        )
+    }
+
+    /// One window's share of the idle pass: its ready tasks, then one slice
+    /// of its deferred work.
+    fn idle_window(&mut self, window: WindowId) -> Result<(), Error> {
+        if self.with_application(|application| application.has_ready_tasks_for(window)) {
+            self.pump(window)?;
         }
-        Ok(())
+        if self.with_application(|application| application.pump_deferred_for(window)) {
+            self.render(window)?;
+        }
+        self.after_change(window)
     }
 
     fn pump(&mut self, window: WindowId) -> Result<(), Error> {
@@ -873,4 +898,31 @@ fn translate_view_event(
         protocol::EV_TAB => Event::TabSelected { target: node, index: index(a)? },
         _ => return None,
     })
+}
+
+/// A window's resume ([`rustnative_core::HostWake`]), which its deferred
+/// work shares: asks the main looper, once until it runs, for the idle
+/// callback (`Registry::idle`), which runs after the input and frames
+/// already waiting. `RnBridge.scheduleIdle` also posts an empty message, so
+/// a looper already blocked waiting sees the handler (R1). Called on the
+/// main thread.
+///
+/// An idle callback already asked for serves every window, so this one's
+/// resume is queued with it. A failed `scheduleIdle` is refused (S1): the
+/// scheduler frees the window's slot and wakes it, and the pump that wake
+/// posts asks again.
+fn ask_idle(asked: &AtomicBool) -> rustnative_core::Resumed {
+    if asked.swap(true, Ordering::AcqRel) {
+        return rustnative_core::Resumed::Queued;
+    }
+    match call_static(Class::Bridge, "scheduleIdle", "()Z", &[]) {
+        Ok(Ret::Bool(true)) => rustnative_core::Resumed::Queued,
+        failed => {
+            asked.store(false, Ordering::Release);
+            crate::log::error(&format!(
+                "the idle callback was not queued ({failed:?}); the window is woken to ask again"
+            ));
+            rustnative_core::Resumed::Refused
+        }
+    }
 }

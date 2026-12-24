@@ -51,6 +51,10 @@ const TESTS: &[(&str, Test)] = &[
         realization::a_task_on_another_thread_wakes_the_main_looper,
     ),
     (
+        "realization::a_yielding_task_finishes_on_a_still_screen",
+        realization::a_yielding_task_finishes_on_a_still_screen,
+    ),
+    (
         "realization::labels_measure_with_their_text_and_wrap",
         realization::labels_measure_with_their_text_and_wrap,
     ),

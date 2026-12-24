@@ -342,6 +342,10 @@ impl WindowRegistry {
         match work {
             Work::Event(window, event) => self.dispatch(window, event)?,
             Work::Pump(window) => self.pump(window)?,
+            Work::Resume(window) => {
+                self.with_application(|application| application.resume_fired_for(window));
+                self.pump(window)?;
+            }
             Work::Resized(window, size) => self.resized(window, size)?,
             Work::CloseRequested(window) => self.close_requested(window)?,
             Work::Destroyed(window) => {
@@ -449,24 +453,11 @@ impl WindowRegistry {
         self.after_change(window)
     }
 
-    /// Asks for another pump while deferrable work remains. Posted at idle
-    /// priority by the queue's own drain, so input queued meanwhile runs
-    /// first (Milestone 54).
+    /// Asks for another pump while deferrable work remains (Milestone 54),
+    /// through the window's one resume, so it never adds an idle source
+    /// beside one already queued for ready tasks (R2).
     fn schedule_deferred(&self, window: WindowId) {
-        if self.with_application(|application| application.has_deferred_work(window)) {
-            glib::idle_add_local_full(
-                glib::Priority::DEFAULT_IDLE,
-                crate::gtk::callbacks::callback!(
-                    "idle_add_local_full",
-                    None,
-                    || glib::ControlFlow::Break,
-                    move || {
-                        post(Work::Pump(window));
-                        glib::ControlFlow::Break
-                    }
-                ),
-            );
-        }
+        self.with_application(|application| application.request_deferred_pump_for(window));
     }
 
     fn resized(&mut self, window: WindowId, size: Size) -> Result<(), Error> {
@@ -799,21 +790,26 @@ impl WindowRegistry {
         }
         self.windows.insert(id, runtime);
         self.set_motion_preference(self.motion);
-        // A task finishing on another thread wakes this window's loop.
+        // A task finishing on another thread wakes this window's loop. A
+        // pump that leaves tasks ready goes on at idle priority, below
+        // input and redraw (L3-F22): `resume_at_idle`.
         let context = glib::MainContext::default();
-        let waker = Arc::new(move || {
-            if !wake_pending.swap(true, Ordering::AcqRel) {
-                context.invoke(crate::gtk::callbacks::callback!(
-                    "invoke",
-                    None,
-                    || (),
-                    move || post(Work::Pump(id))
-                ));
-            }
-        });
+        let host = rustnative_core::HostWake::new(
+            move || {
+                if !wake_pending.swap(true, Ordering::AcqRel) {
+                    context.invoke(crate::gtk::callbacks::callback!(
+                        "invoke",
+                        None,
+                        || (),
+                        move || post(Work::Pump(id))
+                    ));
+                }
+            },
+            move || resume_at_idle(id),
+        );
         self.with_application(|application| {
             if let Some(scheduler) = application.scheduler_for(id) {
-                scheduler.set_waker(waker);
+                scheduler.set_host(host);
             }
         });
         self.render(id)?;
@@ -889,4 +885,35 @@ fn presentation_of(window: &gtk::Window) -> WindowPresentation {
 
 fn clamp_dimension(value: u32) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// Queues a pump of `window` at idle priority, below input and redraw, so
+/// everything already waiting runs first: the window's resume
+/// ([`rustnative_core::HostWake`]), which deferred work shares. Called on
+/// the main thread, only when no resume of the window is outstanding; the
+/// pump reports it run (`Work::Resume`), so one idle source per window is
+/// queued at a time (R2). An idle source cannot be refused.
+fn resume_at_idle(window: WindowId) -> rustnative_core::Resumed {
+    glib::idle_add_local_full(
+        glib::Priority::DEFAULT_IDLE,
+        crate::gtk::callbacks::callback!(
+            "idle_add_local_full",
+            None,
+            || glib::ControlFlow::Break,
+            move || {
+                #[cfg(test)]
+                IDLE_RESUMES.with(|resumes| resumes.set(resumes.get() + 1));
+                post(Work::Resume(window));
+                glib::ControlFlow::Break
+            }
+        ),
+    );
+    rustnative_core::Resumed::Queued
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Resume sources run on this thread: the test harness takes a run of
+    /// iterations that ran nothing else for a busy task's (S8).
+    pub(crate) static IDLE_RESUMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }

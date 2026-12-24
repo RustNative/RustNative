@@ -181,9 +181,9 @@ fn a_store_updated_by_background_work_re_renders_on_the_next_pump() {
         sleep.await;
         profile.update(|profile| profile.name = "Grace".into());
     }));
-    pool.run_until_stalled();
+    pool.run_ready();
     executor.advance(Duration::from_millis(10));
-    pool.run_until_stalled();
+    pool.run_ready();
     assert!(tree.pump_tasks());
     assert_eq!(labels(&tree), ["Grace", "0"]);
 }

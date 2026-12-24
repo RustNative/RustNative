@@ -53,6 +53,7 @@ use rustnative_core::{Application, NodeId, WindowId};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindow, MSG, PM_REMOVE, PeekMessageW, SendMessageW, WM_CLOSE, WM_COMMAND, WM_KEYDOWN,
+    WM_TIMER,
 };
 
 use super::message_loop::{LoopStep, handle_message, register_window_classes};
@@ -72,17 +73,60 @@ use crate::Error;
 /// tree is a few dozen messages — so no legitimate scenario approaches it.
 const MAX_MESSAGES_PER_PUMP: usize = 4_000;
 
+/// Resumes in a row, and nothing else, after which
+/// [`NativeHarness::try_pump`] takes the queue for drained but for a busy
+/// task's continuation — only while tasks are ready and no deferred work
+/// waits (R6).
+const BUSY_PUMPS: usize = 64;
+
+/// How long an empty queue may wait for a window's deferred work or
+/// outstanding resume before the pump fails (S3): many timer ticks.
+const QUIET_LIMIT_MS: usize = 1_000;
+
 /// The process-wide lock described in the module documentation.
-fn harness_lock() -> &'static Mutex<()> {
+pub(crate) fn harness_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-/// Holds the harness lock without a harness — for a test that measures a
-/// process-wide quantity (the USER-object count) that any concurrently
-/// running window test would disturb.
-pub(crate) fn exclusive() -> MutexGuard<'static, ()> {
-    harness_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+thread_local! {
+    /// How many [`Exclusive`]s this thread holds, and the lock while it
+    /// holds any.
+    static HELD: std::cell::RefCell<(usize, Option<MutexGuard<'static, ()>>)> =
+        const { std::cell::RefCell::new((0, None)) };
+}
+
+/// The harness lock, held by this thread until dropped. Re-entrant on one
+/// thread: a harness that creates a [`super::test_support::TestWindow`], or
+/// a test that holds one and attaches a harness, takes it again without
+/// waiting for itself (M2).
+pub(crate) struct Exclusive(std::marker::PhantomData<*const ()>);
+
+impl Drop for Exclusive {
+    fn drop(&mut self) {
+        let released = HELD.with(|held| {
+            let mut held = held.borrow_mut();
+            held.0 -= 1;
+            if held.0 == 0 { held.1.take() } else { None }
+        });
+        drop(released);
+    }
+}
+
+/// Holds the harness lock: every harness and every
+/// [`super::test_support::TestWindow`] takes it, so a test cannot forget to
+/// (M2). For a test that measures a process-wide quantity (the USER-object
+/// count), and for every test that creates or destroys USER objects (menus)
+/// some other way, so that such a measurement sees none of them.
+pub(crate) fn exclusive() -> Exclusive {
+    HELD.with(|held| {
+        let mut held = held.borrow_mut();
+        if held.0 == 0 {
+            held.1 = Some(harness_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        }
+        held.0 += 1;
+    });
+    Exclusive(std::marker::PhantomData)
 }
 
 /// Drives an [`Application`] through the real Win32 backend for a bounded
@@ -102,7 +146,7 @@ pub(crate) struct NativeHarness {
     /// Declared after `registry` so it is dropped after it, as in
     /// `run_application`.
     _ole: super::app::OleApartment,
-    _lock: MutexGuard<'static, ()>,
+    _lock: Exclusive,
 }
 
 /// Removes, without dispatching, whatever is left in this thread's queue
@@ -144,7 +188,7 @@ impl NativeHarness {
     /// fails, both of which are test-environment failures rather than
     /// conditions under test.
     pub(crate) unsafe fn attach(application: &mut Application) -> Self {
-        let lock = harness_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lock = exclusive();
         register_window_classes(module_instance())
             .expect("registering this backend's window classes must succeed");
 
@@ -198,9 +242,27 @@ impl NativeHarness {
 
     /// [`Self::pump`], surfacing a backend error instead of panicking on
     /// it — used by the tests that deliberately drive a failure path.
+    ///
+    /// A task that keeps waking itself keeps one resume of its window
+    /// posted for as long as nothing else waits (`runtime::resume_tasks`):
+    /// [`BUSY_PUMPS`] resumes in a row, with nothing else between them,
+    /// count as drained, but only while every window's continuation is for
+    /// ready tasks alone (R6). Deferred work posts the same resume, and an
+    /// endless deferred loop or an unfinished backlog must still hit the
+    /// panic below rather than pass as drained. The tasks timer, the same
+    /// resume while paint waits, counts as one too.
+    ///
+    /// An empty queue is drained only when no live window has deferred
+    /// work or a resume outstanding: the timer's resume arrives a tick
+    /// later, and returning before it would pass a backlog as done (S3).
+    /// The harness waits for it, and fails loudly after [`QUIET_LIMIT_MS`]
+    /// of an empty queue, since by then the continuation was lost.
     pub(crate) fn try_pump(&mut self) -> Result<(), Error> {
         let mut message = MSG::default();
-        for _ in 0..MAX_MESSAGES_PER_PUMP {
+        let mut busy = 0;
+        let mut handled = 0;
+        let mut quiet_ms = 0;
+        while handled < MAX_MESSAGES_PER_PUMP {
             // SAFETY: `message` is a valid, exclusively borrowed `MSG` for
             // `PeekMessageW` to write into; a null `hWnd` filter is the
             // documented way to retrieve messages for every window owned by
@@ -210,10 +272,31 @@ impl NativeHarness {
                 unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) }
                     != 0;
             if !available {
-                return Ok(());
+                if !self.work_still_coming() {
+                    return Ok(());
+                }
+                assert!(
+                    quiet_ms < QUIET_LIMIT_MS,
+                    "the native message queue did not drain: it stayed empty for \
+                     {QUIET_LIMIT_MS} ms while a window still had deferred work or a resume \
+                     outstanding, so its continuation was lost"
+                );
+                quiet_ms += 1;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
             }
+            quiet_ms = 0;
+            handled += 1;
+            let resume = (message.message == super::WM_FRAMEWORK_SCHEDULE
+                && message.wParam == super::SCHEDULE_RESUME)
+                || (message.message == WM_TIMER
+                    && message.wParam == super::runtime::TASKS_TIMER_ID);
+            busy = if resume { busy + 1 } else { 0 };
             if handle_message(&message)? == LoopStep::Quit {
                 self.quit = true;
+                return Ok(());
+            }
+            if busy >= BUSY_PUMPS && self.only_ready_tasks_continue() {
                 return Ok(());
             }
         }
@@ -222,6 +305,41 @@ impl NativeHarness {
              which means something in the backend is generating messages faster than they are \
              consumed"
         );
+    }
+
+    /// Whether a live window has deferred work or a resume outstanding: its
+    /// next pump is still to come (S3).
+    fn work_still_coming(&self) -> bool {
+        self.live_window_ids().into_iter().any(|id| {
+            self.with_runtime(id, |runtime| {
+                let window = runtime.window_id;
+                runtime.with_application(|application| {
+                    application.has_deferred_work(window)
+                        || application
+                            .scheduler_for(window)
+                            .is_some_and(rustnative_core::Scheduler::resume_outstanding)
+                })
+            })
+        })
+    }
+
+    /// Whether some window has tasks ready and none has deferred work: the
+    /// only state in which a stream of resumes is a busy task's, not a
+    /// backlog that has not drained (R6).
+    fn only_ready_tasks_continue(&self) -> bool {
+        let (ready, deferred) =
+            self.live_window_ids().into_iter().fold((false, false), |(ready, deferred), id| {
+                self.with_runtime(id, |runtime| {
+                    let window = runtime.window_id;
+                    runtime.with_application(|application| {
+                        (
+                            ready || application.has_ready_tasks_for(window),
+                            deferred || application.has_deferred_work(window),
+                        )
+                    })
+                })
+            });
+        ready && !deferred
     }
 
     /// Whether `WM_QUIT` has been seen — the backend's way of asking the

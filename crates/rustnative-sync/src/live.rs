@@ -787,7 +787,11 @@ fn run_session<A: LiveApp>(
         None;
     let mut watch_sent: Option<Vec<String>> = None;
     loop {
-        let command = commands.recv_timeout(Duration::from_millis(25));
+        // The client's commands are this loop's input: read before every
+        // pump. A pump stops on its own budget (L3-F22), so with tasks still
+        // ready the read does not wait and the next pump follows at once.
+        let wait = if tree.has_ready_tasks() { Duration::ZERO } else { Duration::from_millis(25) };
+        let command = commands.recv_timeout(wait);
         match command {
             Ok(Command::Event(event, sequence)) => {
                 // Events are resent after a reconnect; each is applied once.

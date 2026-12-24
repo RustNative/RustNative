@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use rustnative_core::{Application, Event, NodeId, WindowId};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CW_USEDEFAULT, CreateWindowExW, PostMessageW, SW_SHOW, SetMenu, ShowWindow, WM_CLOSE, WS_CHILD,
-    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CW_USEDEFAULT, CreateWindowExW, PostMessageW, SW_SHOW, SetMenu, SetTimer, ShowWindow,
+    USER_TIMER_MINIMUM, WM_CLOSE, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use super::animation::{self, AnimationState};
@@ -267,14 +267,24 @@ impl Runtime {
         Ok(())
     }
 
+    /// The pump the window's resume queued (`resume_tasks`): reports the
+    /// resume run, so the scheduler may queue the next, then pumps (R2).
+    pub(crate) fn resume(&mut self) -> Result<(), Error> {
+        let window = self.window_id;
+        self.with_application(|application| application.resume_fired_for(window));
+        self.pump_tasks()
+    }
+
     pub(crate) fn pump_tasks(&mut self) -> Result<(), Error> {
         // An inspector's requests wake the loop the same way (`PLAN.md`
         // Milestone 44); an answered edit or overlay change is realized
         // like a task's result.
         let inspected = super::inspect::poll(self);
-        if self.with_application(|application| application.pump_tasks_for(self.window_id))
-            || inspected
-        {
+        // The pump holds this window's wakes back and, if tasks are still
+        // ready at its end, resumes through `resume_tasks` (L3-F22).
+        let pumped =
+            self.with_application(|application| application.pump_tasks_for(self.window_id));
+        if pumped || inspected {
             self.render()?;
         }
         // Deferrable work only while no input waits (`PLAN.md` Milestone
@@ -292,18 +302,13 @@ impl Runtime {
         Ok(())
     }
 
-    /// Asks for another pump while deferrable work remains. Not while input
-    /// waits: a posted wake is retrieved before input, so posting one then
-    /// would starve the input; the dispatch that handles it asks again.
+    /// Asks for another pump while deferrable work remains, through the
+    /// window's one resume (`resume_tasks`, behind waiting input and paint),
+    /// so it never queues a second continuation beside one already queued
+    /// for ready tasks (R2).
     fn schedule_deferred(&self) {
         let window = self.window_id;
-        if !input_pending()
-            && self.with_application(|application| application.has_deferred_work(window))
-        {
-            // SAFETY: a live window of this thread; a failed post is retried
-            // by the next dispatch.
-            let _ = unsafe { PostMessageW(self.window, super::WM_FRAMEWORK_SCHEDULE, 0, 0) };
-        }
+        self.with_application(|application| application.request_deferred_pump_for(window));
     }
 
     /// Applies the pointer-capture, drag-feedback, and animation requests
@@ -651,26 +656,19 @@ impl WindowRegistry {
         animation::sync_motion_preference(runtime);
 
         let wake_target = hwnd as usize;
-        // SAFETY: `wake_target` is `hwnd` captured as a plain integer
-        // above; the target window, if it still exists by the time
-        // this waker fires, is a valid HWND, and if it has since been
-        // destroyed `PostMessageW` simply fails (a stale HWND is a
-        // documented-safe, non-crashing input, never reused by Windows
-        // for an unrelated live window within a single process's
-        // lifetime in a way that would matter here).
-        let waker = std::sync::Arc::new(move || {
-            // SAFETY: as documented immediately above.
-            //
-            // A failed post means the window's message queue is full or the
-            // window is gone; either way the wake is best effort, and the
-            // next real message pumps the same tasks.
-            let _ = unsafe { PostMessageW(wake_target as HWND, WM_FRAMEWORK_SCHEDULE, 0, 0) };
-        });
+        // Woken from anywhere: a posted message. Resumed after a pump that
+        // left tasks ready: behind waiting input and paint (`resume_tasks`).
+        // A pump also stops repeating passes once input or paint waits.
+        let host = rustnative_core::HostWake::new(
+            move || post_schedule(wake_target),
+            move || resume_tasks(wake_target),
+        )
+        .with_input_check(|| queue_has(QS_INPUT | QS_PAINT));
         runtime.with_application(|application| {
             application
                 .scheduler_for(id)
                 .expect("framework window must own a scheduler")
-                .set_waker(waker);
+                .set_host(host);
         });
 
         runtime
@@ -700,12 +698,78 @@ impl WindowRegistry {
     }
 }
 
+use windows_sys::Win32::UI::WindowsAndMessaging::{QS_INPUT, QS_PAINT};
+
 /// Whether keyboard or mouse input is waiting in this thread's queue.
 fn input_pending() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetQueueStatus, QS_INPUT};
+    queue_has(QS_INPUT)
+}
+
+/// Whether messages of the `kinds` (`QS_*`) wait in this thread's queue.
+fn queue_has(kinds: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetQueueStatus;
     // SAFETY: a plain query of this thread's queue.
-    let status = unsafe { GetQueueStatus(QS_INPUT) };
+    let status = unsafe { GetQueueStatus(kinds) };
     status >> 16 != 0
+}
+
+/// Posts `WM_FRAMEWORK_SCHEDULE` to `window` (an HWND as an integer, so a
+/// waker on another thread can hold it), asking it to pump its tasks.
+fn post_schedule(window: usize) {
+    post_framework_schedule(window, 0);
+}
+
+/// Posts `WM_FRAMEWORK_SCHEDULE` with `kind` as its `wParam` (0 for a wake,
+/// `SCHEDULE_RESUME` for the resume). Returns whether it was queued.
+fn post_framework_schedule(window: usize, kind: usize) -> bool {
+    // SAFETY: `window` is an HWND captured as a plain integer. If the
+    // window still exists it is a valid target; if it has since been
+    // destroyed `PostMessageW` simply fails (a stale HWND is a
+    // documented-safe, non-crashing input, never reused by Windows for an
+    // unrelated live window within a single process's lifetime in a way
+    // that would matter here).
+    //
+    // A failed post means the window's message queue is full or the window
+    // is gone; either way the wake is best effort, and the next real
+    // message or dispatch pumps the same tasks.
+    unsafe { PostMessageW(window as HWND, WM_FRAMEWORK_SCHEDULE, kind, 0) != 0 }
+}
+
+/// `SetTimer` id for the pump of ready tasks behind waiting input and paint
+/// (`resume_tasks`).
+pub(crate) const TASKS_TIMER_ID: usize = 0x4652_0004;
+
+/// Queues the next pump of `window`'s ready tasks behind the input and
+/// paint already waiting: the window's resume ([`rustnative_core::HostWake`]),
+/// called on its thread at the end of a pump.
+///
+/// A posted message is retrieved before input and paint, so it is used
+/// only while neither waits; otherwise a timer, which Windows delivers once
+/// neither waits. The pump itself spends a few milliseconds before it
+/// gets here, so an idle machine is not paced by the timer's tick (M6).
+///
+/// The scheduler keeps one resume outstanding (R2): the posted message
+/// carries `SCHEDULE_RESUME` and the timer is the resume's own, so the pump
+/// either starts reports it (`Runtime::resume`). When the first choice
+/// fails the other is tried (S1): a full queue (10,000 messages) refuses
+/// the post, but a timer takes no place in it. Only when both fail (a
+/// destroyed window, whose scheduler goes with it, or no USER resources
+/// left) is the resume refused, and the scheduler then frees its slot and
+/// wakes the window.
+fn resume_tasks(window: usize) -> rustnative_core::Resumed {
+    // The timer first while input or paint waits, the post first otherwise.
+    let timer_first = queue_has(QS_INPUT | QS_PAINT);
+    let queued = (timer_first && arm_tasks_timer(window))
+        || post_framework_schedule(window, super::SCHEDULE_RESUME)
+        || (!timer_first && arm_tasks_timer(window));
+    if queued { rustnative_core::Resumed::Queued } else { rustnative_core::Resumed::Refused }
+}
+
+/// Arms the window's tasks timer (`TASKS_TIMER_ID`); whether it was armed.
+fn arm_tasks_timer(window: usize) -> bool {
+    // SAFETY: called on the window's own thread at the end of its pump;
+    // a window destroyed meanwhile makes `SetTimer` fail.
+    unsafe { SetTimer(window as HWND, TASKS_TIMER_ID, USER_TIMER_MINIMUM, None) != 0 }
 }
 
 /// Owns a run's `WindowRegistry` (`run_application`, a guest loop, the test

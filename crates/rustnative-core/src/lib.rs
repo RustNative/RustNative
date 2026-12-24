@@ -522,9 +522,9 @@ pub use reconcile::{TreeDiff, TreeNode, TreeOp, TreeSnapshot};
 #[cfg(feature = "threads")]
 pub use scheduler::TokioExecutor;
 pub use scheduler::{
-    Background, Executor, ExecutorHandle, HostExecutor, LocalBoxedTask, LocalExecutor, LocalPool,
-    ManualExecutor, Offloaded, Priority, Scheduler, SleepFuture, Supervised, SupervisionPolicy,
-    SuspendRule, TaskFailure, TaskHandle, TaskId, TaskScope,
+    Background, Executor, ExecutorHandle, HostExecutor, HostWake, LocalBoxedTask, LocalExecutor,
+    LocalPool, ManualExecutor, Offloaded, Priority, Resumed, Scheduler, SleepFuture, Supervised,
+    SupervisionPolicy, SuspendRule, TaskFailure, TaskHandle, TaskId, TaskScope,
 };
 pub use services::{
     CertificatePins, ClipboardService, FileDialogKind, FileDialogRequest, FileDialogService,

@@ -45,6 +45,9 @@ pub(crate) enum Work {
     Event(WindowId, Event),
     /// Run a window's ready tasks and deferred work.
     Pump(WindowId),
+    /// [`Self::Pump`], queued by the window's resume: it reports the resume
+    /// run first, so the scheduler may queue the next (R2).
+    Resume(WindowId),
     /// A window's content area changed size.
     Resized(WindowId, Size),
     /// The person asked to close a window.
@@ -91,6 +94,7 @@ impl std::fmt::Debug for Work {
         match self {
             Self::Event(window, event) => write!(f, "Event({window:?}, {event:?})"),
             Self::Pump(window) => write!(f, "Pump({window:?})"),
+            Self::Resume(window) => write!(f, "Resume({window:?})"),
             Self::Resized(window, size) => write!(f, "Resized({window:?}, {size:?})"),
             Self::CloseRequested(window) => write!(f, "CloseRequested({window:?})"),
             Self::Destroyed(window) => write!(f, "Destroyed({window:?})"),
@@ -404,6 +408,7 @@ impl Backend {
         let window = match &work {
             Work::Event(window, _)
             | Work::Pump(window)
+            | Work::Resume(window)
             | Work::Resized(window, _)
             | Work::CloseRequested(window)
             | Work::Destroyed(window)

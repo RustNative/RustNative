@@ -1,0 +1,10 @@
+error[E0624]: associated function `claim` is private
+ --> tests/ui/claim_is_private.rs:4:45
+  |
+4 |     let _proof = rustnative_core::UiThread::claim();
+  |                                             ^^^^^ private associated function
+  |
+ ::: $WORKSPACE/crates/rustnative-core/src/affinity.rs
+  |
+  |     pub(crate) fn claim() -> Self {
+  |     ----------------------------- private associated function defined here

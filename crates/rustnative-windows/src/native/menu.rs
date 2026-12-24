@@ -196,6 +196,9 @@ mod tests {
 
     #[test]
     fn building_a_menu_assigns_one_command_id_per_selectable_item() {
+        // Menus are USER objects: hold the lock that keeps them out of
+        // the leak test's process-wide count (`harness::exclusive`).
+        let _exclusive = crate::native::harness::exclusive();
         let built = build_native_menu(&menu_bar()).expect("building a small menu must succeed");
         // SAFETY: `handle()` is a live `HMENU` this `BuiltMenu` owns;
         // `IsMenu`/`GetMenuItemCount` accept any handle value and report on
@@ -229,6 +232,9 @@ mod tests {
 
     #[test]
     fn an_unattached_menu_is_destroyed_when_it_is_dropped() {
+        // Menus are USER objects: hold the lock that keeps them out of
+        // the leak test's process-wide count (`harness::exclusive`).
+        let _exclusive = crate::native::harness::exclusive();
         let handle = {
             let built = build_native_menu(&menu_bar()).expect("building must succeed");
             built.handle()
@@ -247,6 +253,9 @@ mod tests {
 
     #[test]
     fn an_attached_menu_is_left_alone_for_the_window_to_own() {
+        // Menus are USER objects: hold the lock that keeps them out of
+        // the leak test's process-wide count (`harness::exclusive`).
+        let _exclusive = crate::native::harness::exclusive();
         let built = build_native_menu(&menu_bar()).expect("building must succeed");
         let (handle, commands) = built.into_attached();
         assert_eq!(commands.len(), 3, "the command table transfers with ownership");

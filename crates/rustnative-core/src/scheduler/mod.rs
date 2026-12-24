@@ -6,12 +6,82 @@
 //! P1.7 fix), and the module-level docs on [`TaskScope`] for the ownership
 //! model that makes task cancellation automatic when a component unmounts
 //! (the P1.5 fix this crate already carried into this rewrite).
+//!
+//! # Passes, back-pressure and blocking work
+//!
+//! [`LocalPool`], [`HostExecutor`] and [`ManualExecutor`] share one run
+//! queue. A *pass* ([`LocalExecutor::run_ready`], [`Executor::run_ready`])
+//! polls each task that was queued when it started once, in wake order; a
+//! task woken or spawned during the pass runs in the next one, so a task
+//! that wakes itself forever cannot hold the UI thread. Ask
+//! [`LocalExecutor::has_ready_work`] / [`Executor::has_ready_work`] whether
+//! another pass is owed. [`ManualExecutor::run_until_stalled`] repeats
+//! passes to a fixed point and panics after a million of them.
+//! [`TaskScope::collect`] stops pulling a stream while a window of results
+//! waits for the UI thread. Synchronous work belongs on
+//! [`Background::compute`] (or [`Executor::spawn_blocking`]), never on the
+//! async workers that drive timers. No scheduler lock is held while a
+//! waker, a host callback or a task runs.
+//!
+//! # How a host continues (L3-F22)
+//!
+//! A host gives its scheduler a [`HostWake`]: a *wake*, for work that
+//! becomes ready outside a pump, and a *resume*, for a pump that ends with
+//! work still ready. While a tree pumps ([`crate::ComponentTree::pump_tasks`])
+//! the scheduler holds every wake back, from that tree's tasks and from
+//! other threads alike, and when the pump ends it calls the resume once if
+//! anything is still ready or arrived meanwhile. So no wake reaches a host
+//! from inside its own pump, and a drain loop or an in-place invoke cannot
+//! turn a task that wakes itself into a loop that never returns to the
+//! host: the only way on is the resume, which must queue the next pump on
+//! the host's real event queue, behind the input and paint already
+//! waiting. Within one pump, passes repeat until nothing is ready, a few
+//! milliseconds have passed, or the host reports input waiting. At most
+//! one resume is outstanding per scheduler: the host reports it with
+//! [`Scheduler::resume_fired`] when it runs, and deferred work asks through
+//! the same slot ([`Scheduler::request_resume`]), so pump chains cannot
+//! multiply while a task stays ready (R2). A resume the host refuses frees
+//! the slot, and the scheduler wakes the host so the next pump asks again
+//! (S1).
+//!
+//! # Migration (pre-1.0, every caller is in this repository)
+//!
+//! - `LocalExecutor::run_until_stalled` is now `run_ready`, and implementors
+//!   add `has_ready_work`.
+//! - [`crate::ComponentTree::pump_tasks`], [`Scheduler::run_ready`] and
+//!   [`Executor::run_ready`] no longer run tasks to a fixed point.
+//!   `pump_tasks` runs passes within a budget and asks the host to resume;
+//!   the other two are one pass, and a caller that needs more asks
+//!   `has_ready_work` and calls again.
+//! - `Scheduler::set_waker(waker)` is now [`Scheduler::set_host`] with a
+//!   [`HostWake`], and a host-driven executor is built into its scheduler
+//!   with [`Scheduler::with_host`]; `HostExecutor::set_wake` is gone.
+//! - A host calls [`Scheduler::resume_fired`] when the pump its resume
+//!   queued runs, and asks for a pump for deferred work with
+//!   [`Scheduler::request_resume`] instead of queueing one itself. Its
+//!   resume returns [`Resumed`]: whether the pump was queued.
+//! - [`Executor::driven_by_host`] and [`Executor::bind_wake`] have no
+//!   default: an executor says whether its host drives it, and what it does
+//!   with the host's wake.
+//! - An executor that was shut down ([`LocalExecutor::shutdown`],
+//!   [`HostExecutor::shutdown`]) is closed for good: a later spawn is
+//!   dropped at once and its handle reads as finished. A shut-down
+//!   [`HostExecutor`]'s time has stopped: a delay on it stays pending and
+//!   arms nothing. A task an executor drops unfinished still settles in
+//!   its scope. An [`Offloaded`] result whose work was refused or dropped
+//!   before it finished cancels the task awaiting it: the task settles
+//!   with nothing delivered and no panic reported.
+//! - `UiThread::claim` is crate-private: the proof that code runs on the UI
+//!   thread comes from [`crate::Application::ui_thread`].
 
 mod executor;
 mod host;
 mod local;
+mod lock;
+mod queue;
 pub mod supervise;
 pub mod suspend;
+mod timer;
 
 #[cfg(feature = "threads")]
 pub use executor::TokioExecutor;
@@ -34,10 +104,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use parking_lot::Mutex;
-
 use crate::identity::ComponentId;
-use supervise::CatchUnwind;
+use lock::{Lock, call_out};
+use supervise::{CatchUnwind, CreditToken};
 
 /// Stable identity for one spawned task.
 #[derive(
@@ -77,6 +146,21 @@ impl TaskId {
                 Err(actual) => current = actual,
             }
         }
+    }
+}
+
+/// Settles a task when dropped: when it completes, and also when its
+/// executor drops it unpolled or half-done (a closed pool, a shutdown), so
+/// the owning scope never keeps an entry for work that is over. Moved into
+/// the task's future, so it goes with the future however that ends.
+struct SettleOnDrop {
+    settled: Arc<dyn Fn(TaskId) + Send + Sync>,
+    id: TaskId,
+}
+
+impl Drop for SettleOnDrop {
+    fn drop(&mut self) {
+        (self.settled)(self.id);
     }
 }
 
@@ -145,7 +229,7 @@ struct TaskScopeInner {
     target: ComponentId,
     /// Live tasks, plus — transiently — a `None` tombstone for a task that
     /// settled before `spawn` got to register it (see [`TaskScope::spawn`]).
-    tasks: Arc<Mutex<HashMap<TaskId, Option<TaskHandle>>>>,
+    tasks: Arc<Lock<HashMap<TaskId, Option<TaskHandle>>>>,
     /// Whether the owning component is hidden (`suspend`), shared with the
     /// scopes of its effects.
     suspension: Arc<suspend::Suspension>,
@@ -182,7 +266,7 @@ impl TaskScope {
                 scheduler,
                 local,
                 target,
-                tasks: Arc::new(Mutex::new(HashMap::new())),
+                tasks: Arc::new(Lock::new(HashMap::new())),
                 suspension,
             }),
         }
@@ -232,9 +316,13 @@ impl TaskScope {
         let tasks = Arc::clone(&self.inner.tasks);
         Arc::new(move |id| {
             let mut tasks = tasks.lock();
-            if tasks.remove(&id).is_none() {
+            let removed = tasks.remove(&id);
+            if removed.is_none() {
                 tasks.insert(id, None);
             }
+            // The handle is dropped with no lock held.
+            drop(tasks);
+            drop(removed);
         })
     }
 
@@ -248,7 +336,8 @@ impl TaskScope {
         // window the settlement callback, as the task's last statement,
         // always sits inside.
         let mut tasks = self.inner.tasks.lock();
-        if tasks.remove(&handle.id()).is_none() {
+        let tombstone = tasks.remove(&handle.id());
+        if tombstone.is_none() {
             tasks.insert(handle.id(), Some(handle.clone()));
         }
         drop(tasks);
@@ -297,6 +386,9 @@ pub(crate) struct CompletedTask {
     /// task's panic is its component's, raised on the component's thread.
     pub(crate) message: std::thread::Result<Box<dyn Any + Send>>,
     cancelled: Arc<AtomicBool>,
+    /// A collected stream item's place in its collection's window
+    /// (L3-F24), given back when this result is delivered or dropped.
+    _credit: Option<CreditToken>,
 }
 
 fn boxed<M: Send + 'static>(message: M) -> Box<dyn Any + Send> {
@@ -311,6 +403,7 @@ impl SchedulerInner {
         target: ComponentId,
         message: std::thread::Result<Box<dyn Any + Send>>,
         cancelled: &Arc<AtomicBool>,
+        credit: Option<CreditToken>,
     ) {
         if cancelled.load(Ordering::Acquire) {
             return;
@@ -319,22 +412,211 @@ impl SchedulerInner {
             target,
             message,
             cancelled: Arc::clone(cancelled),
+            _credit: credit,
         });
-        if let Some(waker) = self.waker.lock().clone() {
-            waker();
+        self.wake_host();
+    }
+
+    /// Wakes the host, with no lock held (L3-F25: the waker used to run
+    /// while the guard of its slot, a scrutinee temporary, was alive, so a
+    /// waker that re-entered the scheduler deadlocked). During a pump the
+    /// wake is held back for the pump's end ([`Pumping`]); before a host is
+    /// installed it is remembered for [`Scheduler::set_host`].
+    fn wake_host(&self) {
+        let wake = {
+            let mut host = self.host.lock();
+            if host.pumping > 0 {
+                host.owed = true;
+                return;
+            }
+            if host.wake.is_none() {
+                host.missed = true;
+            }
+            host.wake.as_ref().map(|wake| Arc::clone(&wake.wake))
+        };
+        if let Some(wake) = wake {
+            call_out("the host's wake");
+            wake();
         }
+    }
+
+    /// Calls the host's resume unless one is queued already (R2). A resume
+    /// the host refused, or one that unwound, frees the slot at once (S1),
+    /// so it never blocks the next; after a refusal the host is woken
+    /// instead, so the retry is the scheduler's and comes from the pump
+    /// that wake causes, not from an unrelated event.
+    fn resume(&self) {
+        /// Frees the slot on every exit but an accepted resume.
+        struct Release<'a> {
+            host: &'a Lock<HostSlot>,
+            armed: bool,
+        }
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.host.lock().resume_queued = false;
+                }
+            }
+        }
+        let resume = self.host.lock().take_resume();
+        let Some(resume) = resume else { return };
+        let mut release = Release { host: &self.host, armed: true };
+        call_out("the host's resume");
+        match resume() {
+            Resumed::Queued => release.armed = false,
+            Resumed::Refused => {
+                drop(release);
+                self.wake_host();
+            }
+        }
+    }
+}
+
+/// Whether a host's resume queued the next pump ([`HostWake`]). The
+/// scheduler frees its one resume slot on [`Resumed::Refused`], so a lost
+/// resume never blocks the next (S1).
+#[must_use = "the scheduler must learn whether the resume was queued"]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resumed {
+    /// The next pump is queued; the host reports it with
+    /// [`Scheduler::resume_fired`] when it runs.
+    Queued,
+    /// Nothing was queued (a full queue, a failed call). The scheduler
+    /// wakes the host instead and asks again at the end of that pump.
+    Refused,
+}
+
+/// How a host is woken, and how it goes on after a pump that left work
+/// ready (L3-F22; see the [module documentation](self)).
+///
+/// The resume is the contract: it must queue the next pump on the host's
+/// real event queue, behind the input and paint already waiting there —
+/// a posted message only when none waits and a timer otherwise (Windows),
+/// an idle callback below redraw priority (GTK), an idle handler (Android),
+/// a task rather than a microtask (a browser). It must never pump from the
+/// host's own drain loop, invoke the pump in place, or queue a microtask.
+/// The scheduler never calls the wake from inside a pump, and keeps at
+/// most one resume outstanding (R2): it calls the resume, on the thread
+/// that pumped, only when none is, and the host reports the one it queued
+/// with [`Scheduler::resume_fired`] when it runs — its pump, not any pump,
+/// since a pump woken for another reason leaves the queued resume where it
+/// is. Deferred work asks through the same slot
+/// ([`Scheduler::request_resume`]). So however many wakes, pumps and
+/// deferred slices come while a task stays ready, one continuation waits
+/// in the host's queue, never a growing number of them. The resume returns
+/// whether it queued anything ([`Resumed`]); a refused one frees the slot,
+/// and the scheduler wakes the host so the pump that follows asks again
+/// (S1). A wake must not pump in place either: after a refusal it is
+/// called at the end of a pump.
+#[derive(Clone)]
+pub struct HostWake {
+    wake: Arc<dyn Fn() + Send + Sync>,
+    resume: Arc<dyn Fn() -> Resumed + Send + Sync>,
+    input_waiting: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl fmt::Debug for HostWake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostWake").finish_non_exhaustive()
+    }
+}
+
+impl HostWake {
+    /// A host that is woken by `wake` (work became ready outside a pump: a
+    /// task finished on another thread, an event handler spawned one; any
+    /// prompt path will do) and goes on after a pump by `resume` (see
+    /// [`HostWake`] for what it must do, and [`Resumed`] for what it
+    /// returns).
+    pub fn new(
+        wake: impl Fn() + Send + Sync + 'static,
+        resume: impl Fn() -> Resumed + Send + Sync + 'static,
+    ) -> Self {
+        Self { wake: Arc::new(wake), resume: Arc::new(resume), input_waiting: None }
+    }
+
+    /// Lets a pump stop repeating passes as soon as `waiting` reports input
+    /// or paint waiting for the host's loop. Without it a pump stops on its
+    /// time budget alone.
+    #[must_use]
+    pub fn with_input_check(mut self, waiting: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.input_waiting = Some(Arc::new(waiting));
+        self
+    }
+}
+
+/// The host's wake and what is held for it.
+#[derive(Default)]
+struct HostSlot {
+    wake: Option<HostWake>,
+    /// Pumps in progress: wakes wait for the last one to end.
+    pumping: usize,
+    /// A wake arrived during a pump.
+    owed: bool,
+    /// A wake arrived before any host was installed: a local task spawned
+    /// during the first render, which runs before a backend can install
+    /// its wake.
+    missed: bool,
+    /// The resume called last has not run yet ([`Scheduler::resume_fired`]):
+    /// no other is asked for meanwhile (R2). Per scheduler, so per window,
+    /// and gone with it: an application started again begins clean (R8).
+    resume_queued: bool,
+}
+
+impl HostSlot {
+    /// The resume to call for work left ready, unless one is already
+    /// queued; marks it queued. Before a host is installed the need is
+    /// remembered for [`Scheduler::set_host`]'s catch-up wake.
+    fn take_resume(&mut self) -> Option<Arc<dyn Fn() -> Resumed + Send + Sync>> {
+        if self.resume_queued {
+            return None;
+        }
+        let Some(wake) = self.wake.as_ref() else {
+            self.missed = true;
+            return None;
+        };
+        self.resume_queued = true;
+        Some(Arc::clone(&wake.resume))
     }
 }
 
 struct SchedulerInner {
     next_id: AtomicU64,
-    completed: Mutex<VecDeque<CompletedTask>>,
-    waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// Set when [`Scheduler::host_waker`] fired before any waker was
-    /// installed — a local task spawned during the first render — so
-    /// [`Scheduler::set_waker`] can deliver the wake it missed.
-    missed_wake: AtomicBool,
+    completed: Lock<VecDeque<CompletedTask>>,
+    host: Lock<HostSlot>,
     executor: Arc<dyn Executor>,
+}
+
+/// One pump of a tree's tasks, from [`Scheduler::pumping`] until dropped:
+/// wakes are held back meanwhile, and its drop — on every exit, a panic's
+/// included — resumes the host once if anything is still ready.
+pub(crate) struct Pumping {
+    inner: Arc<SchedulerInner>,
+    local: Rc<dyn LocalExecutor>,
+}
+
+impl Drop for Pumping {
+    fn drop(&mut self) {
+        let owed = {
+            let mut host = self.inner.host.lock();
+            host.pumping -= 1;
+            if host.pumping > 0 {
+                return;
+            }
+            // A wake the pump has already served still counts here, which
+            // costs at most one empty pump later; telling it apart would
+            // need every wake source to say what it woke for (R13).
+            std::mem::take(&mut host.owed)
+        };
+        // Read with no lock held; a wake from now on is not held back, so
+        // whatever arrives after these reads wakes the host itself.
+        let ready = owed
+            || self.local.has_ready_work()
+            || self.inner.executor.has_ready_work()
+            || !self.inner.completed.lock().is_empty();
+        if ready {
+            self.inner.resume();
+        }
+    }
 }
 
 /// Spawns and drives asynchronous component tasks to completion, decoupled
@@ -358,8 +640,10 @@ impl Scheduler {
     ///
     /// Without the `threads` feature there is no thread pool to share, and
     /// the default is a [`HostExecutor`] on the system clock, driven by
-    /// [`crate::ComponentTree::pump_tasks`]; a host whose target has no
-    /// clock passes its own executor instead.
+    /// [`crate::ComponentTree::pump_tasks`]. Its host installs its
+    /// [`HostWake`] with [`Self::set_host`] once the application exists;
+    /// wakes before that are kept for it. A host whose target has no clock
+    /// passes its own executor to [`Self::with_host`] instead.
     #[must_use]
     pub fn new() -> Self {
         #[cfg(feature = "threads")]
@@ -368,7 +652,7 @@ impl Scheduler {
         }
         #[cfg(not(feature = "threads"))]
         {
-            Self::with_executor(Arc::new(HostExecutor::new(Arc::new(crate::clock::SystemClock))))
+            Self::build(Arc::new(HostExecutor::new(Arc::new(crate::clock::SystemClock))))
         }
     }
 
@@ -377,59 +661,146 @@ impl Scheduler {
     /// now give an `Application` its own dedicated executor (see
     /// `TokioExecutor::dedicated`) instead of always sharing the one
     /// process-global runtime.
+    ///
+    /// # Panics
+    ///
+    /// When the host drives `executor` ([`Executor::driven_by_host`], a
+    /// [`HostExecutor`]): its tasks would wait for a wake nobody installed
+    /// (H3). Build it with [`Self::with_host`], which takes the wake.
     pub fn with_executor(executor: Arc<dyn Executor>) -> Self {
-        Self {
-            inner: Arc::new(SchedulerInner {
-                next_id: AtomicU64::new(1),
-                completed: Mutex::new(VecDeque::new()),
-                waker: Mutex::new(None),
-                missed_wake: AtomicBool::new(false),
-                executor,
-            }),
-        }
+        assert!(
+            !executor.driven_by_host(),
+            "a host-driven executor needs its host's wake from the start: use Scheduler::with_host"
+        );
+        Self::build(executor)
     }
 
-    /// Registers a callback the scheduler invokes whenever a task
-    /// completes, so a platform backend can wake its event loop rather than
-    /// polling the completion queue.
+    /// Creates a scheduler on an executor its host drives ([`HostExecutor`]),
+    /// woken through `host` from the start: a ready task, an armed delay and
+    /// a completed result all reach the host by one wake, and there is no
+    /// moment when only some of them would (H3).
+    #[must_use]
+    pub fn with_host(executor: Arc<dyn Executor>, host: HostWake) -> Self {
+        let scheduler = Self::build(executor);
+        scheduler.set_host(host);
+        scheduler
+    }
+
+    fn build(executor: Arc<dyn Executor>) -> Self {
+        let scheduler = Self {
+            inner: Arc::new(SchedulerInner {
+                next_id: AtomicU64::new(1),
+                completed: Lock::new(VecDeque::new()),
+                host: Lock::default(),
+                executor,
+            }),
+        };
+        // One wake for every executor (H3): a host-driven executor's ready
+        // tasks and delays wake the host the way a completion does, held
+        // back during a pump and kept until a host is installed. Weak: the
+        // scheduler owns the executor, which must not own it back.
+        let inner = Arc::downgrade(&scheduler.inner);
+        scheduler.inner.executor.bind_wake(Arc::new(move || {
+            if let Some(inner) = inner.upgrade() {
+                inner.wake_host();
+            }
+        }));
+        scheduler
+    }
+
+    /// Installs the host's [`HostWake`], so a platform backend is woken
+    /// rather than polling, and goes on after a pump through its resume.
     ///
-    /// If any task has *already* completed by the time the waker is
-    /// installed, it is invoked once immediately. That is not an
-    /// optimization — it closes a real gap. A component's very first render
-    /// happens while its `Application` is being constructed, which is
-    /// strictly before a backend can install a waker (the backend needs an
-    /// `Application` to run), so a task spawned from that first render can
-    /// finish inside the window where no waker exists. Without this catch-up
-    /// its result would sit in the queue with nothing scheduled to collect
-    /// it: delivered late, on the next unrelated input, or — for a screen
-    /// that is waiting on exactly that task and has no other input — never.
+    /// If a task has *already* completed, or something already asked for
+    /// the host, by the time it is installed, its wake is called once
+    /// immediately. That is not an optimization — it closes a real gap. A
+    /// component's very first render happens while its `Application` is
+    /// being constructed, which is strictly before a backend can install a
+    /// wake (the backend needs an `Application` to run), so a task spawned
+    /// from that first render can finish inside the window where no wake
+    /// exists. Without this catch-up its result would sit in the queue with
+    /// nothing scheduled to collect it: delivered late, on the next
+    /// unrelated input, or — for a screen that is waiting on exactly that
+    /// task and has no other input — never.
     ///
     /// A spurious wake is harmless (the backend pumps tasks and finds
     /// nothing), so this errs toward waking.
-    pub fn set_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
-        // The completion queue is sampled *before* publishing the waker, and
+    pub fn set_host(&self, host: HostWake) {
+        // The completion queue is sampled *before* publishing the wake, and
         // the wake is fired *after*, with neither lock held. Any completion
         // racing this either lands before the sample (so the catch-up wake
-        // covers it) or after the publish (so it fires the waker itself);
+        // covers it) or after the publish (so it fires the wake itself);
         // the overlap costs at most one extra wake, never a missed one.
         let already_completed = !self.inner.completed.lock().is_empty();
-        // Published and the missed-wake flag consumed under one lock, which
-        // `host_waker` also takes: a wake either sees the waker or leaves a
-        // flag this read is guaranteed to observe.
-        let missed = {
-            let mut slot = self.inner.waker.lock();
-            *slot = Some(waker);
-            self.inner.missed_wake.swap(false, Ordering::AcqRel)
+        // Published and the missed flag consumed under one lock, which a
+        // wake also takes: a wake either sees the host or leaves a flag this
+        // read is guaranteed to observe. The host replaced is dropped with
+        // no lock held (L1).
+        let (missed, replaced) = {
+            let mut slot = self.inner.host.lock();
+            let replaced = slot.wake.replace(host);
+            // Whatever the replaced host queued is not this one's to report,
+            // and the pump it stood for may never run: wake for it (S4).
+            let lost = std::mem::take(&mut slot.resume_queued);
+            (std::mem::take(&mut slot.missed) || lost, replaced)
         };
+        drop(replaced);
         if already_completed || missed {
-            // Re-read rather than keeping a clone: the waker is stored
-            // behind the lock, so reading it back is what proves the catch-up
-            // wake uses the same callback a real completion would.
-            let installed = self.inner.waker.lock().clone();
-            if let Some(installed) = installed {
-                installed();
+            // Through `wake_host`, so a catch-up during a pump is held back
+            // like any other wake.
+            self.inner.wake_host();
+        }
+    }
+
+    /// Starts a pump of a tree whose own tasks run on `local`: wakes are
+    /// held back until the returned guard drops, which resumes the host
+    /// once if anything is still ready (see the [module documentation](self)).
+    pub(crate) fn pumping(&self, local: Rc<dyn LocalExecutor>) -> Pumping {
+        self.inner.host.lock().pumping += 1;
+        Pumping { inner: Arc::clone(&self.inner), local }
+    }
+
+    /// Asks the host for a continuation through its resume, for work a pump
+    /// does not see: a host's deferred slices (R2). It shares the one slot
+    /// the end of a pump uses, so it never adds a second continuation to
+    /// one already queued; during a pump it is left to that pump's end.
+    pub fn request_resume(&self) {
+        {
+            let mut host = self.inner.host.lock();
+            if host.pumping > 0 {
+                host.owed = true;
+                return;
             }
         }
+        self.inner.resume();
+    }
+
+    /// Reports that the resume the host queued is running now, so the next
+    /// pump that leaves work ready may ask for another (R2). A host calls it
+    /// as its resumed pump starts — only for that pump: a pump woken for
+    /// another reason leaves the queued resume outstanding. A resume the
+    /// host could not queue returns [`Resumed::Refused`] instead.
+    pub fn resume_fired(&self) {
+        self.inner.host.lock().resume_queued = false;
+    }
+
+    /// Whether a resume the host queued has not run yet
+    /// ([`Self::resume_fired`]): its pump is still to come. For a harness
+    /// that must not count an empty queue as drained while it is (S3).
+    #[must_use]
+    pub fn resume_outstanding(&self) -> bool {
+        self.inner.host.lock().resume_queued
+    }
+
+    /// Whether the host reports input or paint waiting
+    /// ([`HostWake::with_input_check`]).
+    pub(crate) fn input_waiting(&self) -> bool {
+        let check =
+            self.inner.host.lock().wake.as_ref().and_then(|wake| wake.input_waiting.clone());
+        check.is_some_and(|waiting| {
+            call_out("the host's input check");
+            waiting()
+        })
     }
 
     /// Spawns `future` on this scheduler's executor. The task runs to
@@ -469,17 +840,22 @@ impl Scheduler {
         let cancelled = Arc::new(AtomicBool::new(false));
         let inner = Arc::clone(&self.inner);
         let task_cancelled = Arc::clone(&cancelled);
-        let task_settled = Arc::clone(&settled);
+        let settle = SettleOnDrop { settled: Arc::clone(&settled), id };
         let handle = self.inner.executor.spawn(Box::pin(async move {
+            let _settle = settle;
             let outcome = CatchUnwind::delivered(future).await;
+            // Offloaded work dropped before it ran: cancelled, settled with
+            // nothing delivered (T7).
+            if supervise::dropped_work(&outcome) {
+                return;
+            }
             // Re-checked authoritatively in `drain` against the same shared
             // flag: even if this check races a concurrent `cancel()` and
             // sees a stale `false`, the entry is filtered out for real at
             // drain time, so a cancelled task's result can never reach the
             // component regardless of exactly when `cancel()` ran relative
             // to this line (see `scheduler_stress` tests below).
-            inner.complete(target, outcome.map(boxed), &task_cancelled);
-            task_settled(id);
+            inner.complete(target, outcome.map(boxed), &task_cancelled, None);
         }));
         TaskHandle { id, abort: Arc::from(handle), cancelled, settled }
     }
@@ -507,33 +883,25 @@ impl Scheduler {
         let cancelled = Arc::new(AtomicBool::new(false));
         let inner = Arc::clone(&self.inner);
         let task_cancelled = Arc::clone(&cancelled);
-        let task_settled = Arc::clone(&settled);
+        let settle = SettleOnDrop { settled: Arc::clone(&settled), id };
         let handle = local.spawn_local(Box::pin(async move {
+            let _settle = settle;
             let outcome = CatchUnwind::delivered(future).await;
-            inner.complete(target, outcome.map(boxed), &task_cancelled);
-            task_settled(id);
+            if supervise::dropped_work(&outcome) {
+                return;
+            }
+            inner.complete(target, outcome.map(boxed), &task_cancelled, None);
         }));
         TaskHandle { id, abort: Arc::from(handle), cancelled, settled }
     }
 
     /// A callback that wakes whatever host this scheduler's waker belongs
     /// to, read at call time so it works even when created before
-    /// [`Self::set_waker`] is called. A [`LocalPool`] is built with this.
+    /// [`Self::set_host`] is called. A [`LocalPool`] is built with this.
     #[must_use]
     pub fn host_waker(&self) -> Arc<dyn Fn() + Send + Sync> {
         let inner = Arc::clone(&self.inner);
-        Arc::new(move || {
-            let waker = {
-                let slot = inner.waker.lock();
-                if slot.is_none() {
-                    inner.missed_wake.store(true, Ordering::Release);
-                }
-                slot.clone()
-            };
-            if let Some(waker) = waker {
-                waker();
-            }
-        })
+        Arc::new(move || inner.wake_host())
     }
 
     /// The current time according to this scheduler's executor: virtual
@@ -544,9 +912,16 @@ impl Scheduler {
     }
 
     /// Lets a host-driven executor poll what it has ready
-    /// ([`Executor::run_ready`]).
+    /// ([`Executor::run_ready`]): one bounded pass.
     pub fn run_ready(&self) {
         self.inner.executor.run_ready();
+    }
+
+    /// Whether a host-driven executor has work for the next
+    /// [`Self::run_ready`] ([`Executor::has_ready_work`]).
+    #[must_use]
+    pub fn has_ready_work(&self) -> bool {
+        self.inner.executor.has_ready_work()
     }
 
     /// Puts results back at the front of the queue, in order, for the next
@@ -559,10 +934,11 @@ impl Scheduler {
     }
 
     pub(crate) fn drain(&self) -> Vec<CompletedTask> {
-        self.inner
-            .completed
-            .lock()
-            .drain(..)
+        // Taken whole, then filtered with no lock held: a cancelled result
+        // dropped here gives back a collection's credit, which wakes it.
+        let completed = std::mem::take(&mut *self.inner.completed.lock());
+        completed
+            .into_iter()
             .filter(|completed| !completed.cancelled.load(Ordering::Acquire))
             .collect()
     }
@@ -597,6 +973,138 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration as StdDuration;
+
+    /// A task its pool drops unfinished, or refuses after a shutdown,
+    /// leaves no entry in its scope: it settles when its future goes.
+    #[test]
+    fn tasks_a_closed_pool_drops_leave_no_entry_in_their_scope() {
+        let scheduler = Scheduler::new();
+        let pool = Rc::new(LocalPool::new(scheduler.host_waker()));
+        let scope = TaskScope::new(
+            scheduler.clone(),
+            Rc::clone(&pool) as Rc<dyn LocalExecutor>,
+            ComponentId::next(&mut 1),
+        );
+        let _held = scope.spawn_local::<(), _>(std::future::pending::<()>());
+        assert_eq!(scope.task_count(), 1, "a live task");
+        pool.shutdown();
+        assert_eq!(scope.task_count(), 0, "dropped by the shutdown, settled");
+        let late = scope.spawn_local::<(), _>(std::future::pending::<()>());
+        assert!(late.is_finished(), "refused");
+        assert_eq!(scope.task_count(), 0, "and never registered");
+    }
+
+    /// Awaits offloaded work on an ended host executor: refused (shut down
+    /// before the work is given) or dropped unrun by the shutdown. Returns
+    /// how often the awaiting task settled, and what it delivered.
+    fn await_work_on_an_ended_host(refused: bool) -> (usize, Vec<CompletedTask>) {
+        let executor = ManualExecutor::new();
+        let scheduler = Scheduler::with_executor(Arc::new(executor.clone()));
+        let host = Arc::new(crate::HostExecutor::new(Arc::new(crate::ManualClock::new())));
+        let worker = Scheduler::with_host(
+            Arc::clone(&host) as Arc<dyn Executor>,
+            HostWake::new(|| {}, || Resumed::Queued),
+        );
+        if refused {
+            host.shutdown();
+        }
+        let offloaded = worker.compute(|| 1_u8);
+        let settled = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&settled);
+        let handle = scheduler.spawn_with_settlement(
+            ComponentId::next(&mut 1),
+            offloaded,
+            Arc::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        executor.run_until_stalled();
+        host.shutdown();
+        executor.run_until_stalled();
+        assert!(handle.is_finished(), "the awaiting task ended");
+        assert!(!handle.is_cancelled(), "nobody called cancel");
+        (settled.load(Ordering::SeqCst), scheduler.drain())
+    }
+
+    // T7 (U35 re-review 3): offloaded work an ended executor refused never
+    // filled its slot, so its awaiter waited for good. It is a
+    // cancellation: settled, with nothing delivered and no panic reported.
+    #[test]
+    fn offloaded_work_an_ended_executor_refuses_cancels_its_awaiter() {
+        let (settled, delivered) = await_work_on_an_ended_host(true);
+        assert!(delivered.is_empty(), "nothing is delivered, no panic reported");
+        assert_eq!(settled, 1, "the awaiting task settled once");
+    }
+
+    // T7: the same for work a shutdown dropped before it ran.
+    #[test]
+    fn offloaded_work_a_shutdown_drops_unrun_cancels_its_awaiter() {
+        let (settled, delivered) = await_work_on_an_ended_host(false);
+        assert!(delivered.is_empty(), "nothing is delivered, no panic reported");
+        assert_eq!(settled, 1, "the awaiting task settled once");
+    }
+
+    // V1 (U35 re-review 4): `Background::spawn_local` has no task catch, so
+    // dropped offloaded work unwound the pump into the host's panic policy.
+    // It ends that task quietly instead.
+    #[test]
+    fn background_local_work_awaiting_refused_work_ends_quietly() {
+        let scheduler = Scheduler::with_executor(Arc::new(ManualExecutor::new()));
+        let pool = Rc::new(LocalPool::new(scheduler.host_waker()));
+        let scope = TaskScope::new(
+            scheduler.clone(),
+            Rc::clone(&pool) as Rc<dyn LocalExecutor>,
+            ComponentId::next(&mut 1),
+        );
+        let host = Arc::new(crate::HostExecutor::new(Arc::new(crate::ManualClock::new())));
+        let worker = Scheduler::with_host(
+            Arc::clone(&host) as Arc<dyn Executor>,
+            HostWake::new(|| {}, || Resumed::Queued),
+        );
+        host.shutdown();
+        let offloaded = worker.compute(|| 1_u8);
+        let handle = scope.background().spawn_local(async move {
+            let _value = offloaded.await;
+        });
+        let pass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.run_ready()));
+        assert!(pass.is_ok(), "the pass did not unwind");
+        assert!(handle.is_finished(), "the task ended");
+    }
+
+    // V1: any other panic in such a task still unwinds the pass, as raised.
+    #[test]
+    fn background_local_work_that_panics_still_unwinds_the_pass() {
+        let scheduler = Scheduler::with_executor(Arc::new(ManualExecutor::new()));
+        let pool = Rc::new(LocalPool::new(scheduler.host_waker()));
+        let scope = TaskScope::new(
+            scheduler.clone(),
+            Rc::clone(&pool) as Rc<dyn LocalExecutor>,
+            ComponentId::next(&mut 1),
+        );
+        let _handle = scope.background().spawn_local(async { panic!("local work's own failure") });
+        let pass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.run_ready()));
+        let text = pass.err().map(|payload| panic_message(&*payload));
+        assert_eq!(text.as_deref(), Some("local work's own failure"), "the panic went on");
+    }
+
+    // T7: an awaiter nothing catches reads what happened from the payload,
+    // and a panic in the work itself is still delivered as one.
+    #[test]
+    fn a_panic_in_offloaded_work_is_still_delivered() {
+        assert_eq!(
+            panic_message(&crate::panic::WorkDropped),
+            "offloaded work was dropped before it ran to completion"
+        );
+        let executor = ManualExecutor::new();
+        let scheduler = Scheduler::with_executor(Arc::new(executor.clone()));
+        let offloaded = scheduler.compute(|| -> u8 { panic!("the work's own failure") });
+        let _handle = scheduler.spawn(ComponentId::next(&mut 1), offloaded);
+        executor.run_until_stalled();
+        let delivered = scheduler.drain();
+        assert_eq!(delivered.len(), 1, "the panic is delivered");
+        let text = delivered[0].message.as_ref().err().map(|payload| panic_message(&**payload));
+        assert_eq!(text.as_deref(), Some("the work's own failure"));
+    }
 
     #[test]
     fn a_task_settles_exactly_once_however_it_ends() {
@@ -673,9 +1181,12 @@ mod tests {
 
         let wakes = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&wakes);
-        scheduler.set_waker(Arc::new(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-        }));
+        scheduler.set_host(HostWake::new(
+            move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            },
+            || Resumed::Queued,
+        ));
 
         assert_eq!(
             wakes.load(Ordering::SeqCst),
@@ -690,9 +1201,12 @@ mod tests {
         let scheduler = Scheduler::new();
         let wakes = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&wakes);
-        scheduler.set_waker(Arc::new(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-        }));
+        scheduler.set_host(HostWake::new(
+            move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            },
+            || Resumed::Queued,
+        ));
         assert_eq!(wakes.load(Ordering::SeqCst), 0);
     }
 
@@ -835,5 +1349,169 @@ mod tests {
         // cancelled task ever delivers", not "every surviving task always
         // delivers within this sleep window".
         assert!(delivered_from_cancelled.load(Ordering::SeqCst) <= 250);
+    }
+
+    /// Runs `f` on its own thread and reports whether it returned within
+    /// `seconds`: a test of "does not hang" fails instead of hanging.
+    fn returns_within(seconds: u64, f: impl FnOnce() + Send + 'static) -> bool {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            f();
+            done.send(()).unwrap_or_default();
+        });
+        finished.recv_timeout(StdDuration::from_secs(seconds)).is_ok()
+    }
+
+    // L3-F25: the backend waker used to run while the waker slot's guard (a
+    // scrutinee temporary) was alive, so a waker that re-entered the
+    // scheduler deadlocked on the non-reentrant lock.
+    #[test]
+    fn a_waker_that_reenters_the_scheduler_does_not_deadlock() {
+        assert!(returns_within(20, || {
+            let executor = ManualExecutor::new();
+            let scheduler = Scheduler::with_executor(Arc::new(executor.clone()));
+            let reentrant = scheduler.clone();
+            let once = AtomicBool::new(false);
+            scheduler.set_host(HostWake::new(
+                move || {
+                    if !once.swap(true, Ordering::SeqCst) {
+                        reentrant.set_host(HostWake::new(|| {}, || Resumed::Queued));
+                    }
+                },
+                || Resumed::Queued,
+            ));
+            scheduler.spawn::<u32, _>(ComponentId::next(&mut 1), async { 1 });
+            executor.run_until_stalled();
+            assert_eq!(scheduler.drain().len(), 1);
+        }));
+    }
+
+    struct Count(u32, u32);
+
+    impl futures_core::Stream for Count {
+        type Item = u32;
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<u32>> {
+            if self.0 == self.1 {
+                return std::task::Poll::Ready(None);
+            }
+            self.0 += 1;
+            std::task::Poll::Ready(Some(self.0))
+        }
+    }
+
+    // L3-F24: a stream faster than the UI thread used to grow the result
+    // queue without bound.
+    #[test]
+    fn collection_stops_pulling_while_a_window_of_items_is_undelivered() {
+        let executor = ManualExecutor::new();
+        let scheduler = Scheduler::with_executor(Arc::new(executor.clone()));
+        let scope = TaskScope::new(
+            scheduler.clone(),
+            Rc::new(LocalPool::new(scheduler.host_waker())),
+            ComponentId::next(&mut 1),
+        );
+        scope.collect(Count(0, 10_000), |item| item);
+        executor.run_until_stalled();
+        let queued = scheduler.inner.completed.lock().len();
+        assert!(queued <= 64, "{queued} items queued for a UI thread that has not drained");
+        let mut delivered = Vec::new();
+        for _ in 0..10_000 {
+            let batch = scheduler.drain();
+            if batch.is_empty() {
+                break;
+            }
+            for completed in batch {
+                if let Ok(message) = completed.message {
+                    delivered.extend(message.downcast::<u32>().ok().map(|item| *item));
+                }
+            }
+            executor.run_until_stalled();
+        }
+        assert_eq!(delivered, (1..=10_000).collect::<Vec<_>>(), "every item, in order");
+    }
+
+    // L3-F23, indicator L3.4.10, M8: synchronous work runs where it cannot
+    // hold the async workers, so a timer still fires while it runs. Causal,
+    // not timed: the blocking work waits for a gate only the timer's task
+    // opens, so if the work held the workers the timer could never fire and
+    // nothing would finish; the watchdog turns that deadlock into a failure.
+    #[test]
+    fn blocking_work_leaves_the_async_workers_to_timers() {
+        type Gate = Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+        fn blocker(gate: &Gate, started: &Arc<AtomicUsize>) -> impl FnOnce() + Send + 'static {
+            let (gate, started) = (Arc::clone(gate), Arc::clone(started));
+            move || {
+                started.fetch_add(1, Ordering::SeqCst);
+                let (open, opened) = &*gate;
+                let mut open = open.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                while !*open {
+                    open = opened.wait(open).unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            }
+        }
+        let scheduler = Scheduler::with_executor(Arc::new(TokioExecutor::dedicated(2)));
+        let scope = TaskScope::new(
+            scheduler.clone(),
+            Rc::new(LocalPool::new(scheduler.host_waker())),
+            ComponentId::next(&mut 1),
+        );
+        let gate: Gate = Arc::default();
+        let started = Arc::new(AtomicUsize::new(0));
+        // More blocking work than there are async workers.
+        let mut work =
+            vec![scope.prepare(blocker(&gate, &started)), scope.prepare(blocker(&gate, &started))];
+        work.push(scope.spawn(scope.background().compute(blocker(&gate, &started))));
+        let watchdog = std::time::Instant::now() + StdDuration::from_secs(20);
+        let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+            while !done() {
+                assert!(std::time::Instant::now() < watchdog, "deadlocked waiting for {what}");
+                std::thread::sleep(StdDuration::from_millis(1));
+            }
+        };
+        wait_for("the blocking work to start", &|| started.load(Ordering::SeqCst) >= 1);
+        let delay = scheduler.sleep(StdDuration::from_millis(10));
+        let release = Arc::clone(&gate);
+        let timer = scope.spawn(async move {
+            delay.await;
+            let (open, opened) = &*release;
+            *open.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            opened.notify_all();
+        });
+        wait_for("the timer, which blocking work must not hold up", &|| timer.is_finished());
+        wait_for("the blocking work, released by the timer", &|| {
+            work.iter().all(TaskHandle::is_finished)
+        });
+        assert_eq!(started.load(Ordering::SeqCst), 3, "every piece of blocking work ran");
+    }
+
+    // Indicator L3.4.3: no task or delay outlives the scopes that own it.
+    #[test]
+    fn nothing_is_left_live_once_every_scope_closes() {
+        let executor = ManualExecutor::new();
+        let scheduler = Scheduler::with_executor(Arc::new(executor.clone()));
+        let pool = Rc::new(LocalPool::new(scheduler.host_waker()));
+        for round in 0..20 {
+            let scope = TaskScope::new(
+                scheduler.clone(),
+                Rc::clone(&pool) as Rc<dyn LocalExecutor>,
+                ComponentId::next(&mut (round + 1)),
+            );
+            let delay = scheduler.sleep(StdDuration::from_secs(60));
+            scope.spawn(async move {
+                delay.await;
+            });
+            scope.spawn_local(std::future::pending::<()>());
+            scope.collect(Count(0, 1_000), |item| item);
+            executor.run_until_stalled();
+            pool.run_ready();
+        }
+        executor.run_until_stalled();
+        pool.run_ready();
+        assert_eq!(executor.pending_task_count(), 0);
+        assert_eq!(executor.armed_timer_count(), 0);
+        assert_eq!(pool.pending_task_count(), 0);
     }
 }

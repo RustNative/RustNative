@@ -150,7 +150,29 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .downcast_ref::<&str>()
         .map(|message| (*message).to_owned())
         .or_else(|| payload.downcast_ref::<String>().cloned())
+        .or_else(|| payload.downcast_ref::<WorkDropped>().map(|_| WorkDropped::MESSAGE.to_owned()))
         .unwrap_or_else(|| "a panic with a non-string payload".to_owned())
+}
+
+/// The payload an [`Offloaded`](crate::scheduler::Offloaded) unwinds
+/// with when its work was dropped before it ran to completion: refused by
+/// an executor that had ended, or dropped by its shutdown. A cancellation,
+/// not a crash: raised with [`std::panic::resume_unwind`], so no panic hook
+/// runs, and a task's own catch settles the task with nothing delivered.
+/// An awaiter nothing catches reads [`Self::MESSAGE`] from it
+/// ([`panic_message`]). Defined here, not in the scheduler, so that
+/// `panic_message` names it without a reference down the module map.
+///
+/// Where panics abort (`wasm32-unknown-unknown`), `resume_unwind` aborts
+/// too, so a dropped offload there ends the module instead of cancelling a
+/// task; not reachable today, since the island never shuts its executor
+/// down (V6).
+#[derive(Debug)]
+pub(crate) struct WorkDropped;
+
+impl WorkDropped {
+    pub(crate) const MESSAGE: &'static str =
+        "offloaded work was dropped before it ran to completion";
 }
 
 /// The host callback a panic raised on this thread now escapes from, when

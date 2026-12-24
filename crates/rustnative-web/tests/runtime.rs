@@ -362,3 +362,29 @@ process.stdout.write(JSON.stringify({ floats, text }));
     }
     assert!(failures.is_empty(), "{} differences:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// L3-F22: an island resumed after a pass that left tasks ready goes on as a
+/// task of its own (`wake(-1)`), after what is already queued — never as a
+/// microtask, which runs before the page's input and rendering.
+#[test]
+fn a_resume_runs_as_a_task_after_the_microtasks_already_queued() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+const order = [];
+rn.macrotask(() => order.push("resume 1"));
+queueMicrotask(() => order.push("microtask"));
+rn.macrotask(() => { order.push("resume 2"); queueMicrotask(() => order.push("its microtask")); });
+rn.macrotask(() => order.push("resume 3"));
+setTimeout(() => process.stdout.write(JSON.stringify(order)), 50);
+"#;
+    let order = run_node(script, &Value::Null);
+    assert_eq!(
+        order,
+        json!(["microtask", "resume 1", "resume 2", "its microtask", "resume 3"]),
+        "resumes run in order, each as its own task"
+    );
+}

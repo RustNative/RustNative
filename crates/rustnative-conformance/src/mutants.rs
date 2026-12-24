@@ -118,6 +118,10 @@ pub enum Mutation {
     PasteReplaces,
     /// An accessibility action goes to the node's parent.
     ActionToParent,
+    /// Input waits until no task is ready, as a host does whose loop pumps
+    /// again from inside itself: a task that wakes itself keeps the click
+    /// from ever arriving (L3-F22).
+    InputBehindTasks,
     /// One action does nothing (U36: an action no suite witnesses is an
     /// action no suite tests).
     Skip(Action),
@@ -249,6 +253,12 @@ pub const ALL: &[Case] = &[
         || MutantHost::new(Mutation::ActionToParent),
         "Invoke reached `go` once",
     ),
+    (
+        "a_task_that_wakes_itself_leaves_input_and_paint",
+        suites::a_task_that_wakes_itself_leaves_input_and_paint,
+        || MutantHost::new(Mutation::InputBehindTasks),
+        "the click reached the window while the task spun",
+    ),
 ];
 
 /// What the wrapper shows: which instance of the root (a new number is a
@@ -347,6 +357,9 @@ impl MutantDriver {
 impl Driver for MutantDriver {
     fn click(&mut self, key: &str) {
         if self.skips(Action::Click) {
+            return;
+        }
+        if self.mutation == Mutation::InputBehindTasks && self.inner.0.has_ready_tasks() {
             return;
         }
         self.inner.click(key);

@@ -357,3 +357,51 @@ fn a_kill_runs_no_destructor() {
     );
     drop(restored);
 }
+
+/// Waits twice on the window's thread, then reports.
+struct TwoSleeps {
+    done: bool,
+    started: bool,
+}
+
+impl Component for TwoSleeps {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { done: false, started: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("state", if self.done { "done" } else { "waiting" })
+    }
+    fn update(&mut self, _: Event) {}
+    fn message(&mut self, (): ()) {
+        self.done = true;
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if !self.started {
+            self.started = true;
+            let first = context.sleep(Duration::from_millis(10));
+            let scheduler = context.task_scope().scheduler().clone();
+            context.spawn_local(async move {
+                first.await;
+                // Armed only once the first has fired and this task ran.
+                scheduler.sleep(Duration::from_millis(10)).await;
+            });
+        }
+        self.view()
+    }
+}
+
+/// M3: a delay armed in answer to one that fired comes due within the same
+/// `advance`, at its own time, as on a real clock.
+#[test]
+fn a_delay_armed_after_another_fires_within_the_same_advance() {
+    let mut app =
+        HeadlessApp::launch(Window::new("sleeps", Size::new(300, 200)), || TwoSleeps::new(()));
+    app.advance(Duration::from_millis(500));
+    assert!(app.find(&Query::text("done")).is_ok(), "both delays fired within one advance");
+}

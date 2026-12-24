@@ -448,3 +448,43 @@ fn a_streamed_render_stops_when_its_reader_leaves() {
     });
     assert_eq!(chunks, 1, "nothing is rendered after the shell was refused");
 }
+
+/// A page whose one task wakes itself on every poll and never finishes.
+struct Spins;
+impl Component for Spins {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if context.task_scope().task_count() == 0 {
+            context.spawn(std::future::poll_fn(|cx| {
+                cx.waker().wake_by_ref();
+                std::task::Poll::<()>::Pending
+            }));
+        }
+        Node::column("page", [Node::label("title", "Spinning")])
+    }
+}
+
+// L3-F22: one pass polls each ready task once, and the render's own loop
+// keeps to its budget while a task stays ready.
+#[test]
+fn a_task_that_wakes_itself_forever_ends_with_the_budget() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let page = Page::new::<Spins>(head(), ()).budget(Duration::from_millis(50));
+        done.send(render(page, &cx("/")).html).unwrap();
+    });
+    let html = finished.recv_timeout(Duration::from_secs(20)).expect("the render ended");
+    assert!(html.contains(">Spinning</span>") && html.ends_with("</body></html>"), "{html}");
+}

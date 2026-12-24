@@ -35,7 +35,7 @@ mod graphics_integration;
 #[cfg(test)]
 mod guarantees_integration;
 #[cfg(test)]
-mod harness;
+pub(crate) mod harness;
 pub(crate) mod host_content;
 mod host_traits;
 #[cfg(test)]
@@ -93,6 +93,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 pub(crate) const WINDOW_CLASS_NAME: &str = "NativeRustFrameworkWindow";
 pub(crate) const CONTAINER_CLASS_NAME: &str = "NativeRustFrameworkContainer";
 pub(crate) const WM_FRAMEWORK_SCHEDULE: u32 = WM_APP + 1;
+/// `WM_FRAMEWORK_SCHEDULE`'s `wParam` when it carries the window's resume
+/// (`runtime::resume_tasks`) rather than a wake: its pump reports the
+/// resume run (`Runtime::resume`), so the next may be queued (R2).
+pub(crate) const SCHEDULE_RESUME: usize = 1;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 
 #[link(name = "user32")]

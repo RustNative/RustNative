@@ -2913,12 +2913,32 @@ export async function loadSubtree(url, wake) {
   return {
     init: (component, props, scope, flow) => exports.rn_init(write({ component, props, scope, flow })) === 1,
     dispatch: (event) => exports.rn_dispatch(write(event)),
-    pump: () => exports.rn_pump() === 1,
+    // `resumed`: this pump is the one the module's resume asked for
+    // (`rn_wake` with a negative delay), so it may ask for the next (R2).
+    pump: (resumed) => exports.rn_pump(resumed ? 1 : 0) === 1,
     deadline: () => exports.rn_deadline(),
     // The view is written first; only then is the buffer's address known.
     view: () => { const length = exports.rn_view(); return JSON.parse(read(exports.rn_out(), length)); },
   };
 }
+
+/// Runs `run` as a task of its own: after the input and rendering already
+/// queued, where a microtask would run before them, and without the clamp
+/// a chain of zero timeouts gets (L3-F22, M6).
+export const macrotask = (() => {
+  const queue = [];
+  let channel = null;
+  return (run) => {
+    if (!channel) {
+      channel = new MessageChannel();
+      channel.port1.onmessage = () => queue.shift()?.();
+      // A pending resume does not keep a script host (Node) alive.
+      channel.port1.unref?.();
+    }
+    queue.push(run);
+    channel.port2.postMessage(0);
+  };
+})();
 
 /// A WebAssembly subtree on the page's main thread. Its logic is the
 /// module's: events go in, and each render asks for its view.
@@ -2929,6 +2949,8 @@ export class WasmIsland extends Island {
     this.subtree = null;
     this.timer = null;
     this.latest = null;
+    // The module's resume has run and the next render's pump reports it.
+    this.resumed = false;
   }
 
   async load() {
@@ -2936,12 +2958,19 @@ export class WasmIsland extends Island {
     if (!this.subtree.init(this.spec.component, this.spec.s, this.scope, this.flow)) {
       throw new Error(`the module has no component ${this.spec.component}`);
     }
-    this.subtree.pump();
+    this.subtree.pump(false);
     this.attach();
   }
 
+  /// `delay` > 0: after that long; 0: once the current job ends; < 0: as a
+  /// task of its own, behind the input and rendering already queued — how
+  /// the subtree goes on after a pass that left tasks ready (L3-F22). The
+  /// module keeps one such resume outstanding until a pump reports it run
+  /// (R2), so these never pile up behind each other.
   wake(delay) {
-    if (delay > 0) setTimeout(() => this.schedule(), delay); else this.schedule();
+    if (delay > 0) setTimeout(() => this.schedule(), delay);
+    else if (delay < 0) macrotask(() => { this.resumed = true; this.schedule(); });
+    else this.schedule();
   }
 
   realize() {
@@ -2958,7 +2987,9 @@ export class WasmIsland extends Island {
   }
 
   render() {
-    this.subtree.pump();
+    const resumed = this.resumed;
+    this.resumed = false;
+    this.subtree.pump(resumed);
     super.render();
     const delay = this.subtree.deadline();
     clearTimeout(this.timer);
@@ -3001,24 +3032,37 @@ export function wasmWorker() {
   let subtree = null;
   let timer = null;
   let seen = 0;
-  const tick = () => {
-    subtree.pump();
+  let woken = false;
+  // `resumed`: the pump the module's resume asked for, reported so it may
+  // ask for the next (R2).
+  const tick = (resumed) => {
+    subtree.pump(resumed);
     self.postMessage({ type: "view", view: subtree.view(), seen });
     const delay = subtree.deadline();
     clearTimeout(timer);
-    if (delay >= 0) timer = setTimeout(tick, Math.max(0, delay));
+    if (delay >= 0) timer = setTimeout(() => tick(false), Math.max(0, delay));
+  };
+  // A resume (negative delay) is a task of its own and at most one is
+  // outstanding; immediate wakes coalesce into the next tick. A delayed
+  // wake has its own timer, so it never swallows an immediate one (S11).
+  const wake = (delay) => {
+    if (delay < 0) { macrotask(() => tick(true)); return; }
+    if (delay > 0) { setTimeout(() => tick(false), delay); return; }
+    if (woken) return;
+    woken = true;
+    setTimeout(() => { woken = false; tick(false); }, 0);
   };
   self.onmessage = async (message) => {
     const data = message.data;
     try {
       if (data.type === "init") {
-        subtree = await loadSubtree(data.url, (delay) => setTimeout(tick, Math.max(0, delay)));
+        subtree = await loadSubtree(data.url, wake);
         if (!subtree.init(data.component, data.props, data.scope, data.flow)) throw new Error(`the module has no component ${data.component}`);
-        tick();
+        tick(false);
       } else if (data.type === "event" && subtree) {
         seen = data.sequence;
         subtree.dispatch(data.event);
-        tick();
+        tick(false);
       }
     } catch (error) {
       self.postMessage({ type: "error", message: errorOf(error) });

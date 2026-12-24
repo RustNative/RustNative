@@ -59,7 +59,9 @@ impl Default for HeadlessPlatform {
 }
 
 impl HeadlessPlatform {
-    /// A headless platform that returns after 100 ms without task activity.
+    /// A headless platform that returns after 100 ms without a change
+    /// delivered, ready tasks or not (R4): a task that yields for longer
+    /// than that without changing anything is cut off.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -69,7 +71,7 @@ impl HeadlessPlatform {
         }
     }
 
-    /// Returns after `timeout` without task activity instead.
+    /// Returns after `timeout` without a change delivered instead.
     #[must_use]
     pub const fn with_idle_timeout(mut self, timeout: Duration) -> Self {
         self.idle_timeout = timeout;
@@ -133,13 +135,18 @@ impl Platform for HeadlessPlatform {
         let _ = application.enable_inspection_from_env();
         application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
         self.realize(application);
+        // Quiet means no change delivered, ready tasks or not: a pump runs
+        // passes within a budget (L3-F22), so a task still ready after it
+        // is pumped again at once (M5), but a task that keeps waking itself
+        // and changes nothing does not hold the run open past the timeout
+        // (R4), as `HeadlessApp::settle`'s busy rule does not.
         let mut quiet_since = Instant::now();
         while quiet_since.elapsed() < self.idle_timeout {
             let inspected = application.poll_inspection(&crate::HeadlessInspect::new(&self.trees));
             if application.pump_tasks() || inspected {
                 self.realize(application);
                 quiet_since = Instant::now();
-            } else {
+            } else if !application.has_ready_tasks() {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
@@ -162,6 +169,68 @@ impl Platform for HeadlessPlatform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wakes itself forever and changes nothing.
+    struct Spinner;
+
+    impl rustnative_core::Component for Spinner {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> rustnative_core::Node {
+            rustnative_core::Node::label("spinner", "spinning")
+        }
+        fn update(&mut self, _event: rustnative_core::Event) {}
+        fn render(
+            &mut self,
+            context: &mut rustnative_core::ComponentContext<'_, ()>,
+        ) -> rustnative_core::Node {
+            context.spawn_local(std::future::poll_fn(|cx| {
+                cx.waker().wake_by_ref();
+                std::task::Poll::<()>::Pending
+            }));
+            self.view()
+        }
+    }
+
+    /// R4: a run ends once nothing has changed for the idle timeout, even
+    /// with a task that keeps waking itself; it used to run forever.
+    #[test]
+    fn a_run_with_a_task_that_wakes_itself_ends_at_the_idle_timeout() {
+        use rustnative_core::Component as _;
+        let mut application = Application::new(
+            Spinner::new(()),
+            rustnative_core::Window::new("spinning", rustnative_core::Size::new(100, 100)),
+        );
+        let (done, finished) = std::sync::mpsc::channel();
+        let started = Instant::now();
+        // A run that never ends must fail, not hang the test binary.
+        let watchdog = std::thread::spawn(move || {
+            if finished.recv_timeout(Duration::from_secs(20)).is_err() {
+                // Straight to stderr: the test's captured output dies with
+                // the abort.
+                std::io::Write::write_all(
+                    &mut std::io::stderr(),
+                    b"the run did not end within 20 s with a task waking itself\n",
+                )
+                .ok();
+                std::process::abort();
+            }
+        });
+        HeadlessPlatform::new()
+            .with_idle_timeout(Duration::from_millis(50))
+            .run(&mut application)
+            .expect("a headless run");
+        let _sent = done.send(());
+        assert!(started.elapsed() < Duration::from_secs(20));
+        watchdog.join().expect("the watchdog");
+    }
 
     #[test]
     fn capabilities_only_advertise_what_the_model_realizes() {

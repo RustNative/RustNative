@@ -48,7 +48,7 @@ mod query;
 mod services;
 mod tree;
 
-pub use app::{HeadlessApp, STATE_FLUSH_DELAY};
+pub use app::{BUSY_ROUNDS, HeadlessApp, STATE_FLUSH_DELAY};
 pub use golden::{check_golden, diff, preview_goldens};
 pub use inspect::HeadlessInspect;
 pub use measure::HeadlessMeasurer;

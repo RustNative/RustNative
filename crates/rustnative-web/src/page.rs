@@ -367,11 +367,21 @@ impl Session {
         let clock = Arc::clone(&cx.clock);
         let executor = HostExecutor::new(Arc::clone(&clock));
         let signal = Arc::new(Signal::default());
+        // The render's own loop (`settle`) waits on the signal: a wake and a
+        // resume both end that wait, and the loop reads its deadline before
+        // pumping again.
         let wake = Arc::clone(&signal);
-        executor.set_wake(Arc::new(move || wake.wake()));
-        let scheduler = Scheduler::with_executor(Arc::new(executor.clone()));
-        let wake = Arc::clone(&signal);
-        scheduler.set_waker(Arc::new(move || wake.wake()));
+        let resume = Arc::clone(&signal);
+        let scheduler = Scheduler::with_host(
+            Arc::new(executor.clone()),
+            rustnative_core::HostWake::new(
+                move || wake.wake(),
+                move || {
+                    resume.wake();
+                    rustnative_core::Resumed::Queued
+                },
+            ),
+        );
         let render = Arc::new(ServerRender::new());
         let mut services = cx.services.clone().with_extension(Arc::clone(&render));
         if let Some(request) = &cx.request {
@@ -400,21 +410,45 @@ impl Session {
         }
     }
 
+    /// One pump. The render's loop is the host's whole queue: every pump
+    /// of it is the continuation a resume asked for, and the signal holds
+    /// at most one, so the resume is reported first (R2).
+    fn pump(&mut self) {
+        self.tree.scheduler().resume_fired();
+        self.tree.pump_tasks();
+    }
+
+    /// Runs every task that is ready now, without waiting for one that is
+    /// not: what the page's first look holds (M5). A pump stops on its own
+    /// budget (L3-F22), so this pumps again while tasks are ready, at most
+    /// 64 times, so a task that keeps waking itself cannot hold the request.
+    fn pump_ready(&mut self) {
+        for _ in 0..64 {
+            self.pump();
+            if !self.tree.has_ready_tasks() {
+                break;
+            }
+        }
+    }
+
     /// Runs the request's tasks until none is left or `budget` (from the
     /// start of the render) has passed; `true` if they all finished.
     fn settle(&mut self, budget: Duration) -> bool {
         let deadline = self.started.saturating_add(budget);
         loop {
-            self.tree.pump_tasks();
-            if self.executor.pending_task_count() == 0 && !self.executor.has_ready_work() {
+            self.pump();
+            // A pump runs passes within its own budget (L3-F22): the
+            // deadline is checked before another, or a task that keeps
+            // waking itself would hold the request past its budget.
+            if self.executor.pending_task_count() == 0 && !self.tree.has_ready_tasks() {
                 return true;
-            }
-            if self.executor.has_ready_work() {
-                continue;
             }
             let now = self.clock.now();
             if now >= deadline {
                 return false;
+            }
+            if self.tree.has_ready_tasks() {
+                continue;
             }
             let until = self.executor.next_deadline().map_or(deadline, |timer| timer.min(deadline));
             self.signal.wait(until.saturating_sub(now).max(Duration::from_millis(1)));
@@ -679,7 +713,7 @@ pub fn prerender_shell(page: &Page, cx: &PageContext) -> Shell {
     let mut session = Session::start(&page.build, page.theme.clone(), page.strategy, &cx);
     // The shell is what renders without waiting: whatever a component
     // loads is a hole.
-    session.tree.pump_tasks();
+    session.pump_ready();
     let (element, _, _, _) = session.realize(&cx);
     let css = session.sheet.css(&session.theme);
     let mut html = document_start(&document, &cx, &css, &[]);
@@ -709,7 +743,7 @@ pub fn render_streamed(
     let document = Document { head, lang, rtl };
     let nonce = cx.nonce().to_owned();
     let mut session = Session::start(&build, theme, strategy, cx);
-    session.tree.pump_tasks();
+    session.pump_ready();
 
     // The shell: sent before anything is awaited.
     let (mut first, mut sent, mut open): (String, BTreeSet<String>, Vec<String>);
@@ -815,20 +849,21 @@ impl Session {
         let deadline = self.started.saturating_add(budget);
         loop {
             let before = self.render.revision();
-            self.tree.pump_tasks();
-            let idle = self.executor.pending_task_count() == 0 && !self.executor.has_ready_work();
+            self.pump();
+            let idle = self.executor.pending_task_count() == 0 && !self.tree.has_ready_tasks();
             if idle {
                 return Some(true);
             }
             if self.render.revision() != before {
                 return Some(false);
             }
-            if self.executor.has_ready_work() {
-                continue;
-            }
+            // Checked before another pump, as in `Self::settle`.
             let now = self.clock.now();
             if now >= deadline {
                 return None;
+            }
+            if self.tree.has_ready_tasks() {
+                continue;
             }
             let until = self.executor.next_deadline().map_or(deadline, |timer| timer.min(deadline));
             self.signal.wait(until.saturating_sub(now).max(Duration::from_millis(1)));
@@ -843,7 +878,7 @@ pub fn explain(page: &Page, cx: &PageContext) -> Value {
     let cx = PageContext { request: None, ..cx.clone() };
     let (strategy, partial) = (page.strategy, page.partial);
     let mut session = Session::start(&page.build, page.theme.clone(), strategy, &cx);
-    session.tree.pump_tasks();
+    session.pump_ready();
     let unresolved = session.render.unresolved();
     let boundaries: Vec<Value> = boundary_ids(&session.render)
         .into_iter()

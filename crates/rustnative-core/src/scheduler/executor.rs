@@ -34,12 +34,15 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 #[cfg(feature = "threads")]
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, PoisonError};
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Context, Poll};
 use std::time::Duration;
+
+use super::lock::{Lock, call_out};
+use super::queue::RunQueue;
+use super::timer::{TimerKey, Timers};
 
 /// A boxed, type-erased unit-returning future — what [`Executor::spawn`]
 /// accepts. Callers (see `Scheduler::spawn_with_settlement`) box their own
@@ -73,6 +76,16 @@ pub trait ExecutorHandle: Send + Sync {
 pub trait Executor: Send + Sync + 'static {
     /// Runs `future` to completion (or abortion) without blocking the
     /// caller, returning a handle to observe/cancel it.
+    ///
+    /// Work given after the executor's end is over, never held in silence:
+    /// once a [`super::HostExecutor`] is shut down, a spawn drops `future`
+    /// at once, with no lock held, and its handle reads as finished; its
+    /// time has stopped, so a delay stays pending and arms nothing (a delay
+    /// ready at once would spin a loop on another executor). A
+    /// [`TokioExecutor`] cannot end while
+    /// an executor value exists (each holds its runtime); a task spawned
+    /// from a drop during the runtime's own shutdown is dropped by Tokio,
+    /// and its handle reads as finished. A [`ManualExecutor`] has no end.
     fn spawn(&self, future: BoxedTask) -> Box<dyn ExecutorHandle>;
 
     /// Returns a future that resolves after (at least) `duration` has
@@ -90,11 +103,53 @@ pub trait Executor: Send + Sync + 'static {
     }
 
     /// Polls whatever this executor is ready to run, for an executor its
-    /// host drives ([`super::HostExecutor`]).
-    /// [`crate::ComponentTree::pump_tasks`] calls it before collecting
-    /// completed results. An executor with its own threads has nothing to
-    /// do here; the default does nothing.
+    /// host drives ([`super::HostExecutor`]): one bounded pass, each ready
+    /// task once. It used to run to a fixed point; a caller that needs
+    /// more asks [`Self::has_ready_work`] and calls again, as
+    /// [`crate::ComponentTree::pump_tasks`] does within its budget. An
+    /// executor with its own threads has nothing to do here; the default
+    /// does nothing.
+    ///
+    /// The three go together (R12): an executor that overrides this also
+    /// overrides [`Self::has_ready_work`] and [`Self::bind_wake`], and
+    /// returns `true` from [`Self::driven_by_host`], which has no default
+    /// so that no executor can leave it out by accident.
     fn run_ready(&self) {}
+
+    /// Whether [`Self::run_ready`] has work waiting: a task ready, or a
+    /// delay due. The default, for an executor with its own threads, is
+    /// `false`.
+    fn has_ready_work(&self) -> bool {
+        false
+    }
+
+    /// Runs `work`, synchronous and possibly long, where it cannot hold up
+    /// the async work this executor runs (L3-F23): a CPU-bound computation
+    /// on an async worker stalls every timer and network task on it.
+    /// [`TokioExecutor`] runs it on the runtime's blocking pool, a few pieces
+    /// at a time. The default runs it as a task, which is all a
+    /// single-threaded host can do.
+    ///
+    /// Work given to it must not wait for other work given to the same
+    /// executor: the places are few (R7), and pieces that wait for each other
+    /// can take all of them and wait forever.
+    fn spawn_blocking(&self, work: Box<dyn FnOnce() + Send>) -> Box<dyn ExecutorHandle> {
+        self.spawn(Box::pin(async move { work() }))
+    }
+
+    /// Gives an executor its host's wake, for an executor its host drives:
+    /// [`super::Scheduler`] binds every executor it is built with to its own
+    /// wake, so a ready task and a completed result reach the host the same
+    /// way (H3). An executor with its own threads ignores it. Required, as
+    /// [`Self::driven_by_host`] is: the two go together.
+    fn bind_wake(&self, wake: Arc<dyn Fn() + Send + Sync>);
+
+    /// Whether the host drives this executor ([`Self::run_ready`]), so it
+    /// needs a host wake from the start: [`super::Scheduler::with_executor`]
+    /// refuses one, and [`super::Scheduler::with_host`] takes the wake with
+    /// it. Required, with no default (R12): an executor that forgot it
+    /// would be built without a wake and its tasks would stall.
+    fn driven_by_host(&self) -> bool;
 }
 
 #[cfg(feature = "threads")]
@@ -121,6 +176,28 @@ impl ExecutorHandle for TokioHandle {
 #[derive(Clone)]
 pub struct TokioExecutor {
     runtime: Arc<tokio::runtime::Runtime>,
+    /// Places for synchronous work running at once ([`Executor::spawn_blocking`]).
+    computing: Arc<tokio::sync::Semaphore>,
+}
+
+/// How much synchronous work one [`TokioExecutor`] runs at once (M4).
+///
+/// Such work is CPU-bound and cannot be cancelled once started (a
+/// `deferred` recomputed for every keystroke starts one each time). Tokio's
+/// blocking pool would start up to 512 threads, so stale computations
+/// would compete with each other and with the UI thread for the cores. One
+/// per core but one leaves a core for the UI thread; work past that waits
+/// in line, where cancelling it still removes it.
+///
+/// At least two (R7): with one place, a piece that waits for a second piece
+/// it started (a channel the other fills) would hold the only place the
+/// second needs, and every later piece would queue behind them for good.
+/// Two cost a one- or two-core machine some time-slicing, and remove that
+/// case; pieces that wait for each other beyond that are still a deadlock,
+/// which [`Executor::spawn_blocking`] documents as the caller's to avoid.
+#[cfg(feature = "threads")]
+fn computing_places() -> usize {
+    std::thread::available_parallelism().map_or(2, |cores| cores.get().saturating_sub(1).max(2))
 }
 
 #[cfg(feature = "threads")]
@@ -150,7 +227,10 @@ impl TokioExecutor {
             .enable_time()
             .build()
             .expect("failed to start a dedicated framework async runtime");
-        Self { runtime: Arc::new(runtime) }
+        Self {
+            runtime: Arc::new(runtime),
+            computing: Arc::new(tokio::sync::Semaphore::new(computing_places())),
+        }
     }
 
     /// Returns the process-wide default executor: a two-worker-thread Tokio
@@ -193,62 +273,64 @@ impl Executor for TokioExecutor {
         let _guard = self.runtime.enter();
         Box::pin(tokio::time::sleep(duration))
     }
+
+    fn spawn_blocking(&self, work: Box<dyn FnOnce() + Send>) -> Box<dyn ExecutorHandle> {
+        // On the blocking pool, apart from the async workers, which stay
+        // free for timers and I/O (L3-F23); at most `computing_places()` at
+        // once (M4). The task waiting for a place is an ordinary async one,
+        // so aborting it before the work starts removes the work; the place
+        // goes into the work itself, so it is held until the work ends,
+        // even when the handle is aborted meanwhile.
+        // The runtime is reached through the task's own context, not
+        // captured: a task holding the last `Arc` of its runtime would drop
+        // the runtime on one of its own workers.
+        let computing = Arc::clone(&self.computing);
+        let join_handle = self.runtime.spawn(async move {
+            let Ok(place) = computing.acquire_owned().await else { return };
+            let running = tokio::task::spawn_blocking(move || {
+                let _place = place;
+                work();
+            });
+            // A failed join is a panic in `work`, which reports its own.
+            drop(running.await);
+        });
+        Box::new(TokioHandle { abort: join_handle.abort_handle() })
+    }
+
+    fn driven_by_host(&self) -> bool {
+        false
+    }
+
+    /// Its own threads run its tasks: there is no host to wake.
+    fn bind_wake(&self, _wake: Arc<dyn Fn() + Send + Sync>) {}
 }
 
 // ---------------------------------------------------------------------
 // ManualExecutor — deterministic, virtual-time backend for tests (P1.18)
 // ---------------------------------------------------------------------
 
-struct TaskEntry {
-    future: StdMutex<Option<BoxedTask>>,
-    ready: Arc<AtomicBool>,
-    finished: Arc<AtomicBool>,
-    aborted: Arc<AtomicBool>,
-}
-
-struct ManualHandle {
-    finished: Arc<AtomicBool>,
-    aborted: Arc<AtomicBool>,
-}
-
-impl ExecutorHandle for ManualHandle {
-    fn abort(&self) {
-        self.aborted.store(true, Ordering::Release);
-    }
-    fn is_finished(&self) -> bool {
-        self.finished.load(Ordering::Acquire) || self.aborted.load(Ordering::Acquire)
-    }
-}
-
-struct ManualWaker(Arc<AtomicBool>);
-
-impl Wake for ManualWaker {
-    fn wake(self: Arc<Self>) {
-        self.0.store(true, Ordering::Release);
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.0.store(true, Ordering::Release);
-    }
-}
-
 struct ClockState {
     now: Duration,
-    sleepers: Vec<(Duration, Waker)>,
+    timers: Timers,
 }
 
 struct ManualInner {
-    tasks: StdMutex<Vec<Arc<TaskEntry>>>,
-    clock: StdMutex<ClockState>,
+    queue: RunQueue<dyn Future<Output = ()> + Send>,
+    clock: Lock<ClockState>,
 }
 
 impl Default for ManualInner {
     fn default() -> Self {
         Self {
-            tasks: StdMutex::new(Vec::new()),
-            clock: StdMutex::new(ClockState { now: Duration::ZERO, sleepers: Vec::new() }),
+            queue: RunQueue::new(None),
+            clock: Lock::new(ClockState { now: Duration::ZERO, timers: Timers::default() }),
         }
     }
 }
+
+/// How many passes one [`ManualExecutor::run_until_stalled`] makes before
+/// it concludes a task wakes itself forever.
+const STALL_PASSES: usize = 1_000_000;
 
 /// A deterministic, single-threaded, virtual-time [`Executor`] for tests.
 ///
@@ -261,11 +343,17 @@ impl Default for ManualInner {
 /// sleeps in the test suite, and the ability to assert "nothing has
 /// happened yet" as a real, checkable state rather than a race.
 ///
-/// Finished and aborted tasks are pruned from the internal registry at the
-/// end of every [`Self::run_until_stalled`] pass, so a long-running test
-/// that spawns many short-lived tasks does not retain them forever — the
-/// same bounded-registry property [`super::TaskScope`] itself provides for
-/// production use (P1.5).
+/// Finished and aborted tasks leave the internal registry as soon as a pass
+/// sees them, so a long-running test that spawns many short-lived tasks
+/// does not retain them forever — the same bounded-registry property
+/// [`super::TaskScope`] itself provides for production use (P1.5). A delay
+/// that is dropped disarms (L3-RP6).
+///
+/// It runs the same queue as [`super::LocalPool`] and
+/// [`super::HostExecutor`], one bounded pass at a time, but a test drives
+/// it to a fixed point: [`Self::run_until_stalled`] repeats passes until
+/// one polls nothing, and panics if a task is still waking itself after a
+/// million — a hang made a failure.
 ///
 /// # Example
 ///
@@ -315,7 +403,7 @@ impl ManualExecutor {
     /// only when [`Self::advance`] is called.
     #[must_use]
     pub fn now(&self) -> Duration {
-        self.inner.clock.lock().unwrap_or_else(PoisonError::into_inner).now
+        self.inner.clock.lock().now
     }
 
     /// The number of tasks still tracked (not yet finished or aborted).
@@ -323,89 +411,83 @@ impl ManualExecutor {
     /// mirroring the guarantee `TaskScope` itself makes in production.
     #[must_use]
     pub fn pending_task_count(&self) -> usize {
-        self.inner.tasks.lock().unwrap_or_else(PoisonError::into_inner).len()
+        self.inner.queue.len()
     }
 
-    /// Polls every ready task to a fixed point: repeatedly sweeps the task
-    /// list, polling any task whose waker has fired since its last poll,
-    /// until a full sweep makes no further progress. Newly spawned tasks
-    /// (including ones spawned *during* this call, from inside another
-    /// task's poll) are picked up by the same call because the sweep
-    /// re-reads the task list every pass.
+    /// How many delays are armed: one per delay awaited and not yet due or
+    /// dropped (L3-RP6).
+    #[must_use]
+    pub fn armed_timer_count(&self) -> usize {
+        self.inner.clock.lock().timers.len()
+    }
+
+    /// The earliest armed deadline on the virtual clock, or `None`: where a
+    /// harness that settles between delays steps to next.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<Duration> {
+        self.inner.clock.lock().timers.next_deadline()
+    }
+
+    /// Polls every ready task to a fixed point: runs passes, each polling
+    /// the tasks ready when it began once, until a pass polls nothing.
+    /// Tasks spawned or woken during the call, from inside another task's
+    /// poll included, are picked up by a later pass of the same call.
+    ///
+    /// # Panics
+    ///
+    /// When tasks are still ready after a million passes: a task that
+    /// wakes itself forever would otherwise hang the test.
     pub fn run_until_stalled(&self) {
+        let stalled = (0..STALL_PASSES).any(|_| !self.inner.queue.run_pass());
+        assert!(stalled, "a task is still waking itself after {STALL_PASSES} passes");
+    }
+
+    /// Advances the virtual clock by `duration` as a real clock would pass
+    /// it: steps to each due deadline in turn, in deadline order and, for
+    /// equal deadlines, the order they were armed, wakes those delays and
+    /// drives everything they wake via [`Self::run_until_stalled`] before
+    /// the next step. A delay armed during the call whose deadline falls
+    /// within it therefore fires in the same call, at its own time.
+    ///
+    /// # Panics
+    ///
+    /// When a million steps in a row leave the clock where it was: a task
+    /// that arms a zero delay forever would otherwise hang the test. Steps
+    /// that move the clock are not counted, so a ticker advanced by a day
+    /// is finite however many ticks that is (L6).
+    pub fn advance(&self, duration: Duration) {
+        let target = self.inner.clock.lock().now.saturating_add(duration);
+        let mut standing = 0;
         loop {
-            let entries: Vec<Arc<TaskEntry>> =
-                self.inner.tasks.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            let mut progressed = false;
-            for entry in &entries {
-                if entry.finished.load(Ordering::Acquire) {
-                    continue;
-                }
-                if entry.aborted.load(Ordering::Acquire) {
-                    entry.finished.store(true, Ordering::Release);
-                    *entry.future.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                    progressed = true;
-                    continue;
-                }
-                if !entry.ready.swap(false, Ordering::AcqRel) {
-                    continue;
-                }
-                let taken = entry.future.lock().unwrap_or_else(PoisonError::into_inner).take();
-                let Some(mut future) = taken else { continue };
-                let waker = Waker::from(Arc::new(ManualWaker(Arc::clone(&entry.ready))));
-                let mut cx = Context::from_waker(&waker);
-                match future.as_mut().poll(&mut cx) {
-                    Poll::Ready(()) => {
-                        entry.finished.store(true, Ordering::Release);
+            let (due, moved) = {
+                let mut clock = self.inner.clock.lock();
+                match clock.timers.next_deadline() {
+                    Some(deadline) if deadline <= target => {
+                        let moved = deadline > clock.now;
+                        clock.now = clock.now.max(deadline);
+                        let now = clock.now;
+                        (clock.timers.take_due(now), moved)
                     }
-                    Poll::Pending => {
-                        *entry.future.lock().unwrap_or_else(PoisonError::into_inner) = Some(future);
+                    _ => {
+                        clock.now = target;
+                        (Vec::new(), true)
                     }
                 }
-                progressed = true;
-            }
-            self.inner
-                .tasks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .retain(|entry| !entry.finished.load(Ordering::Acquire));
-            if !progressed {
+            };
+            if due.is_empty() {
                 break;
             }
-        }
-    }
-
-    /// Advances the virtual clock by `duration`, wakes every [`Self::sleep`]
-    /// future whose deadline has now passed, and drives them (and anything
-    /// they in turn wake) to the next stall point via
-    /// [`Self::run_until_stalled`].
-    pub fn advance(&self, duration: Duration) {
-        let mut due: Vec<(Duration, Waker)> = {
-            let mut clock = self.inner.clock.lock().unwrap_or_else(PoisonError::into_inner);
-            clock.now = clock.now.saturating_add(duration);
-            let now = clock.now;
-            let mut due = Vec::new();
-            clock.sleepers.retain(|(deadline, waker)| {
-                if *deadline <= now {
-                    due.push((*deadline, waker.clone()));
-                    false
-                } else {
-                    true
-                }
-            });
-            due
-        };
-        // Wake and drain one deadline at a time, earliest first, rather than
-        // waking everything due and sweeping once: `run_until_stalled`'s
-        // sweep order otherwise reflects spawn order, not wake order, which
-        // would let a later deadline's continuation run before an earlier
-        // one's just because it was spawned first. Draining after each wake
-        // matches the order a real clock would deliver these in, including
-        // for any follow-up task a woken continuation itself spawns.
-        due.sort_by_key(|(deadline, _)| *deadline);
-        for (_, waker) in due {
-            waker.wake();
-            self.run_until_stalled();
+            standing = if moved { 0 } else { standing + 1 };
+            assert!(standing < STALL_PASSES, "delays are still due after {STALL_PASSES} steps");
+            // Wake and drain one delay at a time rather than waking all and
+            // sweeping once: a pass's order is wake order, and draining after
+            // each wake matches the order a real clock would deliver these
+            // in, including for any follow-up a woken continuation spawns.
+            for waker in due {
+                call_out("a delay's waker");
+                waker.wake();
+                self.run_until_stalled();
+            }
         }
         // Nothing was due; still drive anything that was already ready.
         self.run_until_stalled();
@@ -421,17 +503,7 @@ impl crate::clock::Clock for ManualExecutor {
 
 impl Executor for ManualExecutor {
     fn spawn(&self, future: BoxedTask) -> Box<dyn ExecutorHandle> {
-        let ready = Arc::new(AtomicBool::new(true));
-        let finished = Arc::new(AtomicBool::new(false));
-        let aborted = Arc::new(AtomicBool::new(false));
-        let entry = Arc::new(TaskEntry {
-            future: StdMutex::new(Some(future)),
-            ready,
-            finished: Arc::clone(&finished),
-            aborted: Arc::clone(&aborted),
-        });
-        self.inner.tasks.lock().unwrap_or_else(PoisonError::into_inner).push(entry);
-        Box::new(ManualHandle { finished, aborted })
+        self.inner.queue.spawn(future)
     }
 
     fn now(&self) -> Duration {
@@ -439,31 +511,62 @@ impl Executor for ManualExecutor {
     }
 
     fn sleep(&self, duration: Duration) -> BoxedSleep {
-        Box::pin(ManualSleep { inner: Arc::clone(&self.inner), duration, deadline: None })
+        Box::pin(ManualSleep {
+            inner: Arc::clone(&self.inner),
+            duration,
+            deadline: None,
+            key: None,
+        })
     }
+
+    /// Driven by its test ([`ManualExecutor::run_until_stalled`]), not by a
+    /// host's wake.
+    fn driven_by_host(&self) -> bool {
+        false
+    }
+
+    /// Its test drives it: there is no host to wake.
+    fn bind_wake(&self, _wake: Arc<dyn Fn() + Send + Sync>) {}
 }
 
 struct ManualSleep {
     inner: Arc<ManualInner>,
     duration: Duration,
     deadline: Option<Duration>,
+    key: Option<TimerKey>,
 }
 
 impl Future for ManualSleep {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        // All fields are `Unpin` (`Arc`, `Duration`, `Option<Duration>`), so
-        // projecting to a plain `&mut Self` is sound without pin-project.
+        // All fields are `Unpin`, so projecting to a plain `&mut Self` is
+        // sound without pin-project.
         let this = self.get_mut();
-        let mut clock = this.inner.clock.lock().unwrap_or_else(PoisonError::into_inner);
+        // Cloned, and the replaced waker dropped, with no lock held.
+        let waker = cx.waker().clone();
+        let mut clock = this.inner.clock.lock();
         let deadline =
             *this.deadline.get_or_insert_with(|| clock.now.saturating_add(this.duration));
         if clock.now >= deadline {
+            let fired = this.key.take().and_then(|key| clock.timers.disarm(key));
+            drop(clock);
+            drop(fired);
             Poll::Ready(())
         } else {
-            clock.sleepers.push((deadline, cx.waker().clone()));
+            let (_, replaced) = clock.timers.arm(&mut this.key, deadline, waker);
+            drop(clock);
+            drop(replaced);
             Poll::Pending
+        }
+    }
+}
+
+impl Drop for ManualSleep {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            let waker = self.inner.clock.lock().timers.disarm(key);
+            drop(waker);
         }
     }
 }
@@ -489,7 +592,7 @@ mod tests {
     }
 
     use super::*;
-    use std::sync::atomic::Ordering as AtomicOrdering;
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
     #[test]
     fn dedicated_executor_is_independent_of_the_shared_one() {
@@ -576,21 +679,188 @@ mod tests {
     #[test]
     fn manual_executor_advance_wakes_multiple_sleepers_in_deadline_order() {
         let executor = ManualExecutor::new();
-        let order = Arc::new(StdMutex::new(Vec::<u32>::new()));
+        let order = Arc::new(Lock::new(Vec::<u32>::new()));
         for (id, millis) in [(1u32, 30u64), (2, 10), (3, 20)] {
             let spawn_executor = executor.clone();
             let order = Arc::clone(&order);
             executor.spawn(Box::pin(async move {
                 Executor::sleep(&spawn_executor, Duration::from_millis(millis)).await;
-                order.lock().unwrap_or_else(PoisonError::into_inner).push(id);
+                order.lock().push(id);
             }));
         }
         executor.run_until_stalled();
         executor.advance(Duration::from_millis(30));
         assert_eq!(
-            *order.lock().unwrap_or_else(PoisonError::into_inner),
+            *order.lock(),
             vec![2, 3, 1],
             "sleepers must resolve in deadline order regardless of spawn order"
         );
+    }
+
+    // U38: a delay armed while `advance` ran was measured from the end of
+    // the advance, so one that fell within it never fired.
+    #[test]
+    fn a_delay_armed_during_an_advance_fires_within_it() {
+        let executor = ManualExecutor::new();
+        let fired = Arc::new(Lock::new(Vec::<Duration>::new()));
+        let clock = executor.clone();
+        let record = Arc::clone(&fired);
+        executor.spawn(Box::pin(async move {
+            Executor::sleep(&clock, Duration::from_secs(5)).await;
+            record.lock().push(clock.now());
+            Executor::sleep(&clock, Duration::from_secs(2)).await;
+            record.lock().push(clock.now());
+            Executor::sleep(&clock, Duration::ZERO).await;
+            record.lock().push(clock.now());
+        }));
+        executor.run_until_stalled();
+        executor.advance(Duration::from_secs(10));
+        assert_eq!(
+            *fired.lock(),
+            [5, 7, 7].map(Duration::from_secs),
+            "each delay fires at its own time inside the advance"
+        );
+        assert_eq!(executor.now(), Duration::from_secs(10));
+    }
+
+    // L6 (U35 review): a million steps was a ceiling on finite work too (a
+    // 16 ms ticker advanced by a day takes 5.4 million). A 1 ms ticker past
+    // a million ticks shows it at the least cost.
+    #[test]
+    fn a_ticker_past_a_million_steps_is_finite() {
+        let executor = ManualExecutor::new();
+        let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let count = Arc::clone(&ticks);
+        let clock = executor.clone();
+        executor.spawn(Box::pin(async move {
+            loop {
+                Executor::sleep(&clock, Duration::from_millis(1)).await;
+                count.fetch_add(1, AtomicOrdering::Relaxed);
+            }
+        }));
+        executor.run_until_stalled();
+        executor.advance(Duration::from_secs(1_050));
+        assert_eq!(ticks.load(AtomicOrdering::Relaxed), 1_050_000);
+    }
+
+    // M4: blocking work runs at most `computing_places()` at a time, the
+    // rest waiting for a place, and every piece still runs.
+    #[test]
+    fn blocking_work_is_bounded_to_the_computing_places() {
+        let executor = TokioExecutor::dedicated(2);
+        let places = computing_places();
+        let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let most = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handles: Vec<_> = (0..places * 3 + 2)
+            .map(|_| {
+                let (running, most) = (Arc::clone(&running), Arc::clone(&most));
+                executor.spawn_blocking(Box::new(move || {
+                    let now = running.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+                    most.fetch_max(now, AtomicOrdering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(20));
+                    running.fetch_sub(1, AtomicOrdering::SeqCst);
+                }))
+            })
+            .collect();
+        assert!(wait_until(|| handles.iter().all(|handle| handle.is_finished())), "all ran");
+        let most = most.load(AtomicOrdering::SeqCst);
+        assert!(most <= places, "{most} pieces of blocking work ran at once, places: {places}");
+    }
+
+    // R7: a piece of blocking work that waits for a second piece it started
+    // finishes on any machine: there are always at least two places.
+    #[test]
+    fn blocking_work_waiting_for_one_more_piece_finishes() {
+        let executor = Arc::new(TokioExecutor::dedicated(2));
+        let inner = Arc::clone(&executor);
+        let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = Arc::clone(&answered);
+        let first = executor.spawn_blocking(Box::new(move || {
+            let (sent, received) = std::sync::mpsc::channel();
+            let _second = inner.spawn_blocking(Box::new(move || {
+                let _delivered = sent.send(());
+            }));
+            // Bounded, so a deadlock ends as a failure rather than a hang.
+            let got = received.recv_timeout(Duration::from_secs(20)).is_ok();
+            seen.store(got, AtomicOrdering::SeqCst);
+        }));
+        assert!(wait_until(|| first.is_finished()), "the first piece finished");
+        assert!(answered.load(AtomicOrdering::SeqCst), "the second piece got a place");
+    }
+
+    proptest::proptest! {
+        // Task 3.5, indicator L3.4.4, through the executor (M9): tasks that
+        // sleep random delays on the virtual clock, advanced in random
+        // steps, wake in deadline order — equal deadlines in the order they
+        // were armed — each exactly once and at its own time.
+        #[test]
+        fn manual_delays_fire_in_order_at_their_time(
+            delays in proptest::collection::vec(0_u64..50, 0..30),
+            steps in proptest::collection::vec(0_u64..30, 1..8),
+        ) {
+            let executor = ManualExecutor::new();
+            let fired = Arc::new(std::sync::Mutex::new(Vec::new()));
+            for (index, delay) in delays.iter().copied().enumerate() {
+                let clock = executor.clone();
+                let fired = Arc::clone(&fired);
+                executor.spawn(Box::pin(async move {
+                    Executor::sleep(&clock, Duration::from_millis(delay)).await;
+                    let now = Executor::now(&clock);
+                    fired.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((index, now));
+                }));
+            }
+            executor.run_until_stalled();
+            for step in steps {
+                executor.advance(Duration::from_millis(step));
+            }
+            executor.advance(Duration::from_millis(50));
+            let fired = fired.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            let mut expected: Vec<usize> = (0..delays.len()).collect();
+            expected.sort_by_key(|index| delays[*index]);
+            let order: Vec<usize> = fired.iter().map(|(index, _)| *index).collect();
+            proptest::prop_assert_eq!(order, expected, "deadline order, then armed order, once each");
+            for (index, now) in fired {
+                proptest::prop_assert_eq!(now, Duration::from_millis(delays[index]), "at its own time");
+            }
+        }
+    }
+
+    // L3-RP6 (`ManualExecutor` had the same shape) and L3-F28 (a new entry
+    // per pending poll).
+    #[test]
+    fn manual_delays_keep_one_entry_and_disarm_when_dropped() {
+        let executor = ManualExecutor::new();
+        let mut handles = Vec::new();
+        for _ in 0..1_000 {
+            let mut delay = Executor::sleep(&executor, Duration::from_secs(60));
+            let mut polls = 0;
+            handles.push(executor.spawn(Box::pin(std::future::poll_fn(move |cx| {
+                polls += 1;
+                if polls < 3 {
+                    cx.waker().wake_by_ref();
+                }
+                delay.as_mut().poll(cx)
+            }))));
+        }
+        executor.run_until_stalled();
+        assert_eq!(executor.armed_timer_count(), 1_000, "polled three times, armed once");
+        for handle in &handles {
+            handle.abort();
+        }
+        executor.run_until_stalled();
+        assert_eq!(executor.armed_timer_count(), 0);
+        assert_eq!(executor.pending_task_count(), 0);
+    }
+
+    #[test]
+    fn manual_executor_reports_a_task_that_wakes_itself_forever() {
+        let executor = ManualExecutor::new();
+        executor.spawn(Box::pin(std::future::poll_fn(|cx| {
+            cx.waker().wake_by_ref();
+            Poll::<()>::Pending
+        })));
+        let outcome =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| executor.run_until_stalled()));
+        assert!(outcome.is_err());
     }
 }

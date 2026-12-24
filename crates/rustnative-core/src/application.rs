@@ -90,10 +90,13 @@ pub struct Application {
     theme: Theme,
     panic_policy: PanicPolicy,
     motion: crate::MotionPreference,
-    /// The executor every window's scheduler runs on, when the host supplied
-    /// one (see [`Self::with_executor`]); otherwise each window's scheduler
-    /// uses the shared default.
-    executor: Option<std::sync::Arc<dyn crate::Executor>>,
+    /// Makes each window's scheduler, when the host supplied a way
+    /// ([`Self::with_executor`], [`Self::with_host`]); otherwise each
+    /// window's scheduler uses the shared default.
+    schedulers: Option<std::rc::Rc<dyn Fn(WindowId) -> Scheduler>>,
+    /// The proof of the thread this application was built on: the only
+    /// thread it can be used on, since it is `!Send` (Review Focus 5).
+    ui_thread: crate::UiThread,
     /// The environment every window's root starts from.
     environment: crate::environment::Environment,
     /// Tracing, history, recording, the overlay, and the inspection
@@ -141,8 +144,17 @@ impl Application {
     }
 
     /// Creates an application whose every window schedules its tasks on
-    /// `executor` — a host's own executor, or a [`crate::ManualExecutor`] so
-    /// that a test controls every task and every delay.
+    /// `executor`, shared by them all: an executor with its own threads
+    /// (`TokioExecutor::dedicated`), or a [`crate::ManualExecutor`] so that
+    /// a test controls every task and every delay. An executor its host
+    /// drives needs one per window, each with that window's wake: use
+    /// [`Self::with_host`].
+    ///
+    /// # Panics
+    ///
+    /// When the host drives `executor` ([`crate::Executor::driven_by_host`],
+    /// a [`crate::HostExecutor`]), at once rather than at the first window
+    /// (R5): shared by every window, it would keep only one window's wake.
     pub fn with_executor<C: Component>(
         component: C,
         window: Window,
@@ -150,15 +162,41 @@ impl Application {
         theme: Theme,
         executor: std::sync::Arc<dyn crate::Executor>,
     ) -> Self {
-        Self::build(component, window, services, theme, Some(executor))
+        assert!(
+            !executor.driven_by_host(),
+            "a host-driven executor needs one per window with its wake: use Application::with_host"
+        );
+        let schedulers =
+            move |_: WindowId| Scheduler::with_executor(std::sync::Arc::clone(&executor));
+        let schedulers: std::rc::Rc<dyn Fn(WindowId) -> Scheduler> = std::rc::Rc::new(schedulers);
+        Self::build(component, window, services, theme, Some(schedulers))
+    }
+
+    /// Creates an application whose every window gets its own executor
+    /// together with that window's host wake: `host` makes both for a
+    /// window, and the scheduler is built with them
+    /// ([`Scheduler::with_host`]), so no window's executor runs a moment
+    /// without its wake or shares another window's (R5, H3).
+    pub fn with_host<C: Component>(
+        component: C,
+        window: Window,
+        services: Services,
+        theme: Theme,
+        host: impl Fn(WindowId) -> (std::sync::Arc<dyn crate::Executor>, crate::HostWake) + 'static,
+    ) -> Self {
+        let schedulers = move |id: WindowId| {
+            let (executor, wake) = host(id);
+            Scheduler::with_host(executor, wake)
+        };
+        let schedulers: std::rc::Rc<dyn Fn(WindowId) -> Scheduler> = std::rc::Rc::new(schedulers);
+        Self::build(component, window, services, theme, Some(schedulers))
     }
 
     fn scheduler_for_new_window(
-        executor: Option<&std::sync::Arc<dyn crate::Executor>>,
+        schedulers: Option<&std::rc::Rc<dyn Fn(WindowId) -> Scheduler>>,
+        id: WindowId,
     ) -> Scheduler {
-        executor.map_or_else(Scheduler::new, |executor| {
-            Scheduler::with_executor(std::sync::Arc::clone(executor))
-        })
+        schedulers.map_or_else(Scheduler::new, |schedulers| schedulers(id))
     }
 
     /// The buffer of a window that cannot persist (`why`): its values last
@@ -183,7 +221,7 @@ impl Application {
         window: Window,
         services: Services,
         theme: Theme,
-        executor: Option<std::sync::Arc<dyn crate::Executor>>,
+        schedulers: Option<std::rc::Rc<dyn Fn(WindowId) -> Scheduler>>,
     ) -> Self {
         let primary_window = WindowId::PRIMARY;
         let key = window.state_key().unwrap_or(crate::window::MAIN).to_owned();
@@ -202,7 +240,7 @@ impl Application {
                 component,
                 services.clone(),
                 theme.clone(),
-                Self::scheduler_for_new_window(executor.as_ref()),
+                Self::scheduler_for_new_window(schedulers.as_ref(), primary_window),
                 state_root.clone().unwrap_or_default(),
                 state,
             ),
@@ -219,7 +257,8 @@ impl Application {
             theme,
             panic_policy: PanicPolicy::default(),
             motion: crate::MotionPreference::default(),
-            executor,
+            schedulers,
+            ui_thread: crate::UiThread::claim(),
             environment: crate::environment::Environment::new(),
             inspection: crate::inspect::Inspection::default(),
             host_palette: None,
@@ -271,7 +310,8 @@ impl Application {
             theme: Theme::default(),
             panic_policy: PanicPolicy::default(),
             motion: crate::MotionPreference::default(),
-            executor: None,
+            schedulers: None,
+            ui_thread: crate::UiThread::claim(),
             environment: crate::environment::Environment::new(),
             inspection: crate::inspect::Inspection::default(),
             host_palette: None,
@@ -661,6 +701,32 @@ impl Application {
         self.components().scheduler()
     }
 
+    /// The proof that the caller is on this application's UI thread — the
+    /// thread it was built on — for APIs that take a `&UiThread` (a
+    /// backend's native handles). The application is `!Send`, so whoever
+    /// can borrow it is on that thread.
+    #[must_use]
+    pub fn ui_thread(&self) -> &crate::UiThread {
+        &self.ui_thread
+    }
+
+    /// Reports that the resume window `id`'s host queued is running now
+    /// ([`Scheduler::resume_fired`]); a host calls it as that pump starts.
+    pub fn resume_fired_for(&self, id: WindowId) {
+        if let Some(scheduler) = self.scheduler_for(id) {
+            scheduler.resume_fired();
+        }
+    }
+
+    /// Asks window `id`'s host for a pump while it has deferrable work
+    /// ([`Scheduler::request_resume`]): through the window's one resume, so
+    /// deferred work never queues a second continuation beside it (R2).
+    pub fn request_deferred_pump_for(&self, id: WindowId) {
+        if let Some(scheduler) = self.scheduler_for(id).filter(|_| self.has_deferred_work(id)) {
+            scheduler.request_resume();
+        }
+    }
+
     /// Returns window `id`'s scheduler, or `None` if it is not open.
     #[must_use]
     pub fn scheduler_for(&self, id: WindowId) -> Option<&Scheduler> {
@@ -707,7 +773,7 @@ impl Application {
                     component,
                     self.services.clone(),
                     self.theme.clone(),
-                    Self::scheduler_for_new_window(self.executor.as_ref()),
+                    Self::scheduler_for_new_window(self.schedulers.as_ref(), id),
                     state_root.clone().unwrap_or_default(),
                     state,
                 ),
@@ -831,6 +897,19 @@ impl Application {
     pub fn pump_deferred(&mut self) -> bool {
         let ids = self.window_ids();
         ids.into_iter().fold(false, |changed, id| self.pump_deferred_for(id) | changed)
+    }
+
+    /// Whether window `id` has a task ready for its next
+    /// [`Self::pump_tasks_for`] ([`crate::ComponentTree::has_ready_tasks`]).
+    #[must_use]
+    pub fn has_ready_tasks_for(&self, id: WindowId) -> bool {
+        self.windows.get(&id).is_some_and(|entry| entry.components.has_ready_tasks())
+    }
+
+    /// Whether any window has a task ready for its next pump.
+    #[must_use]
+    pub fn has_ready_tasks(&self) -> bool {
+        self.windows.values().any(|entry| entry.components.has_ready_tasks())
     }
 
     /// Whether window `id` has deferrable messages waiting.

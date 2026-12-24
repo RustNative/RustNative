@@ -22,10 +22,12 @@
 //!   framework's streams are hot: a `tokio` channel receiver, a store's
 //!   changes, an operation's progress. None replays what was sent before
 //!   collection began.
-//! - **Backpressure:** collection pulls as fast as the stream yields and
-//!   queues each item for the next task pump. A producer that must not run
-//!   ahead of the UI sends through a bounded channel, which backpressures
-//!   the producer rather than the UI.
+//! - **Backpressure:** at most [`COLLECT_WINDOW`] items of one collection
+//!   wait undelivered; then the stream is not pulled until the UI thread
+//!   has taken some (L3-F24). A hot producer that sends through a bounded
+//!   channel is then backpressured by it; one that sends through an
+//!   unbounded channel buffers there, which is the producer's choice, not
+//!   the framework's.
 //! - **Lifetime:** collection is a task of the component's scope, so it
 //!   ends when the component unmounts, and pauses while the component is
 //!   hidden ([`crate::scheduler::suspend`]): a hot stream's producer is
@@ -36,7 +38,9 @@
 //! [`TaskScope::prepare`] runs a computation off the UI thread and delivers
 //! its result, moved, as one message: the component applies it in one
 //! update, so the UI never shows a half-applied state and never copies the
-//! prepared value.
+//! prepared value. The computation runs where synchronous work belongs
+//! ([`crate::Executor::spawn_blocking`]), not on an async worker, where it
+//! would stall every timer and request sharing that worker (L3-F23).
 
 use std::future::Future;
 use std::panic::resume_unwind;
@@ -47,9 +51,59 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use parking_lot::Mutex;
-
+use super::lock::{Lock, call_out};
 use super::{ExecutorHandle, LocalExecutor, Scheduler, TaskHandle, TaskId, TaskScope};
+use crate::panic::WorkDropped;
+
+/// How many items of one [`TaskScope::collect`] may wait undelivered before
+/// the stream is no longer pulled (L3-F24).
+pub const COLLECT_WINDOW: usize = 64;
+
+/// A collection's window: how many more items may wait undelivered, and the
+/// collection waiting for one to be delivered.
+pub(crate) struct Credit {
+    state: Lock<(usize, Option<Waker>)>,
+}
+
+/// One undelivered item's place in its collection's window, given back when
+/// the item is delivered or dropped.
+pub(crate) struct CreditToken(Arc<Credit>);
+
+impl Drop for CreditToken {
+    fn drop(&mut self) {
+        let waiting = {
+            let mut state = self.0.state.lock();
+            state.0 += 1;
+            state.1.take()
+        };
+        if let Some(waiting) = waiting {
+            call_out("a collection's waker");
+            waiting.wake();
+        }
+    }
+}
+
+/// Waits for a place in the window.
+struct Acquire<'a>(&'a Arc<Credit>);
+
+impl Future for Acquire<'_> {
+    type Output = CreditToken;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<CreditToken> {
+        // Cloned, and the replaced waker dropped, with no lock held.
+        let waker = cx.waker().clone();
+        let mut state = self.0.state.lock();
+        if state.0 > 0 {
+            state.0 -= 1;
+            drop(state);
+            return Poll::Ready(CreditToken(Arc::clone(self.0)));
+        }
+        let replaced = state.1.replace(waker);
+        drop(state);
+        drop(replaced);
+        Poll::Pending
+    }
+}
 
 /// What happens when supervised work fails; see the [module
 /// documentation](crate::scheduler::supervise).
@@ -204,7 +258,10 @@ impl TaskScope {
                 match attempt_run.await {
                     Ok(value) => return Ok(value),
                     Err(payload) => {
-                        if policy == SupervisionPolicy::Escalate {
+                        // Offloaded work dropped before it ran is a
+                        // cancellation, never restarted: it goes on to the
+                        // task's own catch, which settles it quietly.
+                        if policy == SupervisionPolicy::Escalate || payload.is::<WorkDropped>() {
                             resume_unwind(payload);
                         }
                         match policy.restart_delay(attempt) {
@@ -236,6 +293,7 @@ impl TaskScope {
     {
         let settled = self.settlement();
         let suspension = std::sync::Arc::clone(&self.inner.suspension);
+        let credit = Arc::new(Credit { state: Lock::new((COLLECT_WINDOW, None)) });
         let handle = self.scheduler().spawn_posting(
             self.inner.target,
             move |post| super::suspend::Gated {
@@ -243,11 +301,17 @@ impl TaskScope {
                 // only while its items can be shown.
                 future: Box::pin(async move {
                     let mut stream = Box::pin(stream);
-                    while let Some(item) = (Next { stream: &mut stream }).await {
-                        post.post(map(item));
+                    loop {
+                        // A place in the window before the stream is pulled:
+                        // a full window leaves the producer waiting, not the
+                        // queue growing.
+                        let place = Acquire(&credit).await;
+                        let Some(item) = (Next { stream: &mut stream }).await else { break };
+                        post.post(map(item), place);
                     }
                 }),
                 suspension,
+                key: None,
             },
             settled,
         );
@@ -256,11 +320,14 @@ impl TaskScope {
 
     /// Runs `prepare` off the UI thread and delivers its result as one
     /// message, for the component to apply atomically (`C09-2`).
+    ///
+    /// Blocking work ([`Background::compute`]): `prepare` must not wait for
+    /// other work given to the same executor (R7).
     pub fn prepare<M>(&self, prepare: impl FnOnce() -> M + Send + 'static) -> TaskHandle
     where
         M: Send + 'static,
     {
-        self.spawn(async move { prepare() })
+        self.spawn(self.scheduler().compute(prepare))
     }
 
     /// A handle for message-less work bound to nothing but itself — what a
@@ -279,12 +346,36 @@ pub(crate) struct Poster {
 }
 
 impl Poster {
-    fn post<M: Send + 'static>(&self, message: M) {
-        self.scheduler.inner.complete(self.target, Ok(Box::new(message)), &self.cancelled);
+    fn post<M: Send + 'static>(&self, message: M, place: CreditToken) {
+        self.scheduler.inner.complete(
+            self.target,
+            Ok(Box::new(message)),
+            &self.cancelled,
+            Some(place),
+        );
     }
 }
 
 impl Scheduler {
+    /// [`Background::compute`], for any holder of the scheduler.
+    pub(crate) fn compute<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Offloaded<T> {
+        let slot = Arc::new(Lock::new((None, None::<Waker>)));
+        // Filled whatever becomes of the work: with its outcome, or with
+        // `WorkDropped` if it is refused or dropped first (T7).
+        let mut unfilled = Unfilled(Some(Arc::clone(&slot)));
+        let handle = self.inner.executor.spawn_blocking(Box::new(move || {
+            // A panic is the awaiting task's, raised where it awaits.
+            let outcome = crate::panic::catch_deferred(work);
+            if let Some(slot) = unfilled.0.take() {
+                fill(&slot, outcome);
+            }
+        }));
+        Offloaded { slot, handle }
+    }
+
     pub(crate) fn spawn_posting<F>(
         &self,
         target: crate::identity::ComponentId,
@@ -304,14 +395,18 @@ impl Scheduler {
         let cancelled = Arc::new(AtomicBool::new(false));
         let poster = Poster { scheduler: self.clone(), target, cancelled: Arc::clone(&cancelled) };
         let future = body(poster);
-        let task_settled = Arc::clone(&settled);
+        let settle = super::SettleOnDrop { settled: Arc::clone(&settled), id };
         let scheduler = self.clone();
         let task_cancelled = Arc::clone(&cancelled);
         let handle = self.inner.executor.spawn(Box::pin(async move {
+            let _settle = settle;
             if let Err(payload) = CatchUnwind::delivered(future).await {
-                scheduler.inner.complete(target, Err(payload), &task_cancelled);
+                // Offloaded work dropped before it ran: cancelled, settled
+                // with nothing delivered.
+                if !payload.is::<WorkDropped>() {
+                    scheduler.inner.complete(target, Err(payload), &task_cancelled, None);
+                }
             }
-            task_settled(id);
         }));
         TaskHandle { id, abort: Arc::from(handle), cancelled, settled }
     }
@@ -337,9 +432,48 @@ impl std::fmt::Debug for Background {
 }
 
 /// Where offloaded work leaves its outcome, and who to wake for it.
-type Slot<T> = Arc<Mutex<(Option<std::thread::Result<T>>, Option<Waker>)>>;
+type Slot<T> = Arc<Lock<(Option<std::thread::Result<T>>, Option<Waker>)>>;
 
-/// A result being computed on the executor; see [`Background::offload`].
+/// Fills `slot` with `value` and wakes whoever awaits it, with no lock held.
+fn fill<T>(slot: &Slot<T>, value: std::thread::Result<T>) {
+    let waiting = {
+        let mut slot = slot.lock();
+        slot.0 = Some(value);
+        slot.1.take()
+    };
+    if let Some(waiting) = waiting {
+        call_out("an offloaded result's waker");
+        waiting.wake();
+    }
+}
+
+/// Whether a task ended by unwinding with [`WorkDropped`]: cancelled, with
+/// nothing to deliver.
+pub(crate) fn dropped_work<T>(outcome: &std::thread::Result<T>) -> bool {
+    matches!(outcome, Err(payload) if payload.is::<WorkDropped>())
+}
+
+/// Fills its slot with [`WorkDropped`] when dropped still holding it: the
+/// work it moved with was dropped first, and its awaiter must not wait for
+/// good (T7).
+struct Unfilled<T>(Option<Slot<T>>);
+
+impl<T> Drop for Unfilled<T> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.0.take() {
+            fill(&slot, Err(Box::new(WorkDropped)));
+        }
+    }
+}
+
+/// A result being computed on the executor; see [`Background::offload`] and
+/// [`Background::compute`].
+///
+/// If its work is refused (the executor has ended) or dropped before it
+/// finishes, awaiting it cancels the awaiting task: a component's task
+/// settles with nothing delivered and no panic reported; anywhere else
+/// the await unwinds, saying the work was dropped before it ran to
+/// completion.
 pub struct Offloaded<T> {
     slot: Slot<T>,
     handle: Box<dyn ExecutorHandle>,
@@ -349,6 +483,8 @@ impl<T> Future for Offloaded<T> {
     type Output = T;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
+        // Cloned, and the replaced waker dropped, with no lock held.
+        let waker = cx.waker().clone();
         let mut slot = self.slot.lock();
         match slot.0.take() {
             Some(Ok(value)) => return Poll::Ready(value),
@@ -358,14 +494,40 @@ impl<T> Future for Offloaded<T> {
             }
             None => {}
         }
-        slot.1 = Some(cx.waker().clone());
+        let replaced = slot.1.replace(waker);
+        drop(slot);
+        drop(replaced);
         Poll::Pending
     }
 }
 
 impl<T> Drop for Offloaded<T> {
     fn drop(&mut self) {
+        // The waker out first, and dropped with no lock held: the guard
+        // that fills the slot when the aborted work is dropped must not
+        // wake the task that dropped this (V5).
+        let waiting = self.slot.lock().1.take();
+        drop(waiting);
         self.handle.abort();
+    }
+}
+
+/// Polls a [`Background::spawn_local`] future, which has no task catch:
+/// it ends quietly when the future unwinds with [`WorkDropped`] (a
+/// cancellation, V1), and every other panic goes on as it was raised, its
+/// hook already run, so its crash report stands.
+struct EndOnDropped<F>(Pin<Box<F>>);
+
+impl<F: Future<Output = ()>> Future for EndOnDropped<F> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let future = self.0.as_mut();
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || future.poll(cx))) {
+            Ok(poll) => poll,
+            Err(payload) if payload.is::<WorkDropped>() => Poll::Ready(()),
+            Err(payload) => resume_unwind(payload),
+        }
     }
 }
 
@@ -386,7 +548,7 @@ impl Background {
         let flag = Arc::clone(&cancelled);
         let handle = self.local.spawn_local(Box::pin(async move {
             if !flag.load(Ordering::Acquire) {
-                future.await;
+                EndOnDropped(Box::pin(future)).await;
             }
         }));
         TaskHandle { id, abort: Arc::from(handle), cancelled, settled: Arc::new(|_| {}) }
@@ -399,21 +561,37 @@ impl Background {
         &self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Offloaded<T> {
-        let slot = Arc::new(Mutex::new((None, None::<Waker>)));
-        let filled = Arc::clone(&slot);
+        let slot = Arc::new(Lock::new((None, None::<Waker>)));
+        // Filled whatever becomes of the work: with its outcome, or with
+        // `WorkDropped` if it is refused or dropped first (T7).
+        let mut unfilled = Unfilled(Some(Arc::clone(&slot)));
         let handle = self.scheduler.inner.executor.spawn(Box::pin(async move {
             // A panic is the awaiting task's, raised where it awaits.
-            let value = CatchUnwind::delivered(future).await;
-            let waker = {
-                let mut slot = filled.lock();
-                slot.0 = Some(value);
-                slot.1.take()
-            };
-            if let Some(waker) = waker {
-                waker.wake();
+            let outcome = CatchUnwind::delivered(future).await;
+            if let Some(slot) = unfilled.0.take() {
+                fill(&slot, outcome);
             }
         }));
         Offloaded { slot, handle }
+    }
+
+    /// Runs `work` — synchronous and possibly long: filtering a large list,
+    /// parsing a file — where it cannot hold up async work
+    /// ([`crate::Executor::spawn_blocking`]); awaiting the result yields its
+    /// output. Use it instead of [`Self::offload`] for CPU-bound work: an
+    /// async worker running it would stall every timer and request on that
+    /// worker (L3-F23). Dropping the result before the work starts cancels
+    /// it; once started, it runs to the end and its output is dropped.
+    ///
+    /// `work` must not wait for other work given to the same executor
+    /// (`compute`, `prepare`, a `deferred` value): the executor runs only a
+    /// few pieces at once, and pieces waiting for each other can take every
+    /// place and wait forever (R7).
+    pub fn compute<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Offloaded<T> {
+        self.scheduler.compute(work)
     }
 
     /// A delay on the scheduler's clock (virtual under

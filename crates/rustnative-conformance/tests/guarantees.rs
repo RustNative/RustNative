@@ -81,3 +81,8 @@ fn a_paste_inserts_into_the_field() {
 fn an_accessibility_invoke_reaches_the_node() {
     suites::an_accessibility_invoke_reaches_the_node(&mut HeadlessHost);
 }
+
+#[test]
+fn a_task_that_wakes_itself_leaves_input_and_paint() {
+    suites::a_task_that_wakes_itself_leaves_input_and_paint(&mut HeadlessHost);
+}

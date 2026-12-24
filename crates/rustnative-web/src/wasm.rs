@@ -163,8 +163,8 @@ macro_rules! wasm_subtree {
             }
 
             #[unsafe(no_mangle)]
-            pub extern "C" fn rn_pump() -> u32 {
-                $crate::wasm::host::pump()
+            pub extern "C" fn rn_pump(resumed: u32) -> u32 {
+                $crate::wasm::host::pump(resumed)
             }
 
             #[unsafe(no_mangle)]
@@ -204,8 +204,8 @@ pub mod host {
 
     use rustnative_core::services::ServiceError;
     use rustnative_core::{
-        ClipboardService, Clock, Component, ComponentTree, HostExecutor, HttpRequest, HttpResponse,
-        HttpService, Scheduler, Services, StorageService, Theme,
+        ClipboardService, Clock, Component, ComponentTree, HostExecutor, HostWake, HttpRequest,
+        HttpResponse, HttpService, Scheduler, Services, StorageService, Theme,
     };
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
@@ -214,7 +214,10 @@ pub mod host {
     unsafe extern "C" {
         /// The page's clock, in milliseconds.
         fn rn_now() -> f64;
-        /// Asks the runtime to call `rn_pump` after `delay` milliseconds.
+        /// Asks the runtime to call `rn_pump` after `delay` milliseconds;
+        /// a negative `delay` is the resume: a pump as a task of its own,
+        /// behind the input and rendering already queued (L3-F22), passed
+        /// `resumed` = 1 so it reports the resume run (R2).
         fn rn_wake(delay: f64);
         /// A request of the component's services: `id`, and the request as
         /// JSON at `pointer` (`length` bytes). The answer arrives through
@@ -237,6 +240,12 @@ pub mod host {
     {
         let props: C::Props = serde_json::from_value(props).ok()?;
         Some(ComponentTree::with_scheduler(C::new(props), services, Theme::default(), scheduler))
+    }
+
+    /// Asks the runtime for a pump (`rn_wake`).
+    fn wake_after(delay: f64) {
+        // SAFETY: an import the runtime provides, taking a number.
+        unsafe { rn_wake(delay) };
     }
 
     struct BrowserClock;
@@ -298,11 +307,20 @@ pub mod host {
             return 0;
         };
         let executor = HostExecutor::new(Arc::new(BrowserClock));
-        executor.set_wake(Arc::new(|| {
-            // SAFETY: an import the runtime provides, taking a number.
-            unsafe { rn_wake(0.0) };
-        }));
-        let scheduler = Scheduler::with_executor(Arc::new(executor.clone()));
+        // The island's wake from its creation (H3): a task the first render
+        // spawns already reaches the page. Woken outside a pump: as soon as
+        // the page's current job ends. Resumed after a pump that left tasks
+        // ready: as a task of its own, so the page's input and rendering
+        // come first (L3-F22).
+        // The page's macrotask channel never refuses.
+        let host = HostWake::new(
+            || wake_after(0.0),
+            || {
+                wake_after(-1.0);
+                rustnative_core::Resumed::Queued
+            },
+        );
+        let scheduler = Scheduler::with_host(Arc::new(executor.clone()), host);
         let services = Services::default()
             .with_http(Arc::new(Bridge))
             .with_storage(Arc::new(Bridge))
@@ -330,10 +348,17 @@ pub mod host {
     }
 
     /// Runs the tasks that are ready; `1` if the view may have changed.
+    /// `resumed` is `1` for the pump the island's resume asked for: it is
+    /// reported first, so the next may be asked for (R2).
     #[must_use]
-    pub fn pump() -> u32 {
+    pub fn pump(resumed: u32) -> u32 {
         HOST.with(|host| {
-            host.borrow_mut().as_mut().map_or(0, |host| u32::from(host.tree.pump_tasks()))
+            host.borrow_mut().as_mut().map_or(0, |host| {
+                if resumed != 0 {
+                    host.tree.scheduler().resume_fired();
+                }
+                u32::from(host.tree.pump_tasks())
+            })
         })
     }
 

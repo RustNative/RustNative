@@ -416,7 +416,10 @@ fn a_tree_on_the_host_executor_is_driven_only_by_pump_tasks() {
         Loader::new(NoProps),
         crate::Services::default(),
         crate::Theme::default(),
-        crate::Scheduler::with_executor(executor.clone()),
+        crate::Scheduler::with_host(
+            executor.clone(),
+            crate::HostWake::new(|| {}, || crate::Resumed::Queued),
+        ),
     );
     assert_eq!(stage(&tree), "empty", "nothing ran before the host pumped");
     assert!(tree.pump_tasks());
@@ -709,4 +712,487 @@ mod handed {
         let _view = tree.view();
         assert!(tree.breakpoints.is_empty(), "none does: {:?}", tree.breakpoints);
     }
+}
+
+/// Counts a host's wakes and the resumes it queued; refuses the first
+/// `refuse` resumes (S1).
+#[derive(Clone, Default)]
+struct Calls {
+    wakes: Arc<AtomicUsize>,
+    resumes: Arc<AtomicUsize>,
+    refuse: Arc<AtomicUsize>,
+}
+
+impl Calls {
+    fn host(&self) -> crate::HostWake {
+        let wakes = Arc::clone(&self.wakes);
+        let resumes = Arc::clone(&self.resumes);
+        let refuse = Arc::clone(&self.refuse);
+        crate::HostWake::new(
+            move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            },
+            move || {
+                // Not `fetch_update`: Rust 1.99 deprecates it, and the MSRV has
+                // no replacement.
+                let mut left = refuse.load(Ordering::SeqCst);
+                while left > 0 {
+                    match refuse.compare_exchange(
+                        left,
+                        left - 1,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    ) {
+                        Ok(_) => return crate::Resumed::Refused,
+                        Err(now) => left = now,
+                    }
+                }
+                resumes.fetch_add(1, Ordering::SeqCst);
+                crate::Resumed::Queued
+            },
+        )
+    }
+    fn wakes(&self) -> usize {
+        self.wakes.load(Ordering::SeqCst)
+    }
+    fn resumes(&self) -> usize {
+        self.resumes.load(Ordering::SeqCst)
+    }
+}
+
+thread_local! {
+    static SPINS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Spawns, on its first render, a local task that yields forever.
+struct Spinner;
+
+impl Component for Spinner {
+    type Props = NoProps;
+    type Message = ();
+    fn new(_props: Self::Props) -> Self {
+        Self
+    }
+    fn props(&self) -> &Self::Props {
+        &NO_PROPS
+    }
+    fn set_props(&mut self, _props: Self::Props) {}
+    fn view(&self) -> Node {
+        Node::label("spinner", "spinning")
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.spawn_local(std::future::poll_fn(|cx| {
+            SPINS.with(|spins| spins.set(spins.get() + 1));
+            cx.waker().wake_by_ref();
+            std::task::Poll::<()>::Pending
+        }));
+        self.view()
+    }
+}
+
+fn host_tree<C: Component<Props = NoProps>>(
+    root: C,
+    calls: &Calls,
+) -> (ComponentTree, crate::ManualClock) {
+    let clock = crate::ManualClock::new();
+    let executor = Arc::new(crate::HostExecutor::new(Arc::new(clock.clone())));
+    let tree = ComponentTree::with_scheduler(
+        root,
+        crate::Services::default(),
+        crate::Theme::default(),
+        crate::Scheduler::with_host(executor, calls.host()),
+    );
+    (tree, clock)
+}
+
+/// L3-F22, H1/H2: a pump that leaves a task ready goes on through the
+/// host's resume, once, and never through its wake: the wake would let a
+/// host pump again from inside its own loop, ahead of input and paint.
+#[test]
+fn a_pump_that_leaves_a_task_ready_resumes_the_host_once_and_never_wakes_it() {
+    let calls = Calls::default();
+    let (mut tree, _clock) = host_tree(Spinner::new(NoProps), &calls);
+    let wakes = calls.wakes();
+    SPINS.with(|spins| spins.set(0));
+    tree.pump_tasks();
+    let spins = SPINS.with(std::cell::Cell::get);
+    assert!(spins >= 1, "the task ran");
+    assert!(spins <= 64, "a pump makes at most 64 passes: {spins}");
+    assert_eq!(calls.wakes(), wakes, "no wake from inside a pump");
+    assert_eq!(calls.resumes(), 1, "one resume for the work left ready");
+    assert!(tree.has_ready_tasks(), "the task is ready for the next pump");
+    tree.scheduler.resume_fired();
+    tree.pump_tasks();
+    assert_eq!(calls.resumes(), 2, "and one per resumed pump after that");
+}
+
+/// R2: however many outside wakes, woken pumps and deferred requests come
+/// while a task spins, one resume is outstanding; the next is asked for
+/// only after the host reports that one running.
+#[test]
+fn wakes_and_deferred_slices_while_a_task_spins_leave_one_resume_outstanding() {
+    let calls = Calls::default();
+    let (mut tree, _clock) = host_tree(Spinner::new(NoProps), &calls);
+    tree.pump_tasks();
+    assert_eq!(calls.resumes(), 1, "the spinning task asked for its continuation");
+    let wake = tree.scheduler.host_waker();
+    for _ in 0..100 {
+        // An outside wake, the pump it causes, and a deferred slice's ask.
+        wake();
+        tree.pump_tasks();
+        tree.scheduler.request_resume();
+    }
+    assert_eq!(calls.resumes(), 1, "still the one continuation, never a chain beside it");
+    assert!(tree.has_ready_tasks(), "the task is still spinning");
+    // The host runs the queued continuation: now the next may be asked for.
+    tree.scheduler.resume_fired();
+    tree.pump_tasks();
+    assert_eq!(calls.resumes(), 2, "one more, queued by the resumed pump");
+    tree.scheduler.request_resume();
+    assert_eq!(calls.resumes(), 2, "a deferred ask shares it");
+}
+
+/// R8: the outstanding resume belongs to the window's scheduler, so an
+/// application finished with its resume never run and started again in
+/// the same process is resumed as a first run is.
+#[test]
+fn an_application_started_again_after_a_lost_resume_is_resumed() {
+    for run in 0..2 {
+        let calls = Calls::default();
+        let (mut tree, _clock) = host_tree(Spinner::new(NoProps), &calls);
+        tree.pump_tasks();
+        assert_eq!(
+            calls.resumes(),
+            1,
+            "run {run}: resumed though the last run's was never reported"
+        );
+        // Finished with the resume still queued and never reported.
+        drop(tree);
+    }
+}
+
+thread_local! {
+    static YIELDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// On its first render, spawns a local task that yields 200 times (more
+/// than one pump's 64 passes) and sends itself 10 deferrable messages.
+struct Backlog {
+    delivered: u32,
+}
+
+impl Component for Backlog {
+    type Props = NoProps;
+    type Message = ();
+    fn new(_props: Self::Props) -> Self {
+        Self { delivered: 0 }
+    }
+    fn props(&self) -> &Self::Props {
+        &NO_PROPS
+    }
+    fn set_props(&mut self, _props: Self::Props) {}
+    fn view(&self) -> Node {
+        Node::label("backlog", self.delivered.to_string())
+    }
+    fn update(&mut self, _event: Event) {}
+    fn message(&mut self, (): ()) {
+        self.delivered += 1;
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if self.delivered == 0 && YIELDS.with(std::cell::Cell::get) == 0 {
+            let mut left = 200_u32;
+            context.spawn_local(std::future::poll_fn(move |cx| {
+                YIELDS.with(|yields| yields.set(yields.get() + 1));
+                left -= 1;
+                if left == 0 {
+                    return std::task::Poll::Ready(());
+                }
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }));
+            let callback = context.callback::<()>();
+            for _ in 0..10 {
+                callback.send_with(crate::Priority::Deferrable, ());
+            }
+        }
+        self.view()
+    }
+}
+
+/// S1: a host that refuses its resume five times and then accepts still
+/// sees a yielding task and a deferred backlog through. The retry after
+/// each refusal is the scheduler's: it frees the slot and wakes the host,
+/// and the pump that wake causes asks again. The loop below is the host:
+/// it pumps only for a wake or a queued resume, and stops when neither
+/// came, as a real host would wait.
+#[test]
+fn a_host_that_refuses_its_resume_still_finishes_a_task_and_a_backlog() {
+    YIELDS.with(|yields| yields.set(0));
+    let calls = Calls::default();
+    calls.refuse.store(5, Ordering::SeqCst);
+    let (mut tree, _clock) = host_tree(Backlog::new(NoProps), &calls);
+    // One message per slice.
+    tree.set_render_budget(Duration::ZERO);
+    let mut seen = (0, 0);
+    for _ in 0..1000 {
+        let now = (calls.wakes(), calls.resumes());
+        if now == seen {
+            break;
+        }
+        if now.1 > seen.1 {
+            tree.scheduler.resume_fired();
+        }
+        seen = now;
+        let _changed = tree.pump_tasks();
+        let _delivered = tree.pump_deferred();
+        if tree.has_deferred_work() {
+            tree.scheduler.request_resume();
+        }
+    }
+    assert_eq!(calls.refuse.load(Ordering::SeqCst), 0, "every refusal was retried");
+    assert_eq!(YIELDS.with(std::cell::Cell::get), 200, "the task finished");
+    assert!(!tree.has_deferred_work(), "the backlog was delivered");
+}
+
+/// Sends a deferrable message from its first render and, three times,
+/// from each one delivered.
+struct Relay {
+    callback: Option<crate::Callback<()>>,
+    relayed: u32,
+}
+
+impl Component for Relay {
+    type Props = NoProps;
+    type Message = ();
+    fn new(_props: Self::Props) -> Self {
+        Self { callback: None, relayed: 0 }
+    }
+    fn props(&self) -> &Self::Props {
+        &NO_PROPS
+    }
+    fn set_props(&mut self, _props: Self::Props) {}
+    fn view(&self) -> Node {
+        Node::label("relay", self.relayed.to_string())
+    }
+    fn update(&mut self, _event: Event) {}
+    fn message(&mut self, (): ()) {
+        if self.relayed < 3 {
+            self.relayed += 1;
+            if let Some(callback) = &self.callback {
+                callback.send_with(crate::Priority::Deferrable, ());
+            }
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if self.callback.is_none() {
+            let callback = context.callback();
+            callback.send_with(crate::Priority::Deferrable, ());
+            self.callback = Some(callback);
+        }
+        self.view()
+    }
+}
+
+/// U35 gate: a deferrable message sent outside a drain, from a render or
+/// from a deferrable message being delivered, waited in the sink unseen by
+/// `has_deferred_work`, so no host pumped for it until unrelated input came
+/// (the Windows harness took an endless chain of them for drained).
+#[test]
+fn deferrable_messages_sent_from_a_render_or_a_delivered_one_are_deferred_work() {
+    let mut tree = ComponentTree::new(Relay::new(NoProps));
+    assert!(tree.has_deferred_work(), "the render's deferrable message is waiting");
+    let _changed = tree.pump_tasks();
+    assert!(tree.pump_deferred(), "a slice delivers it");
+    assert!(tree.has_deferred_work(), "the one it sent in turn is waiting");
+}
+
+/// S4: a host installed while the last one's resume was still queued is
+/// woken for the pump that resume stood for, which may never run.
+#[test]
+fn a_host_installed_over_a_queued_resume_is_woken() {
+    let calls = Calls::default();
+    let (mut tree, _clock) = host_tree(Spinner::new(NoProps), &calls);
+    let _changed = tree.pump_tasks();
+    assert_eq!(calls.resumes(), 1, "a resume is queued");
+    let again = Calls::default();
+    tree.scheduler.set_host(again.host());
+    assert_eq!(again.wakes(), 1, "the new host is woken for it");
+}
+
+/// R5: an application whose host drives its executor gets one executor
+/// per window, each built with that window's wake.
+#[test]
+fn an_application_with_a_host_gives_each_window_its_executor_and_wake() {
+    let calls = Calls::default();
+    let made = Arc::new(AtomicUsize::new(0));
+    let host = {
+        let calls = calls.clone();
+        let made = Arc::clone(&made);
+        move |_window: crate::WindowId| {
+            made.fetch_add(1, Ordering::SeqCst);
+            let executor: Arc<dyn crate::Executor> =
+                Arc::new(crate::HostExecutor::new(Arc::new(crate::ManualClock::new())));
+            (executor, calls.host())
+        }
+    };
+    let mut application = crate::Application::with_host(
+        Spinner::new(NoProps),
+        crate::Window::new("first", crate::Size::new(100, 100)),
+        crate::Services::default(),
+        crate::Theme::default(),
+        host,
+    );
+    assert!(calls.wakes() >= 1, "the first window's first task woke its host");
+    let second = application.open_window(
+        Spinner::new(NoProps),
+        crate::Window::new("second", crate::Size::new(100, 100)),
+        None,
+    );
+    assert_eq!(made.load(Ordering::SeqCst), 2, "one executor and wake per window");
+    let _changed = application.pump_tasks_for(second);
+    assert!(calls.resumes() >= 1, "the second window's task goes on by its resume");
+}
+
+/// R5: a host-driven executor shared by every window is refused at once.
+#[test]
+#[should_panic(expected = "use Application::with_host")]
+fn an_application_sharing_a_host_driven_executor_is_refused() {
+    let executor = Arc::new(crate::HostExecutor::new(Arc::new(crate::ManualClock::new())));
+    drop(crate::Application::with_executor(
+        Spinner::new(NoProps),
+        crate::Window::new("shared", crate::Size::new(100, 100)),
+        crate::Services::default(),
+        crate::Theme::default(),
+        executor,
+    ));
+}
+
+/// H3: a tree built as a browser island builds it (`Scheduler::with_host`
+/// at creation) has the host's wake for its very first task, so a task
+/// spawned by the first render, before anything pumps, still asks for one.
+#[test]
+fn an_island_built_with_its_host_is_woken_for_its_first_task() {
+    let calls = Calls::default();
+    let (mut tree, _clock) = host_tree(Spinner::new(NoProps), &calls);
+    assert!(calls.wakes() >= 1, "the first render's task woke the host");
+    tree.pump_tasks();
+    assert_eq!(calls.resumes(), 1, "a yielding task goes on by the resume");
+}
+
+/// H3: a host-driven executor cannot be given a scheduler without a wake.
+#[test]
+#[should_panic(expected = "use Scheduler::with_host")]
+fn a_host_driven_executor_without_its_host_is_refused() {
+    let executor = Arc::new(crate::HostExecutor::new(Arc::new(crate::ManualClock::new())));
+    drop(crate::Scheduler::with_executor(executor));
+}
+
+/// Starts, once, a task that panics from its first poll and a neighbour
+/// that yields forever.
+struct Bomb {
+    started: bool,
+}
+
+impl Component for Bomb {
+    type Props = NoProps;
+    type Message = ();
+    fn new(_props: Self::Props) -> Self {
+        Self { started: false }
+    }
+    fn props(&self) -> &Self::Props {
+        &NO_PROPS
+    }
+    fn set_props(&mut self, _props: Self::Props) {}
+    fn view(&self) -> Node {
+        Node::label("bomb", "bomb")
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if std::mem::replace(&mut self.started, true) {
+            return self.view();
+        }
+        context.spawn_local(async {
+            // Typed `()`: the message type, whatever the never type falls back to.
+            assert!(!std::hint::black_box(true), "the task panicked");
+        });
+        context.spawn_local(std::future::poll_fn(|cx| {
+            cx.waker().wake_by_ref();
+            std::task::Poll::<()>::Pending
+        }));
+        self.view()
+    }
+}
+
+/// H4/H1: a pump that unwinds still ends: the hold on wakes is released and
+/// the host is resumed for what is still ready, so the next wake is not
+/// swallowed for good.
+#[test]
+fn a_pump_that_panics_still_resumes_the_host() {
+    let calls = Calls::default();
+    let (mut tree, _clock) = host_tree(Bomb::new(NoProps), &calls);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.pump_tasks()));
+    // A panicking local task is contained or rethrown by policy; either
+    // way the pump has ended.
+    drop(caught);
+    assert!(calls.resumes() >= 1, "the neighbour is still ready and the host was resumed");
+    let wakes = calls.wakes();
+    tree.scheduler.host_waker()();
+    assert_eq!(calls.wakes(), wakes + 1, "wakes are no longer held back");
+}
+
+/// Sets a flag when dropped.
+struct DropFlag(Rc<std::cell::Cell<bool>>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
+
+thread_local! {
+    static KEEPER_DROPPED: Rc<std::cell::Cell<bool>> = Rc::new(std::cell::Cell::new(false));
+}
+
+/// Starts background work that keeps its own `Background`, never finishing.
+struct Keeper;
+
+impl Component for Keeper {
+    type Props = NoProps;
+    type Message = ();
+    fn new(_props: Self::Props) -> Self {
+        Self
+    }
+    fn props(&self) -> &Self::Props {
+        &NO_PROPS
+    }
+    fn set_props(&mut self, _props: Self::Props) {}
+    fn view(&self) -> Node {
+        Node::label("keeper", "keeping")
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let background = context.background();
+        let kept = background.clone();
+        let flag = DropFlag(KEEPER_DROPPED.with(Rc::clone));
+        background.spawn_local(async move {
+            let _kept = kept;
+            let _flag = flag;
+            std::future::pending::<()>().await;
+        });
+        self.view()
+    }
+}
+
+/// M7: a task that holds its tree's pool (through `Background`) is dropped
+/// with the tree, not leaked by the cycle.
+#[test]
+fn a_task_holding_its_background_is_dropped_with_the_tree() {
+    KEEPER_DROPPED.with(|flag| flag.set(false));
+    let calls = Calls::default();
+    let (mut tree, _clock) = host_tree(Keeper::new(NoProps), &calls);
+    tree.pump_tasks();
+    assert!(!KEEPER_DROPPED.with(|flag| flag.get()), "the task is alive while the tree is");
+    drop(tree);
+    assert!(KEEPER_DROPPED.with(|flag| flag.get()), "dropped with the tree");
 }

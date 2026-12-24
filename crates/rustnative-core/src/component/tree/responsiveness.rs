@@ -22,10 +22,32 @@ impl ComponentTree {
     }
 
     /// Whether deferrable messages are waiting. A host that sees this after
-    /// a pump schedules another pump soon, rather than waiting for input.
+    /// a pump asks for another through its resume
+    /// ([`crate::Application::request_deferred_pump_for`]), rather than
+    /// waiting for input or queueing a pump beside the resume (R2).
+    ///
+    /// One sent since the last drain counts too: sent from a render, or from
+    /// a deferrable message being delivered, it waits in the sink until the
+    /// next pump queues it, and a host that did not see it would never pump
+    /// for it.
     #[must_use]
     pub fn has_deferred_work(&self) -> bool {
         !self.deferred_messages.is_empty()
+            || self
+                .message_sink
+                .borrow()
+                .iter()
+                .any(|queued| queued.priority == crate::scheduler::Priority::Deferrable)
+    }
+
+    /// Whether a task is ready for the next [`Self::pump_tasks`]. A host
+    /// pumping only when woken never needs this: a pump that ends with work
+    /// ready calls the host's resume itself ([`crate::HostWake`]). A host
+    /// that must see every task finish (a server render, a test harness)
+    /// pumps again while it is true.
+    #[must_use]
+    pub fn has_ready_tasks(&self) -> bool {
+        self.local.has_ready_work() || self.scheduler.has_ready_work()
     }
 
     /// Delivers deferrable messages until the render budget is spent.
@@ -421,7 +443,7 @@ impl<M: Send + 'static> crate::ComponentContext<'_, M> {
             // Offloaded when the task first runs, not now: a computation
             // superseded before then never starts.
             let handle = background.spawn_local(async move {
-                let output = runner.offload(async move { compute(input) }).await;
+                let output = runner.compute(move || compute(input)).await;
                 result.set((Some(output), generation));
             });
             *slot.task.borrow_mut() = Some(handle);

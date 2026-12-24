@@ -5,7 +5,8 @@
 //! means precisely:
 //!
 //! - **How it is obtained.** From the backend, by node id, on the UI thread
-//!   ([`crate::affinity::UiThread`]): on Windows,
+//!   ([`crate::affinity::UiThread`], which [`crate::Application::ui_thread`]
+//!   issues): on Windows,
 //!   `rustnative_windows::native_handle`. Nothing in `rustnative-core` hands
 //!   one out, because nothing here knows a host.
 //! - **What it is.** A [`NativeHandle`]: the raw host value (an `HWND`, an

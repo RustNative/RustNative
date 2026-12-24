@@ -127,19 +127,42 @@ pub(crate) fn handle_message(message: &MSG) -> Result<LoopStep, Error> {
         return Ok(LoopStep::Quit);
     }
 
+    if message.message == WM_FRAMEWORK_SCHEDULE && busy() {
+        // A host's loop (`ExternalLoop`) calling in from inside a component
+        // callback, which holds the state: `with_runtime` would drop the
+        // pump, and with it a resume for good. Run it once that callback is
+        // done, as the window procedure does (S5).
+        let resumed = message.wParam == super::SCHEDULE_RESUME;
+        with_runtime_when_free("pump_tasks", message.hwnd, move |runtime| {
+            let pumped = if resumed { runtime.resume() } else { runtime.pump_tasks() };
+            if let Err(error) = pumped {
+                runtime.error = Some(error);
+                super::embed::request_quit(1);
+            }
+        });
+        return Ok(LoopStep::Continue);
+    }
+
     if message.message == WM_FRAMEWORK_SCHEDULE {
         // The only thing that ever posts this custom message is the waker
         // `create_window_once` installs, targeting that same window's own
         // top-level hwnd — so this resolves the handle directly rather than
-        // walking to an ancestor. A `None` result means the window has
-        // since been destroyed and the wake is moot.
+        // walking to an ancestor. The state is free here (above), so a
+        // `None` result means the window has since been destroyed and the
+        // wake is moot.
         // Inside the guard like any callback: a task's result re-renders
         // components, and the panic policy applies to a panic there too.
         guarded(
             "pump_tasks",
             message.hwnd,
             || None,
-            || with_runtime(message.hwnd, Runtime::pump_tasks),
+            || {
+                if message.wParam == super::SCHEDULE_RESUME {
+                    with_runtime(message.hwnd, Runtime::resume)
+                } else {
+                    with_runtime(message.hwnd, Runtime::pump_tasks)
+                }
+            },
         )
         .transpose()?;
         return Ok(LoopStep::Continue);
@@ -822,8 +845,10 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
         // (`handle_message`); under a host's loop (`ExternalLoop`,
         // `EmbeddedRoot`) it arrives here.
         WM_FRAMEWORK_SCHEDULE => {
-            with_runtime_when_free("pump_tasks", hwnd, |runtime| {
-                if let Err(error) = runtime.pump_tasks() {
+            let resumed = wparam == super::SCHEDULE_RESUME;
+            with_runtime_when_free("pump_tasks", hwnd, move |runtime| {
+                let pumped = if resumed { runtime.resume() } else { runtime.pump_tasks() };
+                if let Err(error) = pumped {
                     runtime.error = Some(error);
                     super::embed::request_quit(1);
                 }
@@ -1022,6 +1047,16 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                 input::gamepad::GAMEPAD_TIMER_ID => {
                     with_runtime_when_free("WM_TIMER", hwnd, input::gamepad::poll);
                 }
+                super::runtime::TASKS_TIMER_ID => {
+                    kill_timer(hwnd, super::runtime::TASKS_TIMER_ID);
+                    // The resume's own timer (`runtime::resume_tasks`).
+                    with_runtime_when_free("pump_tasks", hwnd, |runtime| {
+                        if let Err(error) = runtime.resume() {
+                            runtime.error = Some(error);
+                            super::embed::request_quit(1);
+                        }
+                    });
+                }
                 _ => return default(),
             }
             0
@@ -1145,10 +1180,9 @@ fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
             LONG_PRESS_TIMER_ID,
             input::gamepad::GAMEPAD_TIMER_ID,
             super::lifecycle::FLUSH_TIMER_ID,
+            super::runtime::TASKS_TIMER_ID,
         ] {
-            // SAFETY: killing a timer of a window that is gone, or that was
-            // never set, is harmless.
-            ignored_by_contract(unsafe { KillTimer(hwnd, timer) });
+            kill_timer(hwnd, timer);
         }
         if runtime.input.pointer.captured(MOUSE_POINTER_ID).is_some() {
             // The window is going away; nothing more to cancel to.
@@ -1492,4 +1526,11 @@ fn control_color(runtime: &Runtime, wparam: WPARAM, lparam: LPARAM) -> Option<LR
         informational(SetBkMode(hdc, transparent_mode));
     }
     Some(style.background_brush as LRESULT)
+}
+
+/// Kills timer `timer` of `hwnd`.
+fn kill_timer(hwnd: HWND, timer: usize) {
+    // SAFETY: killing a timer of a window that is gone, or that was never
+    // set, is harmless.
+    ignored_by_contract(unsafe { KillTimer(hwnd, timer) });
 }

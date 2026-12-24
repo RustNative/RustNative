@@ -4,6 +4,9 @@
 //! what the developer wrote. `.rsx`-file diagnostics, which are the same
 //! errors reported through the source map, and `app.css` diagnostics are
 //! covered by `rustnative`'s CLI tests.
+//!
+//! `tests/ui/claim_is_private.rs` also holds that only an `Application`
+//! issues the UI-thread proof (`UiThread::claim` is crate-private).
 
 #[test]
 fn markup_diagnostics() {

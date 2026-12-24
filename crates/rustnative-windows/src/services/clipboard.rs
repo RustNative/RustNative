@@ -255,6 +255,8 @@ mod tests {
     #[ignore = "needs clipboard access, which a UI-restricted job object denies; CI runs it with --ignored"]
     fn written_text_reads_back() {
         let _clipboard = test_lock();
+        // Its message-only window is a USER object (`harness::exclusive`).
+        let _exclusive = crate::native::harness::exclusive();
         let marker = format!("rustnative clipboard round trip {}", std::process::id());
         let mut result = Err(rustnative_core::ServiceError::new("never attempted"));
         for _ in 0..20 {

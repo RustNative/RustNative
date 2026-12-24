@@ -96,6 +96,8 @@ mod device_tests;
 mod entry;
 #[cfg(target_os = "android")]
 mod foreign;
+#[cfg(any(target_os = "android", test))]
+mod idle;
 #[cfg(target_os = "android")]
 mod inspect;
 #[cfg(target_os = "android")]

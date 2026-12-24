@@ -900,32 +900,71 @@ impl HeadlessApp {
     /// Moves virtual time forward by `duration`, firing every delay that
     /// comes due (and the persistence flush, if its debounce elapses), then
     /// settles.
+    ///
+    /// Time stops at each deadline on the way and the application settles
+    /// there, so a delay armed in answer to one that fired — by a task on
+    /// the window's thread, or by a component handling the message — fires
+    /// within the same call, at its own time (M3), as on a real clock.
+    ///
+    /// # Panics
+    ///
+    /// When a million deadlines in a row are due without the clock moving:
+    /// a task that arms a zero delay forever.
     pub fn advance(&mut self, duration: Duration) {
-        self.executor.advance(duration);
+        let target = self.executor.now().saturating_add(duration);
+        let mut standing = 0_u32;
+        while let Some(deadline) = self.executor.next_deadline().filter(|due| *due <= target) {
+            let now = self.executor.now();
+            standing = if deadline > now { 0 } else { standing + 1 };
+            assert!(standing < 1_000_000, "delays are still due after a million steps");
+            self.executor.advance(deadline.saturating_sub(now));
+            self.settle();
+        }
+        self.executor.advance(target.saturating_sub(self.executor.now()));
         self.settle();
+    }
+
+    /// Whether a task of the application is ready for its next pump.
+    #[must_use]
+    pub fn has_ready_tasks(&self) -> bool {
+        self.app.has_ready_tasks()
     }
 
     /// Runs every ready task and delivers every result until nothing more
     /// happens, then realizes the result — what a host's loop does between
     /// two inputs.
     ///
+    /// A task on the window's thread that keeps waking itself and changes
+    /// nothing (a cooperative loop: `yield_now` between steps) is busy, not
+    /// unsettled: once [`BUSY_ROUNDS`] rounds in a row deliver nothing,
+    /// settling stops and leaves it running, as a host's loop would go back
+    /// to its input.
+    ///
     /// # Panics
     ///
-    /// When the application does not settle within the bound — a task that
-    /// wakes itself forever, a range or size that never stops moving. A
-    /// harness that stopped quietly would make it look settled (L4-F4).
+    /// When the application does not settle within the bound — tasks still
+    /// delivering, a range or size that never stops moving. A harness that
+    /// stopped quietly would make it look settled (L4-F4).
     pub fn settle(&mut self) {
         // Requests from an attached inspector are answered between inputs,
         // as a native host answers them when its loop is woken.
         self.app.poll_inspection(&crate::HeadlessInspect::new(&self.trees));
         let mut quiet = false;
+        let mut unchanged = 0;
         for _ in 0..1_000 {
             self.executor.run_until_stalled();
             let changed = self.app.pump_tasks();
             self.executor.run_until_stalled();
             // Deferrable work only once nothing more urgent is left, as a
-            // native host runs it when no input is waiting.
-            if !changed && !self.app.pump_tasks() && !self.app.pump_deferred() {
+            // native host runs it when no input is waiting. A pump runs
+            // passes within its budget (L3-F22): a task still ready after it
+            // waits for the next round.
+            if changed || self.app.pump_tasks() || self.app.pump_deferred() {
+                unchanged = 0;
+                continue;
+            }
+            unchanged += 1;
+            if !self.app.has_ready_tasks() || unchanged >= BUSY_ROUNDS {
                 quiet = true;
                 break;
             }
@@ -1210,3 +1249,9 @@ fn toggled(control: &rustnative_core::Control) -> Option<bool> {
         _ => None,
     }
 }
+
+/// Rounds in a row that deliver nothing, with tasks still ready, after which
+/// [`HeadlessApp::settle`] takes those tasks for busy and stops: each round
+/// gives them two pumps of up to 64 passes, so a finite cooperative loop of
+/// some thousands of steps still finishes inside one settle (L7).
+pub const BUSY_ROUNDS: u32 = 100;

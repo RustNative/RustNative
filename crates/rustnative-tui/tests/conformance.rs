@@ -154,6 +154,38 @@ fn the_guarantee_suites_hold_on_the_synthetic_terminal() {
     rustnative_conformance::suites::all(&mut TuiHost);
 }
 
+/// Starts, on its first render, a task that only sleeps.
+struct Sleeper;
+
+impl Component for Sleeper {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("sleeper", "asleep")
+    }
+    fn update(&mut self, _event: rustnative_core::Event) {}
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        context.spawn_local(context.sleep(Duration::from_secs(1)));
+        self.view()
+    }
+}
+
+/// R3: a task that is only waiting leaves the screen settled; settling
+/// used to count it as a change and now would have panicked.
+#[test]
+fn a_task_that_only_sleeps_leaves_the_harness_settled() {
+    let mut terminal = TuiHarness::launch(common::window("sleeper"), 40, 10, || Sleeper);
+    terminal.settle();
+    terminal.advance(Duration::from_millis(100));
+}
+
 /// What layout conformance asks of a realized screen: no text clipped, no
 /// siblings overlapping in cells, every focusable control reachable by Tab
 /// and at least a cell in size, and nothing outside its parent.

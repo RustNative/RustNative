@@ -517,8 +517,18 @@ impl<T: Terminal> Session<T> {
         for id in new {
             self.stack.push(id);
             if let Some(scheduler) = self.app.scheduler_for(id) {
-                let waker = Arc::clone(&waker);
-                scheduler.set_waker(Arc::new(move || waker()));
+                // Woken or resumed, the loop goes back through its wait,
+                // which reads input before it pumps again (L3-F22).
+                let wake = Arc::clone(&waker);
+                let resume = Arc::clone(&waker);
+                // The pipe coalesces and never refuses.
+                scheduler.set_host(rustnative_core::HostWake::new(
+                    move || wake(),
+                    move || {
+                        resume();
+                        rustnative_core::Resumed::Queued
+                    },
+                ));
             }
             let mut timeline = Timeline::new();
             timeline.set_motion_preference(self.motion);
@@ -758,7 +768,17 @@ impl<T: Terminal> Session<T> {
         }
     }
 
+    /// Reports every window's resume run: the loop's wait has drained the
+    /// wake pipe, every resume byte with it, so the pump about to run is the
+    /// continuation they asked for (R2).
+    fn report_resumes(&self) {
+        for id in self.app.window_ids() {
+            self.app.resume_fired_for(id);
+        }
+    }
+
     fn pump(&mut self) {
+        self.report_resumes();
         for _ in 0..64 {
             let window = self.shown_window().unwrap_or(WindowId::PRIMARY);
             let contains = self.contains_panics_in(window);
@@ -778,6 +798,12 @@ impl<T: Terminal> Session<T> {
                 changed || inspected
             });
             match outcome {
+                // Tasks still ready after a pump: its resume has woken the
+                // terminal, so the loop reads input before the next one.
+                Ok(true) if self.app.has_ready_tasks() => {
+                    self.dirty = true;
+                    break;
+                }
                 Ok(true) => self.dirty = true,
                 Ok(false) => break,
                 Err(payload) => {
@@ -948,6 +974,9 @@ impl<T: Terminal> Session<T> {
                 self.reported_ranges.insert((window, target), range);
                 self.dispatch(window, Event::VisibleRangeChanged { target, range });
             }
+            // One pump: what it leaves ready resumes through the loop
+            // (M5); the frame below needs only what the reports changed.
+            self.report_resumes();
             let _ = self.app.pump_tasks();
             let measurer = TuiMeasurer::new(self.config.mapping, self.width);
             for id in self.app.window_ids() {

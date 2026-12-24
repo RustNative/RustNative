@@ -103,16 +103,9 @@ impl Drop for Harness {
     }
 }
 
-/// Iterates the default main context until nothing is pending (bounded).
-pub(crate) fn pump_pending() {
-    let context = glib::MainContext::default();
-    for _ in 0..10_000 {
-        if !context.iteration(false) {
-            return;
-        }
-    }
-    panic!("the main context did not settle within 10 000 iterations");
-}
+/// Iterations after which [`Harness::pump_pending`] takes a main context
+/// still busy for a task that keeps waking itself as settled.
+const BUSY_ITERATIONS: usize = 64;
 
 /// Iterates the main context for `duration` — for what needs the frame
 /// clock (allocation happens on a frame, and frames are paced by the
@@ -197,7 +190,42 @@ impl Harness {
             })
         });
         pump_for(Duration::from_millis(30));
-        pump_pending();
+        self.pump_pending();
+    }
+
+    /// Iterates the default main context until nothing is pending
+    /// (bounded). A task that keeps waking itself keeps one resume pending
+    /// at idle priority (`registry::resume_at_idle`): [`BUSY_ITERATIONS`]
+    /// iterations in a row that each ran a resume source, the lowest
+    /// priority so nothing else was ready, count as settled, but only while
+    /// every window's continuation is for ready tasks alone, so an endless
+    /// deferred loop or an unfinished backlog still fails (R6's rule, S8).
+    pub(crate) fn pump_pending(&self) {
+        let context = glib::MainContext::default();
+        let resumes = || super::registry::IDLE_RESUMES.with(std::cell::Cell::get);
+        let mut busy = 0;
+        for _ in 0..10_000 {
+            let before = resumes();
+            if !context.iteration(false) {
+                return;
+            }
+            busy = if resumes() > before { busy + 1 } else { 0 };
+            if busy >= BUSY_ITERATIONS && self.only_ready_tasks_continue() {
+                return;
+            }
+        }
+        panic!("the main context did not settle within 10 000 iterations");
+    }
+
+    /// Whether some window has tasks ready and none has deferred work.
+    fn only_ready_tasks_continue(&self) -> bool {
+        self.with_registry(|registry| {
+            let windows: Vec<WindowId> = registry.windows.keys().copied().collect();
+            registry.with_application(|application| {
+                windows.iter().any(|window| application.has_ready_tasks_for(*window))
+                    && !windows.iter().any(|window| application.has_deferred_work(*window))
+            })
+        })
     }
 
     /// Runs `f` against the backend's state.
@@ -208,7 +236,7 @@ impl Harness {
     /// Lets queued work and GTK's own idle work run.
     pub(crate) fn pump(&self) {
         self.backend.drain();
-        pump_pending();
+        self.pump_pending();
         self.backend.drain();
     }
 

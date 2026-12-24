@@ -295,7 +295,9 @@ impl<M: Send + 'static> crate::ComponentContext<'_, M> {
     }
 
     /// Computes `prepare` off the UI thread and delivers its result as one
-    /// message (`C09-2`).
+    /// message (`C09-2`). It must not wait for other blocking work given to
+    /// the same executor: a few pieces run at once, and pieces waiting for
+    /// each other can take every place and wait forever (R7).
     pub fn prepare(&self, prepare: impl FnOnce() -> M + Send + 'static) -> crate::TaskHandle {
         self.task_scope.prepare(prepare)
     }

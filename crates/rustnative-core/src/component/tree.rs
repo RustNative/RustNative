@@ -1470,14 +1470,36 @@ impl ComponentTree {
         inert(view, global, above, &disabled_command).unwrap_or(true)
     }
 
-    /// Delivers every completed background-task result to its owning
-    /// component, re-rendering if any changed state. Returns whether
-    /// anything changed.
+    /// Runs the tasks that are ready and delivers every completed result
+    /// to its owning component, re-rendering if any changed state. Returns
+    /// whether anything changed.
+    ///
+    /// Passes repeat while tasks are ready, for at most 4 ms by the
+    /// scheduler's clock or 64 passes, and stop early when the host reports input
+    /// waiting ([`crate::HostWake::with_input_check`]). Wakes are held back
+    /// meanwhile; if work is still ready when the pump ends, on any exit, a
+    /// panic's included, the host's resume is called once to queue the next
+    /// pump behind its input and paint (see [`crate::scheduler`]).
+    ///
+    /// Migration: this used to run tasks to a fixed point. A host that
+    /// pumps only when woken needs nothing more; one that needs every task
+    /// finished (a server render, a test) asks [`Self::has_ready_tasks`]
+    /// and pumps again.
     pub fn pump_tasks(&mut self) -> bool {
+        let _pumping = self.scheduler.pumping(Rc::clone(&self.local));
         // A host-driven executor runs its ready tasks here; one with its
         // own threads has already run them.
-        self.scheduler.run_ready();
-        self.local.run_until_stalled();
+        let started = self.scheduler.now();
+        for _ in 0..PUMP_PASSES {
+            self.scheduler.run_ready();
+            self.local.run_ready();
+            if !self.has_ready_tasks()
+                || self.scheduler.now().saturating_sub(started) >= PUMP_BUDGET
+                || self.scheduler.input_waiting()
+            {
+                break;
+            }
+        }
         // Messages a local task sent through a callback.
         let had_messages = !self.message_sink.borrow().is_empty();
         if had_messages {
@@ -2282,10 +2304,21 @@ impl ComponentTree {
     }
 }
 
+/// The longest one [`ComponentTree::pump_tasks`] keeps polling ready tasks
+/// before it gives the host its loop back (indicator L3.4.9).
+pub(crate) const PUMP_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+
+/// The most passes one [`ComponentTree::pump_tasks`] makes, for a clock
+/// that does not move while it polls ([`crate::ManualExecutor`]).
+pub(crate) const PUMP_PASSES: usize = 64;
+
 impl Drop for ComponentTree {
     fn drop(&mut self) {
         let mut failure = None;
         self.teardown(ComponentId::ROOT, &mut failure, false);
+        // A task still in the pool can hold the pool itself (a `deferred`
+        // keeps its `Background`), so nothing else would ever drop it (M7).
+        self.local.shutdown();
         if let Some(payload) = failure {
             if !std::thread::panicking() {
                 std::panic::resume_unwind(payload);

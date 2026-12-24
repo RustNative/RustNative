@@ -346,7 +346,17 @@ impl TuiHarness {
 
     /// Runs everything that is ready and writes the frame it leads to —
     /// what the loop does between two inputs.
+    ///
+    /// A task on the window's thread that keeps waking itself while nothing
+    /// changes is busy, not unsettled: after 20 such rounds settling stops
+    /// and leaves it running.
+    ///
+    /// # Panics
+    ///
+    /// When the application is still changing after 100 rounds: a harness
+    /// that stopped quietly would make it look settled (L7, as L4-F4).
     pub fn settle(&mut self) {
+        let mut busy = 0;
         for _ in 0..100 {
             self.executor.run_until_stalled();
             self.session.step(Some(Duration::ZERO));
@@ -358,12 +368,21 @@ impl TuiHarness {
             // Frames are paced in real use; here every settled change is
             // drawn, so a test sees the screen its input led to.
             self.session.frame_if_dirty();
-            let idle = self.terminal.state.lock().input.is_empty()
-                && self.executor.pending_task_count() == 0;
-            if idle && !self.session.is_dirty() {
-                break;
+            // A pump runs passes within its budget (L3-F22): a task still
+            // ready after it waits for the next round. A task that is only
+            // waiting (a sleep, a ticker) is quiet: `run_until_stalled` has
+            // run whatever could run (R3).
+            let quiet = self.terminal.state.lock().input.is_empty() && !self.session.is_dirty();
+            if !quiet {
+                busy = 0;
+                continue;
+            }
+            busy += 1;
+            if !self.session.application().has_ready_tasks() || busy >= 20 {
+                return;
             }
         }
+        fail(&Failure::Unsettled)
     }
 
     /// Moves virtual time forward by `duration` in frame-sized steps,
@@ -455,7 +474,7 @@ impl TuiHarness {
     ///
     /// If no shown node has that key.
     pub fn click_key(&mut self, key: &str) {
-        let node = self.node(key).unwrap_or_else(|| panic!("no node keyed `{key}` is shown"));
+        let node = self.node(key).unwrap_or_else(|| fail(&Failure::NoNode(key.to_owned())));
         let cells = node.visible_cells;
         let column = u16::try_from(cells.x + cells.width / 2).unwrap_or(0);
         let row = u16::try_from(cells.y + cells.height / 2).unwrap_or(0);
@@ -540,7 +559,7 @@ impl TuiHarness {
     #[must_use]
     pub fn model(&self) -> &TuiModel {
         let id = self.session.shown_window().unwrap_or(WindowId::PRIMARY);
-        self.session.model(id).unwrap_or_else(|| panic!("window {id:?} is not realized"))
+        self.session.model(id).unwrap_or_else(|| fail(&Failure::NotRealized(id)))
     }
 
     /// The shown node keyed `key`.
@@ -630,6 +649,36 @@ impl TuiHarness {
         let _ = writeln!(out, "cursor {x},{y}{}", if shown { " shown" } else { "" });
         out
     }
+}
+
+/// What the harness fails a test for. Each is a panic, raised in one place
+/// ([`fail`]), so every failure the harness reports reads the same way.
+#[derive(Debug)]
+enum Failure {
+    /// Still changing after 100 rounds of [`TuiHarness::settle`].
+    Unsettled,
+    /// No shown node has this key.
+    NoNode(String),
+    /// This window has no model.
+    NotRealized(WindowId),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsettled => {
+                f.write_str("the application did not settle: still changing after 100 rounds")
+            }
+            Self::NoNode(key) => write!(f, "no node keyed `{key}` is shown"),
+            Self::NotRealized(id) => write!(f, "window {id:?} is not realized"),
+        }
+    }
+}
+
+/// Fails the test with `failure`.
+#[track_caller]
+fn fail(failure: &Failure) -> ! {
+    panic!("{failure}")
 }
 
 #[cfg(test)]

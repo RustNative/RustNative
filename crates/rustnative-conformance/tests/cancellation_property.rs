@@ -377,12 +377,9 @@ fn run(steps: &[Step]) -> Result<Vec<Record>, TestCaseError> {
             Step::Advance(ms) => app.advance(Duration::from_millis(ms)),
         }
     }
-    // Let everything still pending come due — in steps: one
-    // `advance` does not fire a delay armed during it (a supervised
-    // restart's backoff), though a real clock would (OWED.md, U38).
-    for _ in 0..50 {
-        app.advance(Duration::from_millis(10));
-    }
+    // Let everything still pending come due, a delay armed during
+    // the advance (a supervised restart's backoff) included.
+    app.advance(Duration::from_millis(500));
     let records = journal.records.borrow().clone();
     for (index, record) in records.iter().enumerate() {
         if let Record::Unmounted(id) = record {
@@ -466,5 +463,18 @@ fn every_kind_is_unmounted_while_its_work_is_pending() {
                  fewer than {AT_LEAST}: the property barely tests it ({counts:?})"
             );
         }
+    }
+}
+
+// U35 fix round 1 (review L5): the case the stale seed was meant to keep —
+// a supervised mount, then one advance — written out, so a change of the
+// strategy cannot silently turn it into another case.
+#[test]
+fn a_supervised_mount_then_one_advance_delivers_or_unmounts() {
+    let supervised = KINDS.iter().position(|kind| *kind == Kind::Supervised);
+    let supervised = supervised.unwrap_or_else(|| panic!("Supervised is a kind"));
+    for (index, delay) in DELAYS.iter().enumerate() {
+        run(&[Step::Toggle(2, supervised, index), Step::Advance(10)])
+            .unwrap_or_else(|failure| panic!("delay {delay}: {failure}"));
     }
 }

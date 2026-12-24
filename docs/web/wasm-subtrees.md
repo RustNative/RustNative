@@ -61,7 +61,7 @@ exports `rn_alloc`, `rn_init`, `rn_dispatch`, `rn_pump`, `rn_view`, `rn_out`,
 | Import | What it is |
 |---|---|
 | `rn_now()` | The page's clock (`performance.now()`), the module's only clock. |
-| `rn_wake(delay)` | Asks the runtime to pump the module soon. |
+| `rn_wake(delay)` | Asks the runtime to pump the module: after `delay` milliseconds, or once the current job ends for `0`. A negative `delay` is the module's resume after a pump that left tasks ready: the runtime pumps it as a task of its own (a `MessageChannel` message), behind the input and rendering already queued, and passes `rn_pump(1)` so the module knows the resume ran; it asks for at most one at a time. |
 | `rn_request(id, pointer, length)` | A request of the component's services, answered later through `rn_complete(id, …)`. |
 
 Inside, a `ComponentTree` runs on a `HostExecutor` over that clock: timers
