@@ -134,3 +134,31 @@ fn merge_copies_each_message_whole_and_only_it() {
     )]
     let _ = std::fs::remove_dir_all(root);
 }
+
+// U33 re-review 2, E3: a byte-order mark (Notepad's) starts a file and
+// nothing else. Merging a marked source's first message copies the
+// message, not the mark, and a marked translation keeps its own mark.
+#[test]
+fn merge_copies_no_byte_order_mark_and_keeps_the_translations() {
+    let root = project("mark");
+    let english = "\u{feff}first = First\nsecond = Second\n";
+    std::fs::write(root.join("locales/en.ftl"), english).unwrap();
+    std::fs::write(root.join("locales/ar.ftl"), "").unwrap();
+    for (polish, marked) in [("other = O\n", false), ("\u{feff}other = O\n", true)] {
+        std::fs::write(root.join("locales/pl.ftl"), polish).unwrap();
+        let merge = rustnative(&root, &["i18n", "merge"]);
+        assert!(merge.status.success(), "{}", String::from_utf8_lossy(&merge.stderr));
+        let merged = std::fs::read_to_string(root.join("locales/pl.ftl")).unwrap();
+        assert_eq!(merged.starts_with('\u{feff}'), marked, "{merged:?}");
+        assert_eq!(merged.matches('\u{feff}').count(), usize::from(marked), "{merged:?}");
+        let ids: Vec<String> =
+            rustnative_i18n::parse(&merged).unwrap().messages.into_keys().collect();
+        assert_eq!(ids, ["first", "other", "second"], "{merged:?}");
+    }
+    assert_eq!(std::fs::read_to_string(root.join("locales/en.ftl")).unwrap(), english);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(root);
+}

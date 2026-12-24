@@ -142,6 +142,21 @@ fn read(path: &Path) -> Result<String> {
     })
 }
 
+/// The byte-order mark Notepad writes at the start of a UTF-8 file.
+const MARK: &str = "\u{feff}";
+
+/// A catalogue's text without its byte-order mark, and the mark if it had
+/// one. The parser skips a leading mark, so taking it off here gives every
+/// line slice of the text (`entry_text`) the lines the parser read; the
+/// mark is put back only at the start of the file `append` writes.
+fn read_catalogue(path: &Path) -> Result<(&'static str, String)> {
+    let text = read(path)?;
+    Ok(match text.strip_prefix(MARK) {
+        Some(rest) => (MARK, rest.to_owned()),
+        None => ("", text),
+    })
+}
+
 fn parse(path: &Path, text: &str) -> Result<rustnative_i18n::Bundle> {
     rustnative_i18n::parse(text).map_err(|errors| {
         Error::Usage(
@@ -174,13 +189,15 @@ fn entry_text(text: &str, message: &rustnative_i18n::Message) -> String {
     lines.get(message.line - 1..message.end_line).unwrap_or_default().join("\n")
 }
 
-fn append(path: &Path, text: &str, addition: &str) -> Result<()> {
+/// Writes `text` with `addition` after it, behind the file's own `mark`.
+fn append(path: &Path, mark: &str, text: &str, addition: &str) -> Result<()> {
     let mut out = text.trim_end().to_owned();
     if !out.is_empty() {
         out.push_str("\n\n");
     }
     out.push_str(addition.trim_end());
     out.push('\n');
+    out.insert_str(0, mark);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|cause| Error::Io { what: format!("create {}", parent.display()), cause })?;
@@ -276,7 +293,7 @@ pub fn run(here: &Path, command: &I18nCommand) -> Result<()> {
     let root = &project.root;
     let source = project.config.i18n.source.clone();
     let source_path = catalogue_path(root, &source);
-    let source_text = read(&source_path)?;
+    let (source_mark, source_text) = read_catalogue(&source_path)?;
     let bundle = parse(&source_path, &source_text)?;
     let known: BTreeSet<String> = bundle.messages.keys().cloned().collect();
     match command {
@@ -298,7 +315,7 @@ pub fn run(here: &Path, command: &I18nCommand) -> Result<()> {
                 println!("extract: added `{id}` to {}", source_path.display());
             }
             if !added.is_empty() {
-                append(&source_path, &source_text, &added)?;
+                append(&source_path, source_mark, &source_text, &added)?;
             }
             for id in known.iter().filter(|id| !uses.contains_key(*id)) {
                 println!("extract: `{id}` is never used");
@@ -308,7 +325,7 @@ pub fn run(here: &Path, command: &I18nCommand) -> Result<()> {
         I18nCommand::Merge => {
             for locale in locales(root).into_iter().filter(|locale| *locale != source) {
                 let path = catalogue_path(root, &locale);
-                let text = read(&path)?;
+                let (mark, text) = read_catalogue(&path)?;
                 let translation = parse(&path, &text)?;
                 let mut added = String::new();
                 for (id, message) in
@@ -326,7 +343,7 @@ pub fn run(here: &Path, command: &I18nCommand) -> Result<()> {
                     println!("merge: {locale} needs `{id}`");
                 }
                 if !added.is_empty() {
-                    append(&path, &text, &added)?;
+                    append(&path, mark, &text, &added)?;
                 }
                 for (id, message) in
                     translation.messages.iter().filter(|(id, _)| !known.contains(*id))
@@ -351,7 +368,7 @@ pub fn run(here: &Path, command: &I18nCommand) -> Result<()> {
             }
             for locale in locales(root) {
                 let path = catalogue_path(root, &locale);
-                let translation = parse(&path, &read(&path)?)?;
+                let translation = parse(&path, &read_catalogue(&path)?.1)?;
                 let state =
                     if translation.messages.contains_key(id) { "translated" } else { "missing" };
                 println!("{locale}: {state}");
