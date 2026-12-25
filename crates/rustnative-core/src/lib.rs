@@ -209,13 +209,34 @@
 //! - **A mounted wire node's `wire::key_of`** (U37 fix round 2) is
 //!   `owner~#~key`, its mount's component (the root's included) before
 //!   the key it arrived under, so two mounts of one server node, or a
-//!   server key and one of the receiver's own, never share a key. A tree
-//!   off a wire that is not mounted keeps the arrived key. Code that sent a
-//!   mounted node's `key_of` back to the server it came from sends
+//!   server component's key and one of the receiver's own, never share a
+//!   key. A server *root* key (a plain key the server's root component
+//!   rendered) is read as the receiver's own key, by design, so a tree that
+//!   makes a round trip comes back equal: mounted next to the receiver's
+//!   own node of that key in one component, the two are one node, and the
+//!   render reports `RenderError::DuplicateNodeKey` (U37 fix round 3). A
+//!   tree off a wire that is not mounted keeps the arrived key. Code that
+//!   sent a mounted node's `key_of` back to the server it came from sends
 //!   `arrived_key` instead.
 //! - **Recordings withhold every number** (U37 fix round 2) in their final
 //!   state unless the policy reveals its key, as they do strings: reveal a
 //!   counter to compare it after a replay.
+//! - **Recordings withhold every map key** (U37 fix round 3) of their final
+//!   state outside a key the policy reveals, as `[redacted]<n>`, and keep
+//!   what a revealed key holds whole. **A reveal pattern names whole
+//!   words**: `reveal("count")` keeps `count` and `item-count`, no longer
+//!   `account`; name each field to reveal. A redact pattern still matches
+//!   anywhere in a key.
+//! - **A recording's final state withholds component key path segments**
+//!   (U37 fix round 4) the policy does not reveal, as `[redacted]<n>`:
+//!   reveal the components a replay test compares (`final_state["/counter"]`
+//!   needs `reveal("counter")`). **A failed request is taped as
+//!   `[redacted]`** unless the tape is made `HttpTape::with_error_text()`,
+//!   and **the trace keeps no panic message** (`TraceKind::Failure`).
+//! - **The HTTP tape keeps a response header's value** (U37 fix round 3)
+//!   only for a header that names no URL (`Content-Type`, `ETag` and a few
+//!   more, see `docs/inspection.md`) and only in a plain form; every other
+//!   value, `Location` and `Link` included, is `[redacted]`.
 //!
 //! # Migration notes (2026-12, `U31`)
 //!

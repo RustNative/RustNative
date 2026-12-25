@@ -67,6 +67,7 @@ use crate::layout::Rect;
 
 pub use answer::INSPECT_VARIABLE;
 pub use overlay::OverlayMode;
+pub(crate) use record::REDACTED;
 pub use record::{
     HttpTape, MAX_RECORDED_EXCHANGES, MAX_RECORDED_INPUTS, NodeRef, RecordedEvent, RecordedHttp,
     RecordedInput, Recording, RecordingHttp, RecordingPolicy, ReplayError,

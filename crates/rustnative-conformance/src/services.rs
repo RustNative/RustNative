@@ -252,7 +252,7 @@ pub fn http<H: ServiceHost>(host: &H) -> Outcome {
         return Outcome::Unsupported;
     };
     let echo = format!("{origin}/conformance/echo");
-    let answer = ok(host.block_on(http.execute(HttpRequest::get(echo))), "GET echo");
+    let answer = ok(host.block_on(http.execute(HttpRequest::get(echo.clone()))), "GET echo");
     assert_eq!(answer.status(), 200, "the status as sent");
     assert!(
         answer
@@ -279,6 +279,13 @@ pub fn http<H: ServiceHost>(host: &H) -> Outcome {
             stopped.status()
         ),
     }
+    // Not following redirects changes nothing where there is none, on every
+    // host, one that cannot see redirects included (U37 fix round 3, I2).
+    let plain = ok(
+        host.block_on(http.execute(HttpRequest::get(echo).redirects(Redirects::Stop))),
+        "GET echo, not following",
+    );
+    assert_eq!((plain.status(), plain.body_bytes()), (200, &b"hello"[..]), "no redirect to stop");
     Outcome::Passed
 }
 

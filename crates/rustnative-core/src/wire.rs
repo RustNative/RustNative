@@ -273,18 +273,24 @@ impl WireInput {
 /// (`L3-RP10`).
 ///
 /// A node read off a wire ([`WireNode::into_node`]) keeps the key it
-/// arrived under. Unmounted (a tree straight off a wire), `key_of` gives
-/// that key back unchanged, so a tree that makes a second trip names each
-/// node exactly as the sender did. Mounted in a component tree (which
-/// scopes every such node, under the root component too), it is written
-/// `owner~#~key`: an own key never takes that form (an own `#` is always
+/// arrived under. A server root key (a plain key, or one escaped with a
+/// leading `~`) is read as the receiver's own root key, by design, so a
+/// tree that makes a round trip comes back equal; it is then keyed as the
+/// receiver's own node of that key is. Any other wire key keeps an id of
+/// its own: unmounted (a tree straight off a wire), `key_of` gives that key
+/// back unchanged, so a tree that makes a second trip names each node
+/// exactly as the sender did; mounted in a component tree (which scopes
+/// every such node, under the root component too), it is written
+/// `owner~#~key`. An own key never takes that form (an own `#` is always
 /// followed by digits, an escaped key starts with `~`), so two mounts of
-/// one server node, or a server key and a key of the receiver's own, get
-/// two keys (U37 fix round 2, R1). What a client sends back to the server
-/// is [`arrived_key`], which ignores where the node is mounted.
+/// one server node, or such a server key and a key of the receiver's own,
+/// get two keys (U37 fix round 2, R1). What a client sends back to the
+/// server is [`arrived_key`], which ignores where the node is mounted.
 ///
-/// So within one component tree, and within one tree read off a wire,
-/// two nodes always get two keys.
+/// So two nodes get two keys exactly when they have two ids: within one
+/// component tree, a server root key mounted next to the receiver's own
+/// node of that key in one component is that node, which the render
+/// reports as a duplicate key (U37 fix round 3, N3).
 #[must_use]
 pub fn key_of(id: NodeId) -> String {
     if let Some(key) = id.wire_key() {
@@ -688,66 +694,91 @@ mod tests {
     }
 
     proptest::proptest! {
-        // U37 fix round 2 (R1): `key_of` is one-to-one over every node a
-        // component tree can hold (the receiver's own root and scoped
-        // nodes, and nodes read off a wire mounted under any of its
-        // components, the root included, after any number of hops), and
-        // over a tree straight off a wire; and each mounted node still
-        // names itself back by the key it arrived under.
+        // U37 fix rounds 2 and 3 (R1, N3): over every node a component tree
+        // can hold (the receiver's own root and scoped nodes, and nodes
+        // read off a wire mounted under any of its components, the root
+        // included, after any number of hops), and over a tree straight
+        // off a wire, two nodes share an id exactly when they are one
+        // source, and a key exactly when they share an id. One source is
+        // one (mount, key): a server root key is the receiver's own key by
+        // design, so it is one source with the own node of that key. Each
+        // mounted node still names itself back by the key it arrived under.
         #[test]
-        fn two_nodes_never_share_a_key(
+        fn two_nodes_share_a_key_only_when_they_are_one(
             own in proptest::collection::vec((0u64..4, "[a~#7]{0,4}"), 0..6),
             sent in proptest::collection::vec("[a~#7]{0,4}", 0..6),
             mounts in proptest::collection::vec(0u64..4, 1..4),
             hops in 1usize..4,
         ) {
             use crate::identity::{ComponentId, NodeId};
+            /// Where a node comes from: its mount (`None`: unmounted) and
+            /// its own key, or the wire key it keeps.
+            #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+            enum Source {
+                Own(Option<u64>, String),
+                Wire(Option<u64>, String),
+            }
             // Owner 0 is the root component; 7 can be read in a wire key.
             let owner = |n: u64| match n {
                 0 => ComponentId::ROOT,
                 1 => ComponentId::from_raw(7),
                 n => ComponentId::from_raw(n),
             };
-            let one_to_one = |ids: &[NodeId]| -> Result<(), proptest::test_runner::TestCaseError> {
-                let mut named = std::collections::HashMap::new();
-                for &id in ids {
-                    if let Some(other) = named.insert(key_of(id), id) {
-                        proptest::prop_assert_eq!(other, id, "two nodes, one key {}", key_of(id));
-                    }
+            let one_to_one = |nodes: &[(Source, NodeId)]| -> Result<(), proptest::test_runner::TestCaseError> {
+                let mut by_source = std::collections::HashMap::new();
+                let mut by_id = std::collections::HashMap::new();
+                let mut by_key = std::collections::HashMap::new();
+                for (source, id) in nodes {
+                    let id_of = by_source.entry(source.clone()).or_insert(*id);
+                    proptest::prop_assert_eq!(*id_of, *id, "one source, two ids: {:?}", source);
+                    let source_of = by_id.entry(*id).or_insert_with(|| source.clone());
+                    proptest::prop_assert_eq!(&*source_of, source, "two sources merged into one id");
+                    let id_of = by_key.entry(key_of(*id)).or_insert(*id);
+                    proptest::prop_assert_eq!(*id_of, *id, "two nodes, one key {}", key_of(*id));
                 }
                 Ok(())
             };
-            let mut tree: Vec<NodeId> = own
-                .iter()
-                .filter(|(_, key)| !key.is_empty())
-                .map(|(n, key)| {
-                    let local = NodeId::from_key(key);
-                    if *n == 0 { local } else { NodeId::scoped(owner(*n), local) }
-                })
-                .collect();
-            let mut raw: Vec<NodeId> =
-                own.iter().filter(|(_, key)| !key.is_empty()).map(|(_, key)| NodeId::from_key(key)).collect();
+            // Where a wire key comes from, by the format (`docs/formats.md`),
+            // not by the codec under test: a plain key, or `~` before one
+            // that needs it, is a server root key, which is the receiver's
+            // own key; any other key is the server's own.
+            let read_source = |key: &str, mount: Option<u64>| {
+                let escapes = |key: &str| key.contains('~') || key.starts_with('#');
+                match key.strip_prefix('~') {
+                    Some(local) if escapes(local) => Source::Own(mount, local.to_owned()),
+                    None if !escapes(key) => Source::Own(mount, key.to_owned()),
+                    _ => Source::Wire(mount, key.to_owned()),
+                }
+            };
+            let mut tree: Vec<(Source, NodeId)> = Vec::new();
+            let mut raw: Vec<(Source, NodeId)> = Vec::new();
+            for (n, key) in own.iter().filter(|(_, key)| !key.is_empty()) {
+                let local = NodeId::from_key(key);
+                let id = if *n == 0 { local } else { NodeId::scoped(owner(*n), local) };
+                tree.push((Source::Own(Some(owner(*n).get()), key.clone()), id));
+                if *n == 0 {
+                    raw.push((Source::Own(None, key.clone()), local));
+                }
+            }
             // Each hop reads the last hop's keys off a wire and mounts them.
             let mut keys = sent.clone();
             for _ in 0..hops {
                 let mut next = Vec::new();
                 for key in &keys {
                     let read = wire_id(key);
-                    raw.push(read);
+                    raw.push((read_source(key, None), read));
                     for &n in &mounts {
                         let mounted =
                             if read.is_wire() || n != 0 { NodeId::scoped(owner(n), read) } else { read };
                         let arrived = arrived_key(mounted);
                         proptest::prop_assert_eq!(arrived.as_deref(), Some(key.as_str()));
-                        tree.push(mounted);
+                        tree.push((read_source(key, Some(owner(n).get())), mounted));
                         next.push(key_of(mounted));
                     }
                 }
                 keys = next;
             }
             one_to_one(&tree)?;
-            // A tree off a wire holds the read nodes and the root's own.
-            raw.retain(|id| id.owner().is_none());
             one_to_one(&raw)?;
         }
     }
@@ -819,6 +850,37 @@ mod tests {
         assert_eq!(mounted, 3);
         let distinct: std::collections::HashSet<_> = keys.iter().collect();
         assert_eq!(distinct.len(), keys.len(), "{keys:?}");
+    }
+
+    // U37 fix round 3 (N3): a server root key is the receiver's own key, by
+    // design (a round trip comes back equal); mounted next to the
+    // receiver's own node of that key, the two are one node, and the
+    // render says so instead of sending one node's events to the other
+    // unannounced.
+    #[test]
+    fn a_server_root_key_next_to_the_same_own_key_is_a_duplicate() {
+        use crate::component::{Component, ComponentTree, RenderError};
+        use crate::event::Event;
+        struct Mixed;
+        impl Component for Mixed {
+            type Props = ();
+            type Message = ();
+            fn new((): ()) -> Self {
+                Self
+            }
+            fn props(&self) -> &() {
+                &()
+            }
+            fn set_props(&mut self, (): ()) {}
+            fn view(&self) -> Node {
+                let mut wire = WireNode::from_node(&Node::button("x", "X"));
+                wire.key = "inc".into();
+                Node::column("mixed", [wire.into_node(), Node::button("inc", "+")])
+            }
+            fn update(&mut self, _: Event) {}
+        }
+        let tree = ComponentTree::new(Mixed);
+        assert!(matches!(tree.last_render_error(), Some(RenderError::DuplicateNodeKey { .. })));
     }
 
     // U37 fix round 1 (M4): a tree off a wire pins nothing; its keys go

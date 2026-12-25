@@ -914,7 +914,10 @@ pub fn event_json(event: &Event) -> Option<serde_json::Value> {
 /// The event `json` describes, as the runtime delivers it ([`event_json`]'s
 /// inverse): how a WebAssembly subtree receives its events. Targets are
 /// local keys; an event whose target names no node this thread made is
-/// `None`.
+/// `None`. That holds for the events whose target may be absent (text,
+/// keys, composition, clipboard: `null` means no node has focus) too: one
+/// naming a node that is not here is dropped, never delivered as if
+/// nothing had focus (U37 fix round 3, I3).
 #[must_use]
 pub fn event_from_json(json: &serde_json::Value) -> Option<Event> {
     use rustnative_core::{
@@ -928,6 +931,12 @@ pub fn event_from_json(json: &serde_json::Value) -> Option<Event> {
     // review, U37 fix round 2).
     let node = |value: Option<&Value>| value.and_then(Value::as_str).and_then(NodeId::lookup_key);
     let target = || node(json.get("target"));
+    // `null` or absent: no node has focus. A key: that node, or the event
+    // is dropped.
+    let focused = || match json.get("target") {
+        None | Some(Value::Null) => Some(None),
+        named => node(named).map(Some),
+    };
     let key_code = |value: &Value| -> KeyCode {
         match value {
             Value::String(name) => match name.as_str() {
@@ -991,7 +1000,7 @@ pub fn event_from_json(json: &serde_json::Value) -> Option<Event> {
         "PointerEnter" => Event::PointerEnter { target: target()? },
         "PointerLeave" => Event::PointerLeave { target: target()? },
         "TextChanged" => Event::TextChanged { target: target()?, value: text("value")? },
-        "TextInput" => Event::TextInput { target: target(), text: text("text")? },
+        "TextInput" => Event::TextInput { target: focused()?, text: text("text")? },
         "Toggled" => Event::Toggled { target: target()?, on: json.get("on")?.as_bool()? },
         "ValueChanged" => {
             Event::ValueChanged { target: target()?, value: json.get("value")?.as_i64()? }
@@ -1022,9 +1031,9 @@ pub fn event_from_json(json: &serde_json::Value) -> Option<Event> {
         "KeyDown" | "KeyUp" => {
             let (key, modifiers) = (key_code(json.get("key")?), modifiers(json.get("modifiers")));
             if kind == "KeyDown" {
-                Event::KeyDown { target: target(), key, modifiers }
+                Event::KeyDown { target: focused()?, key, modifiers }
             } else {
-                Event::KeyUp { target: target(), key, modifiers }
+                Event::KeyUp { target: focused()?, key, modifiers }
             }
         }
         "PointerDown" | "PointerMove" | "PointerUp" | "PointerCancel" => {
@@ -1074,7 +1083,7 @@ pub fn event_from_json(json: &serde_json::Value) -> Option<Event> {
                     }
                 }
             };
-            Event::Composition { target: target(), composition }
+            Event::Composition { target: focused()?, composition }
         }
         "Clipboard" => {
             let value = json.get("action")?;
@@ -1089,7 +1098,7 @@ pub fn event_from_json(json: &serde_json::Value) -> Option<Event> {
                         .map(str::to_owned),
                 },
             };
-            Event::Clipboard { target: target(), action }
+            Event::Clipboard { target: focused()?, action }
         }
         "Lifecycle" => Event::Lifecycle(match json.get("value")?.as_str()? {
             "Suspending" => Lifecycle::Suspending,
@@ -1976,5 +1985,31 @@ mod event_tests {
             assert_eq!(super::event_from_json(&json), None);
         }
         assert_eq!(rustnative_core::NodeId::interned_keys(), before);
+    }
+
+    // U37 fix round 3 (I3): text, keys, composition and clipboard aimed at
+    // a node that is not here are dropped, not delivered as typed with
+    // nothing focused; with no target they still arrive, untargeted.
+    #[test]
+    fn focus_events_at_an_unknown_node_are_dropped() {
+        use serde_json::json;
+        let made_up = "made-up-focus-target";
+        let events = [
+            json!({ "type": "TextInput", "text": "secret" }),
+            json!({ "type": "KeyDown", "key": "Enter" }),
+            json!({ "type": "KeyUp", "key": "Enter" }),
+            json!({ "type": "Composition", "composition": "Started" }),
+            json!({ "type": "Clipboard", "action": "Copy" }),
+        ];
+        for mut event in events {
+            let untargeted = super::event_from_json(&event).expect("no target: nothing focused");
+            assert_eq!(untargeted.target(), None, "{event}");
+            event["target"] = json!(null);
+            assert_eq!(super::event_from_json(&event), Some(untargeted), "{event}");
+            event["target"] = json!(made_up);
+            assert_eq!(super::event_from_json(&event), None, "{event}");
+            event["target"] = json!(7);
+            assert_eq!(super::event_from_json(&event), None, "{event}");
+        }
     }
 }

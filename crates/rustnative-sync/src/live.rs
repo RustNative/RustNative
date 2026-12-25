@@ -148,10 +148,13 @@ fn action_name(action: &rustnative_core::AccessibleAction) -> Option<&'static st
 
 impl WireEvent {
     /// The wire form of a client event, for the events the mode carries.
-    /// A target is named by the key its node arrived under
-    /// ([`rustnative_core::wire::arrived_key`]), whatever component of the
-    /// client's it is mounted under, so the server finds the node it sent;
-    /// `None` for a target that did not come off the wire.
+    /// A target is named by [`rustnative_core::wire::arrived_key`]: for a
+    /// node that came off the wire, the key it arrived under, whatever
+    /// component of the client's it is mounted under, so the server finds
+    /// the node it sent; for one of the client's own, its local key
+    /// (escaped as a root key is), whichever component owns it, which
+    /// names the server's node of that root key if there is one. `None`
+    /// only for a target with no key (U37 fix round 3, I5).
     #[must_use]
     pub fn from_event(event: &Event) -> Option<Self> {
         let key = |id: &rustnative_core::NodeId| rustnative_core::wire::arrived_key(*id);

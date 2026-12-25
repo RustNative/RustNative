@@ -121,18 +121,37 @@ responses, replayed against the same program, reach the same state.
   recording made by one binary replays in another.
 - **Redaction.** A recording keeps only what it is told to (`L3-F41`). Text
   entered into a field is recorded as `[redacted]`, and a character keystroke
-  into it as `withheld`, unless the field's key contains a pattern the
-  `RecordingPolicy` reveals (`--reveal`; `--redact` withholds a key even
-  then). A paste, a drop, or an opened link is noted by its kind alone.
-  The final state keeps a string or a number only under a key the policy
-  reveals. Authorization and cookie headers are never recorded; the HTTP tape
-  keeps a URL, in the request and in any response header (`Location`,
-  `Link`), without its query string (`?[redacted]`, which a replay matches
-  against any query) and no response body unless made
-  `HttpTape::with_bodies()`.
+  into it as `withheld`, unless the field's key holds a pattern the
+  `RecordingPolicy` reveals, as whole words (`--reveal count` reveals
+  `count` and `item-count`, not `account`; `--redact` withholds a key
+  even then, matching anywhere in it). A paste, a drop, or an opened link
+  is noted by its kind alone. The final state keeps what sits under a key
+  the policy reveals; outside one, every string and number reads
+  `[redacted]` and every map key `[redacted]<n>` (`n` its place in its
+  map), so text a form turns into a key (a parsed PIN, a tag) stays out.
+  The state's own keys are component key paths: a segment the policy does
+  not reveal reads `[redacted]<n>` (`n` the path's place among the paths),
+  so a component keyed by typed text stays out too. Reveal the state a
+  replay test should compare, and the components it sits in: what is
+  withheld is compared only by its shape. The HTTP tape keeps a request's URL without its query string
+  (`?[redacted]`, which a replay matches against any query). Of a response's
+  headers it keeps only the values of those that name no URL
+  (`Content-Type`, `Content-Length`, `ETag`, `Cache-Control` and a few more),
+  and only in a plain form; every other value, an authorization, a cookie,
+  a `Location` or a `Link` included, is taped as `[redacted]`. It keeps no
+  response body unless made `HttpTape::with_bodies()`, and no error text
+  unless made `HttpTape::with_error_text()`: a failed request is taped as
+  `"error": "[redacted]"`, and a replay fails it the same way.
   A recording keeps at most 100 000 inputs and a tape 10 000 exchanges. A
   redacted input refuses to replay, rather than typing `[redacted]` into the
-  field. The trace keeps each event's kind and target key, never its payload.
+  field. The trace keeps each event's kind and target key, never its
+  payload, and a contained failure's boundary, never its panic message.
+  **What a replay needs is kept as is, so never build these from private
+  text:** each recorded input names its target by component key path and
+  node key, the trace names targets by key, and the HTTP tape keeps each
+  request's URL path. A key like `format!("del-{title}")`, a component
+  keyed by an entered name, or a URL path holding an email address puts
+  that text in the recording; key by an id instead.
 - **Replay.**
   - `HeadlessApp::replay` is deterministic: virtual time advances between
     inputs, and the recorded HTTP responses stand in for the server.

@@ -163,6 +163,11 @@ struct Login {
     submitted: Vec<String>,
     by_name: std::collections::BTreeMap<String, u32>,
     pin: u64,
+    /// Keyed by what was typed, transformed (U37 fix round 3, N2).
+    seen: std::collections::BTreeMap<u32, bool>,
+    tags: std::collections::BTreeMap<String, bool>,
+    account: u64,
+    count: u32,
 }
 
 impl Component for Login {
@@ -182,6 +187,8 @@ impl Component for Login {
                 Node::text_input("password", self.password.clone()),
                 Node::text_input("note", self.note.clone()),
                 Node::text_input("pin", self.pin.to_string()),
+                Node::text_input("tag", ""),
+                Node::text_input("account", self.account.to_string()),
                 Node::button("go", "Go"),
             ],
         )
@@ -194,8 +201,16 @@ impl Component for Login {
             Event::TextChanged { target, value } if target.is_key("note") => self.note = value,
             Event::TextChanged { target, value } if target.is_key("pin") => {
                 self.pin = value.parse().unwrap_or_default();
+                self.seen.insert(value.parse().unwrap_or_default(), true);
+            }
+            Event::TextChanged { target, value } if target.is_key("tag") => {
+                self.tags.insert(value.trim().to_lowercase(), true);
+            }
+            Event::TextChanged { target, value } if target.is_key("account") => {
+                self.account = value.parse().unwrap_or_default();
             }
             Event::Click { .. } => {
+                self.count += 1;
                 self.submitted.push(format!("sent: {}", self.password));
                 self.by_name.insert(self.password.clone(), 1);
                 self.password.clear();
@@ -210,6 +225,10 @@ impl Component for Login {
             "submitted": self.submitted,
             "by_name": self.by_name,
             "pin": self.pin,
+            "seen": self.seen,
+            "tags": self.tags,
+            "account": self.account,
+            "count": self.count,
         }))
     }
 }
@@ -253,6 +272,34 @@ fn a_number_parsed_from_typed_text_is_withheld() {
     let recording = app.stop_recording().unwrap();
     let text = serde_json::to_string(&recording.final_state).unwrap();
     assert!(!text.contains("731"), "{text}");
+    assert_eq!(
+        recording.kept_state(app.components().relative_states()),
+        recording.final_state,
+        "the live state matches on what was kept"
+    );
+}
+
+// U37 fix round 3 (N2): what was typed, transformed into a map key (a
+// parsed PIN, a trimmed and lowercased tag), is withheld like a value;
+// and a reveal names whole words, so revealing `count` keeps the count and
+// withholds the account number.
+#[test]
+fn state_keyed_by_typed_text_is_withheld_and_a_reveal_names_whole_words() {
+    let mut app = Application::new(Login::default(), Window::new("Login", Size::new(320, 200)));
+    app.start_recording(RecordingPolicy::default().reveal("count"));
+    let find = |app: &Application, key: &str| app.components().find_node(None, key).unwrap();
+    let (pin, tag, account, go) =
+        (find(&app, "pin"), find(&app, "tag"), find(&app, "account"), find(&app, "go"));
+    app.dispatch(Event::TextChanged { target: pin, value: "0731".into() });
+    app.dispatch(Event::TextChanged { target: tag, value: " Zqtag ".into() });
+    app.dispatch(Event::TextChanged { target: account, value: "0055501234".into() });
+    app.dispatch(Event::Click { target: go });
+    let recording = app.stop_recording().unwrap();
+    let text = serde_json::to_string(&recording.final_state).unwrap();
+    for secret in ["731", "zqtag", "55501234", "account", "tags"] {
+        assert!(!text.contains(secret), "{secret}: {text}");
+    }
+    assert!(text.contains(r#""count":1"#), "the revealed count stays: {text}");
     assert_eq!(
         recording.kept_state(app.components().relative_states()),
         recording.final_state,
@@ -307,7 +354,44 @@ fn the_http_tape_keeps_no_userinfo_or_query_from_an_error() {
     assert!(outcome.is_err(), "the redirect out of the grant is refused");
     let recorded = serde_json::to_string(&tape.take()).unwrap();
     assert!(!recorded.contains(MARKER), "{recorded}");
-    assert!(recorded.contains("myapp:callback?[redacted]"), "the error's kind stays: {recorded}");
+    assert!(recorded.contains(r#""error":"[redacted]""#), "that it failed stays: {recorded}");
+}
+
+/// What the guarded HTTP service, following redirects, tapes when a server
+/// redirects to `location`.
+fn taped_redirect(location: &str, tape: &HttpTape) -> (Result<HttpResponse, ServiceError>, String) {
+    let inner = Arc::new(Answer(302, vec![("Location".into(), location.to_owned())]));
+    let scoped = Services::default().with_http(inner).scoped(
+        rustnative_core::grant::GrantSet::none()
+            .with(rustnative_core::grant::Grant::Origins(vec!["https://auth.example".into()])),
+    );
+    let http = RecordingHttp::new(Arc::new(Through(scoped.http().unwrap())), tape.clone());
+    let outcome =
+        futures_lite_block_on(http.execute(HttpRequest::get("https://auth.example/authorize")));
+    (outcome, serde_json::to_string(&tape.take()).unwrap())
+}
+
+// U37 fix round 4 (re-review 3 N1b): an error's text is free text, so the
+// tape keeps that a request failed, not why, unless told to keep the text;
+// a redirect to an app's own scheme (RFC 8252) names its token in a
+// fragment no URL pattern finds. A replay still fails the request.
+#[test]
+fn the_http_tape_keeps_no_error_text_unless_told() {
+    for location in [
+        format!("com.example.app:/oauth2redirect#access_token={MARKER}"),
+        format!("myapp:cb#access_token={MARKER}"),
+        format!("myapp:cb#{MARKER}"),
+    ] {
+        let (outcome, recorded) = taped_redirect(&location, &HttpTape::new());
+        assert!(outcome.is_err(), "{location}: the redirect is not followed");
+        assert!(!recorded.contains(MARKER), "{recorded}");
+        assert!(recorded.contains(r#""error":"[redacted]""#), "{recorded}");
+        let exchanges: Vec<rustnative_core::inspect::RecordedHttp> =
+            serde_json::from_str(&recorded).unwrap();
+        assert!(exchanges[0].response().is_err(), "a replay fails the request too");
+    }
+    let (_, recorded) = taped_redirect("myapp:cb", &HttpTape::new().with_error_text());
+    assert!(recorded.contains("is not followed"), "kept when told: {recorded}");
 }
 
 // U37 fix round 2 (R2): a URL in any response header (a redirect's
@@ -331,6 +415,214 @@ fn the_http_tape_keeps_no_query_in_a_header() {
     ));
     let recorded = serde_json::to_string(&tape.take()).unwrap();
     assert!(!recorded.contains(MARKER), "{recorded}");
-    assert!(recorded.contains("myapp://cb?[redacted]"), "{recorded}");
+    assert!(recorded.contains(r#"["Location","[redacted]"]"#), "{recorded}");
     assert!(recorded.contains("text/plain"), "a header with no URL stays: {recorded}");
+}
+
+/// Every URL form a header value can take, with `secret` in each
+/// component in turn.
+fn urls_with(secret: &str) -> Vec<String> {
+    let s = secret;
+    vec![
+        // Each component of an absolute URL.
+        format!("{s}://host/p"),
+        format!("https://{s}@host/p"),
+        format!("https://user:{s}@host/p"),
+        format!("https://{s}.example/p"),
+        format!("https://host/{s}"),
+        format!("https://host/p?{s}=1"),
+        format!("https://host/p?code={s}"),
+        format!("https://host/p#{s}"),
+        // Relative and scheme-relative references.
+        format!("?code={s}"),
+        format!("/cb#access_token={s}"),
+        format!("/cb/{s}"),
+        format!("//user:{s}@host/cb"),
+        format!("//{s}/cb"),
+        // A private-use scheme (RFC 8252), one slash.
+        format!("com.example.app:/oauth2redirect#access_token={s}"),
+        format!("com.example.app:/cb?code={s}"),
+        // Percent-encoded and backslashed delimiters.
+        format!("/cb%3Fcode%3D{s}"),
+        format!("https:\\\\host\\cb?c={s}"),
+        // Several URLs in one Link, and Refresh's form.
+        format!(
+            "<https://a.example/1>; rel=\"prev\", <https://b.example/2?after={s}>; rel=\"next\""
+        ),
+        format!("0; url=/next#{s}"),
+    ]
+}
+
+// U37 fix round 3 (N1): a secret anywhere in a URL, in any header, in any
+// form, never reaches the tape; plain values of headers that name no URL
+// still do, for a replay.
+#[test]
+fn no_url_component_of_any_header_reaches_the_tape() {
+    let names =
+        ["Location", "Content-Location", "Link", "Refresh", "X-Callback", "Content-Type", "ETag"];
+    let mut headers = Vec::new();
+    for url in urls_with(MARKER) {
+        for name in names {
+            headers.push((name.to_owned(), url.clone()));
+        }
+    }
+    headers.push(("Content-Type".into(), "application/json; charset=utf-8".into()));
+    headers.push(("ETag".into(), "\"v-17\"".into()));
+    headers.push(("Content-Length".into(), "42".into()));
+    let tape = HttpTape::new();
+    let http = RecordingHttp::new(Arc::new(Answer(200, headers)), tape.clone());
+    drop(futures_lite_block_on(http.execute(HttpRequest::get("https://api.example/x"))));
+    let recorded = serde_json::to_string(&tape.take()).unwrap();
+    assert!(!recorded.contains(MARKER), "{recorded}");
+    for kept in ["application/json; charset=utf-8", "\\\"v-17\\\"", r#"["Content-Length","42"]"#] {
+        assert!(recorded.contains(kept), "{kept} stays: {recorded}");
+    }
+}
+
+/// A list that keys each row component by the title typed for it.
+#[derive(Default)]
+struct Titled {
+    title: String,
+    rows: Vec<String>,
+}
+
+struct Row;
+
+impl Component for Row {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("row", "row")
+    }
+    fn update(&mut self, _: Event) {}
+    fn inspect(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "done": false }))
+    }
+}
+
+impl Component for Titled {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("list", [])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::TextChanged { target, value } if target.is_key("title") => self.title = value,
+            Event::Click { .. } => self.rows.push(std::mem::take(&mut self.title)),
+            _ => {}
+        }
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        let mut children =
+            vec![Node::text_input("title", self.title.clone()), Node::button("add", "+")];
+        children.extend(self.rows.iter().map(|title| context.child::<Row>(title.clone())));
+        Node::column("list", children)
+    }
+}
+
+// U37 fix round 4 (re-review 3 N5): a component keyed by typed text names
+// it in its key path; a segment the policy does not reveal is withheld
+// from the final state's keys, and a replay is compared on what was kept.
+#[test]
+fn a_component_keyed_by_typed_text_is_withheld_from_the_final_state() {
+    let mut app = Application::new(Titled::default(), Window::new("List", Size::new(320, 200)));
+    app.start_recording(RecordingPolicy::default());
+    let title = app.components().find_node(None, "title").unwrap();
+    let add = app.components().find_node(None, "add").unwrap();
+    app.dispatch(Event::TextChanged { target: title, value: MARKER.into() });
+    app.dispatch(Event::Click { target: add });
+    let recording = app.stop_recording().unwrap();
+    let live = app.components().relative_states();
+    assert!(
+        live.keys().any(|path| path.contains(MARKER)),
+        "the row is keyed by the title: {live:?}"
+    );
+    let text = serde_json::to_string(&recording.final_state).unwrap();
+    assert!(!text.contains(MARKER), "{text}");
+    assert_eq!(recording.kept_state(live), recording.final_state, "compared on what was kept");
+}
+
+/// A screen whose child panics, quoting what was typed, when clicked.
+#[derive(Default)]
+struct Quoting;
+
+struct Fragile;
+
+impl Component for Fragile {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::button("boom", "Boom")
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            panic!("could not parse {MARKER}");
+        }
+    }
+}
+
+impl Component for Quoting {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("screen", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        let fragile = context.boundary::<Fragile>(
+            "fragile",
+            (),
+            rustnative_core::SupervisionPolicy::Isolate,
+            |_| Node::label("failed", "failed"),
+        );
+        Node::column("screen", [fragile])
+    }
+}
+
+// U37 fix round 4: a panic's message is free text, so the trace keeps
+// that a boundary contained a failure, not its message.
+#[test]
+fn the_trace_keeps_no_panic_message() {
+    use rustnative_core::inspect::{NoBackend, Request};
+    let mut app = Application::new(Quoting, Window::new("Q", Size::new(320, 200)));
+    drop(app.inspect(&Request::Hello, &NoBackend));
+    let boom = app.components().find_node(None, "boom").unwrap();
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    app.dispatch(Event::Click { target: boom });
+    std::panic::set_hook(hook);
+    let reply =
+        serde_json::to_value(app.inspect(&Request::Trace { since: 0 }, &NoBackend)).unwrap();
+    let text = reply.to_string();
+    assert!(text.contains("failure"), "the failure is traced: {text}");
+    assert!(!text.contains(MARKER), "{text}");
 }

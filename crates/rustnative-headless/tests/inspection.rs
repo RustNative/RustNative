@@ -102,7 +102,10 @@ fn a_recorded_session_replays_deterministically_without_the_server() {
     assert_eq!(recording.inputs.last().unwrap().at_ms, 250, "virtual time is recorded");
     let state = recording.final_state.values().next().unwrap();
     assert_eq!(state["name"], json!("Ada"), "a revealed field's state");
-    assert_eq!(state["greeting"], json!("[redacted]"), "state the policy does not name");
+    // Outside what the policy names, keys are withheld too (U37 fix
+    // round 3, N2): `greeting` is the state's first key.
+    assert_eq!(state["[redacted]0"], json!("[redacted]"), "state the policy does not name");
+    assert!(state.get("greeting").is_none(), "nor its key");
 
     // The redacted input is dropped; the rest replays against the recorded
     // response, with no server.

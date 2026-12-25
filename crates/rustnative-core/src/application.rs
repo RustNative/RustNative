@@ -357,7 +357,8 @@ impl Application {
                 0,
                 crate::inspect::TraceKind::Failure {
                     component: failure.component,
-                    message: failure.message,
+                    // A panic's text is free text (U37 fix round 4).
+                    message: crate::inspect::REDACTED.to_owned(),
                     attempt: failure.attempt,
                 },
             );

@@ -2376,10 +2376,12 @@ fn scope_component_node_ids(
     // reusable components composable: two children can each have a
     // `"submit"` node — see `crate::identity` for the full identity model.
     //
-    // A node read off a wire is scoped under the root component too, so
-    // every such node a tree holds has an owner, and `wire::key_of` can
-    // write it in a form no node of this tree's own takes (U37 fix round 2,
-    // R1: two mounts, or a wire key and an own scoped key, never share one).
+    // A node read off a wire under a component's key is scoped under the
+    // root component too, so every such node a tree holds has an owner,
+    // and `wire::key_of` can write it in a form no node of this tree's own
+    // takes (U37 fix round 2, R1: two mounts, or such a wire key and an own
+    // key, never share one). A server root key is read as this tree's own
+    // key, by design, and is scoped as one (U37 fix round 3, N3).
     let scope = |id: NodeId| {
         if owner == ComponentId::ROOT && !id.is_wire() { id } else { NodeId::scoped(owner, id) }
     };

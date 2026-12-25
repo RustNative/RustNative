@@ -17,8 +17,8 @@
 //! ([`Recording::final_state`], compared with [`Recording::kept_state`]);
 //! anything this format does not replay is kept by its kind alone; the
 //! HTTP tape keeps no query string, no credentials, and no body unless
-//! made [`HttpTape::with_bodies`], and an error's text keeps no query
-//! either; and both stop growing at a limit
+//! made [`HttpTape::with_bodies`], and no error text unless made
+//! [`HttpTape::with_error_text`]; and both stop growing at a limit
 //! ([`MAX_RECORDED_INPUTS`], [`MAX_RECORDED_EXCHANGES`]).
 //!
 //! Migration (2026-12, `U37`): [`Application::start_recording`] takes a
@@ -45,7 +45,7 @@ use crate::layout::Size;
 use crate::services::{HttpRequest, HttpResponse, HttpService, Method, ServiceError};
 
 /// Text recorded in place of a redacted value.
-const REDACTED: &str = "[redacted]";
+pub(crate) const REDACTED: &str = "[redacted]";
 
 /// The most inputs a recording keeps; later ones are counted, not kept.
 pub const MAX_RECORDED_INPUTS: usize = 100_000;
@@ -55,15 +55,19 @@ pub const MAX_RECORDED_EXCHANGES: usize = 10_000;
 
 /// What a recording may keep of what a person typed: by default nothing —
 /// every text value, character keystroke, and paste is withheld. A field
-/// whose key contains a pattern [`Self::reveal`] names is recorded as
-/// typed, so the recording replays it; one whose key contains a pattern
-/// [`Self::redact`] names is withheld even then.
+/// whose key holds a pattern [`Self::reveal`] names, as whole words (the
+/// key and the pattern split at every character that is not a letter or a
+/// digit), is recorded as typed, so the recording replays it; one whose
+/// key contains a pattern [`Self::redact`] names, anywhere, is withheld
+/// even then.
 ///
 /// ```
 /// use rustnative_core::inspect::RecordingPolicy;
 ///
-/// let policy = RecordingPolicy::default().reveal("search").redact("password");
+/// let policy = RecordingPolicy::default().reveal("search").reveal("count").redact("password");
 /// assert!(policy.reveals("search-box"));
+/// assert!(!policy.reveals("research"), "a whole word only");
+/// assert!(!policy.reveals("account"), "a whole word only");
 /// assert!(!policy.reveals("password"), "never revealed");
 /// assert!(!policy.reveals("note"), "not revealed");
 /// ```
@@ -74,7 +78,8 @@ pub struct RecordingPolicy {
 }
 
 impl RecordingPolicy {
-    /// Records text entered into fields whose key contains `pattern`.
+    /// Records text entered into fields whose key holds `pattern` as whole
+    /// words, and keeps state under such a map key.
     #[must_use]
     pub fn reveal(mut self, pattern: impl Into<String>) -> Self {
         self.reveal.push(pattern.into());
@@ -92,14 +97,64 @@ impl RecordingPolicy {
     /// Whether text entered into the field keyed `key` is recorded.
     #[must_use]
     pub fn reveals(&self, key: &str) -> bool {
-        let matches =
-            |patterns: &[String]| patterns.iter().any(|pattern| key.contains(pattern.as_str()));
-        matches(&self.reveal) && !matches(&self.redact)
+        self.reveal.iter().any(|pattern| holds_words(key, pattern))
+            && !self.redact.iter().any(|pattern| key.contains(pattern.as_str()))
     }
 }
 
-/// Headers never recorded.
-const SECRET_HEADERS: [&str; 4] = ["authorization", "cookie", "set-cookie", "proxy-authorization"];
+/// Whether `key` holds `pattern`'s words, in order and next to each other,
+/// each word a run of letters and digits (U37 fix round 3, N2: `count`
+/// names `count` and `item-count`, never `account`). A pattern with no
+/// word matches as it always did, as text.
+fn holds_words(key: &str, pattern: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let pattern_words = words(pattern);
+    if pattern_words.is_empty() {
+        return key.contains(pattern);
+    }
+    words(key).windows(pattern_words.len()).any(|window| window == pattern_words.as_slice())
+}
+
+/// Response headers whose values are taped (U37 fix round 3, N1): the
+/// ones an app reads to handle a body, none of which names a URL. Every
+/// other header's value is taped as `[redacted]` (an authorization or a
+/// cookie, a `Location`, a `Link`, a header nobody listed).
+const TAPED_HEADERS: [&str; 15] = [
+    "accept-ranges",
+    "age",
+    "cache-control",
+    "content-encoding",
+    "content-language",
+    "content-length",
+    "content-range",
+    "content-type",
+    "date",
+    "etag",
+    "expires",
+    "last-modified",
+    "retry-after",
+    "vary",
+    "x-conformance",
+];
+
+/// The value of the response header `name` as taped: kept only for a
+/// header in [`TAPED_HEADERS`] and only in a form that cannot carry a
+/// query, a fragment, credentials or a path (no `?`, `#`, `@`, `\`, `%`,
+/// `//` or `:/`, and no leading `/`), and `[redacted]` otherwise. The rule
+/// fails closed: a form it does not know is withheld, never parsed.
+fn taped_header(name: &str, value: &str) -> String {
+    let listed = TAPED_HEADERS.contains(&name.to_ascii_lowercase().as_str());
+    let plain = !value.contains(['?', '#', '@', '\\', '%'])
+        && !value.contains("//")
+        && !value.contains(":/")
+        && !value.trim_start().starts_with('/');
+    if listed && plain { value.to_owned() } else { REDACTED.to_owned() }
+}
 
 /// A node, named the way it survives a restart: the key path of the
 /// component that rendered it, relative to the window's root (`""` for the
@@ -221,13 +276,17 @@ pub struct RecordedHttp {
     pub url: String,
     /// The response's status, or `None` when the request failed.
     pub status: Option<u16>,
-    /// The response's headers, secrets removed and every URL in a value
-    /// without its query or credentials.
+    /// The response's headers, each value `[redacted]` unless it is a
+    /// header known to carry no URL, in a plain form.
     pub headers: Vec<(String, String)>,
     /// The response's body, as UTF-8 (lossily); empty unless the tape
     /// keeps bodies ([`HttpTape::with_bodies`]).
     pub body: String,
-    /// Why the request failed, when it did.
+    /// That the request failed, when it did: `"[redacted]"`, since an
+    /// error's text is free text (a refused redirect names its whole
+    /// `Location`, token and all), unless the tape keeps error text
+    /// ([`HttpTape::with_error_text`]). A replay fails the request with a
+    /// [`ServiceError`] carrying this text (U37 fix round 4, N1b).
     pub error: Option<String>,
     /// Whether the body was left out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -281,11 +340,13 @@ pub struct Recording {
     pub dropped_inputs: u64,
     /// Each inspectable component's state when recording stopped, by key
     /// path relative to the root (see [`ComponentTree::relative_states`]).
-    /// Every string reads `"[redacted]"` unless its map key is one the
-    /// policy reveals, as does a number or a map key holding text typed
-    /// into a field the policy did not reveal (the key then reads
-    /// `"[redacted]<n>"`, its value too): compare a state with
-    /// [`Self::kept_state`] (U37 fix round 1).
+    /// Outside a map key the policy reveals, every string and number reads
+    /// `"[redacted]"` and every map key `"[redacted]<n>"`, `n` its place in
+    /// its map; what a revealed key holds is kept whole. A segment of the
+    /// key path the policy does not reveal reads `"[redacted]<n>"`, `n` the
+    /// path's place among the paths, since a component may be keyed by
+    /// typed text. Compare a state with [`Self::kept_state`] (U37 fix
+    /// rounds 1, 3 and 4).
     pub final_state: BTreeMap<String, serde_json::Value>,
 }
 
@@ -419,21 +480,27 @@ impl Recording {
     #[must_use]
     pub fn kept_state(
         &self,
-        mut state: BTreeMap<String, serde_json::Value>,
+        state: BTreeMap<String, serde_json::Value>,
     ) -> BTreeMap<String, serde_json::Value> {
-        for (path, value) in &mut state {
-            if let Some(recorded) = self.final_state.get(path) {
-                mask(value, recorded);
-            }
-        }
         state
+            .into_iter()
+            .enumerate()
+            .map(|(place, (path, mut value))| {
+                let path = withheld_path(&path, place, |segment| !self.is_redacted(segment));
+                if let Some(recorded) = self.final_state.get(&path) {
+                    mask(&mut value, recorded);
+                }
+                (path, value)
+            })
+            .collect()
     }
 
     fn is_redacted(&self, key: &str) -> bool {
-        let matches =
-            |patterns: &[String]| patterns.iter().any(|pattern| key.contains(pattern.as_str()));
-        matches(&self.redacted)
-            || self.revealed.as_deref().is_some_and(|revealed| !matches(revealed))
+        self.redacted.iter().any(|pattern| key.contains(pattern.as_str()))
+            || self
+                .revealed
+                .as_deref()
+                .is_some_and(|revealed| !revealed.iter().any(|pattern| holds_words(key, pattern)))
     }
 
     /// This recording as a regression test on the headless backend:
@@ -484,14 +551,14 @@ fn mask(value: &mut serde_json::Value, recorded: &serde_json::Value) {
             }
         }
         (Value::Object(map), Value::Object(kept)) => {
-            let withheld: Vec<&String> =
-                kept.keys().filter(|key| key.starts_with(REDACTED)).collect();
-            let unkept: Vec<String> =
-                map.keys().filter(|key| !kept.contains_key(*key)).cloned().collect();
-            if !withheld.is_empty() && unkept.len() == withheld.len() {
-                for (key, name) in unkept.iter().zip(&withheld) {
-                    map.remove(key);
-                    map.insert((*name).clone(), Value::String(REDACTED.to_owned()));
+            // `[redacted]<n>` names the map's `n`th key.
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for name in kept.keys().filter(|name| name.starts_with(REDACTED)) {
+                let place = name.get(REDACTED.len()..).and_then(|n| n.parse::<usize>().ok());
+                let key =
+                    place.and_then(|place| keys.get(place)).filter(|key| !kept.contains_key(*key));
+                if let Some(item) = key.and_then(|key| map.remove(key)) {
+                    map.insert(name.clone(), item);
                 }
             }
             for (key, item) in map.iter_mut() {
@@ -502,6 +569,22 @@ fn mask(value: &mut serde_json::Value, recorded: &serde_json::Value) {
         }
         _ => {}
     }
+}
+
+/// Component key path `path` with every segment `reveals` refuses read as
+/// `[redacted]<place>`, `place` the path's place among the paths (U37 fix
+/// round 4, N5): a component keyed by typed text names it in its path.
+fn withheld_path(path: &str, place: usize, reveals: impl Fn(&str) -> bool) -> String {
+    path.split('/')
+        .map(|segment| {
+            if segment.is_empty() || reveals(segment) {
+                segment.to_owned()
+            } else {
+                format!("{REDACTED}{place}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Whether `value` is its type's default (serde's `skip_serializing_if`
@@ -526,91 +609,44 @@ pub(crate) struct Recorder {
     policy: RecordingPolicy,
     inputs: Vec<RecordedInput>,
     dropped: u64,
-    /// What was typed into a field not revealed, kept only to withhold it
-    /// from the final state: a hash of every value (never the text itself,
-    /// so this costs one word an input), and each field's latest value.
-    typed: std::collections::HashSet<u64>,
-    latest: BTreeMap<String, String>,
-    hasher: std::collections::hash_map::RandomState,
 }
 
 impl Recorder {
     pub(crate) fn new(started: Duration, policy: RecordingPolicy) -> Self {
-        Self {
-            started,
-            policy,
-            inputs: Vec::new(),
-            dropped: 0,
-            typed: std::collections::HashSet::new(),
-            latest: BTreeMap::new(),
-            hasher: std::collections::hash_map::RandomState::new(),
-        }
+        Self { started, policy, inputs: Vec::new(), dropped: 0 }
     }
 
     fn reveals(&self, node: Option<&NodeRef>) -> bool {
         node.is_some_and(|node| self.policy.reveals(&node.key))
     }
 
-    fn redacted(&mut self, node: Option<&NodeRef>, text: &str) -> String {
-        if self.reveals(node) {
-            return text.to_owned();
-        }
-        if !text.is_empty() {
-            use std::hash::BuildHasher as _;
-            self.typed.insert(self.hasher.hash_one(text));
-            let field = node.map(|node| format!("{}/{}", node.component, node.key));
-            self.latest.insert(field.unwrap_or_default(), text.to_owned());
-        }
-        REDACTED.to_owned()
+    fn redacted(&self, node: Option<&NodeRef>, text: &str) -> String {
+        if self.reveals(node) { text.to_owned() } else { REDACTED.to_owned() }
     }
 
-    /// Whether `text` is, or holds, what was typed into a field not
-    /// revealed: one such value, or one holding a field's latest.
-    fn typed_into(&self, text: &str) -> bool {
-        use std::hash::BuildHasher as _;
-        !text.is_empty()
-            && (self.typed.contains(&self.hasher.hash_one(text))
-                || self.latest.values().any(|typed| text.contains(typed.as_str())))
-    }
-
-    /// Withholds from the state `value`, found under the map key `under`,
-    /// what may hold typed text: every string unless `under` is a key the
-    /// policy reveals (state mirrors what was typed under names of its
-    /// own, so only a string the policy names is known not to), every
-    /// number on the same terms (a parsed PIN), and a map key that holds
-    /// typed text ([`Self::typed_into`]).
-    fn withhold(&self, value: &mut serde_json::Value, under: Option<&str>) {
+    /// Withholds from the state `value` what may hold typed text, failing
+    /// closed (U37 fix round 3, N2): every string and number, and every map
+    /// key, unless it sits under a map key the policy reveals, which keeps
+    /// what it holds whole. State mirrors what was typed under names of its
+    /// own and in forms of its own (a PIN parsed into a number, a tag
+    /// trimmed into a map key), so only what the policy names is known not
+    /// to. A bool carries one bit and is kept.
+    fn withhold(&self, value: &mut serde_json::Value) {
         use serde_json::Value;
-        let withheld = match &*value {
-            // A number is withheld as a string is: a PIN parsed into a
-            // `u32` drops its leading zero, and a typed amount its
-            // formatting, so matching typed text misses them (U37 fix
-            // round 2, R3). A bool carries one bit and is kept.
-            Value::String(_) | Value::Number(_) => {
-                !under.is_some_and(|key| self.policy.reveals(key))
-            }
-            Value::Bool(_) | Value::Null | Value::Array(_) | Value::Object(_) => false,
-        };
-        if withheld {
-            *value = Value::String(REDACTED.to_owned());
-            return;
-        }
         match value {
-            Value::Array(items) => items.iter_mut().for_each(|item| self.withhold(item, under)),
+            Value::String(_) | Value::Number(_) => *value = Value::String(REDACTED.to_owned()),
+            Value::Bool(_) | Value::Null => {}
+            Value::Array(items) => items.iter_mut().for_each(|item| self.withhold(item)),
             Value::Object(map) => {
                 for (index, (key, mut item)) in std::mem::take(map).into_iter().enumerate() {
-                    if self.typed_into(&key) {
-                        map.insert(
-                            format!("{REDACTED}{index}"),
-                            Value::String(REDACTED.to_owned()),
-                        );
-                    } else {
-                        self.withhold(&mut item, Some(&key));
+                    if self.policy.reveals(&key) {
                         map.insert(key, item);
+                    } else {
+                        self.withhold(&mut item);
+                        map.insert(format!("{REDACTED}{index}"), item);
                     }
                 }
             }
-            _ => {}
         }
     }
 
@@ -681,11 +717,16 @@ impl Recorder {
     pub(crate) fn finish(
         self,
         http: Vec<RecordedHttp>,
-        mut final_state: BTreeMap<String, serde_json::Value>,
+        final_state: BTreeMap<String, serde_json::Value>,
     ) -> Recording {
-        for value in final_state.values_mut() {
-            self.withhold(value, None);
-        }
+        let final_state = final_state
+            .into_iter()
+            .enumerate()
+            .map(|(place, (path, mut value))| {
+                self.withhold(&mut value);
+                (withheld_path(&path, place, |segment| self.policy.reveals(segment)), value)
+            })
+            .collect();
         Recording {
             version: super::PROTOCOL_VERSION,
             inputs: self.inputs,
@@ -700,13 +741,16 @@ impl Recorder {
 
 /// Where a [`RecordingHttp`] writes the exchanges it sees: each request's
 /// method and URL without its query string (`?[redacted]` in its place),
-/// and the response's status and headers, secrets removed — its body only
-/// when made [`Self::with_bodies`]. At most [`MAX_RECORDED_EXCHANGES`]
+/// and the response's status and headers, each value `[redacted]` but a
+/// plain one of a header known to name no URL — its body only
+/// when made [`Self::with_bodies`], and a failure's text only when made
+/// [`Self::with_error_text`]. At most [`MAX_RECORDED_EXCHANGES`]
 /// between [`Self::take`]s.
 #[derive(Debug, Clone, Default)]
 pub struct HttpTape {
     exchanges: Arc<Mutex<Vec<RecordedHttp>>>,
     bodies: bool,
+    error_text: bool,
 }
 
 impl HttpTape {
@@ -721,6 +765,16 @@ impl HttpTape {
     #[must_use]
     pub fn with_bodies(mut self) -> Self {
         self.bodies = true;
+        self
+    }
+
+    /// This tape, keeping a failed request's error text, with the query,
+    /// fragment and credentials of each URL in it removed — for a session
+    /// whose errors name nothing private. Without it a failure is taped as
+    /// `[redacted]`: that it failed, not why (U37 fix round 4, N1b).
+    #[must_use]
+    pub fn with_error_text(mut self) -> Self {
+        self.error_text = true;
         self
     }
 
@@ -798,7 +852,7 @@ impl HttpService for RecordingHttp {
         let method = request.method().as_str().to_owned();
         let url = without_query(request.url());
         let result = self.inner.execute(request).await;
-        let bodies = self.tape.bodies;
+        let (bodies, error_text) = (self.tape.bodies, self.tape.error_text);
         let recorded = match &result {
             Ok(response) => RecordedHttp {
                 method,
@@ -807,16 +861,7 @@ impl HttpService for RecordingHttp {
                 headers: response
                     .headers()
                     .iter()
-                    .filter(|(name, _)| {
-                        !SECRET_HEADERS.contains(&name.to_ascii_lowercase().as_str())
-                    })
-                    // Every value goes through the URL scrubber, not a list
-                    // of URL-valued headers: `Location`, `Content-Location`,
-                    // `Link` and `Refresh` carry URLs (an OAuth callback's
-                    // code), and so may a header nobody listed (U37 fix
-                    // round 2, R2). Request headers (`Referer`, `Origin`)
-                    // are never taped.
-                    .map(|(name, value)| (name.clone(), scrubbed(value)))
+                    .map(|(name, value)| (name.clone(), taped_header(name, value)))
                     .collect(),
                 body: if bodies {
                     String::from_utf8_lossy(response.body_bytes()).into_owned()
@@ -832,7 +877,11 @@ impl HttpService for RecordingHttp {
                 status: None,
                 headers: Vec::new(),
                 body: String::new(),
-                error: Some(scrubbed(&error.to_string())),
+                error: Some(if error_text {
+                    scrubbed(&error.to_string())
+                } else {
+                    REDACTED.to_owned()
+                }),
                 body_withheld: false,
             },
         };

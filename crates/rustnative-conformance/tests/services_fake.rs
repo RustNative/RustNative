@@ -276,6 +276,22 @@ impl rustnative_core::HttpService for RedirectBlind {
     }
 }
 
+/// HTTP that fails every request not following redirects, redirect or not.
+struct StopRefused;
+
+#[async_trait::async_trait]
+impl rustnative_core::HttpService for StopRefused {
+    async fn execute(
+        &self,
+        request: rustnative_core::HttpRequest,
+    ) -> Result<rustnative_core::HttpResponse, ServiceError> {
+        if request.redirect_policy() == rustnative_core::Redirects::Stop {
+            return Err(ServiceError::new("not following is refused"));
+        }
+        services::FixtureHttp.execute(request).await
+    }
+}
+
 /// A host that declares, or not, that it cannot see redirects.
 struct Declares(Broken, Option<&'static str>);
 
@@ -305,6 +321,14 @@ fn the_http_suite_holds_a_host_to_its_redirect_declaration() {
     let closed = Declares(broken("http-sees", |services| services), Some("no longer true"));
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| services::http(&closed)));
     assert!(caught.is_err(), "the suite passed a declared redirect gap that has closed");
+    // U37 fix round 3 (I2): the declaration covers redirects only.
+    let refuses = Declares(
+        broken("http-refuses", |services| services.with_http(Arc::new(StopRefused))),
+        Some("a browser hides where a redirect goes"),
+    );
+    let caught =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| services::http(&refuses)));
+    assert!(caught.is_err(), "the suite passed a host that refuses every request not following");
 }
 
 /// A system service that reports a notification posted and shows nothing.

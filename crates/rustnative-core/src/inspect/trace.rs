@@ -95,7 +95,10 @@ pub enum TraceKind {
     Failure {
         /// The boundary's key path.
         component: String,
-        /// The panic's message.
+        /// `"[redacted]"`: a panic's message is free text (it may quote
+        /// what was typed), so the trace keeps that a boundary contained a
+        /// failure, not why; the panic hook still prints it (U37 fix round
+        /// 4). A trace from before that holds the message.
         message: String,
         /// How many failures the boundary has contained.
         attempt: u32,

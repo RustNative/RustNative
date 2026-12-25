@@ -89,7 +89,12 @@ fn replays_the_recorded_greeting() {
       "method": "GET",
       "url": "https://api.test/greet?[redacted]",
       "status": 200,
-      "headers": [],
+      "headers": [
+        [
+          "Set-Cookie",
+          "[redacted]"
+        ]
+      ],
       "body": "Hello, Ada",
       "error": null
     }
@@ -102,8 +107,8 @@ fn replays_the_recorded_greeting() {
   ],
   "final_state": {
     "": {
-      "greeting": "[redacted]",
-      "loads": "[redacted]",
+      "[redacted]0": "[redacted]",
+      "[redacted]1": "[redacted]",
       "name": "Ada"
     }
   }

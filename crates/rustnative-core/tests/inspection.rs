@@ -268,11 +268,12 @@ fn a_recording_redacts_replays_and_becomes_a_test() {
     let _: Value = ask(
         &mut app,
         // A number is withheld unless revealed, as a string is (U37 fix
-        // round 2, R3): the count is named so the final state can be
-        // compared below.
+        // round 2, R3), and so is a component key path's segment (round
+        // 4, N5): the count and its component are named so the final state
+        // can be compared below.
         &Request::StartRecording {
             redact: vec!["password".into()],
-            reveal: vec!["name".into(), "count".into()],
+            reveal: vec!["name".into(), "count".into(), "counter".into()],
         },
     );
     let name = app.components().find_node(None, "name").unwrap();
