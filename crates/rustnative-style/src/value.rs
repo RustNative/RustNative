@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use crate::color::{self, ParsedColor};
 use crate::model::{Fixed, Keyword, Length, ShadowLayer, StyleValue, ValueKind};
-use crate::scan::{Scan, split_top_level};
+use crate::scan::split_top_level;
 use crate::sheet::StyleError;
 
 /// How deeply `calc()`, its parentheses, and `color-mix()` may nest.
@@ -446,20 +446,10 @@ fn value(spans: &Spans, kind: ValueKind, text: &str) -> Result<StyleValue, Style
             if text.is_empty() {
                 return Err(spans.error(text, "an empty font family"));
             }
-            // The text is kept as written, so an escape outside a string
-            // would reach the font lookup with its backslash: refused
-            // rather than decoded (fix round 3). Anything unbalanced was
-            // already refused where the text came in (the block, the style
-            // file or the class, `scan.rs`).
-            if !Scan::all(text).escapes.is_empty() {
-                return Err(spans.error(
-                    text,
-                    format!(
-                        "`{text}`: a `\\` escape in a family name is not decoded; write the name in quotes \
-                         (`\"Foo's\"`)"
-                    ),
-                ));
-            }
+            // Read by the one family parser (fix round 4), which every
+            // consumer reads the kept text with: escapes decoded, quoted
+            // names kept whole, generic families told apart.
+            crate::family::parse_families(text).map_err(|reason| spans.error(text, reason))?;
             Ok(StyleValue::Family(text.to_owned().into()))
         }
         ValueKind::Shadow => shadow(spans, text).map(|layers| StyleValue::Shadow(layers.into())),

@@ -16,26 +16,20 @@ error: this `(` is never closed: everything after it would be part of it
 8 |     let _ = styles!("font-family: Foo(; color: #f00");
   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: `font-family`: `Foo\'s`: a `\` escape in a family name is not decoded; write the name in quotes (`"Foo's"`)
+error: `font-family`: `A\; color: #f00`: `:` cannot be part of an unquoted family name: quote a name that holds it, or escape the character (`\:`); an escaped `;` or `,` does not end the declaration or the family
  --> tests/style_ui/unbalanced.rs:9:21
   |
-9 |     let _ = styles!(r"font-family: Foo\'s; color: #f00");
-  |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-error: `font-family`: `A\; color: #f00`: a `\` escape in a family name is not decoded; write the name in quotes (`"Foo's"`)
-  --> tests/style_ui/unbalanced.rs:10:21
-   |
-10 |     let _ = styles!(r"font-family: A\; color: #f00");
-   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+9 |     let _ = styles!(r"font-family: A\; color: #f00");
+  |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `colr` is not a property in the vocabulary — did you mean `color`?
-  --> tests/style_ui/unbalanced.rs:12:21
+  --> tests/style_ui/unbalanced.rs:11:21
    |
-12 |     let _ = styles!("colr: red; padding-top: x");
+11 |     let _ = styles!("colr: red; padding-top: x");
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `padding-top`: `x` is not a length
-  --> tests/style_ui/unbalanced.rs:12:21
+  --> tests/style_ui/unbalanced.rs:11:21
    |
-12 |     let _ = styles!("colr: red; padding-top: x");
+11 |     let _ = styles!("colr: red; padding-top: x");
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^

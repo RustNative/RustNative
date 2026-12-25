@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 
 use rustnative_core::{Color, ControlState, NodeKind, StyleOverride, Theme, VisualStyle};
+use rustnative_style::family::{FontFamily, first_family};
 
 use crate::protocol::{
     ST_BACKGROUND, ST_BORDER, ST_ELEVATION, ST_FOREGROUND, ST_RADIUS, STATE_FLOATS, STATE_INTS,
@@ -243,18 +244,17 @@ pub(crate) fn font_pixels(size: u16, text_scale: f32, density: f32) -> f32 {
 }
 
 /// A family list's first family as `Typeface.create` takes it; `None` for
-/// the system UI font (the theme's).
+/// the system UI font (the theme's). Only a generic family is mapped; a
+/// named font goes by its name, though `Typeface.create(String, int)` reads
+/// the names `serif`, `sans-serif` and `monospace` as its generic aliases
+/// however they were written (`docs/styling.md`).
 pub(crate) fn family(family: &str) -> Option<String> {
-    let first = family
-        .split(',')
-        .map(|name| name.trim().trim_matches(['"', '\'']))
-        .next()
-        .unwrap_or_default();
-    match first {
-        "" | "system-ui" | "ui-sans-serif" => None,
-        "ui-serif" => Some("serif".to_owned()),
-        "ui-monospace" => Some("monospace".to_owned()),
-        name => Some(name.to_owned()),
+    match first_family(family)? {
+        FontFamily::Generic("system-ui" | "ui-sans-serif") => None,
+        FontFamily::Generic("ui-serif") => Some("serif".to_owned()),
+        FontFamily::Generic("ui-monospace") => Some("monospace".to_owned()),
+        FontFamily::Generic(generic) => Some(generic.to_owned()),
+        FontFamily::Named(name) => Some(name),
     }
 }
 
@@ -291,6 +291,11 @@ mod tests {
         assert_eq!(family("'Roboto Mono', monospace").as_deref(), Some("Roboto Mono"));
         assert_eq!(family("ui-monospace").as_deref(), Some("monospace"));
         assert_eq!(family("serif").as_deref(), Some("serif"));
+        // One family parser (U31 fix round 4): a quoted name keeps its
+        // commas, an escape is decoded.
+        assert_eq!(family(r#""A, B", serif"#).as_deref(), Some("A, B"));
+        assert_eq!(family(r"It\'s, serif").as_deref(), Some("It's"));
+        assert_eq!(family("").as_deref(), None);
     }
 
     #[test]

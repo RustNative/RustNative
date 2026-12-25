@@ -217,6 +217,25 @@
 //!   state unless the policy reveals its key, as they do strings: reveal a
 //!   counter to compare it after a replay.
 //!
+//! # Migration notes (2026-12, `U31`)
+//!
+//! - **A typography's family is a CSS `font-family` list**, read by
+//!   `rustnative_style::family` (U31 fix round 4). A family that style
+//!   resolution sets is its first family as a one-family list, so a named
+//!   font is quoted (`"Inter"`, `"A, B"`) and a generic one is its keyword
+//!   (`system-ui`, `serif`, `monospace`). Code that read
+//!   `Typography::family` as a bare name reads its first family with
+//!   `rustnative_style::family::first_family`.
+//! - **Setting** `Typography::family` to a plain name still works for a
+//!   name of letters, digits, spaces, `-` and `_` (`"Segoe UI"`,
+//!   `"Font Awesome 5 Free"`), and for any text that is not a family list
+//!   at all (`"It's Font"` is one name); a name spelling a generic family,
+//!   in any case (`"Serif"`), is that family. A name with a comma would now be
+//!   two families, and one starting with a quote or holding a `\` is read
+//!   as CSS; write such a name as a quoted family, for example
+//!   `family: "\"A, B\"".into()` instead of `family: "A, B".into()`, or
+//!   build it with `rustnative_style::family::FontFamily::Named("A, B".into()).css()`.
+//!
 //! # Documentation coverage
 //!
 //! Every public item — including individual struct fields and enum

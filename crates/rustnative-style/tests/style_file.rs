@@ -151,21 +151,25 @@ fn an_open_quote_is_an_error_at_every_entry_point() {
     let vocabulary = Vocabulary::defaults();
     for text in ["font-family: Foo's; color: red", "font-family: \"unterminated; color: red"] {
         let errors = vocabulary.resolve_declarations_sourced(text).unwrap_err();
+        // Reported once: the family parser does not report it again.
         assert!(
-            errors.iter().any(|e| e.message.contains("never closed")
+            matches!(errors.as_slice(), [e] if e.message.contains("never closed")
                 && text[e.range.clone()].starts_with(['\'', '"'])),
             "{text}: {errors:?}"
         );
         let file = format!("@utility probe {{ {text}; }}\n");
         let errors = sheet::parse(&file).unwrap_err();
         assert!(errors.iter().any(|e| e.message.contains("never closed")), "{file}: {errors:?}");
+        assert!(
+            !errors.iter().any(|e| e.message.starts_with("`font-family`")),
+            "{file}: {errors:?}"
+        );
     }
     let text = r"font-family: Foo\'s; padding-top: 4px";
-    // It splits there; the family it leaves is refused, not kept with its
-    // backslash (fix round 3), and the error is that declaration's alone.
-    let errors = vocabulary.resolve_declarations_sourced(text).unwrap_err();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert_eq!(&text[errors[0].range.clone()], r"font-family: Foo\'s", "{errors:?}");
+    // It splits there, and the family it leaves is decoded (fix round 4).
+    let lowered = vocabulary.resolve_declarations_sourced(text).unwrap();
+    let sources: Vec<&str> = lowered.iter().map(|(_, range)| &text[range.clone()]).collect();
+    assert_eq!(sources, [r"font-family: Foo\'s", "padding-top: 4px"]);
     let file = format!("@utility probe {{ {text}; }}");
     let Some(Item::Utility { items, .. }) = sheet::parse(&file).unwrap().items.into_iter().next()
     else {
@@ -194,7 +198,8 @@ fn every_unbalanced_construct_is_an_error_at_every_entry_point() {
     }
     let class = "hover:font-['a:b]";
     assert!(vocabulary.resolve_classes(class).is_err(), "{class}");
-    // An escaped `;` does not split, and the family it leaves is refused.
+    // An escaped `;` does not split, and the family it leaves is refused:
+    // `color:` is not a name.
     assert!(vocabulary.resolve_declarations(r"font-family: A\; color: #f00").is_err());
     // A balanced file with both utilities is still read whole.
     let file =

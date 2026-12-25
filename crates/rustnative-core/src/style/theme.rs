@@ -17,7 +17,12 @@ pub use rustnative_types::Color;
 /// Font family, size, and weight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Typography {
-    /// The font family name (a platform-native lookup, not a bundled font).
+    /// The font family, as a CSS `font-family` list (`system-ui`,
+    /// `"Inter", sans-serif`): a platform-native lookup, not a bundled
+    /// font. Every backend looks up its first family, read by
+    /// `rustnative_style::family::first_family` — so a quoted name keeps
+    /// its commas and an escape is decoded — and the browser is given the
+    /// list as `rustnative_style::web::font_families` writes it.
     pub family: String,
     /// Point size.
     pub size: u16,

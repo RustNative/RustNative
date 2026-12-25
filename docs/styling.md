@@ -316,6 +316,41 @@ added for the browser alone.
   bad `targets`, or a missing or non-string `file`. Before, each was read
   as "no manifest" and the defaults applied silently. Fix the manifest the
   error names; there is nothing to rewrite.
+- Style text that was read leniently is refused with an error spanned to
+  the text (U31, every round; `rustnative_style`'s crate docs keep the same
+  list), in a declaration block, `styles!`, a class and the style file
+  alike:
+  - anything left unbalanced: a string never closed (a quote without its
+    partner, or a line break inside it that no `\` continues; a `\` before
+    LF, CR LF, CR or FF is a continuation), a `/*` never closed, a `(`, `[`
+    or `{` never closed, and a `)`, `]` or `}` that closes nothing. Before,
+    each swallowed the declarations, or the style file's rules, after it;
+  - in the style file, a `@utility` or `@custom-variant` defined twice or
+    over a built-in name, a `@custom-variant` name that is not a name, and a
+    theme token whose reference dangles, cycles or has the wrong kind;
+  - in values: a negative minimum width, a fraction or `color-mix()`
+    percentage out of range, `color-mix()` weights that sum to 0%, a
+    non-finite number, a number spelled other than plainly in a class
+    (`p-04`, `p-1e2`), and `font-[<digits>…]` that is not a weight;
+  - in a font-family list: an empty family (`A,,B`, a trailing `,`, `""`),
+    text after a quoted name (`"A" B`), an unquoted character that is not
+    part of a CSS name (`;`, `:`, `#`, `(`, …), a `\` at the end of an
+    unquoted name or before a line break there, and a CSS-wide keyword
+    (`inherit`, `initial`, …) as a family.
+
+  Font families are read once, as CSS reads them, by every backend: quoted
+  names keep their commas, escapes are decoded (hex escapes too, so
+  `It\'s`, `Foo\ Bar` and `\46 oo` name `It's`, `Foo Bar` and `Foo`), and a
+  quoted `"serif"` is a font, not the generic family. Each native backend
+  maps only a generic family to its generic font and looks a named font up
+  by its name: Windows passes it to GDI as the face name
+  (`CreateFontIndirectW`, which has no generic aliases). Two platform APIs
+  cannot tell the two apart: Android's `Typeface.create(String, int)` and
+  fontconfig (behind GTK CSS and Pango on Linux) read the names `serif`,
+  `sans-serif` and `monospace` as their generic aliases however they are
+  written, so there a font of that name cannot be reached. The browser is
+  given the same list, quoted once. Fix the text the error names; a family name
+  with punctuation goes in quotes.
 
 ## Where each piece is specified
 

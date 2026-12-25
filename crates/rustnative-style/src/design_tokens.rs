@@ -137,7 +137,11 @@ fn variable(token: &Token) -> Result<String, String> {
 }
 
 /// A token's value in CSS, resolving aliases through `names`.
-fn css_value(value: &Value, names: &BTreeMap<String, String>) -> Result<String, String> {
+fn css_value(
+    kind: &str,
+    value: &Value,
+    names: &BTreeMap<String, String>,
+) -> Result<String, String> {
     match value {
         Value::String(text) => match text.strip_prefix('{').and_then(|rest| rest.strip_suffix('}'))
         {
@@ -148,6 +152,12 @@ fn css_value(value: &Value, names: &BTreeMap<String, String>) -> Result<String, 
                     .map(|variable| format!("var(--{variable})"))
                     .ok_or_else(|| format!("the alias {text} names no token"))
             }
+            // A family string is read as a CSS family list by the one family
+            // parser, as an array's entries are written for it (U31 fix
+            // round 4): `Inter, sans-serif` is two families, `"A, B"` one.
+            None if kind == "fontFamily" => crate::family::parse_families(text)
+                .map(|families| crate::family::families_css(&families))
+                .map_err(|why| format!("{text:?} is not a font-family list: {why}")),
             None if crate::web::is_inert_value(text) => Ok(text.clone()),
             None => Err(format!("{text:?} could end its declaration (L1-F16)")),
         },
@@ -155,7 +165,11 @@ fn css_value(value: &Value, names: &BTreeMap<String, String>) -> Result<String, 
         Value::Array(families) => Ok(families
             .iter()
             .filter_map(Value::as_str)
-            .map(|family| crate::web::font_families(&family.replace(',', " ")))
+            // Each entry is one family's name (W3C Design Tokens), so a
+            // comma stays in it and `serif` is the generic family; written
+            // as `font_families` writes it, the one family parser reads it
+            // back as the same list (U31 fix round 4).
+            .map(|family| crate::family::FontFamily::of(family).css())
             .collect::<Vec<_>>()
             .join(", ")),
         // A dimension written as `{ "value": 4, "unit": "px" }`.
@@ -240,7 +254,7 @@ pub fn import(json: &str) -> Result<Imported, String> {
     }
     let mut css = format!("{BEGIN}\n@theme {{\n");
     for (variable, token) in declared {
-        let value = match css_value(&token.value, &names) {
+        let value = match css_value(&token.kind, &token.value, &names) {
             Ok(value) => value,
             Err(why) => {
                 imported.warnings.push(format!("{variable}: {why}; skipped"));

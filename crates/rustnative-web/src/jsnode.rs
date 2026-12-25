@@ -75,7 +75,9 @@ pub fn visual(style: &VisualStyle) -> Value {
         "bg": style.background_override().map(hex),
         "border": style.border_override().map(hex),
         "radius": style.border_radius_override(),
-        "font": style.typography_override().map(|font| json!({ "family": font.family, "size": font.size, "weight": font.weight })),
+        // The family goes as the CSS `font_families` writes, so the runtime
+        // reads no family list of its own (`L7-F2`, U31 fix round 4).
+        "font": style.typography_override().map(|font| json!({ "family": rustnative_style::web::font_families(&font.family), "size": font.size, "weight": font.weight })),
         "padding": style.padding_override(),
         "shadow": style.shadow_override().map(|layers| {
             rustnative_core::style::decl::StyleValue::Shadow(layers.to_vec().into()).to_string()

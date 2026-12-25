@@ -984,26 +984,6 @@ export function layoutCss(layout, flow, container) {
   return out;
 }
 
-const GENERIC_FAMILIES = new Set(["system-ui", "serif", "sans-serif", "monospace", "cursive", "fantasy", "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded"]);
-
-/// A CSS quoted string — `rustnative_style::web::css_string`.
-function cssString(text) {
-  let out = "\"";
-  for (const c of text) {
-    const code = c.codePointAt(0);
-    if (c === "\"" || c === "\\") out += "\\" + c;
-    else if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || c === "<" || c === ">" || c === "&") out += `\\${code.toString(16)} `;
-    else out += c;
-  }
-  return out + "\"";
-}
-
-/// A `font-family` value — `rustnative_style::web::font_families` (L7-F2).
-function family(list) {
-  return list.split(",").map((name) => name.trim()).filter((name) => name !== "")
-    .map((name) => (GENERIC_FAMILIES.has(name) ? name : cssString(name))).join(",");
-}
-
 function visualDeclarations(style) {
   if (!style) return "";
   let out = "";
@@ -1011,7 +991,7 @@ function visualDeclarations(style) {
   if (style.bg) out += `background-color:${style.bg};`;
   if (style.border) out += `border:1px solid ${style.border};`;
   if (style.radius !== null && style.radius !== undefined) out += `border-radius:${style.radius}px;`;
-  if (style.font) out += `font-family:${family(style.font.family)};font-size:${style.font.size}px;font-weight:${style.font.weight};`;
+  if (style.font) out += `font-family:${style.font.family};font-size:${style.font.size}px;font-weight:${style.font.weight};`;
   if (style.padding) out += insetCss("padding", style.padding);
   if (style.shadow) out += `box-shadow:${style.shadow};`;
   return out;

@@ -319,7 +319,8 @@ fn color(value: rustnative_core::Color) -> String {
 }
 
 /// A family list as CSS: `rustnative_style::web::font_families`, so no
-/// name can end its declaration (`L7-F2`).
+/// name can end its declaration (`L7-F2`) and a quoted name is read as one
+/// name, not split at its commas (U31 fix round 4).
 fn family(name: &str) -> String {
     rustnative_style::web::font_families(name)
 }

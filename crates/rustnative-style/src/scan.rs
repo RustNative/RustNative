@@ -5,8 +5,9 @@
 //! splitting needs:
 //!
 //! - a string runs from `"` or `'` to the same quote; inside it a `\`
-//!   escapes the next character, and an unescaped newline (LF, CR or FF) or
-//!   the end of the text ends it unclosed (a bad string);
+//!   escapes the next character (a line break, CR LF included, being a
+//!   line continuation), and an unescaped line break (LF, CR or FF) or the
+//!   end of the text ends it unclosed (a bad string);
 //! - outside a string a `\` escapes the next character too, so `Foo\'s`
 //!   opens no string;
 //! - `/* … */` is a comment, outside strings;
@@ -34,8 +35,6 @@ pub(crate) struct Scan<'a> {
     pub(crate) errors: Vec<StyleError>,
     /// Every comment, `/*` through `*/` (or the end of the text).
     pub(crate) comments: Vec<Range<usize>>,
-    /// Where a `\` escapes a character outside a string.
-    pub(crate) escapes: Vec<usize>,
 }
 
 impl<'a> Scan<'a> {
@@ -47,7 +46,6 @@ impl<'a> Scan<'a> {
             finished: false,
             errors: Vec::new(),
             comments: Vec::new(),
-            escapes: Vec::new(),
         }
     }
 
@@ -64,7 +62,11 @@ impl<'a> Scan<'a> {
         while let Some(&byte) = self.bytes.get(self.index) {
             match byte {
                 // A continuation byte is never ASCII, so stepping over one
-                // byte of a multi-byte character misreads nothing.
+                // byte of a multi-byte character misreads nothing. A `\`
+                // before CR LF continues the line past both (fix round 4).
+                b'\\' if self.bytes.get(self.index + 1..self.index + 3) == Some(&b"\r\n"[..]) => {
+                    self.index += 3;
+                }
                 b'\\' => self.index += 2,
                 b'\n' | b'\r' | b'\x0c' => break,
                 _ if byte == quote => {
@@ -146,10 +148,7 @@ impl Iterator for Scan<'_> {
             };
             match byte {
                 b'"' | b'\'' => self.string(byte),
-                b'\\' => {
-                    self.escapes.push(index);
-                    self.index = (index + 2).min(self.bytes.len());
-                }
+                b'\\' => self.index = (index + 2).min(self.bytes.len()),
                 b'/' if self.bytes.get(index + 1) == Some(&b'*') => self.comment(),
                 b'(' | b'[' | b'{' => {
                     self.index += 1;
@@ -254,8 +253,14 @@ mod tests {
             let first = Scan::all(&text).errors.first().map(|error| error.range.clone());
             assert_eq!(first, Some(3..5), "{text:?}");
         }
+        // A `\` before a line break continues the string, CR LF as well as
+        // LF (fix round 4).
+        for continued in ["a: 'x\\\nb'; c: d", "a: 'x\\\r\nb'; c: d", "a: 'x\\\rb'; c: d"] {
+            let scan = Scan::all(continued);
+            assert!(scan.errors.is_empty(), "{continued:?}: {:?}", scan.errors);
+            assert_eq!(split_top_level(continued, b';').len(), 2, "{continued:?}");
+        }
         let scan = Scan::all(r"a: Foo\'s; b: (c) [d] {e}");
         assert!(scan.errors.is_empty(), "{:?}", scan.errors);
-        assert_eq!(scan.escapes, [6]);
     }
 }

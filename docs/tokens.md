@@ -35,6 +35,11 @@ theme is refused.
 - A token's name is its group path joined with `-`: `brand.blue.500` becomes
   `--color-brand-blue-500`.
 - An alias such as `"{brand.blue.500}"` becomes `var(--color-brand-blue-500)`.
+- A `fontFamily` value that is an array holds one family name per entry
+  (`["A, B", "serif"]` is the font `A, B`, then the generic serif). A string
+  is read as a CSS family list (`"Inter, sans-serif"` is two families;
+  quote a name that holds a comma: `"\"A, B\", serif"`), and one that is not
+  a family list is reported and skipped.
 - Types without a theme namespace are reported and skipped: shadows,
   durations, gradients, and composite typography.
 

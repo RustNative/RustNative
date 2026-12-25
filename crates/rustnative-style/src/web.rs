@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use crate::family::{families_css, parse_families};
 use crate::model::{
     Condition, ConditionalDeclaration, DeclarationSet, Direction, Keyword, Pointer, Scheme, State,
     StyleProperty, StyleValue,
@@ -88,43 +89,31 @@ pub fn css_string(text: &str) -> String {
     out
 }
 
-/// The generic font families, written as keywords.
-const GENERIC_FAMILIES: [&str; 10] = [
-    "system-ui",
-    "serif",
-    "sans-serif",
-    "monospace",
-    "cursive",
-    "fantasy",
-    "ui-serif",
-    "ui-sans-serif",
-    "ui-monospace",
-    "ui-rounded",
-];
-
-/// A `font-family` value from a comma-separated list of names (`L7-F2`):
-/// each generic family as its keyword, every other name as a
-/// [`css_string`], so no name can end the declaration or the rule. The
-/// browser runtime's `family` is the same function.
+/// A `font-family` value from a family list as written (`L7-F2`, fix
+/// round 4): the list is read by [`parse_families`] — so a quoted name
+/// keeps its commas and loses its quotes, and escapes are decoded — and
+/// each family written by
+/// [`FontFamily::css`](crate::family::FontFamily::css): a generic family as
+/// its keyword, every other name as a [`css_string`], so no name can end
+/// the declaration or the rule. Text that is not a family list (only a
+/// value built by hand can be one; the parsers refuse it) is written as one
+/// quoted name.
 ///
 /// ```
 /// use rustnative_style::web::font_families;
 ///
 /// assert_eq!(font_families("Inter, Segoe UI, sans-serif"), "\"Inter\",\"Segoe UI\",sans-serif");
+/// assert_eq!(font_families(r#""Inter", serif"#), "\"Inter\",serif");
+/// assert_eq!(font_families(r#""A, B""#), "\"A, B\"");
+/// assert_eq!(font_families(r"It\'s, \46 oo"), "\"It's\",\"Foo\"");
 /// assert_eq!(font_families("a; } * {"), "\"a; } * {\"");
 /// ```
 #[must_use]
 pub fn font_families(list: &str) -> String {
-    list.split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(
-            |name| {
-                if GENERIC_FAMILIES.contains(&name) { name.to_owned() } else { css_string(name) }
-            },
-        )
-        .collect::<Vec<_>>()
-        .join(",")
+    match parse_families(list) {
+        Ok(families) => families_css(&families),
+        Err(_) => css_string(list.trim()),
+    }
 }
 
 /// Whether `value` can be written as a declaration's value as it is

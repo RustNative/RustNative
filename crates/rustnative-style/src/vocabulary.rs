@@ -446,12 +446,17 @@ impl Vocabulary {
         let (blanked, unclosed) = blank_comments(input);
         errors.extend(unclosed);
         let (parts, scan) = split_scanned(&blanked, b';');
+        // Where the scan found something unbalanced, that is the error the
+        // declaration gets: its value is not parsed again, for a value
+        // parser that scans (a family list) would report it a second time.
+        let unbalanced: Vec<usize> = scan.errors.iter().map(|error| error.range.start).collect();
         errors.extend(scan.errors);
         for part in parts {
             let start = offset + (part.len() - part.trim_start().len());
             let range = start..start + part.trim().len();
+            let whole = offset..offset + part.len() + 1;
             offset += part.len() + 1;
-            if part.trim().is_empty() {
+            if part.trim().is_empty() || unbalanced.iter().any(|at| whole.contains(at)) {
                 continue;
             }
             let Some((name, value)) = part.split_once(':') else {
@@ -871,7 +876,11 @@ impl Vocabulary {
                         .map_err(|reason| format!("`{utility}`: {reason}"))
                         .and_then(|weight| one(P::FontWeight, weight));
                 }
-                return one(P::FontFamily, StyleValue::Family(arbitrary.into()));
+                // Read by the one family parser, as a declared family is
+                // (U31 fix round 4).
+                return parse(ValueKind::Family, &arbitrary)
+                    .map_err(|reason| format!("`{utility}`: {reason}"))
+                    .and_then(|family| one(P::FontFamily, family));
             }
             return Err(unknown_class(utility, self));
         }

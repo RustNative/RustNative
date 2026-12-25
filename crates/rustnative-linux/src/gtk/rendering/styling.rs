@@ -35,6 +35,7 @@ use rustnative_core::{
     Color, ControlState, EdgeInsets, NodeKind, ShadowLayer, StyleOverride, Theme, Typography,
     VisualStyle,
 };
+use rustnative_style::family::{FontFamily, first_family};
 
 /// The display-wide style sheet and the classes already written into it.
 pub(crate) struct StyleSheet {
@@ -376,17 +377,20 @@ fn css_shadow(layers: &[ShadowLayer]) -> String {
 }
 
 /// A family list's first family, with the generic families resolved the
-/// way this desktop resolves them.
+/// way this desktop resolves them. Only a generic family is mapped; a named
+/// font is quoted, though fontconfig reads the names `serif`, `sans-serif`
+/// and `monospace` as its generic aliases however they were written
+/// (`docs/styling.md`).
 fn css_family(family: &str, system: &str) -> String {
-    let first = family.split(',').map(|name| name.trim().trim_matches(['"', '\''])).next();
-    match first.unwrap_or_default() {
-        "" | "system-ui" | "ui-sans-serif" => quoted(system),
-        generic @ ("sans-serif" | "serif" | "monospace" | "cursive" | "fantasy") => {
-            generic.to_owned()
-        }
-        "ui-serif" => "serif".to_owned(),
-        "ui-monospace" => "monospace".to_owned(),
-        name => quoted(name),
+    match first_family(family) {
+        None | Some(FontFamily::Generic("system-ui" | "ui-sans-serif")) => quoted(system),
+        Some(FontFamily::Generic(
+            generic @ ("sans-serif" | "serif" | "monospace" | "cursive" | "fantasy"),
+        )) => generic.to_owned(),
+        Some(FontFamily::Generic("ui-serif")) => "serif".to_owned(),
+        Some(FontFamily::Generic("ui-monospace")) => "monospace".to_owned(),
+        Some(FontFamily::Generic(other)) => quoted(other),
+        Some(FontFamily::Named(name)) => quoted(&name),
     }
 }
 
@@ -425,6 +429,8 @@ mod tests {
         assert_eq!(css_family("system-ui", "Cantarell"), "\"Cantarell\"");
         assert_eq!(css_family("'Fira Sans', sans-serif", "X"), "\"Fira Sans\"");
         assert_eq!(css_family("monospace", "X"), "monospace");
+        // One family parser (U31 fix round 4).
+        assert_eq!(css_family(r#""A, B", serif"#, "X"), "\"A, B\"");
         assert_eq!(css_family("ui-monospace", "X"), "monospace");
     }
 

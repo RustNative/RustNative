@@ -23,6 +23,7 @@ use rustnative_core::VisualStyle;
 use rustnative_core::{
     Color, ControlState, NodeId, ResolvedStyle, StyleOverride, Theme, Typography,
 };
+use rustnative_style::family::{FontFamily, first_family};
 use windows_sys::Win32::Foundation::{COLORREF, HWND};
 use windows_sys::Win32::Graphics::Gdi::{
     CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
@@ -182,13 +183,17 @@ fn color_ref(color: Color) -> COLORREF {
 /// The face GDI is asked for: the generic families (`system-ui`, `serif`,
 /// `monospace`, as style resolution names them) map to the Windows faces
 /// that stand for them — the approximation `rustnative_style::WINDOWS`
-/// records for `font-family`.
-pub(crate) fn face_name(family: &str) -> &str {
-    match family {
-        "system-ui" | "sans-serif" | "ui-sans-serif" => "Segoe UI",
-        "serif" | "ui-serif" => "Cambria",
-        "monospace" | "ui-monospace" => "Consolas",
-        other => other,
+/// records for `font-family`. Only a generic family is mapped: a named
+/// font, `"serif"` included, is the face name GDI is given.
+pub(crate) fn face_name(family: &str) -> String {
+    match first_family(family) {
+        None | Some(FontFamily::Generic("system-ui" | "sans-serif" | "ui-sans-serif")) => {
+            "Segoe UI".to_owned()
+        }
+        Some(FontFamily::Generic("serif" | "ui-serif")) => "Cambria".to_owned(),
+        Some(FontFamily::Generic("monospace" | "ui-monospace")) => "Consolas".to_owned(),
+        Some(FontFamily::Generic(other)) => other.to_owned(),
+        Some(FontFamily::Named(name)) => name,
     }
 }
 
@@ -629,5 +634,21 @@ mod tests {
         assert!(cache.set_interaction(id, ControlState::Hovered));
         assert!(!cache.set_interaction(id, ControlState::Hovered), "no change, no restyle");
         assert!(cache.set_interaction(id, ControlState::Normal), "back to default is a change");
+    }
+}
+
+#[cfg(test)]
+mod face_name_tests {
+    use super::face_name;
+
+    // U31 fix round 4: one family parser; only a generic family is mapped.
+    #[test]
+    fn only_a_generic_family_is_mapped_to_a_windows_face() {
+        assert_eq!(face_name("serif"), "Cambria");
+        assert_eq!(face_name("ui-monospace, Consolas"), "Consolas");
+        assert_eq!(face_name(r#""serif""#), "serif");
+        assert_eq!(face_name(r#""A, B", serif"#), "A, B");
+        assert_eq!(face_name(r"It\'s"), "It's");
+        assert_eq!(face_name(""), "Segoe UI");
     }
 }

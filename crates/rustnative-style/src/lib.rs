@@ -71,16 +71,37 @@
 //! - Newly refused: an unclosed `/*`, a `@utility` or `@custom-variant`
 //!   defined twice or over a built-in name, a `@custom-variant` name that is
 //!   not a name, a negative minimum width, a fraction or `color-mix()`
-//!   percentage out of range, a non-finite number, a number spelled other
-//!   than plainly in a class (`p-04`, `p-1e2`), `font-[<digits>…]` that is
-//!   not a weight, and a theme token whose reference dangles, cycles, or
-//!   has the wrong kind.
+//!   percentage out of range, `color-mix()` weights that sum to 0%, a
+//!   non-finite number, a number spelled other than plainly in a class
+//!   (`p-04`, `p-1e2`), `font-[<digits>…]` that is not a weight, and a theme
+//!   token whose reference dangles, cycles, or has the wrong kind.
+//! - Newly refused anywhere style text comes in (a declaration block,
+//!   `styles!`, a class, the style file): anything left unbalanced — a
+//!   string never closed (a quote without its partner, or a line break
+//!   inside it that no `\` continues), a comment never closed, a `(`, `[`
+//!   or `{` never closed, and a `)`, `]` or `}` that closes nothing — each
+//!   spanned to the construct, instead of swallowing the text after it.
+//! - Font families are read by one parser, [`family::parse_families`], as
+//!   CSS reads them: quoted names keep their commas, escapes are decoded
+//!   (`It\'s`, `Foo\ Bar` and `\46 oo` are accepted and name `It's`,
+//!   `Foo Bar` and `Foo`), and a quoted `"serif"` is a font, not the
+//!   generic family. [`web::font_families`] writes what it reads, so
+//!   `"Inter", serif` is no longer quoted twice. Newly refused in a family
+//!   list: an empty family (`A,,B`, a trailing `,`, `""`), text after a
+//!   quoted name (`"A" B`), an unquoted character that is not part of a CSS
+//!   name (`;`, `:`, `#`, `(`, … — quote the name or escape the character),
+//!   a `\` at the end of an unquoted name or before a line break, and a
+//!   CSS-wide keyword (`inherit`, `initial`, …) as a family.
+//! - A design token's `fontFamily` string is read as a CSS family list by the
+//!   same parser (an array still holds one name per entry); one that is not
+//!   a family list is skipped with a warning instead of written as given.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod capability;
 pub mod color;
 pub mod design_tokens;
+pub mod family;
 pub mod model;
 mod scan;
 pub mod sheet;

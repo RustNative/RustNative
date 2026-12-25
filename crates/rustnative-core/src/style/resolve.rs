@@ -10,6 +10,7 @@
 //! why a scheme or token switch reaches the native objects that already
 //! exist rather than new ones.
 
+use rustnative_style::family::{self, FontFamily};
 use rustnative_style::{ConditionEnv, Keyword, State, StyleProperty, StyleValue};
 
 use crate::input::Scalar;
@@ -97,16 +98,28 @@ fn clamp_u16(value: i32) -> u16 {
     u16::try_from(value.clamp(0, i32::from(u16::MAX))).unwrap_or(u16::MAX)
 }
 
-/// The first family of a CSS family list, with the generic families named
-/// the way the backends look them up.
+/// The first family of a CSS family list, as a one-family list, read by
+/// the one family parser (`rustnative_style::family`, U31 fix round 4) — so
+/// a quoted name keeps its commas and an escape is decoded — with the
+/// generic families named the way the backends look them up. A named font
+/// stays quoted (`"A, B"`, `"serif"`), so the backends, which read a
+/// typography's family with the same parser, see the whole name and look
+/// it up literally (`docs/styling.md`, Migration notes, names the two
+/// platform APIs that cannot).
 fn first_family(list: &str) -> String {
-    let first =
-        list.split(',').next().unwrap_or(list).trim().trim_matches(|c| c == '"' || c == '\'');
-    match first.to_ascii_lowercase().as_str() {
-        "ui-sans-serif" | "system-ui" | "sans-serif" | "-apple-system" => "system-ui".to_owned(),
-        "ui-serif" | "serif" => "serif".to_owned(),
-        "ui-monospace" | "monospace" => "monospace".to_owned(),
-        _ => first.to_owned(),
+    match family::first_family(list) {
+        Some(FontFamily::Generic(generic)) => match generic {
+            "ui-sans-serif" | "system-ui" | "sans-serif" => "system-ui",
+            "ui-serif" | "serif" => "serif",
+            "ui-monospace" | "monospace" => "monospace",
+            other => other,
+        }
+        .to_owned(),
+        Some(FontFamily::Named(name)) if name.eq_ignore_ascii_case("-apple-system") => {
+            "system-ui".to_owned()
+        }
+        Some(named @ FontFamily::Named(_)) => named.css(),
+        None => "system-ui".to_owned(),
     }
 }
 
@@ -303,7 +316,7 @@ mod tests {
     #[test]
     fn families_pick_the_first_and_name_the_generics() {
         assert_eq!(first_family("ui-sans-serif, system-ui, sans-serif"), "system-ui");
-        assert_eq!(first_family("'Inter', sans-serif"), "Inter");
+        assert_eq!(first_family("'Inter', sans-serif"), "\"Inter\"");
         assert_eq!(first_family("ui-monospace, Consolas"), "monospace");
     }
 
