@@ -883,6 +883,12 @@ mod tests {
             "=",
             "é",
             "\u{1F600}",
+            // Multibyte whitespace and a combining mark (U32 re-review 2,
+            // R2), and a class string they separate.
+            "\u{3000}",
+            "\u{a0}",
+            "e\u{301}",
+            "<Label class=\"p-2\u{3000}bg\" />",
             "class=\"",
             "</",
         ];

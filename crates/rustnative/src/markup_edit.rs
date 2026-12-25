@@ -125,6 +125,25 @@ pub(crate) fn content_end(bytes: &[u8], end: usize, close: u8) -> usize {
     if end > 0 && bytes.get(end - 1) == Some(&close) { end - 1 } else { end }
 }
 
+/// The last character before `at` in `text` that `pattern` matches, as
+/// (its first byte, just past it): both char boundaries whatever its width
+/// (U32 re-review 2, R2: `rfind(char::is_whitespace) + 1` landed inside a
+/// U+3000 or U+00A0). `None` when there is none, or `at` is not a char
+/// boundary.
+pub(crate) fn last_char_before(
+    text: &str,
+    at: usize,
+    pattern: impl Fn(char) -> bool,
+) -> Option<(usize, usize)> {
+    let (index, found) = text.get(..at)?.char_indices().rev().find(|&(_, c)| pattern(c))?;
+    Some((index, index + found.len_utf8()))
+}
+
+/// Where the line holding byte `at` starts.
+fn line_start(text: &str, at: usize) -> usize {
+    last_char_before(text, at, |c| c == '\n').map_or(0, |(_, after)| after)
+}
+
 /// The index just past the braced block starting at `start` (a `{`).
 fn skip_braces(bytes: &[u8], start: usize) -> usize {
     let mut depth = 0_i32;
@@ -362,8 +381,7 @@ pub fn apply(text: &str, edits: &[Edit]) -> String {
     reason = "element offsets come from `scan`, so they are char boundaries"
 )]
 fn indentation(text: &str, offset: usize) -> &str {
-    let line_start = text[..offset].rfind('\n').map_or(0, |at| at + 1);
-    let line = &text[line_start..];
+    let line = &text[line_start(text, offset)..];
     &line[..line.len() - line.trim_start().len()]
 }
 
@@ -406,13 +424,14 @@ pub fn set_attribute(text: &str, element: &ElementRange, name: &str, value: &str
     reason = "element offsets come from `scan`, so they are char boundaries"
 )]
 pub fn remove_element(text: &str, element: &ElementRange) -> Edit {
-    let line_start = text[..element.start].rfind('\n').map_or(0, |at| at + 1);
+    let newline = last_char_before(text, element.start, |c| c == '\n');
+    let line_start = newline.map_or(0, |(_, after)| after);
     let alone_before = text[line_start..element.start].trim().is_empty();
     let line_end = text[element.end..].find('\n').map_or(text.len(), |at| element.end + at);
     let alone_after = text[element.end..line_end].trim().is_empty();
-    if alone_before && alone_after && line_start > 0 {
+    if let (true, true, Some((line_break, _))) = (alone_before, alone_after, newline) {
         // The whole line, and the line break that ended the previous one.
-        return Edit { start: line_start - 1, end: line_end, new_text: String::new() };
+        return Edit { start: line_break, end: line_end, new_text: String::new() };
     }
     Edit { start: element.start, end: element.end, new_text: String::new() }
 }
@@ -446,7 +465,7 @@ pub fn insert_element(
         .children
         .get(index)
         .map_or(parent.end - parent.name.len() - 3, |before| before.start);
-    let line_start = text[..at].rfind('\n').map_or(0, |found| found + 1);
+    let line_start = line_start(text, at);
     Ok(if text[line_start..at].trim().is_empty() {
         Edit { start: line_start, end: line_start, new_text: format!("{child_indent}{indented}\n") }
     } else {
@@ -651,6 +670,12 @@ fn view(items: Vec<String>) -> Node {
             "=",
             "é",
             "\u{1F600}",
+            // Multibyte whitespace and a combining mark (U32 re-review 2,
+            // R2), and a class string they separate.
+            "\u{3000}",
+            "\u{a0}",
+            "e\u{301}",
+            "<Label class=\"p-2\u{3000}bg\" />",
             "class=\"",
             "</",
             "rsx! {",
@@ -671,6 +696,14 @@ fn view(items: Vec<String>) -> Node {
             ) {
                 let elements = scan(&text, rsx);
                 assert_boundaries(&text, &elements);
+                // Hover and completion read the class under the cursor, at
+                // every place a cursor can be.
+                for at in (0..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+                    if let Some(string) = crate::lsp_assist::class_string_at(&text, at, rsx) {
+                        let (class, typed) = crate::lsp_assist::class_at(&text, string, at);
+                        prop_assert!(class.len() <= text.len() && typed.len() <= text.len());
+                    }
+                }
                 let mut all = Vec::new();
                 let mut pending: Vec<&ElementRange> = elements.iter().collect();
                 while let Some(element) = pending.pop() {

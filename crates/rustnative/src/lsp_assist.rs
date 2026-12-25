@@ -110,14 +110,17 @@ pub fn class_string_at(text: &str, offset: usize, rsx_file: bool) -> Option<Clas
 #[must_use]
 #[allow(
     clippy::string_slice,
-    reason = "`string` comes from `class_string_at` and `offset` from `offset`, both at char boundaries; \
-              the rest are `find` positions within it"
+    reason = "`at` is moved back to a char boundary; `start` is one (`last_char_before`), and `end` \
+              a `find` position"
 )]
 pub fn class_at(text: &str, string: ClassString, offset: usize) -> (String, String) {
-    let content = &text[string.start..string.end];
-    let at = offset.saturating_sub(string.start).min(content.len());
+    let content = text.get(string.start..string.end).unwrap_or_default();
+    let mut at = offset.saturating_sub(string.start).min(content.len());
+    while !content.is_char_boundary(at) {
+        at -= 1;
+    }
     let separator = |c: char| c.is_whitespace() || (string.declarations && c == ';');
-    let start = content[..at].rfind(separator).map_or(0, |found| found + 1);
+    let start = markup_edit::last_char_before(content, at, separator).map_or(0, |(_, after)| after);
     let end = content[at..].find(separator).map_or(content.len(), |found| at + found);
     (content[start..end].to_owned(), content[start..at].to_owned())
 }
@@ -375,6 +378,25 @@ mod tests {
                     assert!(class.len() <= text.len() && typed.len() <= text.len());
                 }
             }
+        }
+    }
+
+    // U32 re-review 2, R2: a class string whose separator is a multibyte
+    // whitespace character (the ideographic space a CJK IME types, a
+    // no-break space) was sliced one byte past the separator's start.
+    #[test]
+    fn classes_separated_by_multibyte_whitespace_are_read_at_char_boundaries() {
+        for separator in ["\u{3000}", "\u{a0}", "e\u{301} ", "\u{1F600} "] {
+            let text = format!("<Label class=\"p-2{separator}bg\" />");
+            let end = text.rfind('"').unwrap();
+            for at in (0..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+                if let Some(string) = class_string_at(&text, at, true) {
+                    let (class, typed) = class_at(&text, string, at);
+                    assert!(class.len() <= text.len() && typed.len() <= text.len());
+                }
+            }
+            let string = class_string_at(&text, end, true).unwrap();
+            assert_eq!(class_at(&text, string, end), ("bg".to_owned(), "bg".to_owned()), "{text}");
         }
     }
 

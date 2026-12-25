@@ -1,0 +1,5 @@
+error: the braces hold one expression, and `;` ends a statement; for statements, write a block inside them: `{ { a; b } }`
+ --> tests/ui/brace_value_with_statements.rs:5:42
+  |
+5 |     let _ = rsx! { <Label key="l" text={a; b} /> };
+  |                                          ^

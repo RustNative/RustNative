@@ -452,8 +452,17 @@ impl Scanner<'_> {
         context: &FnContext,
         depth: usize,
     ) -> Option<usize> {
-        if !starts_element(tokens) || is_qualified_path(input) {
+        if !starts_element(tokens) {
             return None;
+        }
+        match is_qualified_path(input) {
+            Ok(true) => return None,
+            Ok(false) => {}
+            Err(error) => {
+                self.error(error.span(), error.to_string());
+                drop(input.parse::<TokenStream>());
+                return Some(tokens.len());
+            }
         }
         let before = input.cursor();
         // The site's budget starts afresh, as `rsx!`'s does for the wrapped
@@ -641,33 +650,56 @@ fn starts_element(tokens: &[TokenTree]) -> bool {
 }
 
 /// `<T>::item` or `<T as Trait>::item`: whether `input` begins a
-/// qualified path, by `syn`'s own reading of one (L2-F5), read on a fork.
-/// `syn` recurses once per `<` of the type, which no group bound sees, so
-/// angle brackets nested past [`crate::MAX_DEPTH`] are not read as one
-/// (U32 fix round 2, N3).
-fn is_qualified_path(input: ParseStream<'_>) -> bool {
+/// qualified path, by `syn`'s own reading of one (L2-F5), or an error when
+/// it nests too deeply for `syn` to read ([`crate::parse::bounded_syn`]).
+///
+/// The candidate is found flat first: the `<…>`, then every `::`, segment,
+/// and `<…>` after it, up to the first token that cannot go on a path
+/// (U32 re-review 2, R1: the old scan stopped at the qualified type's `>`,
+/// so a turbofish after it, `<u8>::f::<Vec<…>>()`, reached `syn` unbounded).
+fn is_qualified_path(input: ParseStream<'_>) -> syn::Result<bool> {
+    let span = input.span();
     let mut cursor = input.cursor();
+    let mut taken: Vec<TokenTree> = Vec::new();
     let mut depth = 0_usize;
     let mut arrow = false;
+    // A `::` after the `<…>`: without one, it is no qualified path (an
+    // element's tag, however long, is never read by `syn` here).
+    let mut tail = false;
     while let Some((tree, next)) = cursor.token_tree() {
+        if depth == 0 && !taken.is_empty() {
+            let after_colon =
+                matches!(taken.last(), Some(TokenTree::Punct(p)) if p.as_char() == ':');
+            let goes_on = match &tree {
+                TokenTree::Punct(punct) => matches!(punct.as_char(), ':' | '<'),
+                TokenTree::Ident(_) => after_colon,
+                _ => false,
+            };
+            if !goes_on {
+                break;
+            }
+            tail |= matches!(&tree, TokenTree::Punct(punct) if punct.as_char() == ':');
+        }
         if let TokenTree::Punct(punct) = &tree {
             match punct.as_char() {
                 '<' => depth += 1,
+                // The `>` of a `->` closes nothing.
                 '>' if !arrow => depth = depth.saturating_sub(1),
                 _ => {}
             }
         }
-        // The `>` of a `->` closes nothing.
         arrow = matches!(&tree, TokenTree::Punct(punct) if punct.as_char() == '-');
-        if depth > crate::MAX_DEPTH {
-            return false;
-        }
-        if depth == 0 {
-            break;
-        }
+        taken.push(tree);
         cursor = next;
     }
-    input.fork().parse::<syn::ExprPath>().is_ok_and(|path| path.qself.is_some())
+    if !tail {
+        return Ok(false);
+    }
+    crate::parse::bounded_syn(taken.into_iter().collect(), crate::MAX_DEPTH, span, |input| {
+        let qualified = input.parse::<syn::ExprPath>().is_ok_and(|path| path.qself.is_some());
+        input.parse::<TokenStream>()?;
+        Ok(qualified)
+    })
 }
 
 fn classify_punct(
@@ -716,7 +748,15 @@ fn function_body(tokens: &[TokenTree], at: usize) -> Option<(usize, FnContext)> 
             TokenTree::Punct(punct) if punct.as_char() == ';' => return None,
             TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
                 let signature: TokenStream = tokens[at..at + offset].iter().cloned().collect();
-                if let Ok(signature) = syn::parse2::<syn::Signature>(signature) {
+                // A signature nesting past the budget (`-> &&…u8`, deep
+                // generics) is read as having no context parameter.
+                let read = crate::parse::bounded_syn(
+                    signature,
+                    crate::MAX_DEPTH,
+                    tokens[at].span(),
+                    <syn::Signature as syn::parse::Parse>::parse,
+                );
+                if let Ok(signature) = read {
                     return Some((at + offset, context_parameter(&signature)));
                 }
             }
@@ -912,6 +952,42 @@ mod tests {
                 ">".repeat(n)
             );
             assert!(compile_here(&spread, &options()).is_err());
+        });
+    }
+
+    // U32 re-review 2, R1: a turbofish after a qualified path (the old scan
+    // stopped at the qualified type's `>`), and a signature nesting past the
+    // budget, never reach `syn` unbounded: an error, or a signature read as
+    // having no context, never a stack overflow; at the budget a qualified
+    // path with a turbofish still reads as one.
+    #[test]
+    fn a_turbofish_after_a_qualified_path_and_deep_signatures_fit_a_small_stack() {
+        on_small_stack(|| {
+            let turbofish = |n: usize| {
+                format!("fn f() -> u8 {{ <u8>::f::<{}u8{}>() }}\n", "Vec<".repeat(n), ">".repeat(n))
+            };
+            // `<u8>` costs 2 once closed and `::f::<` 6 and `ANGLE_COST`,
+            // then `Vec` and `<` a level, and the innermost `u8`, while every
+            // `<` is open.
+            let angle = crate::parse::ANGLE_COST;
+            let deepest = (MAX_DEPTH - 9 - angle) / (2 + angle);
+            for n in [1, deepest] {
+                let code = compile_here(&turbofish(n), &options())
+                    .unwrap_or_else(|errors| panic!("{n}: {errors:?}"))
+                    .code;
+                assert!(!code.contains("rsx!"), "read as a qualified path, not an element");
+            }
+            for n in [deepest + 1, 150, 600, 2_000, 20_000] {
+                let errors = compile_here(&turbofish(n), &options()).expect_err("too deep");
+                assert!(errors[0].message.contains("nested too deeply"), "{n}: {errors:?}");
+            }
+            for signature in [
+                format!("fn f() -> {}u8 {{ 1 }}\n", "& ".repeat(20_000)),
+                format!("fn f() -> {}u8{} {{ 1 }}\n", "Vec<".repeat(20_000), ">".repeat(20_000)),
+                format!("fn f() -> {}u8 {{ 1 }}\n", "impl Fn() -> ".repeat(20_000)),
+            ] {
+                compile_here(&signature, &options()).unwrap_or_else(|errors| panic!("{errors:?}"));
+            }
         });
     }
 

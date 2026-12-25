@@ -112,6 +112,116 @@ fn group_depth(tokens: &TokenStream) -> usize {
     deepest
 }
 
+/// What a token costs [`syn_cost`] beyond its own level where `syn` goes
+/// deeper for it than for a plain token, measured as the stack `syn` takes
+/// per level on a small stack (U32 re-review 2, R1): an `<…>` (a generic
+/// argument is a type, read some four times as deep as a parenthesis), a
+/// group (a parenthesis or bracket around a type is twice as deep), and a
+/// `&` or `*` before a type or a `->` (a level of type each).
+pub(crate) const ANGLE_COST: usize = 8;
+const GROUP_COST: usize = 2;
+const TYPE_COST: usize = 4;
+
+/// How deep `syn` can recurse reading `tokens`, found flat (no recursion):
+/// every token costs a level while each bracket it stands in is open, a
+/// group or an angle bracket `<…>` alike, and the brackets and prefixes
+/// that `syn` reads as types cost more (`ANGLE_COST` and the rest). `syn`
+/// reads at least one token per frame it enters and leaves a bracket's
+/// frames when the bracket closes, so this bounds its depth whatever the
+/// tokens are: prefix operators, closures, casts, `&` and `impl` chains,
+/// generic arguments (U32 re-review 2, R1: `<` is no group, so a turbofish
+/// nested past the budget reached `syn` unseen). An unclosed `<` (a
+/// comparison) only overcounts, and a `&` or `*` costs more only while a
+/// run of them lasts, so `a && b && c` stays cheap.
+fn syn_cost(tokens: &TokenStream) -> usize {
+    // Per open bracket, the tokens read in it; per open group, where its
+    // count starts (its unclosed `<` go with it) and the `&`/`*` run open
+    // before it, which lasts until the group closes.
+    let mut counts: Vec<usize> = vec![0];
+    let mut streams = vec![(tokens.clone().into_iter(), 0_usize, 0_usize)];
+    let (mut sum, mut worst, mut run) = (0_usize, 0_usize, 0_usize);
+    let (mut after_minus, mut after_quote) = (false, false);
+    while let Some((stream, base, before)) = streams.last_mut() {
+        let (base, before) = (*base, *before);
+        let Some(token) = stream.next() else {
+            streams.pop();
+            sum -= run + before + counts.drain(base..).sum::<usize>();
+            (run, after_minus, after_quote) = (0, false, false);
+            continue;
+        };
+        let punct = |c: char| matches!(&token, TokenTree::Punct(p) if p.as_char() == c);
+        // The `>` of `->` closes nothing; any other closes the innermost
+        // `<` of this group, and is read in the bracket around it.
+        let arrow = punct('>') && after_minus;
+        if punct('>') && !arrow && counts.len() - 1 > base {
+            sum -= counts.pop().unwrap_or_default();
+        }
+        let prefix = punct('&') || punct('*');
+        let weight = 1 + if arrow || prefix { TYPE_COST } else { 0 };
+        if let Some(count) = counts.last_mut() {
+            *count += usize::from(!prefix) * weight;
+        }
+        if prefix {
+            run += weight;
+        }
+        sum += weight;
+        // A run of `&`/`*` goes on through `mut`, `const`, and lifetimes.
+        let goes_on = prefix
+            || punct('\'')
+            || matches!(&token, TokenTree::Ident(ident)
+                if after_quote || ident == "mut" || ident == "const");
+        after_minus = matches!(&token, TokenTree::Punct(p)
+            if p.as_char() == '-' && p.spacing() == proc_macro2::Spacing::Joint);
+        after_quote = punct('\'');
+        match &token {
+            TokenTree::Group(group) => {
+                counts.push(GROUP_COST);
+                sum += GROUP_COST;
+                streams.push((group.stream().into_iter(), counts.len() - 1, run));
+                run = 0;
+            }
+            TokenTree::Punct(punct) if punct.as_char() == '<' => {
+                counts.push(ANGLE_COST);
+                sum += ANGLE_COST;
+            }
+            _ => {}
+        }
+        worst = worst.max(sum);
+        if !goes_on && !matches!(&token, TokenTree::Group(_)) {
+            sum -= run;
+            run = 0;
+        }
+    }
+    worst
+}
+
+/// The one way this crate has `syn` read Rust (U32 re-review 2, R1): an
+/// error at `span` when `syn_cost` of `tokens` passes `budget` (itself
+/// never past [`MAX_DEPTH`] and `FREE_TOKENS`), checked before `parser`
+/// runs over them. `parser` must read them all, as `Parser::parse2`
+/// requires. The `every_syn_parse_goes_through_bounded_syn` ratchet fails
+/// when a direct `syn` parse of Rust appears anywhere else.
+pub(crate) fn bounded_syn<T>(
+    tokens: TokenStream,
+    budget: usize,
+    span: Span,
+    parser: impl FnOnce(ParseStream<'_>) -> syn::Result<T>,
+) -> syn::Result<T> {
+    let budget = budget.min(MAX_DEPTH + FREE_TOKENS);
+    let cost = syn_cost(&tokens);
+    if cost > budget {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "nested too deeply: reading this Rust would go {cost} levels deep, past the \
+                 budget of {budget} (each token counts a level inside each bracket, `<…>` \
+                 included); bind part of it to a name"
+            ),
+        ));
+    }
+    Parser::parse2(parser, tokens)
+}
+
 /// The Rust at the start of `input` that `rule` would read, as written:
 /// its extent is found flat ([`extent`], whose tokens are charged against
 /// the budget before `syn` reads them) and its brackets counted.
@@ -150,6 +260,15 @@ fn markup(input: ParseStream<'_>) -> syn::Result<Markup> {
         ));
     }
     if !input.peek(Token![<]) {
+        if context.is_some() {
+            // The context ends at its first `,` outside brackets, and `<…>`
+            // is not a bracket (U32 re-review 2, R4).
+            return Err(input.error(
+                "expected an element after the component context; a context with a `,` of \
+                 its own (generic arguments: `in Ctx::<A, B>::get(), …`) goes in parentheses: \
+                 `in (Ctx::<A, B>::get()), <Column key=\"…\">…</Column>`",
+            ));
+        }
         return Err(input.error("expected an element: `<Column key=\"…\">…</Column>`"));
     }
     let root = parse_element(input, TOP)?;
@@ -342,7 +461,7 @@ fn parse_open_tag(
                 // A negative number: `margin=-4`.
                 let minus = input.parse::<Token![-]>()?;
                 let lit: Lit = input.parse()?;
-                AttrValue::Expr(syn::parse_quote_spanned!(minus.span=> -#lit))
+                AttrValue::Expr(Expr::Verbatim(quote::quote_spanned!(minus.span=> -#lit)))
             } else {
                 return Err(input.error(format!(
                     "expected a value for `{attr_name}`: a literal (`{attr_name}=\"…\"`) or a braced expression (`{attr_name}={{…}}`)"
@@ -576,8 +695,67 @@ fn parse_whole_expr(input: ParseStream<'_>, mode: Mode) -> syn::Result<Expr> {
     }
     let span = input.span();
     let tokens: TokenStream = input.parse()?;
+    // One expression: a top-level `;` would end a statement, and a `,`
+    // outside generic arguments and closure parameters would start another
+    // value; both are errors here. A `,` this flat look cannot place (after
+    // a comparison's `<`) still cannot split the value: the lowering puts it
+    // in braces of its own (U32 re-review 2, R3: `on_change={|x| x,
+    // secret: 2}` set another prop).
+    if let Some(comma) = second_value(&tokens) {
+        return Err(syn::Error::new(
+            comma,
+            "the braces hold one expression, and this `,` would start another; a tuple goes in \
+             parentheses: `{(a, b)}`",
+        ));
+    }
+    if let Some(semi) = tokens
+        .clone()
+        .into_iter()
+        .find(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ';'))
+    {
+        return Err(syn::Error::new(
+            semi.span(),
+            "the braces hold one expression, and `;` ends a statement; for statements, write \
+             a block inside them: `{ { a; b } }`",
+        ));
+    }
     mode.fits_rust(1 + group_depth(&tokens), span)?;
     Ok(Expr::Verbatim(tokens))
+}
+
+/// Where the first `,` of `tokens` stands outside any group, `<…>`, or
+/// closure parameter list (`|a, b|`, `move |a, b|`), if one does.
+fn second_value(tokens: &TokenStream) -> Option<Span> {
+    let (mut angles, mut params, mut after_arrow) = (0_usize, false, false);
+    let mut previous: Option<TokenTree> = None;
+    for token in tokens.clone() {
+        if let TokenTree::Punct(punct) = &token {
+            match punct.as_char() {
+                ',' if angles == 0 && !params => return Some(punct.span()),
+                '<' => angles += 1,
+                '>' if !after_arrow => angles = angles.saturating_sub(1),
+                // A closure's parameters open at its first `|`: at the
+                // start, or after `move`, an operator, or a `,`.
+                '|' if params => params = false,
+                '|' if match &previous {
+                    None => true,
+                    Some(TokenTree::Ident(ident)) => ident == "move" || ident == "async",
+                    Some(TokenTree::Punct(before)) => before.as_char() != '|',
+                    Some(_) => false,
+                } =>
+                {
+                    params = true;
+                }
+                _ => {}
+            }
+            after_arrow = matches!(punct.as_char(), '-' | '=')
+                && punct.spacing() == proc_macro2::Spacing::Joint;
+        } else {
+            after_arrow = false;
+        }
+        previous = Some(token);
+    }
+    None
 }
 
 #[inline(never)]
@@ -626,6 +804,7 @@ fn extent(
     mode: Mode,
 ) -> syn::Result<TokenStream> {
     let left = MAX_DEPTH.saturating_sub(mode.depth) + FREE_TOKENS;
+    let span = input.span();
     let mut copy: Vec<TokenTree> = Vec::new();
     let mut cursor = input.cursor();
     let consumed = loop {
@@ -663,12 +842,11 @@ fn extent(
             }
         }
         let total = copy.len();
-        let read = (|stream: ParseStream<'_>| {
+        let read = bounded_syn(copy.iter().cloned().collect(), left, span, |stream| {
             rule(stream)?;
             let after: TokenStream = stream.parse()?;
             Ok(total - after.into_iter().count())
-        })
-        .parse2(copy.iter().cloned().collect());
+        });
         match read {
             Ok(consumed) if consumed < total || before_arrow || at_end => break consumed,
             // Nothing after a `=>` can mend an expression before it.
@@ -808,13 +986,24 @@ pub(crate) mod tests {
             "context" => {
                 format!("in {}c{}, <Label key=\"l\" text=\"x\" />", "(".repeat(n), ")".repeat(n))
             }
+            // Angle brackets, which are no group (U32 re-review 2, R1).
+            "angles" => format!(
+                "<Column key=\"c\">if f::<{}u8{}>() {{ {leaf} }}</Column>",
+                "Vec<".repeat(n),
+                ">".repeat(n)
+            ),
+            "angle-pattern" => format!(
+                "<Column key=\"c\">match m {{ E::<{}u8{}>::A => {leaf} }}</Column>",
+                "Vec<".repeat(n),
+                ">".repeat(n)
+            ),
             _ => unreachable!("{kind}"),
         }
     }
 
     /// Kinds that are markup inside a function body, as a `.rsx` file has
     /// them (all but `context`, which only `rsx!(in context, …)` takes).
-    pub(crate) const KINDS: [&str; 14] = [
+    pub(crate) const KINDS: [&str; 16] = [
         "element",
         "if",
         "else-if",
@@ -829,6 +1018,8 @@ pub(crate) mod tests {
         "spread",
         "not",
         "closures",
+        "angles",
+        "angle-pattern",
     ];
 
     pub(crate) fn deepest(kind: &str) -> usize {
@@ -842,11 +1033,18 @@ pub(crate) mod tests {
             "blocks" | "parens" | "brackets" | "spread" => (MAX_DEPTH - 1) / RUST_GROUP_COST - 1,
             // The column and the `if`/`match`, then `n` brackets.
             "condition" | "pattern" => (MAX_DEPTH - 2) / RUST_GROUP_COST,
-            // Tokens at the `if`'s level (2): `n` of `!`, `c`, and the body.
-            "not" => MAX_DEPTH - 2 + FREE_TOKENS - 2,
+            // Tokens at the `if`'s level (2): `n` of `!`, `c`, and the body,
+            // a group.
+            "not" => MAX_DEPTH - 2 + FREE_TOKENS - 2 - GROUP_COST,
             // The pattern's extent runs to the `=>`: `_ if`, three tokens a
             // closure, and `c`.
             "closures" => (MAX_DEPTH - 2 + FREE_TOKENS - 3) / 3,
+            // At the `if`'s level (2), or the pattern's: `f` or `E`, `::`,
+            // `<`, then `Vec` and `<` a level, and `u8`, while every `<` is
+            // open.
+            "angles" | "angle-pattern" => {
+                (MAX_DEPTH - 2 + FREE_TOKENS - 5 - ANGLE_COST) / (2 + ANGLE_COST)
+            }
             // Kept as written and parsed by rustc: only the whole input's
             // group nesting bounds it.
             "context" => MAX_GROUP_DEPTH,
@@ -927,5 +1125,262 @@ pub(crate) mod tests {
             let error = parse_markup(generic.parse().unwrap()).expect_err("generics need braces");
             assert!(error.to_string().contains("in braces"), "{error}");
         });
+    }
+
+    // U32 re-review 2, R1: what `syn` may read is measured flat, angle
+    // brackets included, and refused before `syn` reads it.
+    #[test]
+    fn rust_too_deep_for_syn_is_refused_before_syn_reads_it() {
+        on_small_stack(|| {
+            let n = 20_000;
+            let read = |tokens: TokenStream| {
+                bounded_syn(tokens, MAX_DEPTH, Span::call_site(), |input| {
+                    input.parse::<syn::ExprPath>().map(drop)
+                })
+            };
+            let turbofish = format!("<u8>::f::<{}u8{}>", "Vec<".repeat(n), ">".repeat(n));
+            let error = read(turbofish.parse().unwrap()).expect_err("too deep for syn");
+            assert!(error.to_string().contains("nested too deeply"), "{error}");
+            let refs = format!("{}u8", "& ".repeat(n));
+            let error = bounded_syn(refs.parse().unwrap(), MAX_DEPTH, Span::call_site(), |input| {
+                input.parse::<syn::Type>().map(drop)
+            })
+            .expect_err("too deep for syn");
+            assert!(error.to_string().contains("nested too deeply"), "{error}");
+            read("<u8>::f::<Vec<u8>>".parse().unwrap()).unwrap();
+            // A closed bracket costs nothing more; a `->` closes no angle
+            // bracket; a `&` costs more only while a run of them lasts.
+            assert_eq!(syn_cost(&"a<b>c".parse().unwrap()), 3 + ANGLE_COST);
+            assert_eq!(syn_cost(&"((a))((b))".parse().unwrap()), 4 + 2 * GROUP_COST);
+            assert_eq!(syn_cost(&"F<fn() -> u8>".parse().unwrap()), 7 + ANGLE_COST + TYPE_COST);
+            assert_eq!(syn_cost(&"a && b && c && d".parse().unwrap()), 6 + 2 * TYPE_COST);
+            assert_eq!(syn_cost(&"& &'a mut u8".parse().unwrap()), 6 + 2 * TYPE_COST);
+        });
+    }
+
+    // U32 re-review 2, R1: whatever `bounded_syn` lets through, `syn` reads
+    // on a small stack: at the edge of the budget in every bracket kind
+    // (groups and `<…>`) and every prefix that `syn` reads as a type.
+    #[test]
+    fn the_most_bounded_syn_allows_of_every_bracket_and_type_fits_a_small_stack() {
+        type Rule = fn(ParseStream<'_>) -> syn::Result<()>;
+        let expr: Rule = |input| input.parse::<Expr>().map(drop);
+        let ty: Rule = |input| input.parse::<syn::Type>().map(drop);
+        let shapes: [(&str, &str, &str, Rule); 14] = [
+            ("(", "x", ")", expr),
+            ("[", "x", "]", expr),
+            ("{", "x", "}", expr),
+            ("f(", "x", ")", expr),
+            ("|a| ", "x", "", expr),
+            ("- ", "x", "", expr),
+            ("& ", "x", "", expr),
+            ("Vec<", "u8", ">", ty),
+            ("[", "u8", "]", ty),
+            ("(", "u8", ",)", ty),
+            ("& ", "u8", "", ty),
+            ("*const ", "u8", "", ty),
+            ("fn() -> ", "u8", "", ty),
+            ("impl Fn() -> ", "u8", "", ty),
+        ];
+        on_small_stack(move || {
+            for (open, middle, close, rule) in shapes {
+                let mut n = 0;
+                loop {
+                    let source = format!("{}{middle}{}", open.repeat(n + 1), close.repeat(n + 1));
+                    let tokens = source.parse().expect("tokenizes");
+                    match bounded_syn(tokens, MAX_DEPTH + FREE_TOKENS, Span::call_site(), rule) {
+                        Ok(()) => n += 1,
+                        Err(error) => {
+                            assert!(
+                                error.to_string().contains("nested too deeply"),
+                                "{open}: {error}"
+                            );
+                            break;
+                        }
+                    }
+                }
+                assert!(n > 0, "`{open}` refused at the first level");
+            }
+        });
+    }
+
+    // U32 re-review 2, R1: turbofish values are kept as written, so any
+    // depth of them parses, lowers, and formats on a small stack.
+    #[test]
+    fn turbofish_values_of_any_depth_are_kept_as_written() {
+        on_small_stack(|| {
+            let n = 20_000;
+            let value = format!("f::<{}u8{}>()", "Vec<".repeat(n), ">".repeat(n));
+            let source = format!("<Label key=\"l\" text={{{value}}} />");
+            let markup = parse_markup(source.parse().unwrap()).unwrap_or_else(|e| panic!("{e}"));
+            lower(&markup).unwrap_or_else(|error| panic!("{error}"));
+            assert!(format_markup(&markup, &source, 0).contains("<Label"));
+        });
+    }
+
+    // U32 re-review 2, R3: a brace value is one expression. A top-level
+    // `;` is refused where it stands; a value with a top-level `,` is
+    // emitted in braces of its own, so that `,` cannot split it into two
+    // arguments or props.
+    #[test]
+    fn a_brace_value_is_exactly_one_expression() {
+        let semi = parse_markup("<Label key=\"l\" text={a; b} />".parse().unwrap())
+            .expect_err("a statement");
+        assert!(semi.to_string().contains("`;` ends a statement"), "{semi}");
+        assert_eq!(semi.span().start().column, 22, "at the `;`");
+        let child = parse_markup("<Column key=\"c\">{a; b}</Column>".parse().unwrap());
+        assert!(child.is_err());
+        for (source, column) in [
+            ("<Label key=\"l\" text={x, y} />", 22),
+            ("<Column key=\"c\">{x, y}</Column>", 18),
+            ("<Label key=\"l\" text=\"t\" on_click={|x| x, secret: 2} />", 39),
+            ("<Label key=\"l\" text=\"t\" on_click={move || x, y} />", 43),
+        ] {
+            let comma = parse_markup(source.parse().unwrap()).expect_err(source);
+            assert!(comma.to_string().contains("would start another"), "{source}: {comma}");
+            assert_eq!(comma.span().start().column, column, "{source}: at the `,`");
+        }
+        // Commas a value holds of its own, and one the flat look cannot
+        // place, which the lowering keeps from splitting the value.
+        for (source, braced) in [
+            ("<Column key=\"c\">{|a, b| a + b}</Column>", "{ | a , b | a + b }"),
+            ("<Label key=\"l\" text={f::<A, B>()} />", "< A , B > () }"),
+            ("<Label key=\"l\" text={a < b, c} />", "{ a < b , c }"),
+        ] {
+            let lowered = lower(&parse_markup(source.parse().unwrap()).unwrap()).unwrap();
+            assert!(lowered.to_string().contains(braced), "{source}: {lowered}");
+        }
+        let plain =
+            lower(&parse_markup("<Label key=\"l\" text={x} />".parse().unwrap()).unwrap()).unwrap();
+        assert!(!plain.to_string().contains("{ x }"), "no braces where none are needed: {plain}");
+    }
+
+    // U32 re-review 2, R4: the context ends at its first `,` outside
+    // brackets; a context with generic arguments says to use parentheses.
+    #[test]
+    fn a_context_with_generic_arguments_is_written_in_parentheses() {
+        let split =
+            parse_markup("in Ctx::<A, B>::get(), <Label key=\"l\" text=\"x\" />".parse().unwrap())
+                .expect_err("split at the generic arguments' `,`");
+        assert!(split.to_string().contains("goes in parentheses"), "{split}");
+        let markup = parse_markup(
+            "in (Ctx::<A, B>::get()), <Label key=\"l\" text=\"x\" />".parse().unwrap(),
+        )
+        .unwrap();
+        assert!(markup.context.is_some());
+    }
+
+    // U32 re-review 2, R1: `syn` reads Rust in this crate only through
+    // `bounded_syn`. Every other line that has `syn` parse something is
+    // listed here with why it cannot recurse past the budget; a new one
+    // fails until it goes through `bounded_syn` or is justified here.
+    #[test]
+    fn every_syn_parse_goes_through_bounded_syn() {
+        const ALLOWED: &[(&str, &str, &str)] = &[
+            ("parse.rs", "Parser::parse2(parser, tokens)", "the gate itself"),
+            (
+                "parse.rs",
+                "markup.parse2(tokens)",
+                "the markup grammar: `shallow` first, then `Mode`",
+            ),
+            ("parse.rs", "parser.parse2(tokens)", "`parse_leading_element`: as `markup.parse2`"),
+            (
+                "parse.rs",
+                "bounded_rust(input, mode, |input| Pat::parse_multi_with_leading_vert(input).map(drop))",
+                "a rule `extent` runs through `bounded_syn`",
+            ),
+            (
+                "parse.rs",
+                "bounded_rust(input, mode, |input| Expr::parse_without_eager_brace(input).map(drop))",
+                "a rule `extent` runs through `bounded_syn`",
+            ),
+            (
+                "parse.rs",
+                "bounded_rust(input, mode, |input| input.parse::<Expr>().map(drop)).map(Expr::Verbatim)",
+                "a rule `extent` runs through `bounded_syn`",
+            ),
+            (
+                "parse.rs",
+                ".call(Path::parse_mod_style)",
+                "a mod-style path has no generics: a loop",
+            ),
+            (
+                "parse.rs",
+                "let path = input.call(Path::parse_mod_style).map_err(|_| input.error(braces))?;",
+                "a mod-style path has no generics: a loop",
+            ),
+            (
+                "parse.rs",
+                "let closing: Path = input.call(Path::parse_mod_style)?;",
+                "a mod-style path has no generics: a loop",
+            ),
+            ("parse.rs", "let attr_name = Ident::parse_any(input).map_err(|error| {", "one token"),
+            ("parse.rs", "AttrValue::Lit(input.parse()?)", "one token"),
+            ("parse.rs", "let lit: Lit = input.parse()?;", "one token"),
+            (
+                "rsx_file.rs",
+                "let scanned = (|input: ParseStream<'_>| self.scan_in(input, context, depth)).parse2(stream);",
+                "the scan: `shallow` first, then its own depth check",
+            ),
+            (
+                "rsx_file.rs",
+                "let qualified = input.parse::<syn::ExprPath>().is_ok_and(|path| path.qself.is_some());",
+                "runs inside `bounded_syn`",
+            ),
+            (
+                "rsx_file.rs",
+                "<syn::Signature as syn::parse::Parse>::parse,",
+                "runs inside `bounded_syn`",
+            ),
+        ];
+        const NEEDLES: &[&str] = &[
+            "parse2",
+            "parse_str",
+            "parse_file",
+            "parse_quote",
+            "parse_macro_input",
+            ".call(",
+            "::parse(",
+            "::parse,",
+            "::parse)",
+            "parse_without_eager_brace",
+            "parse_multi",
+            "parse_any",
+            "parse_mod_style",
+            ".parse::<",
+            ".parse()",
+        ];
+        // Readers of one token or one group's tokens, which recurse not at
+        // all (a group's buffering is bounded by `shallow`).
+        let flat = |line: &str| {
+            line.contains("parse::<Token![")
+                || line.contains("parse::<TokenStream>")
+                || (line.contains(": TokenStream = ") && line.contains(".parse()"))
+        };
+        let sources = [
+            ("ast.rs", include_str!("ast.rs")),
+            ("format.rs", include_str!("format.rs")),
+            ("lib.rs", include_str!("lib.rs")),
+            ("lower.rs", include_str!("lower.rs")),
+            ("parse.rs", include_str!("parse.rs")),
+            ("rsx_file.rs", include_str!("rsx_file.rs")),
+            ("table.rs", include_str!("table.rs")),
+        ];
+        let mut seen = Vec::new();
+        for (file, source) in sources {
+            let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+            for line in code.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
+                if NEEDLES.iter().any(|needle| line.contains(needle)) && !flat(line) {
+                    assert!(
+                        ALLOWED.iter().any(|(at, allowed, _)| *at == file && *allowed == line),
+                        "{file}: `{line}` has `syn` parse Rust directly; go through `bounded_syn`"
+                    );
+                    seen.push((file, line));
+                }
+            }
+        }
+        for (file, line, _) in ALLOWED {
+            assert!(seen.contains(&(file, line)), "{file}: `{line}` is gone; drop it here");
+        }
     }
 }

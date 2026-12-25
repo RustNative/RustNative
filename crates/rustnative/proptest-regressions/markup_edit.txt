@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc d7180b3e3f4d8ddc4fd20ddee98e62c55c655458050701ac87fbd0aafada949a # shrinks to text = "<Column key=\"a\">{\"\"//é", rsx = true, index = 0
+cc 472181a89576ed5bd04448fee25d18eb7b8ef6f5216d72ecfb88c4258360f773 # shrinks to text = "<Label class=\"p-2\u{3000}bg\" />", rsx = true, index = 0

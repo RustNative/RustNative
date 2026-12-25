@@ -25,7 +25,7 @@
 //!   them has no effect to order, and a closure needs the parameter it is
 //!   passed to for its argument types.
 
-use proc_macro2::{Ident, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote, quote_spanned};
 use syn::{Expr, Lit};
 
@@ -276,7 +276,9 @@ fn assemble_element(
         TokenStream::new()
     };
     let spreads = element.spreads.iter().map(|spread| {
-        quote_spanned!(syn::spanned::Spanned::span(spread)=> let #node = (#spread)(#node);)
+        let span = syn::spanned::Spanned::span(spread);
+        let spread = one_value(spread);
+        quote_spanned!(span=> let #node = (#spread)(#node);)
     });
     values.around(quote! {
         {
@@ -389,7 +391,7 @@ impl Values {
             return body;
         }
         let names = self.bound.iter().map(|(name, _)| name);
-        let exprs = self.bound.iter().map(|(_, expr)| expr);
+        let exprs = self.bound.iter().map(|(_, expr)| one_value(expr));
         quote!(match (#(#exprs,)*) { (#(#names,)*) => #body })
     }
 }
@@ -440,8 +442,32 @@ fn value_tokens(value: &AttrValue) -> TokenStream {
     match value {
         AttrValue::Flag => quote!(true),
         AttrValue::Lit(lit) => quote!(#lit),
-        AttrValue::Expr(expr) => quote!(#expr),
+        AttrValue::Expr(expr) => one_value(expr),
     }
+}
+
+/// A braced value as exactly one expression where the expansion splices
+/// it (U32 re-review 2, R3). A value is kept as written, so a top-level
+/// `,` in it (`{|x| x, secret: 2}`) would split it into two arguments,
+/// tuple fields, or props; such a value goes in braces of its own, where
+/// that `,` is rustc's error at the very token, while `|a, b| …` and
+/// `f::<A, B>()` still mean what they say. The braces take the expansion's
+/// hygiene, so rustc does not lint them as unused. (A top-level `;` is
+/// refused by the parser.)
+fn one_value(expr: &Expr) -> TokenStream {
+    let Expr::Verbatim(tokens) = expr else { return quote!(#expr) };
+    let comma = tokens
+        .clone()
+        .into_iter()
+        .any(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','));
+    if !comma {
+        return tokens.clone();
+    }
+    let located =
+        tokens.clone().into_iter().next().map_or_else(Span::call_site, |first| first.span());
+    let mut group = Group::new(Delimiter::Brace, tokens.clone());
+    group.set_span(Span::mixed_site().located_at(located));
+    TokenTree::Group(group).into()
 }
 
 fn lower_children(children: &[Child], context: Option<&Expr>) -> syn::Result<TokenStream> {
@@ -492,6 +518,7 @@ fn push_child(node: &TokenStream) -> TokenStream {
 fn extend_children(expr: &Expr) -> TokenStream {
     let list = hygienic("__children");
     let span = syn::spanned::Spanned::span(expr);
+    let expr = one_value(expr);
     quote_spanned!(span=> ::rustnative_core::IntoChildren::extend_into(#expr, &mut #list);)
 }
 
@@ -603,7 +630,9 @@ fn lower_component(element: &Element, context: Option<&Expr>) -> syn::Result<Tok
     };
     let node = hygienic("__node");
     let spreads = element.spreads.iter().map(|spread| {
-        quote_spanned!(syn::spanned::Spanned::span(spread)=> let #node = (#spread)(#node);)
+        let span = syn::spanned::Spanned::span(spread);
+        let spread = one_value(spread);
+        quote_spanned!(span=> let #node = (#spread)(#node);)
     });
     let call_span: Span = span;
     Ok(values.around(quote_spanned! {call_span=>

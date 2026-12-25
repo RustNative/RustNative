@@ -1,0 +1,5 @@
+error: the braces hold one expression, and this `,` would start another; a tuple goes in parentheses: `{(a, b)}`
+  --> tests/ui/prop_closure_with_a_comma.rs:31:59
+   |
+31 |         rsx! { in context, <Field key="f" on_change={|x| x, secret: 2} /> }
+   |                                                           ^

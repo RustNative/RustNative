@@ -1,0 +1,5 @@
+error: the braces hold one expression, and this `,` would start another; a tuple goes in parentheses: `{(a, b)}`
+ --> tests/ui/brace_value_with_a_comma.rs:5:42
+  |
+5 |     let _ = rsx! { <Label key="l" text={x, y} /> };
+  |                                          ^
