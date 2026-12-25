@@ -38,7 +38,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::core::{IUnknown, Result};
 
 use super::patterns;
-use super::properties::{has_native_proxy, value};
+use super::properties::value;
 use super::target::{Target, invalid_operation};
 
 fn options() -> ProviderOptions {
@@ -51,8 +51,7 @@ fn options() -> ProviderOptions {
 
 fn pattern(target: &Target, id: UIA_PATTERN_ID) -> Result<IUnknown> {
     let resolved = target.resolve()?;
-    let native = has_native_proxy(target, &resolved);
-    if patterns::supports(&resolved, native, id) {
+    if patterns::supports(&resolved, patterns::answered(target, &resolved), id) {
         patterns::provider(*target, id).ok_or_else(windows::core::Error::empty)
     } else {
         // `NULL` is how a provider says "not supported here", letting UI

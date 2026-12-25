@@ -817,7 +817,15 @@ impl WindowRegistry {
             if id == WindowId::PRIMARY {
                 super::app::watch_startup(&window);
             }
+            // GTK focuses a window's first focusable widget when it is
+            // shown; the other backends focus nothing until the first Tab,
+            // so the first Tab lands on the first control everywhere
+            // (U38 re-review 1, R5). Focus the render asked for stays.
+            let requested = gtk::prelude::GtkWindowExt::focus(&window);
             window.present();
+            if requested.is_none() {
+                gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+            }
         }
         Ok(())
     }

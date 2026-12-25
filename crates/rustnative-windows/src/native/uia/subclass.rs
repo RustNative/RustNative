@@ -12,6 +12,20 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{WM_GETOBJECT, WM_NCDESTROY};
 
 use super::super::win32::best_effort;
 
+/// The node kinds whose system control is subclassed to answer
+/// `WM_GETOBJECT` with this crate's provider.
+///
+/// Once a control's window answers, UI Automation stops consulting the
+/// system's own proxy for it, so every pattern that proxy offered must come
+/// from this crate's provider instead (`patterns::promised`; the table test
+/// in `uia_kinds_integration.rs` asks a real client for each). A tab bar is not
+/// answered for: its tabs are items of the system's proxy, which this
+/// provider does not reproduce.
+pub(crate) const fn answers_for(kind: rustnative_core::NodeKind) -> bool {
+    use rustnative_core::NodeKind;
+    matches!(kind, NodeKind::Label | NodeKind::Button | NodeKind::TextInput)
+}
+
 /// This crate's subclass id (any value unique among subclasses on the same
 /// window works; this spells "UIA").
 const SUBCLASS_ID: usize = 0x0055_4941;

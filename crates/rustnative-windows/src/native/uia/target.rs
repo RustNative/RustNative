@@ -14,6 +14,8 @@ use windows::Win32::Foundation::E_FAIL;
 use windows::core::{Error, HRESULT, Result};
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GA_PARENT, GetAncestor, IsWindowVisible};
 
 use super::super::context::with_runtime;
 use super::super::runtime::Runtime;
@@ -21,6 +23,8 @@ use super::super::runtime::Runtime;
 /// `UIA_E_ELEMENTNOTAVAILABLE` (`0x80040201`), as the signed value an
 /// `HRESULT` stores.
 pub(crate) const UIA_E_ELEMENTNOTAVAILABLE: HRESULT = HRESULT(-2_147_220_991);
+/// `UIA_E_ELEMENTNOTENABLED` (`0x80040200`).
+pub(crate) const UIA_E_ELEMENTNOTENABLED: HRESULT = HRESULT(-2_147_220_992);
 /// `UIA_E_INVALIDOPERATION` (`0x80131509`).
 pub(crate) const UIA_E_INVALIDOPERATION: HRESULT = HRESULT(-2_146_233_079);
 
@@ -47,6 +51,8 @@ pub(crate) struct Resolved {
     pub(crate) kind: NodeKind,
     /// Whether the owning node is disabled.
     pub(crate) disabled: bool,
+    /// The owning node's text (a text input's contents).
+    pub(crate) text: Option<String>,
     /// The computed accessible name (see `AccessibilityTree::name_of`).
     pub(crate) name: Option<String>,
     /// For an element: its bounds in screen coordinates.
@@ -80,6 +86,26 @@ impl Target {
         })
     }
 
+    /// [`Self::resolve`], refusing a target a person could not act on now.
+    ///
+    /// Every pattern operation goes through here, so assistive technology
+    /// can do nothing mouse and keyboard cannot: a disabled node, a window
+    /// disabled by itself or an ancestor (an open modal dialog disables its
+    /// owner, and `node.disabled` does not see that), and a hidden window
+    /// are all refused. UI Automation does not filter these for a provider
+    /// (it refuses only a disabled window's Value before asking).
+    pub(crate) fn actionable(&self) -> Result<Resolved> {
+        let resolved = self.resolve()?;
+        let (enabled, visible) = reachable(self.hwnd as HWND);
+        if resolved.disabled || !enabled {
+            return Err(Error::from_hresult(UIA_E_ELEMENTNOTENABLED));
+        }
+        if !visible {
+            return Err(invalid_operation());
+        }
+        Ok(resolved)
+    }
+
     /// [`Self::resolve`], for a caller already holding the runtime.
     pub(crate) fn resolve_in(&self, runtime: &Runtime) -> Option<Resolved> {
         let node = runtime.renderer.snapshot.get(self.node)?;
@@ -88,6 +114,7 @@ impl Target {
                 info: node.accessibility.clone(),
                 kind: node.kind,
                 disabled: node.disabled,
+                text: node.text.clone(),
                 name: runtime.renderer.accessibility.tree().name_of(self.node),
                 screen_bounds: None,
             });
@@ -103,6 +130,7 @@ impl Target {
             info: element.info().clone(),
             kind: node.kind,
             disabled: node.disabled,
+            text: None,
             name: element.info().name_hint().map(ToOwned::to_owned),
             screen_bounds: converted
                 .then(|| Rect::new(origin.x, origin.y, bounds.width, bounds.height)),
@@ -123,6 +151,25 @@ impl Target {
                 Err(Error::from_hresult(E_FAIL))
             }
         })
+    }
+}
+
+/// Whether `hwnd` and every window above it are enabled, and whether it is
+/// shown (`IsWindowVisible` already looks at its ancestors).
+fn reachable(hwnd: HWND) -> (bool, bool) {
+    // SAFETY: `IsWindowVisible`, `IsWindowEnabled` and `GetAncestor` take
+    // any window handle, a destroyed or null one included (answering false
+    // or null), and no pointer arguments.
+    unsafe {
+        let visible = IsWindowVisible(hwnd) != 0;
+        let mut current = hwnd;
+        while !current.is_null() {
+            if IsWindowEnabled(current) == 0 {
+                return (false, visible);
+            }
+            current = GetAncestor(current, GA_PARENT);
+        }
+        (true, visible)
     }
 }
 

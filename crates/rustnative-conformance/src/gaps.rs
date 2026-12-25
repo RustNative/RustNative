@@ -15,8 +15,8 @@ pub enum Kind {
     /// The platform offers no way to drive it from a test: what the
     /// backend's users do there cannot be reproduced by a harness.
     Platform,
-    /// The harness could drive it and does not yet: work owed, counted by
-    /// [`UNWRITTEN`] so the number can only fall.
+    /// The harness could drive it and does not yet: work owed, with a line
+    /// in OWED.md saying what the driver needs.
     Unwritten,
 }
 
@@ -33,12 +33,11 @@ pub struct Gap {
     pub reason: &'static str,
 }
 
-/// How many gaps are [`Kind::Unwritten`]: `tests/divergences.rs` fails when
-/// the table holds a different number, so closing one lowers this and
-/// opening one is a visible change to it (U38 fix round 1).
-pub const UNWRITTEN: usize = 4;
-
 /// Every declared gap, by backend and then suite.
+///
+/// `tests/divergences.rs` pins the whole table, kinds included, so a new
+/// gap of either kind, or a row moved from one kind to the other, is a
+/// visible change to that test (U38 re-review 1, R2).
 pub const GAPS: &[Gap] = &[
     Gap {
         backend: "android",
@@ -48,9 +47,27 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "android",
+        suite: "a_drag_reports_its_movement",
+        kind: Kind::Unwritten,
+        reason: "the driver must enter through RnPointer: a mouse MotionEvent (SOURCE_MOUSE) dispatched to the activity's window, not the pointer route below it; unverified until a device run",
+    },
+    Gap {
+        backend: "android",
+        suite: "a_lifecycle_change_reaches_the_root",
+        kind: Kind::Unwritten,
+        reason: "the driver must enter through RnActivity's onPause and onResume, which only the system calls; it needs the activity paused and resumed from outside (`am` from the device-test host)",
+    },
+    Gap {
+        backend: "android",
         suite: "a_resize_reaches_the_window_width",
-        kind: Kind::Platform,
-        reason: "an activity's window takes the size the system gives it; only the system's multi-window mode resizes it",
+        kind: Kind::Unwritten,
+        reason: "RnLayout.onSizeChanged reports every size change, so laying the root out at another size, or rotating the activity, drives it; the driver is not written",
+    },
+    Gap {
+        backend: "android",
+        suite: "hovering_enters_the_node",
+        kind: Kind::Unwritten,
+        reason: "the driver must enter through RnPointer: an ACTION_HOVER_MOVE MotionEvent (SOURCE_MOUSE) through dispatchGenericMotionEvent, not the pointer route below it; unverified until a device run",
     },
     Gap {
         backend: "linux",
@@ -60,21 +77,21 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "linux",
+        suite: "a_lifecycle_change_reaches_the_root",
+        kind: Kind::Unwritten,
+        reason: "logind's PrepareForSleep arrives on the system bus; the driver must emit it there (a private system bus with a logind stand-in), not call the handler below it",
+    },
+    Gap {
+        backend: "linux",
         suite: "a_paste_inserts_into_the_field",
         kind: Kind::Unwritten,
-        reason: "a paste reads the display's clipboard, which under WSLg is the Windows session's; it needs the private X server (RUSTNATIVE_PRIVATE_X) as a condition the gap table can express",
+        reason: "the suites run on the private X server, whose clipboard the test can own; the driver must own the CLIPBOARD selection and send Ctrl+V through XTest, and is not written",
     },
     Gap {
         backend: "linux",
         suite: "a_resize_reaches_the_window_width",
         kind: Kind::Unwritten,
-        reason: "GTK 4 has no call to resize a mapped window; it needs the X server driven directly (xdotool under the private X server), as a condition the gap table can express",
-    },
-    Gap {
-        backend: "terminal",
-        suite: "a_close_request_reaches_the_root",
-        kind: Kind::Platform,
-        reason: "a terminal window's close button hangs up the session (SIGHUP), which ends the process rather than asking",
+        reason: "GTK 4 has no call to resize a mapped window; the driver must resize the X window itself (xdotool windowsize on the private X server), and is not written",
     },
     Gap {
         backend: "terminal",
@@ -91,8 +108,8 @@ pub const GAPS: &[Gap] = &[
     Gap {
         backend: "windows",
         suite: "a_composition_commits_into_the_field",
-        kind: Kind::Platform,
-        reason: "an IME composition needs an installed input method, which the test machine need not have; WM_IME_COMPOSITION carries no text of its own",
+        kind: Kind::Unwritten,
+        reason: "an IME composition needs an input method installed for the test (a text-services test IME); WM_IME_COMPOSITION carries no text of its own",
     },
     Gap {
         backend: "windows",
@@ -103,8 +120,8 @@ pub const GAPS: &[Gap] = &[
     Gap {
         backend: "windows",
         suite: "hovering_enters_the_node",
-        kind: Kind::Platform,
-        reason: "Windows decides hover from where the real cursor is (WM_MOUSELEAVE tracking), which an unattended test does not own; native_pointer_hover_follows_the_real_cursor covers it on an interactive desktop",
+        kind: Kind::Unwritten,
+        reason: "Windows decides hover from where the real cursor is (WM_MOUSELEAVE tracking); a driver must move it with SendInput, which needs an interactive desktop the test owns; native_pointer_hover_follows_the_real_cursor covers it there",
     },
 ];
 

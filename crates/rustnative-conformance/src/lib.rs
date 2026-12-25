@@ -49,7 +49,8 @@
 //!   while its gap is still listed fails too, so remove the row when you
 //!   implement the method. A gap names its [`gaps::Kind`]: `Platform` when
 //!   no test can drive the input there, `Unwritten` when the driver could
-//!   and does not yet (counted by [`gaps::UNWRITTEN`]).
+//!   and does not yet. `tests/divergences.rs` pins the whole table, so a
+//!   new gap of either kind is a visible change.
 //! - **Each suite runs its script exactly once.** `ConformanceHost::run`
 //!   must call the script it is given once; a host that skips it, or runs
 //!   it twice, fails every suite.

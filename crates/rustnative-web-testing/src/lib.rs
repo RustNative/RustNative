@@ -1418,9 +1418,35 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Browser, StaticServer, best_effort, browser_in, deadline_after, hard_limit, node_in,
-        push_bounded,
+        Browser, Reaper, StaticServer, best_effort, browser_in, deadline_after, hard_limit,
+        node_in, push_bounded,
     };
+
+    /// Dropping the guard that owns a spawned browser kills the process and
+    /// reaps it, on whatever path the launch left by (U38 re-review 1).
+    #[test]
+    fn dropping_the_reaper_kills_and_reaps_its_process() {
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("ping");
+            command.args(["-n", "60", "127.0.0.1"]);
+            command
+        } else {
+            let mut command = std::process::Command::new("sleep");
+            command.arg("60");
+            command
+        };
+        let child = command
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("a long-running process to own");
+        let held = std::sync::Arc::new(std::sync::Mutex::new(child));
+        let watched = std::sync::Arc::clone(&held);
+        let started = std::time::Instant::now();
+        drop(Reaper(held));
+        let status = watched.lock().expect("the child").try_wait().expect("the child's status");
+        assert!(status.is_some(), "the dropped guard left the process running");
+        assert!(started.elapsed() < Duration::from_secs(30), "the guard waited for it to end");
+    }
 
     /// What the server answers to `request`, up to its status line.
     fn status_for(request: &[u8]) -> String {

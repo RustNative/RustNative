@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use rustnative_conformance::gaps::{GAPS, Kind, UNWRITTEN};
+use rustnative_conformance::gaps::{GAPS, Kind};
 use rustnative_conformance::suites;
 
 const BACKENDS: &[&str] = &["android", "headless", "linux", "terminal", "windows"];
@@ -74,14 +74,31 @@ fn every_gap_names_a_backend_and_a_suite_that_exist() {
     assert_eq!(keys.len(), GAPS.len(), "a gap is listed once");
 }
 
-// U38 fix round 1 (review H1): the gaps a harness could close are counted,
-// so the count is lowered as each closes and cannot rise unnoticed.
+// U38 re-review 1, R2: the whole table is pinned, kinds included, so a new
+// gap passes neither by calling itself `Platform` nor by moving a row there.
 #[test]
-fn the_unwritten_gaps_are_counted() {
-    let unwritten = GAPS.iter().filter(|gap| gap.kind == Kind::Unwritten).count();
+fn the_gaps_are_exactly_these() {
+    let declared: Vec<(&str, &str, Kind)> =
+        GAPS.iter().map(|gap| (gap.backend, gap.suite, gap.kind)).collect();
+    let pinned = [
+        ("android", "a_close_request_reaches_the_root", Kind::Platform),
+        ("android", "a_drag_reports_its_movement", Kind::Unwritten),
+        ("android", "a_lifecycle_change_reaches_the_root", Kind::Unwritten),
+        ("android", "a_resize_reaches_the_window_width", Kind::Unwritten),
+        ("android", "hovering_enters_the_node", Kind::Unwritten),
+        ("linux", "a_composition_commits_into_the_field", Kind::Unwritten),
+        ("linux", "a_lifecycle_change_reaches_the_root", Kind::Unwritten),
+        ("linux", "a_paste_inserts_into_the_field", Kind::Unwritten),
+        ("linux", "a_resize_reaches_the_window_width", Kind::Unwritten),
+        ("terminal", "a_composition_commits_into_the_field", Kind::Platform),
+        ("terminal", "an_accessibility_invoke_reaches_the_node", Kind::Platform),
+        ("windows", "a_composition_commits_into_the_field", Kind::Unwritten),
+        ("windows", "a_paste_inserts_into_the_field", Kind::Unwritten),
+        ("windows", "hovering_enters_the_node", Kind::Unwritten),
+    ];
     assert_eq!(
-        unwritten, UNWRITTEN,
-        "gaps::UNWRITTEN records {UNWRITTEN} gaps a harness could close, and the table holds \
-         {unwritten}: lower the record when one closes; a new one is owed work, in OWED.md"
+        declared, pinned,
+        "gaps::GAPS changed: closing a gap removes its row here; a new one (either kind) is \
+         added here on purpose, and an unwritten one is owed work, in OWED.md"
     );
 }

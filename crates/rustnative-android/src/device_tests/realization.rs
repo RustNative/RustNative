@@ -9,8 +9,8 @@ use std::time::Duration;
 use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
 use rustnative_core::{
     AccessibleAction, Alignment, Application, CalendarDate, ColumnStyle, Component,
-    ComponentContext, Event, KeyCode, KeyModifiers, LayoutStyle, Lifecycle, Node, NodeId, Overflow,
-    Size, SizeMode, Window, WindowId,
+    ComponentContext, Event, KeyCode, KeyModifiers, LayoutStyle, Node, NodeId, Overflow, Size,
+    SizeMode, Window, WindowId,
 };
 
 use super::harness::{Harness, Instrumentation, java, on_main};
@@ -673,41 +673,9 @@ impl Driver for AndroidDriver<'_> {
         Ok(None)
     }
 
-    // What `Activity.onPause` and `onResume` report to the backend
-    // (`RnActivity`'s `nativeLifecycle`), on the primary window.
-    fn lifecycle(&mut self, lifecycle: Lifecycle) -> Result<(), Unsupported> {
-        let what = match lifecycle {
-            Lifecycle::Suspending => crate::protocol::LC_PAUSE,
-            Lifecycle::Resuming => crate::protocol::LC_RESUME,
-            _ => return Err(Unsupported),
-        };
-        crate::backend::post(crate::backend::Work::Lifecycle(WindowId::PRIMARY, what, 0));
-        self.harness.pump();
-        Ok(())
-    }
-
-    // Pointer frames enter where the root layout hands every MotionEvent to
-    // the backend (`RnLayout.dispatchTouchEvent` → `RnPointer.offer` →
-    // `nativePointer`), as a mouse (`TOOL_TYPE_MOUSE`), in root pixels.
-    fn hover(&mut self, key: &str) -> Result<(), Unsupported> {
-        let (x, y) = self.origin(key);
-        let at = |offset: f32| (x + offset, y + offset);
-        self.pointer(ACTION_HOVER_ENTER, at(10.0), 0);
-        self.pointer(ACTION_HOVER_MOVE, at(12.0), 0);
-        Ok(())
-    }
-
-    fn drag(&mut self, key: &str, dx: i32, dy: i32) -> Result<(), Unsupported> {
-        let (x, y) = self.origin(key);
-        let density = self.harness.density();
-        #[expect(clippy::cast_precision_loss, reason = "a drag of a few hundred pixels")]
-        let (to_x, to_y) = (x + 10.0 + dx as f32 * density, y + 10.0 + dy as f32 * density);
-        self.pointer(ACTION_HOVER_MOVE, (x + 10.0, y + 10.0), 0);
-        self.pointer(ACTION_DOWN, (x + 10.0, y + 10.0), BUTTON_PRIMARY);
-        self.pointer(ACTION_MOVE, (to_x, to_y), BUTTON_PRIMARY);
-        self.pointer(ACTION_UP, (to_x, to_y), 0);
-        Ok(())
-    }
+    // Lifecycle, hover and drag are declared gaps (U38 re-review 1, R4): a
+    // driver must enter through `RnActivity` and `RnPointer`, as the
+    // system's own calls do, not through the backend entry points below them.
 
     // An input method composes through the field's own InputConnection
     // (`onCreateInputConnection`), the object the system's keyboard holds.
@@ -812,56 +780,8 @@ const META_ALT_ON: i32 = 0x2;
 const META_CTRL_ON: i32 = 0x1000;
 const FOCUS_BACKWARD: i32 = 1;
 const FOCUS_FORWARD: i32 = 2;
-const ACTION_DOWN: i32 = 0;
-const ACTION_UP: i32 = 1;
-const ACTION_MOVE: i32 = 2;
-const ACTION_HOVER_MOVE: i32 = 7;
-const ACTION_HOVER_ENTER: i32 = 9;
-const TOOL_TYPE_MOUSE: i32 = 3;
-const BUTTON_PRIMARY: i32 = 1;
 
 impl AndroidDriver<'_> {
-    /// Where `key`'s view starts, in its root's pixels: its offsets in each
-    /// parent up to the root, less what each parent scrolled.
-    fn origin(&self, key: &str) -> (f32, f32) {
-        let root = self.harness.root().expect("the window has a root");
-        let int = |view: &JavaRef, method: &str| {
-            crate::jni_host::call(view, method, "()I", &[]).map_or(0, Ret::int)
-        };
-        let (mut x, mut y) = (0, 0);
-        let mut view = self.harness.expect(key);
-        while !same(&view, &root) {
-            x += int(&view, "getLeft");
-            y += int(&view, "getTop");
-            let Some(parent) = call_obj(&view, "getParent", "()Landroid/view/ViewParent;", &[])
-            else {
-                panic!("`{key}` is not inside the root");
-            };
-            x -= int(&parent, "getScrollX");
-            y -= int(&parent, "getScrollY");
-            view = parent;
-        }
-        #[expect(clippy::cast_precision_loss, reason = "a screen's pixels")]
-        (x as f32, y as f32)
-    }
-
-    fn pointer(&self, action: i32, (x, y): (f32, f32), buttons: i32) {
-        let frame = crate::input::PointerFrame {
-            action,
-            action_index: 0,
-            ids: vec![0],
-            tools: vec![TOOL_TYPE_MOUSE],
-            values: vec![x, y, 0.5, 0.0, 0.0, 0.0, 0.0],
-            buttons,
-            meta: 0,
-            time: 0,
-        };
-        crate::backend::answer(WindowId::PRIMARY, |registry| {
-            crate::input::pointer(registry, WindowId::PRIMARY, &frame)
-        });
-        self.harness.pump();
-    }
-
     /// Focuses the text field `key` with the caret after its text.
     fn at_end(&self, key: &str) -> JavaRef {
         let field = self.harness.expect(key);

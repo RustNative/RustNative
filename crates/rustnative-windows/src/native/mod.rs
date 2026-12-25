@@ -77,6 +77,8 @@ mod test_support;
 pub(crate) mod uia;
 #[cfg(test)]
 mod uia_integration;
+#[cfg(test)]
+mod uia_kinds_integration;
 mod user_data;
 pub(crate) mod util;
 mod virtual_list;

@@ -99,3 +99,30 @@ fn every_suite_all_runs_is_named_in_order() {
         body.lines().filter_map(|line| line.trim().strip_suffix("(host);")).collect();
     assert_eq!(called, suites::NAMES, "`suites::all` and `suites::NAMES` differ");
 }
+
+/// Every public function that takes a conformance host, in `suites.rs` and
+/// `suites/input.rs`, is a suite `NAMES` lists, so none can be defined and
+/// then run nowhere (U38 re-review 1, R6).
+#[test]
+fn every_suite_defined_is_named() {
+    let mut defined: Vec<String> =
+        [include_str!("../src/suites.rs"), include_str!("../src/suites/input.rs")]
+            .iter()
+            .flat_map(|source| source.split("pub fn ").skip(1))
+            .filter_map(|rest| {
+                let (name, after) = rest.split_once('(')?;
+                after
+                    .trim_start()
+                    .starts_with("host: &mut impl ConformanceHost")
+                    .then(|| name.to_owned())
+            })
+            .filter(|name| name != "all")
+            .collect();
+    defined.sort();
+    let mut named: Vec<String> = suites::NAMES.iter().map(|name| (*name).to_owned()).collect();
+    named.sort();
+    assert_eq!(
+        defined, named,
+        "a suite is defined but not in `suites::NAMES` (and `all`), or the reverse"
+    );
+}

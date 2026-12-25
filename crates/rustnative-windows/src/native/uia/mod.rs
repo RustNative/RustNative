@@ -48,13 +48,20 @@ mod provider;
 pub(crate) mod subclass;
 mod target;
 
+#[cfg(test)]
+pub(crate) use patterns::promised;
+#[cfg(test)]
+pub(crate) use target::{
+    UIA_E_ELEMENTNOTAVAILABLE, UIA_E_ELEMENTNOTENABLED, UIA_E_INVALIDOPERATION,
+};
+
 use std::collections::{HashMap, HashSet};
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityTree, AccessibleValue, LiveRegion, NodeId, NodeKind, Point,
     TreeDiff, TreeSnapshot, VirtualElement,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{E_INVALIDARG, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderFragment, IRawElementProviderFragmentRoot, IRawElementProviderSimple,
@@ -625,7 +632,13 @@ pub(crate) fn raise(ready: Vec<Ready>) {
                         0,
                     )
                 }
-                ReadyKind::Disconnect => UiaDisconnectProvider(&provider),
+                // A node's provider has no runtime id of its own (UI
+                // Automation derives it from the node's window), so it cannot
+                // be looked up to disconnect and UI Automation answers
+                // E_INVALIDARG; it drops the provider with its window. Found
+                // by U38 re-review 1: a button its own Invoke removed.
+                ReadyKind::Disconnect => UiaDisconnectProvider(&provider)
+                    .or_else(|e| if e.code() == E_INVALIDARG { Ok(()) } else { Err(e) }),
             }
         };
         best_effort(

@@ -2,25 +2,24 @@
 //! the shared suites from `rustnative-conformance`, run through the GTK
 //! harness.
 //!
-//! Input enters where GDK's own events enter the backend, as in
-//! `input_integration.rs`: keys through the shortcut entry point and then
-//! to the focused node, Tab through GTK's own focus traversal (what its Tab
-//! binding calls), pointer samples through the window's pointer route, and
-//! Invoke through AT-SPI from another connection, as a screen reader
-//! performs it (`accessibility_integration.rs`).
+//! Input enters through the platform's own event path (U38 re-review 1,
+//! R4): keys and the pointer are real X events sent with XTest (`xdotool`)
+//! on the private X server (`tools/linux-session.sh xvfb`), so they reach
+//! the window's key and pointer controllers exactly as a person's do; the
+//! close is GTK's own (`close-request`); Invoke goes through AT-SPI from
+//! another connection, as a screen reader performs it
+//! (`accessibility_integration.rs`). What cannot enter that way stays a
+//! declared gap (`rustnative_conformance::gaps`).
 
 use std::time::Duration;
 
 use gtk::prelude::*;
 use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
 use rustnative_core::{
-    AccessibleAction, Application, Component, KeyCode, KeyModifiers, Lifecycle, PointerButton,
-    PointerButtons, PointerKind, PointerPhase, Window, WindowId,
+    AccessibleAction, Application, Component, KeyCode, KeyModifiers, Window, WindowId,
 };
 
 use super::atspi_reader::{self, Answer, Request};
-use super::backend::{Work, answer, post};
-use super::input::pointer::{MOUSE, Raw};
 use super::testing::{Harness, on_gtk, pump_for};
 
 /// The GTK harness as a conformance host.
@@ -28,8 +27,6 @@ struct LinuxHost;
 
 struct LinuxDriver<'a> {
     harness: &'a Harness,
-    /// Whether the window has been presented for keyboard traversal yet.
-    presented: bool,
 }
 
 impl Driver for LinuxDriver<'_> {
@@ -41,6 +38,8 @@ impl Driver for LinuxDriver<'_> {
         // One insertion per character at the caret, as keystrokes arrive:
         // GTK's entry inserts it and emits `changed`, as for a keystroke.
         let entry = self.harness.expect_as::<gtk::Entry>(key);
+        // Typing goes to the field that has the keyboard.
+        entry.grab_focus();
         for character in text.chars() {
             let mut position = entry.position();
             entry.insert_text(&character.to_string(), &mut position);
@@ -79,42 +78,29 @@ impl Driver for LinuxDriver<'_> {
         })
     }
 
-    // U38 fix round 1 (review H1): the drivers below reuse the input and
-    // accessibility tests' entry points.
-
     fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
-        let window = self.harness.gtk_window(WindowId::PRIMARY).ok_or(Unsupported)?;
-        if key == KeyCode::Tab {
-            if !self.presented {
-                // GTK gives a presented window an initial focus (its first
-                // focusable widget); the suites start from no focus, as the
-                // other hosts do, so the first Tab lands on the first control.
-                window.present();
-                self.harness.pump();
-                gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
-                self.presented = true;
-            }
-            let direction = if modifiers.shift {
-                gtk::DirectionType::TabBackward
-            } else {
-                gtk::DirectionType::TabForward
-            };
-            window.child_focus(direction);
-            self.harness.pump();
-            return Ok(());
-        }
-        // GDK reports a letter with Ctrl held as its upper-case key.
-        let key = match key {
-            KeyCode::Character(character) => KeyCode::Character(character.to_ascii_uppercase()),
-            other => other,
+        let name = match key {
+            KeyCode::Tab => "Tab".to_owned(),
+            KeyCode::Enter => "Return".to_owned(),
+            KeyCode::Escape => "Escape".to_owned(),
+            KeyCode::Character(character) => character.to_ascii_lowercase().to_string(),
+            _ => return Err(Unsupported),
         };
-        let taken = answer(WindowId::PRIMARY, |registry| {
-            registry.shortcut(WindowId::PRIMARY, key, modifiers)
-        });
-        if taken != Some(true) {
-            post(Work::Key { window: WindowId::PRIMARY, key, modifiers, pressed: true });
+        let mut chord = String::new();
+        for (held, prefix) in [
+            (modifiers.ctrl, "ctrl+"),
+            (modifiers.shift, "shift+"),
+            (modifiers.alt, "alt+"),
+            (modifiers.meta, "super+"),
+        ] {
+            if held {
+                chord.push_str(prefix);
+            }
         }
-        self.harness.pump();
+        chord.push_str(&name);
+        self.keyboard_to_window();
+        xdotool(&["key", &chord]);
+        self.settle();
         Ok(())
     }
 
@@ -140,17 +126,6 @@ impl Driver for LinuxDriver<'_> {
         Ok(None)
     }
 
-    // logind's `PrepareForSleep` enters the backend through
-    // `lifecycle::report`, which this calls as the signal handler does.
-    fn lifecycle(&mut self, lifecycle: Lifecycle) -> Result<(), Unsupported> {
-        if !matches!(lifecycle, Lifecycle::Suspending | Lifecycle::Resuming) {
-            return Err(Unsupported);
-        }
-        super::lifecycle::report(lifecycle);
-        self.harness.pump();
-        Ok(())
-    }
-
     // GTK's own close: the window emits `close-request`, as for its close
     // button.
     fn request_close(&mut self) -> Result<(), Unsupported> {
@@ -160,31 +135,20 @@ impl Driver for LinuxDriver<'_> {
     }
 
     fn hover(&mut self, key: &str) -> Result<(), Unsupported> {
-        let (x, y) = self.origin(key);
-        self.route(sample(PointerPhase::Move, x + 10.0, y + 10.0, None, PointerButtons::none()));
+        let (x, y) = self.at(key, 10.0, 10.0);
+        self.pointer_to(1.0, 1.0);
+        self.pointer_to(x, y);
         Ok(())
     }
 
     fn drag(&mut self, key: &str, dx: i32, dy: i32) -> Result<(), Unsupported> {
-        let (x, y) = self.origin(key);
-        let (to_x, to_y) = (x + 10.0 + f64::from(dx), y + 10.0 + f64::from(dy));
-        let primary = PointerButtons::none().with(PointerButton::Primary);
-        self.route(sample(PointerPhase::Move, x + 10.0, y + 10.0, None, PointerButtons::none()));
-        self.route(sample(
-            PointerPhase::Down,
-            x + 10.0,
-            y + 10.0,
-            Some(PointerButton::Primary),
-            primary,
-        ));
-        self.route(sample(PointerPhase::Move, to_x, to_y, None, primary));
-        self.route(sample(
-            PointerPhase::Up,
-            to_x,
-            to_y,
-            Some(PointerButton::Primary),
-            PointerButtons::none(),
-        ));
+        let (x, y) = self.at(key, 10.0, 10.0);
+        self.pointer_to(x, y);
+        xdotool(&["mousedown", "1"]);
+        self.settle();
+        self.pointer_to(x + f64::from(dx), y + f64::from(dy));
+        xdotool(&["mouseup", "1"]);
+        self.settle();
         Ok(())
     }
 
@@ -234,45 +198,58 @@ impl Driver for LinuxDriver<'_> {
 }
 
 impl LinuxDriver<'_> {
-    /// Where `key`'s widget starts, in the window root's coordinates.
-    fn origin(&self, key: &str) -> (f64, f64) {
-        let widget = self.harness.expect(key);
-        let root = self
-            .harness
-            .with_registry(|registry| registry.windows[&WindowId::PRIMARY].root.clone());
-        let point = widget
-            .compute_point(&root, &gtk::graphene::Point::new(0.0, 0.0))
-            .unwrap_or_else(|| panic!("`{key}` is in the window's tree"));
-        (f64::from(point.x()), f64::from(point.y()))
+    fn window(&self) -> gtk::Window {
+        self.harness.gtk_window(WindowId::PRIMARY).expect("the primary window")
     }
 
-    fn route(&self, raw: Raw) {
-        answer(WindowId::PRIMARY, |registry| registry.pointer(WindowId::PRIMARY, raw));
+    /// The window's X window id.
+    fn xid(&self) -> String {
+        let surface = self.window().surface().and_downcast::<gdk4_x11::X11Surface>();
+        surface.expect("an X11 surface (the private X server)").xid().to_string()
+    }
+
+    /// A point `dx`, `dy` inside `key`'s widget, in the X window's
+    /// coordinates (past any client-side decoration).
+    fn at(&self, key: &str, dx: f32, dy: f32) -> (f64, f64) {
+        let window = self.window();
+        let point = self
+            .harness
+            .expect(key)
+            .compute_point(&window, &gtk::graphene::Point::new(dx, dy))
+            .unwrap_or_else(|| panic!("`{key}` is in the window's tree"));
+        let (left, top) = window.surface_transform();
+        (f64::from(point.x()) + left, f64::from(point.y()) + top)
+    }
+
+    /// Moves the real pointer to (`x`, `y`) in the window.
+    fn pointer_to(&self, x: f64, y: f64) {
+        #[allow(clippy::cast_possible_truncation, reason = "a pixel inside the window")]
+        let (x, y) = (x.round() as i32, y.round() as i32);
+        xdotool(&["mousemove", "--window", &self.xid(), &x.to_string(), &y.to_string()]);
+        self.settle();
+    }
+
+    /// With no window manager, X keyboard focus follows the pointer: put it
+    /// over the window (on its edge, clear of the controls).
+    fn keyboard_to_window(&self) {
+        self.window().present();
+        self.pointer_to(1.0, 1.0);
+    }
+
+    /// Lets the X server deliver what was sent and the backend handle it.
+    fn settle(&self) {
+        pump_for(Duration::from_millis(100));
         self.harness.pump();
     }
 }
 
-fn sample(
-    phase: PointerPhase,
-    x: f64,
-    y: f64,
-    button: Option<PointerButton>,
-    buttons: PointerButtons,
-) -> Raw {
-    Raw::Sample {
-        phase,
-        pointer: MOUSE,
-        sequence: None,
-        kind: PointerKind::Mouse,
-        x,
-        y,
-        button,
-        buttons,
-        modifiers: KeyModifiers::default(),
-        pressure: None,
-        tilt: None,
-        rotation: None,
-    }
+/// Runs `xdotool` with `args` (XTest input on the private X server).
+fn xdotool(args: &[&str]) {
+    let status = std::process::Command::new("xdotool").args(args).status();
+    assert!(
+        status.is_ok_and(|status| status.success()),
+        "xdotool {args:?} (tools/linux-session.sh installs it)"
+    );
 }
 
 impl ConformanceHost for LinuxHost {
@@ -289,11 +266,18 @@ impl ConformanceHost for LinuxHost {
         // SAFETY: `application` is declared before the harness and outlives
         // it.
         let harness = unsafe { Harness::attach(&mut application) };
-        script(&mut LinuxDriver { harness: &harness, presented: false });
+        script(&mut LinuxDriver { harness: &harness });
     }
 }
 
 #[test]
 fn the_shared_guarantee_suites_hold_on_linux() {
+    if std::env::var("RUSTNATIVE_PRIVATE_X").as_deref() != Ok("1") {
+        crate::skip::skip(
+            "the drivers send real input through XTest, on a private X server \
+             (tools/linux-session.sh xvfb)",
+        );
+        return;
+    }
     on_gtk(|| rustnative_conformance::suites::all(&mut LinuxHost));
 }

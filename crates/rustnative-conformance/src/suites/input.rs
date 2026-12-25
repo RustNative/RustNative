@@ -195,7 +195,13 @@ pub fn a_shortcut_reaches_its_command_before_the_focused_field(host: &mut impl C
         let events = probe.events();
         assert!(events.contains(&"command".to_owned()), "{name}: Ctrl+S ran Save: {events:?}");
         assert_eq!(texts(probe), ["text:x"], "{name}: the field did not take the key: {events:?}");
-        assert!(!events.contains(&"key:s".to_owned()), "{name}: no key reached the field");
+        // Backends report a letter key as its upper case (`KeyCode::Character('S')`),
+        // so the check takes either case (U38 re-review 1: a lower-case-only
+        // check let a key that went on to the field pass on Linux).
+        assert!(
+            !events.iter().any(|event| event.eq_ignore_ascii_case("key:s")),
+            "{name}: no key reached the field: {events:?}"
+        );
         Ok(())
     });
 }

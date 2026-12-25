@@ -22,23 +22,29 @@ stay listed. The headless reference has no gaps.
 
 A gap is one of two kinds. **platform**: the platform gives a test no way
 to drive the category, so no harness can close it. **unwritten**: the
-harness could drive it and does not yet; that is owed work, and
-`gaps::UNWRITTEN` records how many there are, so the count can only be
-lowered.
+harness could drive it and does not yet; that is owed work, with a line in
+OWED.md. `tests/divergences.rs` pins the whole table, kinds included, so a
+new gap of either kind is a visible change. A driver enters through the
+platform's own event path (a key through the window's key controller, a
+pointer through the toolkit's pointer events); where it cannot, the gap
+stays declared rather than the driver calling the backend below that path.
 
 | Backend | Suite | Kind | Why, and what closes it |
 | --- | --- | --- | --- |
 | android | `a_close_request_reaches_the_root` | platform | Android does not ask an activity before it finishes; the system's back is the navigation command (`BACK`), not a close request |
-| android | `a_resize_reaches_the_window_width` | platform | an activity's window takes the size the system gives it; only the system's multi-window mode resizes it |
+| android | `a_drag_reports_its_movement` | unwritten | the driver must enter through RnPointer: a mouse MotionEvent (SOURCE_MOUSE) dispatched to the activity's window, not the pointer route below it; unverified until a device run |
+| android | `a_lifecycle_change_reaches_the_root` | unwritten | the driver must enter through RnActivity's onPause and onResume, which only the system calls; it needs the activity paused and resumed from outside (`am` from the device-test host) |
+| android | `a_resize_reaches_the_window_width` | unwritten | RnLayout.onSizeChanged reports every size change, so laying the root out at another size, or rotating the activity, drives it; the driver is not written |
+| android | `hovering_enters_the_node` | unwritten | the driver must enter through RnPointer: an ACTION_HOVER_MOVE MotionEvent (SOURCE_MOUSE) through dispatchGenericMotionEvent, not the pointer route below it; unverified until a device run |
 | linux | `a_composition_commits_into_the_field` | unwritten | the field is a GtkEntry, whose input-method context is private to its GtkText; driving it needs a test input-method module loaded through GTK_IM_MODULE |
-| linux | `a_paste_inserts_into_the_field` | unwritten | a paste reads the display's clipboard, which under WSLg is the Windows session's; it needs the private X server (RUSTNATIVE_PRIVATE_X) as a condition the gap table can express |
-| linux | `a_resize_reaches_the_window_width` | unwritten | GTK 4 has no call to resize a mapped window; it needs the X server driven directly (xdotool under the private X server), as a condition the gap table can express |
-| terminal | `a_close_request_reaches_the_root` | platform | a terminal window's close button hangs up the session (SIGHUP), which ends the process rather than asking |
+| linux | `a_lifecycle_change_reaches_the_root` | unwritten | logind's PrepareForSleep arrives on the system bus; the driver must emit it there (a private system bus with a logind stand-in), not call the handler below it |
+| linux | `a_paste_inserts_into_the_field` | unwritten | the suites run on the private X server, whose clipboard the test can own; the driver must own the CLIPBOARD selection and send Ctrl+V through XTest, and is not written |
+| linux | `a_resize_reaches_the_window_width` | unwritten | GTK 4 has no call to resize a mapped window; the driver must resize the X window itself (xdotool windowsize on the private X server), and is not written |
 | terminal | `a_composition_commits_into_the_field` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `an_accessibility_invoke_reaches_the_node` | platform | a terminal exposes no accessibility tree to assistive technology |
-| windows | `a_composition_commits_into_the_field` | platform | an IME composition needs an installed input method, which the test machine need not have; WM_IME_COMPOSITION carries no text of its own |
+| windows | `a_composition_commits_into_the_field` | unwritten | an IME composition needs an input method installed for the test (a text-services test IME); WM_IME_COMPOSITION carries no text of its own |
 | windows | `a_paste_inserts_into_the_field` | unwritten | WM_PASTE reads the system clipboard, which is the session's; the harness must save every format on it and put them back, or own a clipboard of its own |
-| windows | `hovering_enters_the_node` | platform | Windows decides hover from where the real cursor is (WM_MOUSELEAVE tracking), which an unattended test does not own; native_pointer_hover_follows_the_real_cursor covers it on an interactive desktop |
+| windows | `hovering_enters_the_node` | unwritten | Windows decides hover from where the real cursor is (WM_MOUSELEAVE tracking); a driver must move it with SendInput, which needs an interactive desktop the test owns; native_pointer_hover_follows_the_real_cursor covers it there |
 
 ## Behavioural differences
 

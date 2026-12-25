@@ -9,7 +9,9 @@
 //! component is the source of truth: after a toggle, `ToggleState` reports
 //! whatever the component rendered next, not what the pattern assumed.
 
-use rustnative_core::{AccessibleAction, AccessibleActionKind, AccessibleValue, NodeKind, Scalar};
+use rustnative_core::{
+    AccessibilityInfo, AccessibleAction, AccessibleActionKind, AccessibleValue, NodeKind, Scalar,
+};
 use windows::Win32::UI::Accessibility::{
     ExpandCollapseState, IExpandCollapseProvider, IInvokeProvider, IRangeValueProvider,
     IRawElementProviderSimple, IScrollItemProvider, ISelectionItemProvider, IToggleProvider,
@@ -22,27 +24,45 @@ use windows::core::{BOOL, BSTR, IUnknown, Interface, PCWSTR, Result};
 use super::properties::{expand_collapse_state, toggle_state};
 use super::target::{Resolved, Target, invalid_operation};
 
-/// Whether `resolved` supports `pattern`, for a target that is `native`
-/// (backed by a system control whose own proxy may already provide it).
+/// Every pattern this provider can answer, for [`promised`].
+#[cfg(test)]
+const PATTERNS: [UIA_PATTERN_ID; 7] = [
+    UIA_InvokePatternId,
+    UIA_ValuePatternId,
+    UIA_RangeValuePatternId,
+    UIA_TogglePatternId,
+    UIA_ExpandCollapsePatternId,
+    UIA_SelectionItemPatternId,
+    UIA_ScrollItemPatternId,
+];
+
+/// Whether `resolved` supports `pattern`, for a target that is `answered`:
+/// a system control whose window this crate's provider answers for
+/// (`subclass::answers_for`).
 ///
-/// A system control's own behaviour always wins over a re-implemented one:
-/// a native edit control already exposes and edits its value. A native
-/// button's Invoke is offered here, though, and performed as the button's
-/// own click (what its `BN_CLICKED` delivers): once this backend answers `WM_GETOBJECT` for the
-/// button's window, UI Automation no longer consults the system's button
-/// proxy, so without it a screen reader could not invoke a plain button
-/// (found by the conformance Invoke suite, U38 fix round 1).
-pub(crate) fn supports(resolved: &Resolved, native_proxy: bool, pattern: UIA_PATTERN_ID) -> bool {
-    let info = &resolved.info;
+/// Such a control's own proxy is never consulted again, so nothing here
+/// may rely on it: a button's Invoke and a text field's Value come from
+/// this provider, performed as the control's own click and edit would be
+/// (U38 fix round 1 found the button; re-review 1 found the field).
+pub(crate) fn supports(resolved: &Resolved, answered: bool, pattern: UIA_PATTERN_ID) -> bool {
+    supports_for(resolved.kind, &resolved.info, answered, pattern)
+}
+
+/// [`supports`], from a node's kind and accessibility metadata.
+fn supports_for(
+    kind: NodeKind,
+    info: &AccessibilityInfo,
+    answered: bool,
+    pattern: UIA_PATTERN_ID,
+) -> bool {
     match pattern {
         UIA_InvokePatternId => {
-            info.supports(AccessibleActionKind::Invoke)
-                || (native_proxy && resolved.kind == NodeKind::Button)
+            info.supports(AccessibleActionKind::Invoke) || (answered && kind == NodeKind::Button)
         }
         UIA_ValuePatternId => {
-            let textual = matches!(info.value(), Some(AccessibleValue::Text(_)))
-                || (info.value().is_none() && info.supports(AccessibleActionKind::SetValue));
-            textual && !(native_proxy && resolved.kind == NodeKind::TextInput)
+            matches!(info.value(), Some(AccessibleValue::Text(_)))
+                || (info.value().is_none() && info.supports(AccessibleActionKind::SetValue))
+                || (answered && kind == NodeKind::TextInput)
         }
         UIA_RangeValuePatternId => matches!(info.value(), Some(AccessibleValue::Range { .. })),
         UIA_TogglePatternId => info.checked_state().is_some(),
@@ -51,6 +71,23 @@ pub(crate) fn supports(resolved: &Resolved, native_proxy: bool, pattern: UIA_PAT
         UIA_ScrollItemPatternId => info.supports(AccessibleActionKind::ScrollIntoView),
         _ => false,
     }
+}
+
+/// The patterns a node of `kind` with `info` promises a UI Automation
+/// client: from this crate's provider when it is `answered`, otherwise from
+/// the portable model the system control's own proxy must honour.
+#[cfg(test)]
+pub(crate) fn promised(
+    kind: NodeKind,
+    info: &AccessibilityInfo,
+    answered: bool,
+) -> Vec<UIA_PATTERN_ID> {
+    PATTERNS.into_iter().filter(|pattern| supports_for(kind, info, answered, *pattern)).collect()
+}
+
+/// Whether `target` is a system control's window this crate answers for.
+pub(crate) fn answered(target: &Target, resolved: &Resolved) -> bool {
+    target.is_native() && super::subclass::answers_for(resolved.kind)
 }
 
 /// The pattern object for `target`, as the interface `pattern` names.
@@ -69,21 +106,37 @@ pub(crate) fn provider(target: Target, pattern: UIA_PATTERN_ID) -> Option<IUnkno
     unknown.ok()
 }
 
-/// A native button clicks itself, so the invocation arrives as the
-/// ordinary click; anything else must have declared Invoke.
+/// A button this crate answers for clicks itself, so the invocation
+/// arrives as the ordinary click; anything else must have declared Invoke.
 fn invoke_target(target: &Target) -> Result<()> {
-    let resolved = target.resolve()?;
-    if resolved.kind != NodeKind::Button || !super::properties::has_native_proxy(target, &resolved)
-    {
-        return perform(target, AccessibleAction::Invoke);
-    }
-    if resolved.disabled {
-        return Err(invalid_operation());
+    let resolved = target.actionable()?;
+    if resolved.kind != NodeKind::Button || !answered(target, &resolved) {
+        return deliver(target, &resolved, AccessibleAction::Invoke);
     }
     // What the button's own `BN_CLICKED` delivers (`message_loop.rs`).
-    let node = target.node;
+    dispatch(target, rustnative_core::Event::Click { target: target.node })
+}
+
+/// Sets a text value: a field this crate answers for takes it as an edit
+/// (what its `EN_CHANGE` delivers); anything else must have declared it.
+fn set_text(target: &Target, value: String) -> Result<()> {
+    let resolved = target.actionable()?;
+    if resolved.info.is_read_only() {
+        return Err(invalid_operation());
+    }
+    if resolved.kind == NodeKind::TextInput && answered(target, &resolved) {
+        return dispatch(
+            target,
+            rustnative_core::Event::TextChanged { target: target.node, value },
+        );
+    }
+    deliver(target, &resolved, AccessibleAction::SetValue(value))
+}
+
+/// Delivers `event` as the control's own notification would.
+fn dispatch(target: &Target, event: rustnative_core::Event) -> Result<()> {
     target.with_runtime(|runtime| {
-        if runtime.dispatch_or_quit(rustnative_core::Event::Click { target: node }) {
+        if runtime.dispatch_or_quit(event) {
             Ok(())
         } else {
             Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))
@@ -91,10 +144,16 @@ fn invoke_target(target: &Target) -> Result<()> {
     })
 }
 
-/// Requires `action` to have been declared, then delivers it.
+/// Requires `action` to have been declared, then delivers it, if a person
+/// could act on the target now ([`Target::actionable`]).
 fn perform(target: &Target, action: AccessibleAction) -> Result<()> {
-    let resolved = target.resolve()?;
-    if !resolved.info.supports(action.kind()) || resolved.disabled {
+    let resolved = target.actionable()?;
+    deliver(target, &resolved, action)
+}
+
+/// [`perform`], for a target already found actionable.
+fn deliver(target: &Target, resolved: &Resolved, action: AccessibleAction) -> Result<()> {
+    if !resolved.info.supports(action.kind()) {
         return Err(invalid_operation());
     }
     target.act(action)
@@ -166,11 +225,7 @@ mod com {
                 // SAFETY: UI Automation passes a valid NUL-terminated string for
                 // the duration of this call.
                 let value = unsafe { value.to_string() }.map_err(|_| invalid_operation())?;
-                let resolved = self.target.resolve()?;
-                if resolved.info.is_read_only() {
-                    return Err(invalid_operation());
-                }
-                perform(&self.target, AccessibleAction::SetValue(value))
+                set_text(&self.target, value)
             })
         }
 
@@ -179,6 +234,12 @@ mod com {
                 let resolved = self.target.resolve()?;
                 Ok(match resolved.info.value() {
                     Some(AccessibleValue::Text(text)) => BSTR::from(text.as_str()),
+                    // A field this crate answers for reads as its contents.
+                    None if resolved.kind == NodeKind::TextInput
+                        && answered(&self.target, &resolved) =>
+                    {
+                        BSTR::from(resolved.text.as_deref().unwrap_or_default())
+                    }
                     _ => BSTR::new(),
                 })
             })
@@ -187,9 +248,9 @@ mod com {
         fn IsReadOnly(&self) -> Result<BOOL> {
             guarded_com("IValueProvider::IsReadOnly", self.target.window, || {
                 let resolved = self.target.resolve()?;
-                let editable = resolved.info.supports(AccessibleActionKind::SetValue)
-                    && !resolved.info.is_read_only()
-                    && !resolved.disabled;
+                let settable = resolved.info.supports(AccessibleActionKind::SetValue)
+                    || (resolved.kind == NodeKind::TextInput && answered(&self.target, &resolved));
+                let editable = settable && !resolved.info.is_read_only() && !resolved.disabled;
                 Ok(BOOL::from(!editable))
             })
         }
