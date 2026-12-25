@@ -98,6 +98,7 @@ pub(crate) fn run_application(
         None => None,
     };
     process_start();
+    rustnative_core::log::set_error_log(crate::crash::log);
     rustnative_core::dev::capture_panics();
     let instance = module_instance();
     register_window_classes(instance)?;

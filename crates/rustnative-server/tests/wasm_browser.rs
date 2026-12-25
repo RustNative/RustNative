@@ -146,8 +146,10 @@ fn rt() -> String {
 
 #[test]
 fn webassembly_subtrees_in_a_browser() {
-    let Some(browser) = browser_or_skip("webassembly_subtrees_in_a_browser") else { return };
+    // Built first: a browser runs under a time limit, which a cold build
+    // would use up.
     let Some(module) = module() else { return };
+    let Some(browser) = browser_or_skip("webassembly_subtrees_in_a_browser") else { return };
     let origin = serve(module);
     let rt = rt();
     let fetched_wasm =

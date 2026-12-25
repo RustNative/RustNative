@@ -36,9 +36,24 @@
 //!   `RUSTNATIVE_BLESS=1`.
 //! - The realized model is built from the diff's operations, and in debug
 //!   builds checked against the snapshot after every realization.
+//!
+//! # Migration (layer-solidity U36)
+//!
+//! Animations run, on the virtual clock:
+//!
+//! - A transition or an [`rustnative_core::AnimationRequest`] is drawn frame
+//!   by frame, [`FRAME`] apart, while [`HeadlessApp::advance`] moves time,
+//!   and its component hears `Event::AnimationFinished` when it ends. A test
+//!   that counted renders or events over an `advance` may see that one more.
+//!   The realized tree is where each node ends, as before;
+//!   [`HeadlessApp::drawn_rect`] is where it is drawn now.
+//! - With reduced motion on, what would animate ends on the next frame.
+//! - After the focused node is removed, `tab` goes to its neighbour, not to
+//!   the first control ([`HeadlessTree::next_focus`]).
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod animation;
 mod app;
 mod golden;
 mod inspect;
@@ -48,6 +63,7 @@ mod query;
 mod services;
 mod tree;
 
+pub use animation::FRAME;
 pub use app::{BUSY_ROUNDS, HeadlessApp, STATE_FLUSH_DELAY};
 pub use golden::{check_golden, diff, preview_goldens};
 pub use inspect::HeadlessInspect;

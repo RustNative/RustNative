@@ -32,6 +32,29 @@ rustnative-markup.workspace = true
 # `ffi_entries.rs` checks the interop generator's output, not its source text.
 rustnative-interop.workspace = true
 proptest = "1"
+# What `tests/a11y_lint.rs` mounts: the component library and the examples.
+# By path alone, so the published manifest leaves them out.
+rustnative-components = { path = "../rustnative-components" }
+rustnative-sync = { path = "../rustnative-sync" }
+# `web-bench`'s client modules, included by `#[path]`.
+rustnative-web = { path = "../rustnative-web" }
+serde = { version = "1", features = ["derive"] }
+adoption-android = { path = "../../examples/adoption-android" }
+adoption-library = { path = "../../examples/adoption-library" }
+collab-notes = { path = "../../examples/collab-notes" }
+data-demo = { path = "../../examples/data-demo" }
+filter-demo = { path = "../../examples/filter-demo" }
+gallery = { path = "../../examples/gallery" }
+hello-label = { path = "../../examples/hello-label" }
+i18n-demo = { path = "../../examples/i18n-demo" }
+live-counter = { path = "../../examples/live-counter" }
+notes-shared = { path = "../../examples/notes-shared" }
+product-services = { path = "../../examples/product-services" }
+server-client = { path = "../../examples/server-client" }
+span = { path = "../../examples/span" }
+tui-demo = { path = "../../examples/tui-demo" }
+web-notes = { path = "../../examples/web-notes" }
+web-subtree = { path = "../../examples/web-subtree" }
 # The cancellation property collects a stream (`tests/cancellation_property.rs`);
 # already a dependency of rustnative-core.
 futures-core = "0.3"

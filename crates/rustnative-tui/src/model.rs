@@ -13,11 +13,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityTree, Control, DrawList, EdgeInsets, ExtentCache,
+    AccessibilityInfo, AccessibilityTree, Control, DrawList, EdgeInsets, ExtentCache, FocusPlace,
     InputInterest, LayoutCache, LayoutDirection, LayoutEngine, Node, NodeId, NodeKind, Overflow,
     Point, Rect, Size, StyleOverride, Tabs, Theme, TreeOp, TreeSnapshot, VirtualListStyle,
 };
-use rustnative_drawlist::{FocusModel, GridMapping, GridRect};
+use rustnative_drawlist::{GridMapping, GridRect};
 
 use crate::edit::Edit;
 use crate::measure::TuiMeasurer;
@@ -160,9 +160,9 @@ pub struct TuiModel {
     scroll: HashMap<NodeId, Point>,
     rendered_selections: HashMap<NodeId, Option<usize>>,
     focused: Option<NodeId>,
-    /// The traversal order when the focused node vanished, and that node:
-    /// where the next Tab continues from (L5-F16).
-    lost_focus: Option<(FocusModel, NodeId)>,
+    /// Where the next Tab goes on from, also when the focused node is gone
+    /// (L5-F16).
+    focus_place: FocusPlace,
     hovered: Option<NodeId>,
     pressed: Option<NodeId>,
     direction: LayoutDirection,
@@ -258,14 +258,10 @@ impl TuiModel {
         };
         self.layout_cache.absorb(&self.snapshot, &diff);
         let snapshot = &self.snapshot;
-        if let Some(lost) =
-            self.focused.filter(|id| !snapshot.contains(*id) || snapshot.is_effectively_hidden(*id))
-        {
-            // The realized nodes and their order still describe the old
-            // tree here.
-            self.lost_focus = Some((self.focus_model(), lost));
-            self.focused = None;
-        }
+        self.focused = self
+            .focused
+            .filter(|id| snapshot.contains(*id) && !snapshot.is_effectively_hidden(*id));
+        self.focus_place.follow(snapshot, self.focused);
         self.replaced.clear();
         self.removed.clear();
         let everything = self.placement != Some((size, direction, safe_area, mapping));
@@ -681,10 +677,8 @@ impl TuiModel {
                 }
             }
         }
-        if id.is_some() {
-            self.lost_focus = None;
-        }
         self.focused = id;
+        self.focus_place.follow(&self.snapshot, id);
     }
 
     /// Where Tab (`backwards` false) or Shift+Tab moves focus: on from the
@@ -692,11 +686,10 @@ impl TuiModel {
     /// its neighbour, not the first node (L5-F16).
     #[must_use]
     pub fn next_focus(&self, backwards: bool) -> Option<NodeId> {
-        let model = self.focus_model();
-        match (self.focused, &self.lost_focus) {
-            (None, Some((previous, lost))) => model.resume(previous, *lost, backwards),
-            (focused, _) => model.next(focused, backwards),
-        }
+        // What is wholly transparent is not drawn here at all.
+        self.snapshot.next_focus(&self.focus_place, backwards, |node| {
+            self.nodes.get(&node.id).is_some_and(|node| node.opacity > 0.0)
+        })
     }
 
     pub(crate) fn set_hovered(&mut self, id: Option<NodeId>) {
@@ -728,22 +721,6 @@ impl TuiModel {
             node.text = Some(value.clone());
         }
         self.native_values.insert(id, value);
-    }
-
-    /// The traversal order.
-    #[must_use]
-    pub fn focus_model(&self) -> FocusModel {
-        FocusModel::from_order(
-            self.nodes()
-                .filter(|node| {
-                    node.accessibility.is_focusable()
-                        && !node.disabled
-                        && !node.hidden
-                        && node.opacity > 0.0
-                })
-                .map(|node| node.id)
-                .collect(),
-        )
     }
 
     /// The deepest shown node whose visible cells contain (`x`, `y`).

@@ -10,7 +10,7 @@
 //! |---|---|
 //! | [`grid`] | logical pixels ↔ the host's grid (cells or device pixels), with one rounding rule |
 //! | [`damage`] | which parts of the grid changed, coalesced into few rectangles |
-//! | [`focus`] | keyboard traversal and hit-testing for drawn widgets |
+//! | [`focus`] | hit-testing for drawn widgets |
 //! | [`raster`] | a [`rustnative_core::DrawList`] rasterized onto any grid |
 //!
 //! The crate depends on `rustnative-core` alone: a host member adds its own
@@ -24,6 +24,6 @@ pub mod grid;
 pub mod raster;
 
 pub use damage::Region;
-pub use focus::{FocusModel, hit_test};
+pub use focus::hit_test;
 pub use grid::{GridMapping, GridRect};
 pub use raster::{Edges, RasterTarget, Rasterized, rasterize};

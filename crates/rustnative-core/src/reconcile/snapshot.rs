@@ -75,7 +75,8 @@ pub struct TreeNode {
     /// `style_override` only when synchronizing a transient interaction
     /// state (hover/press/focus) that a declarative rerender never observes.
     pub visual_style: ResolvedStyle,
-    /// Whether the node is disabled.
+    /// Whether the node is disabled, by its own flag or by a container it is
+    /// in: a person cannot use it either way, so every host shows it so.
     pub disabled: bool,
     /// Which advanced input the node wants delivered (see
     /// [`crate::InputInterest`]).
@@ -116,7 +117,13 @@ pub struct TreeNode {
 }
 
 impl TreeNode {
-    pub(super) fn from_node(node: &Node, parent: Option<NodeId>, index: usize) -> Self {
+    /// `disabled` is whether the node's parent is (see [`Self::disabled`]).
+    pub(super) fn from_node(
+        node: &Node,
+        parent: Option<NodeId>,
+        index: usize,
+        disabled: bool,
+    ) -> Self {
         let text = match node {
             Node::Label(label) => Some(label.text().to_owned()),
             Node::Button(button) => Some(button.text().to_owned()),
@@ -143,7 +150,7 @@ impl TreeNode {
             // resolves it; `from_node` deliberately produces a snapshot with
             // no theme applied (see its own doc comment).
             visual_style: ResolvedStyle::default(),
-            disabled: node.is_disabled(),
+            disabled: disabled || node.is_disabled(),
             input: node.input(),
             opacity: Scalar::new(node.opacity()),
             transitions: node.transitions().to_vec(),
@@ -299,7 +306,11 @@ impl TreeSnapshot {
             let depth = parent
                 .and_then(|parent| depths.get(&parent).copied())
                 .map_or(0usize, |parent_depth: usize| parent_depth.saturating_add(1));
-            nodes.insert(id, TreeNode::from_node(node, parent, index));
+            // Parents come first.
+            let disabled = parent
+                .and_then(|parent| nodes.get(&parent))
+                .is_some_and(|parent: &TreeNode| parent.disabled);
+            nodes.insert(id, TreeNode::from_node(node, parent, index, disabled));
             children.entry(parent).or_default().push(id);
             depths.insert(id, depth);
             if let Some(identity) = node.shared_id() {
@@ -589,6 +600,45 @@ fn collect_ordered_nodes<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // L3-F46: a disabled container's children were refused input (L3-F12)
+    // but shown, focusable and announced as if they took it.
+    #[test]
+    fn what_is_inside_a_disabled_container_is_disabled() {
+        let form = |disabled| {
+            let row = Node::row("row", [Node::button("go", "Go")]);
+            Node::column(
+                "root",
+                [Node::column("form", [row]).disabled(disabled), Node::label("l", "x")],
+            )
+        };
+        // The same subtree under a flag that changed: its child list is the
+        // one seen, which an update otherwise skips.
+        let on = form(false);
+        let mut off = on.clone();
+        let form_node = off.child_node_mut(0).unwrap();
+        *form_node = form_node.clone().disabled(true);
+        let disabled = |snapshot: &TreeSnapshot, key: &str| {
+            snapshot.get(NodeId::from_key(key)).unwrap().disabled
+        };
+        let mut snapshot = TreeSnapshot::from_node(&on).unwrap();
+        let mut accessible = crate::AccessibilityTree::from_snapshot(&snapshot);
+        for (tree, expected) in [(&off, true), (&on, false)] {
+            let diff = snapshot.update(tree, None).unwrap();
+            accessible.update(&snapshot, &diff);
+            assert_eq!(snapshot, TreeSnapshot::from_node(tree).unwrap());
+            for key in ["form", "row", "go"] {
+                assert_eq!(disabled(&snapshot, key), expected, "{key}");
+            }
+            assert!(!disabled(&snapshot, "l"), "not inside it");
+            assert_eq!(accessible.node(NodeId::from_key("go")).unwrap().disabled, expected);
+            assert_eq!(accessible, crate::AccessibilityTree::from_snapshot(&snapshot));
+        }
+        assert_eq!(
+            TreeSnapshot::from_node(&form(true)).unwrap(),
+            TreeSnapshot::from_node(&off).unwrap()
+        );
+    }
 
     #[test]
     fn disabled_flag_round_trips_into_tree_snapshot() {

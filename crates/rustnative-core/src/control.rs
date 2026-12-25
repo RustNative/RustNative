@@ -27,31 +27,67 @@ use crate::accessibility::{AccessibilityInfo, CheckedState};
 use crate::event::AccessibilityRole;
 use crate::graphics::ImageData;
 
-/// A day in the proleptic Gregorian calendar.
+/// A day in the proleptic Gregorian calendar, in the years 1 to 9999. Every
+/// value is a day that exists: [`Self::new`] and reading one from serialized
+/// data both refuse any other.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Default,
-    serde::Serialize,
-    serde::Deserialize,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
+#[serde(try_from = "Parts")]
 pub struct CalendarDate {
-    /// The year.
-    pub year: i32,
-    /// The month, 1 to 12.
-    pub month: u8,
-    /// The day of the month, 1 to 31.
-    pub day: u8,
+    year: i32,
+    month: u8,
+    day: u8,
+}
+
+/// A date as it is serialized, not yet known to exist.
+#[derive(serde::Deserialize)]
+struct Parts {
+    year: i32,
+    month: u8,
+    day: u8,
+}
+
+impl TryFrom<Parts> for CalendarDate {
+    type Error = String;
+
+    fn try_from(Parts { year, month, day }: Parts) -> Result<Self, String> {
+        Self::new(year, month, day)
+            .ok_or_else(|| format!("{year:04}-{month:02}-{day:02} is not a date"))
+    }
+}
+
+/// 1970-01-01.
+impl Default for CalendarDate {
+    fn default() -> Self {
+        Self { year: 1970, month: 1, day: 1 }
+    }
 }
 
 impl CalendarDate {
-    /// The date `year`-`month`-`day`, or `None` when it does not exist.
+    /// The year.
+    #[must_use]
+    pub const fn year(self) -> i32 {
+        self.year
+    }
+
+    /// The month, 1 to 12.
+    #[must_use]
+    pub const fn month(self) -> u8 {
+        self.month
+    }
+
+    /// The day of the month, 1 to 31.
+    #[must_use]
+    pub const fn day(self) -> u8 {
+        self.day
+    }
+
+    /// The last year a date can be in; the first is 1.
+    pub const MAX_YEAR: i32 = 9999;
+
+    /// The date `year`-`month`-`day`, or `None` when it does not exist or
+    /// is outside the years 1 to [`Self::MAX_YEAR`].
     #[must_use]
     pub fn new(year: i32, month: u8, day: u8) -> Option<Self> {
         let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
@@ -62,7 +98,11 @@ impl CalendarDate {
             2 => 28,
             _ => return None,
         };
-        (1..=days).contains(&day).then_some(Self { year, month, day })
+        ((1..=Self::MAX_YEAR).contains(&year) && (1..=days).contains(&day)).then_some(Self {
+            year,
+            month,
+            day,
+        })
     }
 }
 
@@ -169,6 +209,29 @@ fn float(value: i64) -> f32 {
 }
 
 impl Control {
+    /// This control with every number one a host can show: a range the
+    /// right way round with the value inside it, a percentage of at most
+    /// 100, and a choice that is in the list or none. A node's control is
+    /// always this ([`crate::Node::control_with_layout`]), so no backend
+    /// meets anything else.
+    #[must_use]
+    pub(crate) fn normalized(mut self) -> Self {
+        match &mut self {
+            Self::Slider { value, min, max } | Self::Spinner { value, min, max } => {
+                if min > max {
+                    std::mem::swap(min, max);
+                }
+                *value = (*value).clamp(*min, *max);
+            }
+            Self::Progress { percent } => *percent = percent.map(|percent| percent.min(100)),
+            Self::Select { options: list, selected } | Self::ListBox { items: list, selected } => {
+                *selected = selected.filter(|index| *index < list.len());
+            }
+            _ => {}
+        }
+        self
+    }
+
     /// The accessibility role it has.
     #[must_use]
     pub fn role(&self) -> AccessibilityRole {
@@ -256,9 +319,58 @@ mod tests {
         assert!(CalendarDate::new(2024, 2, 29).is_some());
         assert!(CalendarDate::new(2023, 2, 29).is_none());
         assert!(CalendarDate::new(2023, 13, 1).is_none());
+        // U36 L7: a year of `i32::MAX` overflowed where a picker stepped it.
+        for year in [i32::MIN, 0, 10_000, i32::MAX] {
+            assert!(CalendarDate::new(year, 1, 1).is_none(), "{year}");
+        }
         assert_eq!(
             CalendarDate::new(2026, 9, 5).map(|d| d.to_string()).as_deref(),
             Some("2026-09-05")
+        );
+    }
+
+    // L3-F42, L3-F7: a date's fields were public and its default was not a
+    // day, so one that does not exist reached the backends.
+    #[test]
+    fn every_date_is_a_day_that_exists() {
+        let date = CalendarDate::new(2026, 9, 5).unwrap();
+        assert_eq!((date.year(), date.month(), date.day()), (2026, 9, 5));
+        let json = r#"{"year":2026,"month":9,"day":5}"#;
+        assert_eq!(serde_json::to_string(&date).unwrap(), json, "serialized as before");
+        assert_eq!(serde_json::from_str::<CalendarDate>(json).unwrap(), date);
+        let refused = serde_json::from_str::<CalendarDate>(r#"{"year":2026,"month":13,"day":40}"#);
+        assert!(refused.unwrap_err().to_string().contains("2026-13-40 is not a date"));
+        let default = CalendarDate::default();
+        assert_eq!(
+            CalendarDate::new(default.year(), default.month(), default.day()),
+            Some(default)
+        );
+    }
+
+    // L3-F42: only the accessibility value was clamped.
+    #[test]
+    fn a_node_s_control_is_always_one_a_host_can_show() {
+        let shown = |control| crate::Node::control("c", control).control_state().cloned().unwrap();
+        assert_eq!(
+            shown(Control::Slider { value: 50, min: 10, max: 0 }),
+            Control::Slider { value: 10, min: 0, max: 10 }
+        );
+        assert_eq!(
+            shown(Control::Spinner { value: -5, min: 0, max: 10 }),
+            Control::Spinner { value: 0, min: 0, max: 10 }
+        );
+        assert_eq!(
+            shown(Control::Progress { percent: Some(200) }),
+            Control::Progress { percent: Some(100) }
+        );
+        let one = || vec!["only".to_owned()];
+        assert_eq!(
+            shown(Control::Select { options: one(), selected: Some(1) }),
+            Control::Select { options: one(), selected: None }
+        );
+        assert_eq!(
+            shown(Control::ListBox { items: one(), selected: Some(0) }),
+            Control::ListBox { items: one(), selected: Some(0) }
         );
     }
 

@@ -48,8 +48,8 @@ pub(crate) struct InputState {
     /// The key controller, whose input method is switched on for custom
     /// text targets and off for GTK's own text widgets (which have theirs).
     key_controller: Option<gtk::EventControllerKey>,
+    /// The focused node's own ([`InputState::change_input_method`]).
     im: Option<gtk::IMMulticontext>,
-    composing: bool,
     clipboard: Option<(gtk::gdk::Clipboard, glib::SignalHandlerId)>,
     pub(crate) long_press: Option<glib::SourceId>,
 }
@@ -67,7 +67,6 @@ impl Default for InputState {
             drop_effect: rustnative_core::DropEffect::None,
             key_controller: None,
             im: None,
-            composing: false,
             clipboard: None,
             long_press: None,
         }
@@ -157,46 +156,8 @@ pub(crate) fn attach(
             }
         }
     ));
-    let im = gtk::IMMulticontext::new();
-    im.set_client_widget(Some(window));
-    im.connect_commit(crate::gtk::callbacks::callback!(
-        "connect_commit",
-        None,
-        || (),
-        move |_, text| post(Work::Text { window: id, text: text.to_owned() })
-    ));
-    im.connect_preedit_start(crate::gtk::callbacks::callback!(
-        "connect_preedit_start",
-        None,
-        || (),
-        move |_| {
-            post(Work::Composition { window: id, composition: Composition::Started });
-        }
-    ));
-    im.connect_preedit_changed(crate::gtk::callbacks::callback!(
-        "preedit changed",
-        Some(id),
-        || (),
-        move |im| {
-            let (text, _, cursor) = im.preedit_string();
-            let cursor = usize::try_from(cursor.max(0)).unwrap_or(0);
-            post(Work::Composition {
-                window: id,
-                composition: Composition::Updated { text: text.to_string(), cursor },
-            });
-        }
-    ));
-    im.connect_preedit_end(crate::gtk::callbacks::callback!(
-        "connect_preedit_end",
-        None,
-        || (),
-        move |_| {
-            post(Work::Composition { window: id, composition: Composition::Cancelled });
-        }
-    ));
     window.add_controller(keys.clone());
     state.key_controller = Some(keys);
-    state.im = Some(im);
 
     let pointer = gtk::EventControllerLegacy::new();
     pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -257,6 +218,69 @@ pub(crate) fn attach(
     state
 }
 
+/// An input method for `node` in window `id`, reporting what it says of it as
+/// it says it: core makes the sessions of it (`Composition`'s contract).
+/// Committed text is a step like any other; with no session it is typing.
+fn input_method(
+    id: WindowId,
+    client: Option<&gtk::Widget>,
+    node: Option<NodeId>,
+) -> gtk::IMMulticontext {
+    let im = gtk::IMMulticontext::new();
+    im.set_client_widget(client);
+    let step = move |composition| {
+        post(Work::Composition { window: id, target: node, composition });
+    };
+    im.connect_commit(crate::gtk::callbacks::callback!(
+        "connect_commit",
+        None,
+        || (),
+        move |_, text| step(Composition::Committed { text: text.to_owned() })
+    ));
+    im.connect_preedit_start(crate::gtk::callbacks::callback!(
+        "connect_preedit_start",
+        None,
+        || (),
+        move |_| step(Composition::Started)
+    ));
+    im.connect_preedit_changed(crate::gtk::callbacks::callback!(
+        "preedit changed",
+        Some(id),
+        || (),
+        move |im| {
+            let (text, _, cursor) = im.preedit_string();
+            let cursor = usize::try_from(cursor.max(0)).unwrap_or(0);
+            step(Composition::Updated { text: text.to_string(), cursor });
+        }
+    ));
+    im.connect_preedit_end(crate::gtk::callbacks::callback!(
+        "connect_preedit_end",
+        None,
+        || (),
+        move |_| step(Composition::Cancelled)
+    ));
+    im
+}
+
+impl InputState {
+    /// Gives what is now focused, `node`, an input method of its own, or
+    /// none when a native text control has the focus and brings its own.
+    /// The last one goes with what it was composing; what it may still say
+    /// names the node it was for, never the one focus moved to.
+    fn change_input_method(&mut self, id: WindowId, node: Option<NodeId>, native_text: bool) {
+        let Some(controller) = &self.key_controller else { return };
+        let next = (!native_text).then(|| input_method(id, controller.widget().as_ref(), node));
+        controller.set_im_context(next.as_ref());
+        if let Some(im) = &next {
+            im.focus_in();
+        }
+        if let Some(last) = std::mem::replace(&mut self.im, next) {
+            last.focus_out();
+            last.set_client_widget(None::<&gtk::Widget>);
+        }
+    }
+}
+
 impl WindowRegistry {
     /// Offers a key press to the window's command shortcuts; whether one
     /// took it.
@@ -297,45 +321,22 @@ impl WindowRegistry {
         }
     }
 
-    /// Committed text for a custom text target.
-    pub(crate) fn text(&mut self, window: WindowId, text: String) -> Result<(), crate::Error> {
-        let Some(runtime) = self.windows.get_mut(&window) else { return Ok(()) };
-        let target = runtime.input.focused;
-        if runtime.input.composing {
-            runtime.input.composing = false;
-            self.dispatch(
-                window,
-                Event::Composition { target, composition: Composition::Committed { text } },
-            )
-        } else {
-            self.dispatch(window, Event::TextInput { target, text })
-        }
-    }
-
-    /// An input-method composition step for a custom text target.
-    pub(crate) fn composition(
-        &mut self,
-        window: WindowId,
-        composition: Composition,
-    ) -> Result<(), crate::Error> {
-        let Some(runtime) = self.windows.get_mut(&window) else { return Ok(()) };
-        match composition {
-            Composition::Started => runtime.input.composing = true,
-            // A preedit that ends by committing reports `Committed` from
-            // the commit; one that ends without is a cancellation.
-            Composition::Cancelled if !runtime.input.composing => return Ok(()),
-            Composition::Cancelled => runtime.input.composing = false,
-            _ => {}
-        }
-        let target = runtime.input.focused;
-        self.dispatch(window, Event::Composition { target, composition })
-    }
-
     /// Reports a focus change as the portable events, and switches the
     /// input method to match what now has focus.
     pub(crate) fn focus_changed(&mut self, window: WindowId) -> Result<(), crate::Error> {
         let Some(runtime) = self.windows.get_mut(&window) else { return Ok(()) };
         let focus_widget = runtime.window.as_ref().and_then(gtk::prelude::GtkWindowExt::focus);
+        // A menu takes the window's focus while it is open and gives it
+        // back. The person is still working in the node they opened it
+        // from, and that is where the chosen command goes (L3 RP8).
+        let in_menu = focus_widget.as_ref().is_some_and(|widget| {
+            [gtk::PopoverMenuBar::static_type(), gtk::PopoverMenu::static_type()]
+                .into_iter()
+                .any(|menu| widget.type_().is_a(menu) || widget.ancestor(menu).is_some())
+        });
+        if in_menu {
+            return Ok(());
+        }
         let next = focus_widget
             .as_ref()
             .and_then(|widget| runtime.renderer.registry.node_for_widget(widget));
@@ -345,20 +346,19 @@ impl WindowRegistry {
                 || widget.is::<gtk::Entry>()
                 || widget.is::<gtk::SpinButton>()
         });
-        if let (Some(controller), Some(im)) = (&runtime.input.key_controller, &runtime.input.im) {
-            if native_text {
-                controller.set_im_context(None::<&gtk::IMContext>);
-                im.focus_out();
-            } else {
-                controller.set_im_context(Some(im));
-                im.focus_in();
-            }
+        // A date picker owns its input too (`Composition`), though what has
+        // the focus is a button.
+        let native_text = native_text
+            || next.and_then(|node| runtime.renderer.snapshot.get(node)).is_some_and(|node| {
+                matches!(node.control, Some(rustnative_core::Control::DatePicker { .. }))
+            });
+        let previous = std::mem::replace(&mut runtime.input.focused, next);
+        if previous != next || runtime.input.im.is_none() != native_text {
+            runtime.input.change_input_method(window, next, native_text);
         }
-        let previous = runtime.input.focused;
         if previous == next {
             return Ok(());
         }
-        runtime.input.focused = next;
         if let Some(previous) = previous {
             self.dispatch(window, Event::FocusLost { target: previous })?;
         }
@@ -376,6 +376,12 @@ impl WindowRegistry {
         for request in requests {
             match request {
                 InputRequest::SetDropEffect(effect) => runtime.input.drop_effect = effect,
+                // A node focus has left has no input method any more.
+                InputRequest::EndComposition { node }
+                    if node == runtime.input.focused && runtime.input.im.is_some() =>
+                {
+                    runtime.input.change_input_method(window, node, false);
+                }
                 other => pointer::apply_request(runtime, other),
             }
         }

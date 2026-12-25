@@ -9,6 +9,8 @@
 # only wait on, not advance.
 # instrument.rs (U38): the same, through its `pause`: it waits for a real
 # browser's console and for the browser's hard limit to kill it.
+# incremental_budget.rs (U36): both reads time clicks to print them; the
+# budgets are counts of visits and allocations.
 # client_subset_generated.rs (U40): its reads are a two-minute watchdog on
 # a generated program run in Node or natively; no result depends on them, a
 # program that hangs fails instead of hanging the suite.
@@ -18,7 +20,7 @@
 3 crates/rustnative-core/tests/panic_containment.rs
 2 crates/rustnative-data/tests/persistence.rs
 3 crates/rustnative-durable/tests/queues.rs
-1 crates/rustnative-headless/tests/incremental_budget.rs
+2 crates/rustnative-headless/tests/incremental_budget.rs
 2 crates/rustnative-server/tests/accept_errors.rs
 1 crates/rustnative-server/tests/app.rs
 2 crates/rustnative-server/tests/deploy.rs

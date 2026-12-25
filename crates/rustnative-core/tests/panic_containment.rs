@@ -136,6 +136,67 @@ impl Component for Clicker {
     }
 }
 
+/// Fails to render once it was clicked: a render that nothing above it asked
+/// for.
+#[derive(Default)]
+struct FailsOnClick {
+    clicked: bool,
+}
+
+impl Component for FailsOnClick {
+    type Props = ();
+    type Message = ();
+    unit_component!(FailsOnClick);
+    fn view(&self) -> Node {
+        assert!(!self.clicked, "a render of its own failed on purpose");
+        Node::button("fail", "Fail")
+    }
+    fn update(&mut self, _: Event) {
+        self.clicked = true;
+    }
+}
+
+struct Beside;
+
+impl Component for Beside {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("root", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        Node::column("root", [Node::label("beside", "beside"), guarded::<FailsOnClick>(context)])
+    }
+}
+
+// Found by R11's programs (U36): the boundary does not render when only a
+// component below it does, and that component's panic went past it to the
+// application.
+#[test]
+fn a_component_that_fails_when_it_renders_alone_is_contained_at_its_boundary() {
+    quiet();
+    let mut tree = ComponentTree::new(Beside);
+    let mut fail = None;
+    tree.view().visit(&mut |node, _, _| {
+        if matches!(node, Node::Button(_)) {
+            fail = Some(node.id());
+        }
+    });
+    assert!(tree.dispatch(Event::Click { target: fail.unwrap() }));
+    let message = "a render of its own failed on purpose";
+    assert_eq!(labels(&tree), ["beside", &format!("failed: {message}")]);
+    assert_eq!(seen(), [(message.to_owned(), true)], "the hook hears of it as contained");
+    assert_eq!(tree.take_failures().len(), 1);
+}
+
 // L3-F2, L6-F2
 #[test]
 fn the_tree_renders_again_after_a_render_panic_it_did_not_contain() {

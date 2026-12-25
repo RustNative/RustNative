@@ -852,9 +852,9 @@ fn paint_control(
         }
         Control::DatePicker { date } => {
             let parts = [
-                format!("{:04}", date.year),
-                format!("{:02}", date.month),
-                format!("{:02}", date.day),
+                format!("{:04}", date.year()),
+                format!("{:02}", date.month()),
+                format!("{:02}", date.day()),
             ];
             let segment = usize::from(model.widget(node.id).segment.min(2));
             let mut x = rect.x;

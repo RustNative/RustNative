@@ -70,6 +70,9 @@ impl Component for Probe {
         match event {
             Event::WindowResized { size, .. } => self.size = size,
             Event::KeyDown { key, modifiers, .. } => {
+                if key == KeyCode::Character('z') {
+                    rustnative_core::log::error("an error while the screen was taken");
+                }
                 self.key = format!(
                     "{key:?}{}{}{}",
                     if modifiers.shift { " shift" } else { "" },
@@ -250,6 +253,21 @@ fn a_session_takes_the_terminal_and_gives_it_back() {
     assert_same_mode(&terminal);
     #[cfg(unix)]
     assert_cooked(&terminal);
+}
+
+// U36 R6: an error was written into the screen the application draws.
+#[test]
+fn an_error_waits_until_the_terminal_is_given_back() {
+    const ERROR: &str = "an error while the screen was taken";
+    let mut terminal = start(60, 16);
+    terminal.send(b"z");
+    assert!(terminal.wait_for("Character('z')", WAIT), "{}", terminal.screen.text());
+    terminal.pump(Duration::from_millis(300));
+    assert!(!String::from_utf8_lossy(&terminal.screen.output).contains(ERROR));
+    terminal.send(&[0x03]);
+    assert!(terminal.wait_exit(WAIT).is_some());
+    assert!(terminal.wait_for("RESULT ok", WAIT), "{}", terminal.screen.text());
+    assert!(terminal.screen.text().contains(ERROR), "{}", terminal.screen.text());
 }
 
 #[test]

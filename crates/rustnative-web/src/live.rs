@@ -22,7 +22,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::client::{Client, ClientLogic, ClientModule, Island, IslandKind, ServerRender};
-use crate::css::{Flow, StyleSheet};
+use crate::css::StyleSheet;
 use crate::dom::{Marks, Realizer};
 
 /// A live subtree: the component, its initial props, where its sessions
@@ -124,9 +124,9 @@ where
 #[must_use]
 pub fn encode(view: &Node, options: &Value) -> Value {
     let scope = options.get("scope").and_then(Value::as_str).unwrap_or_default();
-    let flow = options.get("flow").map_or(Flow::Root, Flow::from_json);
+    let flow = options.get("flow").unwrap_or(&Value::Null);
     let mut sheet = StyleSheet::new();
     let element =
-        Realizer::with_marks(&mut sheet, scope, view, &Marks::default()).element(view, flow);
+        Realizer::with_marks(&mut sheet, scope, view, &Marks::default()).island(view, flow);
     json!({ "element": element, "rules": sheet.entries() })
 }

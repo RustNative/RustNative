@@ -171,12 +171,15 @@ pub(super) fn an_input_method_composes_into_a_custom_text_target(
     });
     instrumentation.wait_for("the commit", Duration::from_secs(5), || {
         on_main(|| {
-            with_kept(|harness| harness.text("seen").is_some_and(|seen| seen.contains("committed")))
+            with_kept(|harness| harness.text("seen").is_some_and(|seen| seen.contains("text kept")))
         })
     });
     let seen = seen();
     assert!(
-        seen.contains("compose\ncomposing he\ncommitted hello"),
+        seen.contains(
+            "compose\ncomposing he\ncommitted hello\ntext hello\n\
+             compose\ncomposing kept\ncommitted kept\ntext kept"
+        ),
         "the composition's steps, in order: {seen}"
     );
 }

@@ -99,7 +99,7 @@ fn user_base(lookup: Lookup<'_>) -> Option<PathBuf> {
 fn warn_once(message: &str) {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        eprintln!("rustnative: {message}");
+        crate::log::error(&format!("rustnative: {message}"));
     }
 }
 

@@ -103,6 +103,7 @@ impl Component for Gallery {
         let list = context.child_with_props::<ListView, _>(
             "fruit",
             ListViewProps {
+                label: "Fruit".into(),
                 items: vec!["Apple".into(), "Banana".into(), "Cherry".into()],
                 sections: vec![(0, "A–B".into()), (2, "C".into())],
                 selected: s.fruit,
@@ -125,6 +126,7 @@ impl Component for Gallery {
         let tree = context.child_with_props::<TreeView, _>(
             "tree",
             TreeViewProps {
+                label: "Files".into(),
                 items: vec![
                     TreeItem { id: "src".into(), parent: None, label: "src".into() },
                     TreeItem {
@@ -540,11 +542,14 @@ fn a_tree_view_keeps_what_was_expanded_when_an_item_is_added() {
         parent: parent.map(Into::into),
         label: id.into(),
     };
-    let mut tree =
-        TreeView::new(TreeViewProps { items: vec![item("src", None), item("main", Some("src"))] });
+    let mut tree = TreeView::new(TreeViewProps {
+        label: "Files".into(),
+        items: vec![item("src", None), item("main", Some("src"))],
+    });
     tree.update(Event::Click { target: NodeId::from_key("node-src") });
     assert!(format!("{:?}", tree.view()).contains("main"), "expanded");
     tree.set_props(TreeViewProps {
+        label: "Files".into(),
         items: vec![item("src", None), item("main", Some("src")), item("lib", Some("src"))],
     });
     let view = format!("{:?}", tree.view());

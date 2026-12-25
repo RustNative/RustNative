@@ -34,7 +34,9 @@ pub enum Easing {
         /// Second control point's y.
         y2: Scalar,
     },
-    /// A damped spring, which has no duration: it runs until it settles.
+    /// A damped spring, which has no duration: it runs until it settles,
+    /// and if it has not, it is brought to the target over the last second
+    /// before [`Self::SPRING_LIMIT`].
     Spring {
         /// How hard it pulls toward the target.
         stiffness: Scalar,
@@ -47,6 +49,11 @@ pub enum Easing {
 }
 
 impl Easing {
+    /// The longest a spring runs. One with no damping never settles, and
+    /// one with a great deal hardly moves; either would ask its window for
+    /// frames for as long as it is open.
+    pub const SPRING_LIMIT: Duration = Duration::from_secs(30);
+
     /// A spring, with values clamped to physically meaningful ones
     /// (positive stiffness and mass, non-negative damping).
     #[must_use]
@@ -106,7 +113,8 @@ impl Easing {
     /// A spring's progress after `elapsed`, and whether it has settled.
     ///
     /// Returns `(1.0, true)` for a non-spring curve, which has no physics
-    /// to simulate.
+    /// to simulate, for a spring past [`Self::SPRING_LIMIT`], and for one
+    /// whose values describe no motion (a negative mass).
     #[must_use]
     pub fn spring_progress(&self, elapsed: Duration) -> (f32, bool) {
         // Close enough to the target, and slow enough, to stop simulating:
@@ -117,7 +125,11 @@ impl Easing {
         let Self::Spring { stiffness, damping, mass } = *self else {
             return (1.0, true);
         };
-        let (stiffness, damping, mass) = (stiffness.get(), damping.get(), mass.get());
+        if elapsed >= Self::SPRING_LIMIT {
+            return (1.0, true);
+        }
+        // The variant's fields are public: damping below zero would add energy.
+        let (stiffness, damping, mass) = (stiffness.get(), damping.get().max(0.0), mass.get());
         let time = elapsed.as_secs_f32();
         // The standard damped-oscillator parameters: undamped angular
         // frequency, and the damping ratio that decides which regime the
@@ -154,7 +166,14 @@ impl Easing {
                 fast_weight * fast * fast_decay + slow_weight * slow * slow_decay,
             )
         };
+        // What is left of a motion that has not settled goes in the last
+        // second, so it does not jump.
+        let left = Self::SPRING_LIMIT.saturating_sub(elapsed).as_secs_f32().min(1.0);
+        let displacement = displacement * left;
         let progress = 1.0 + displacement;
+        if !progress.is_finite() || !velocity.is_finite() {
+            return (1.0, true);
+        }
         let settled = displacement.abs() < SETTLED && velocity.abs() < SETTLED;
         (progress, settled)
     }
@@ -321,6 +340,60 @@ mod tests {
             }
         }
         panic!("an overdamped spring must settle");
+    }
+
+    // L3-F45: with no damping a spring never settled, and values out of
+    // range made its progress NaN.
+    #[test]
+    fn every_spring_ends_at_its_target() {
+        let scalar = Scalar::new;
+        let raw = |stiffness, damping, mass| Easing::Spring {
+            stiffness: scalar(stiffness),
+            damping: scalar(damping),
+            mass: scalar(mass),
+        };
+        for spring in [
+            Easing::spring(180.0, 0.0, 1.0),
+            Easing::spring(1.0, 1e6, 1.0),
+            Easing::spring(f32::MAX, 0.0, 0.0),
+            Easing::spring(f32::INFINITY, f32::NAN, f32::INFINITY),
+            raw(-1.0, 1.0, 1.0),
+            raw(1.0, -1.0, 1.0),
+            raw(0.0, 0.0, 0.0),
+            raw(f32::MAX, f32::MAX, 1e-30),
+        ] {
+            let mut ended = false;
+            for step in 0..=600 {
+                let (progress, settled) = spring.spring_progress(Duration::from_millis(step * 50));
+                assert!(progress.is_finite(), "{spring:?} at step {step}: {progress}");
+                if settled {
+                    assert!((progress - 1.0).abs() < 0.01, "{spring:?} ended at {progress}");
+                    ended = true;
+                    break;
+                }
+            }
+            assert!(ended, "{spring:?} still asks for frames after 30 s");
+        }
+    }
+
+    // U36 L1: a spring that had not settled jumped to its target at the
+    // limit, by as much as the whole distance.
+    #[test]
+    fn a_spring_that_does_not_settle_reaches_its_target_without_a_jump() {
+        let frame = Duration::from_millis(16);
+        for spring in [Easing::spring(100.0, 0.0, 1.0), Easing::spring(1.0, 100.0, 1.0)] {
+            // No faster than the undamped one swings, at any frame.
+            let most = 10.0 * frame.as_secs_f32() + 0.02;
+            let mut at = Easing::SPRING_LIMIT.saturating_sub(Duration::from_secs(2));
+            let mut last = spring.spring_progress(at).0;
+            while at < Easing::SPRING_LIMIT {
+                at += frame;
+                let (progress, _) = spring.spring_progress(at);
+                assert!((progress - last).abs() <= most, "{spring:?} from {last} to {progress}");
+                last = progress;
+            }
+            assert!((last - 1.0).abs() < f32::EPSILON, "{spring:?} ended at {last}");
+        }
     }
 
     #[test]

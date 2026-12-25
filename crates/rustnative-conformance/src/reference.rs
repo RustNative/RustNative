@@ -10,8 +10,8 @@ use rustnative_core::i18n::{Catalogues, Message};
 use rustnative_core::layout::LayoutDirection;
 use rustnative_core::preview::PSEUDO_LOCALE;
 use rustnative_core::{
-    Alignment, ColumnStyle, Component, EdgeInsets, Event, LayoutStyle, Node, Overflow, RowStyle,
-    SizeMode,
+    AccessibilityInfo, AccessibilityRole, Alignment, ColumnStyle, Component, EdgeInsets, Event,
+    LayoutStyle, Node, Overflow, RowStyle, SizeMode,
 };
 
 /// How the reference screen is shown.
@@ -77,7 +77,11 @@ impl Component for ReferenceScreen {
                 format!("{key}-row"),
                 [
                     Node::label(format!("{key}-label"), self.text(label)),
-                    Node::text_input(format!("{key}-input"), self.text(value)),
+                    Node::text_input(format!("{key}-input"), self.text(value)).with_accessibility(
+                        AccessibilityInfo::new(AccessibilityRole::TextInput)
+                            .labelled_by(format!("{key}-label"))
+                            .focusable(true),
+                    ),
                 ],
                 LayoutStyle::default(),
                 ColumnStyle::new().padding(EdgeInsets::all(0)).gap(4),

@@ -100,6 +100,11 @@ impl Component for CounterPanel {
                         .width(SizeMode::Fixed(480))
                         .height(SizeMode::Fixed(32))
                         .align_self(Alignment::Center),
+                )
+                .with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::TextInput)
+                        .name("Name")
+                        .focusable(true),
                 ),
                 Node::row_with_layout(
                     "controls",
@@ -310,7 +315,7 @@ struct AppShell {
 /// A separate root used to exercise the native multi-window host. It has no
 /// shared component state with `AppShell`; the framework owns its lifetime and
 /// scheduler independently.
-struct AuxiliaryWindow;
+pub struct AuxiliaryWindow;
 
 impl Component for AuxiliaryWindow {
     type Props = ();
@@ -1083,6 +1088,12 @@ impl Component for AppShell {
 /// the example single-instance (a second launch hands over its link).
 const APP_ID: &str = "dev.rustnative.hello-label";
 
+/// The primary window's root component.
+#[must_use]
+pub fn app() -> impl Component<Props = ()> {
+    AppShell::new()
+}
+
 /// Builds the example application and runs it on this host's backend.
 ///
 /// # Errors
@@ -1108,7 +1119,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let identity = rustnative_host::AppIdentity::new(APP_ID, "Rust Native UI")?;
     let services = rustnative_host::services(&identity)?;
     let mut application = Application::with_services(
-        AppShell::new(),
+        app(),
         Window::new("Rust Native UI", Size::new(640, 360)).with_menu(menu),
         services,
     );

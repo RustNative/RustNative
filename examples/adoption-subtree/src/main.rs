@@ -3,6 +3,8 @@
 //! `adoption-gtk` example.
 
 #[cfg(windows)]
+mod screens;
+#[cfg(windows)]
 mod win32;
 
 fn main() {

@@ -28,6 +28,12 @@ pub fn picture() -> rustnative_core::ImageData {
         .unwrap_or_else(|error| panic!("{error}"))
 }
 
+/// The date of the date-picker case.
+#[must_use]
+pub fn due() -> rustnative_core::CalendarDate {
+    rustnative_core::CalendarDate::new(2026, 9, 25).unwrap_or_default()
+}
+
 /// The accessibility value of the modifier case.
 #[must_use]
 pub fn accessibility() -> AccessibilityInfo {

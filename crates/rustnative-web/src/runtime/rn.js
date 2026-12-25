@@ -1264,6 +1264,8 @@ export class Realizer {
     this.sheet = sheet;
     this.scope = scope;
     this.keys = new Set();
+    // Whether the node being realized is disabled, itself or by a container it is in.
+    this.disabled = false;
     const collect = (node) => { this.keys.add(node.k); for (const child of node.children || []) collect(child); };
     collect(root);
   }
@@ -1272,6 +1274,14 @@ export class Realizer {
   root(node) { return this.element(node, { t: "root" }); }
 
   element(node, flow) {
+    const above = this.disabled;
+    this.disabled = above || node.disabled;
+    const element = this.placed(node, flow);
+    this.disabled = above;
+    return element;
+  }
+
+  placed(node, flow) {
     switch (node.kind) {
       case "label": {
         const level = node.a11y.role === "Heading" && node.a11y.level >= 1 && node.a11y.level <= 6 ? node.a11y.level : 0;
@@ -1455,7 +1465,7 @@ export class Realizer {
       const owner = node.k.includes("~") ? "r" + node.k.split("~")[0] : "r";
       setAttr(input, "name", this.scope + owner);
     }
-    if (node.disabled) setAttr(input, "disabled", "");
+    if (this.disabled) setAttr(input, "disabled", "");
     this.accessibility(input, node, native, label);
     let wrapper = el("label");
     wrapper.c.push(input, label);
@@ -1469,7 +1479,7 @@ export class Realizer {
     element.k = node.k;
     const display = container.t === "grid" ? "grid" : container.t === "linear" ? "flex" : "revert";
     this.classes(element, node, flow, kind, container, display);
-    if (node.disabled) {
+    if (this.disabled) {
       if (FORM_CONTROLS.has(element.t)) setAttr(element, "disabled", "");
       else setAttr(element, "aria-disabled", "true");
     }
@@ -1618,7 +1628,10 @@ export function normalize(element) {
 /// in it) with element ids prefixed by `scope`: `{ element, sheet }`.
 export function realize(node, scope = "", flow = { t: "root" }) {
   const sheet = new Sheet();
-  const element = new Realizer(sheet, scope, node).element(node, flow);
+  const realizer = new Realizer(sheet, scope, node);
+  // An island in a disabled container is disabled with it.
+  realizer.disabled = Boolean(flow.disabled);
+  const element = realizer.element(node, flow);
   return { element: normalize(element), sheet };
 }
 
@@ -1647,25 +1660,38 @@ export function row(key, children, layoutStyle, style) { const node = base("row"
 export function grid(key, gridStyle, layoutStyle, children) { const node = base("grid", key, layoutStyle, a11y("Group")); node.grid = gridStyle; node.children = flatten(children); return node; }
 export function virtualList(key, list, layoutStyle, children) { const node = column(key, children, layoutStyle); node.virt = list; return node; }
 
+/// `Control::normalized`: a control's data with only what a host can show.
+function normalized(kind, data) {
+  if (kind === "Slider" || kind === "Spinner") {
+    const min = Math.min(data.min, data.max), max = Math.max(data.min, data.max);
+    return { ...data, value: Math.min(Math.max(data.value, min), max), min, max };
+  }
+  const given = (value) => value !== null && value !== undefined;
+  if (kind === "Progress" && given(data.percent)) return { ...data, percent: Math.min(data.percent, 100) };
+  const list = kind === "Select" ? data.options : kind === "ListBox" ? data.items : null;
+  if (list && given(data.selected) && data.selected >= list.length) return { ...data, selected: null };
+  return data;
+}
+
 /// A control node, with the accessibility `Control::accessibility` gives it.
 export function control(key, value, layoutStyle) {
   const kind = typeof value === "string" ? value : Object.keys(value)[0];
-  const data = typeof value === "string" ? {} : value[kind];
+  const data = typeof value === "string" ? {} : normalized(kind, value[kind]);
   const roles = { Checkbox: "CheckBox", Toggle: "CheckBox", Radio: "RadioButton", Slider: "Slider", Progress: "ProgressBar", Select: "ComboBox", ListBox: "List", DatePicker: "TextInput", MultilineText: "TextInput", Spinner: "SpinButton", Separator: "Separator", Link: "Link", Image: "Image" };
   const info = a11y(roles[kind], !["Progress", "Separator", "Image"].includes(kind));
   const on = (flag) => (flag ? "true" : "false");
   if (kind === "Checkbox") { info.name = data.label; info.checked = on(data.checked); }
   else if (kind === "Toggle") { info.name = data.label; info.checked = on(data.on); }
   else if (kind === "Radio") { info.name = data.label; info.checked = on(data.selected); }
-  else if (kind === "Slider" || kind === "Spinner") info.value = { range: [Math.fround(data.min), Math.fround(data.max), Math.fround(Math.min(Math.max(data.value, Math.min(data.min, data.max)), Math.max(data.max, data.min))), 1] };
+  else if (kind === "Slider" || kind === "Spinner") info.value = { range: [Math.fround(data.min), Math.fround(data.max), Math.fround(data.value), 1] };
   else if (kind === "Progress") { if (data.percent !== null && data.percent !== undefined) info.value = { range: [0, 100, data.percent, 1] }; else info.busy = true; }
-  else if (kind === "Select") { if (data.selected !== null && data.selected !== undefined && data.selected < data.options.length) info.value = { text: data.options[data.selected] }; }
-  else if (kind === "ListBox") { if (data.selected !== null && data.selected !== undefined && data.selected < data.items.length) info.value = { text: data.items[data.selected] }; }
+  else if (kind === "Select") { if (data.selected !== null && data.selected !== undefined) info.value = { text: data.options[data.selected] }; }
+  else if (kind === "ListBox") { if (data.selected !== null && data.selected !== undefined) info.value = { text: data.items[data.selected] }; }
   else if (kind === "DatePicker") { const { year, month, day } = data.date; info.value = { text: `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}` }; }
   else if (kind === "MultilineText") info.value = { text: data.value };
   else if (kind === "Link") info.name = data.text;
   const node = base("control", key, layoutStyle, info);
-  node.control = value;
+  node.control = typeof value === "string" ? value : { [kind]: data };
   return node;
 }
 
@@ -1869,7 +1895,14 @@ export function keyCode(event) {
   if (KEYS[event.key]) return KEYS[event.key];
   const fn = /^F(\d{1,2})$/.exec(event.key);
   if (fn) return { Function: Number(fn[1]) };
-  if ([...event.key].length === 1) return { Character: event.key };
+  if ([...event.key].length === 1) {
+    // `KeyCode::Character`: with a command modifier held, a key that types
+    // another script is the Latin letter it has on the keyboard. AltGr is
+    // no command modifier: Windows says Ctrl and Alt are held with it.
+    const command = (event.ctrlKey || event.altKey || event.metaKey) && !event.getModifierState?.("AltGraph");
+    const letter = command && event.key > "\u007f" ? /^Key([A-Z])$/.exec(event.code ?? "") : null;
+    return { Character: letter ? letter[1].toLowerCase() : event.key };
+  }
   return { Unknown: event.keyCode || 0 };
 }
 
@@ -1967,6 +2000,11 @@ export class Island {
     this.tree = element;
     this.listen();
     if (this.module.init) this.run(() => this.step(this.module.init(this.state, this.fx())));
+    // The person may be in one of its fields already (they typed before the
+    // page's code arrived), and `focusin` has come and gone: every kind of
+    // island hears where the focus is here, as it takes over.
+    const found = this.keyOf(this.root.getRootNode().activeElement);
+    if (found) this.dispatch({ type: "FocusGained", target: found.key });
   }
 
   /// Keeps the state a step returns: `update`, `message` and `init` take
@@ -2138,15 +2176,9 @@ export class Island {
       const amount = { x: Math.round(event.deltaX * scale), y: Math.round(event.deltaY * scale) };
       this.dispatch({ type: "Wheel", target: found.key, delta: event.deltaMode === 0 ? { Pixels: amount } : { Lines: amount } });
     }, { passive: true });
-    // An input method's composition, for logic that draws it itself; the
-    // text control's own value still arrives as `TextChanged`.
-    const composition = (make) => (event) => {
-      const found = this.keyOf(event.target);
-      this.dispatch({ type: "Composition", target: found ? found.key : null, composition: make(event.data ?? "") });
-    };
-    on("compositionstart", composition(() => "Started"));
-    on("compositionupdate", composition((text) => ({ Updated: { text, cursor: [...text].length } })));
-    on("compositionend", composition((text) => (text === "" ? "Cancelled" : { Committed: { text } })));
+    // No composition events: a browser composes only in its own text
+    // controls, which own their input (`rustnative_core::Composition`), and
+    // what became of it arrives as `TextChanged`.
     const clipboard = (make) => (event) => {
       const found = this.keyOf(event.target);
       this.dispatch({ type: "Clipboard", target: found ? found.key : null, action: make(event) });
@@ -2660,8 +2692,10 @@ export class LiveIsland {
     this.reportHost();
   }
 
-  /// Sends the page's host facts — the viewport, the safe area, and the
-  /// watched nodes' sizes — once per frame, and only when they changed.
+  /// Sends the page's host facts — the viewport, the safe area, the
+  /// watched nodes' sizes, and which node has the focus — once per frame,
+  /// and only when they changed; again to each session it is welcomed to,
+  /// whose tree may be a new one.
   reportHost() {
     if (this.hostScheduled || typeof requestAnimationFrame === "undefined") return;
     this.hostScheduled = true;
@@ -2689,6 +2723,7 @@ export class LiveIsland {
         viewport: [Math.round(innerWidth), Math.round(innerHeight)],
         safe_area: [px(inset.paddingTop), rtl ? left : right, px(inset.paddingBottom), rtl ? right : left],
         sizes,
+        focused: this.keyOf(document.activeElement)?.key ?? null,
       };
       const text = JSON.stringify(facts);
       if (text === this.lastHost) return;
@@ -2782,6 +2817,8 @@ export class LiveIsland {
       if (found && found.element.type === "checkbox") this.send({ event: "toggled", target: found.key, on: found.element.checked });
     });
     addEventListener("resize", () => this.reportHost(), { signal: this.listening.signal });
+    on("focusin", () => this.reportHost());
+    on("focusout", () => this.reportHost());
     const ranges = new Map();
     document.addEventListener("scroll", (event) => {
       const list = event.target;
@@ -2900,6 +2937,7 @@ export async function loadSubtree(url, wake) {
     rn: {
       rn_now: () => performance.now(),
       rn_wake: (delay) => wake(delay),
+      rn_log: (pointer, length) => console.error(`rn: ${read(pointer, length)}`),
       // Answered later, never from inside the call: the module is not
       // re-entered while it waits.
       rn_request: (id, pointer, length) => {

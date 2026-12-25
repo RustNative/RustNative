@@ -446,6 +446,7 @@ impl NodeId {
 
     /// The identity whose raw value is `raw` ([`Self::get`]'s inverse), for
     /// reading back one this process printed.
+    #[cfg(test)]
     pub(crate) const fn from_raw_value(raw: u128) -> Self {
         Self(raw)
     }

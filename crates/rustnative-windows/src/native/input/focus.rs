@@ -15,47 +15,19 @@ pub(crate) fn focused_node(runtime: &Runtime) -> Option<NodeId> {
 }
 
 pub(crate) fn focus_next(runtime: &mut Runtime, backwards: bool) {
-    let focusable = runtime
-        .renderer
-        .snapshot
-        .ordered_nodes()
-        .into_iter()
-        .filter(|node| {
-            node.accessibility.is_focusable()
-                && !node.disabled
-                // A hidden screen's controls still exist, but Tab must not
-                // wander into a screen nobody can see.
-                && !runtime.renderer.snapshot.is_effectively_hidden(node.id)
-                && runtime.renderer.registry.get(node.id).is_some()
-        })
-        .collect::<Vec<_>>();
-    if focusable.is_empty() {
-        return;
-    }
-
     // Start from where focus *actually* is, not from the last value the
     // framework recorded. `runtime.focused` is refreshed by `sync_focus`
     // after a dispatched message, so the two normally agree — but native
     // focus can also move without one (application code calling `SetFocus`,
     // or the window manager activating the window), and traversing from a
     // stale position makes the first Tab appear to do nothing.
-    let current = focused_node(runtime)
-        .or(runtime.focused)
-        .and_then(|id| focusable.iter().position(|node| node.id == id));
-    let next_index = match current {
-        Some(index) if backwards => {
-            if index == 0 {
-                focusable.len() - 1
-            } else {
-                index - 1
-            }
-        }
-        Some(index) => (index + 1) % focusable.len(),
-        None if backwards => focusable.len() - 1,
-        None => 0,
-    };
-
-    let next_id = focusable[next_index].id;
+    let current = focused_node(runtime).or(runtime.focused);
+    runtime.input.focus_place.follow(&runtime.renderer.snapshot, current);
+    let renderer = &runtime.renderer;
+    let next = renderer.snapshot.next_focus(&runtime.input.focus_place, backwards, |node| {
+        renderer.registry.get(node.id).is_some()
+    });
+    let Some(next_id) = next else { return };
     if let Some(object) = runtime.renderer.registry.get(next_id) {
         // SAFETY: `object.hwnd()` is a live HWND owned by this
         // renderer's registry.
@@ -93,6 +65,7 @@ pub(crate) fn sync_focus(runtime: &mut Runtime) {
     }
 
     runtime.focused = next;
+    runtime.input.focus_place.follow(&runtime.renderer.snapshot, next);
     // Half a character typed into the old target is nobody's.
     runtime.input.high_surrogate = None;
     if let Some(current) = next {

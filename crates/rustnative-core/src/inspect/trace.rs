@@ -22,16 +22,15 @@ pub(crate) fn event_name(event: &crate::event::Event) -> String {
 }
 
 /// What the trace keeps of `event` (`L3-F41`): its kind and its target's
-/// wire key (the first node it names), as `Click 12~save`, and that key.
+/// wire key (a chosen menu item's, for one), as `Click 12~save`, and that
+/// key.
 pub(crate) fn describe(event: &crate::event::Event) -> (String, Option<String>) {
     let name = event_name(event);
-    let debug = format!("{event:?}");
-    let target = debug
-        .split_once("NodeId(")
-        .and_then(|(_, rest)| rest.split_once(')'))
-        .and_then(|(digits, _)| digits.parse::<u128>().ok())
-        .map(|raw| crate::wire::key_of(crate::identity::NodeId::from_raw_value(raw)));
-    match target {
+    let target = match event {
+        crate::event::Event::MenuAction { item, .. } => Some(*item),
+        event => event.target(),
+    };
+    match target.map(crate::wire::key_of) {
         Some(key) => (format!("{name} {key}"), Some(key)),
         None => (name, None),
     }
@@ -102,6 +101,11 @@ pub enum TraceKind {
         message: String,
         /// How many failures the boundary has contained.
         attempt: u32,
+    },
+    /// A render found a composition mistake ([`crate::RenderError`]).
+    RenderError {
+        /// The error's message.
+        message: String,
     },
 }
 

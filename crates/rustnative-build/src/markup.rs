@@ -4,7 +4,8 @@
 //! Every `.rsx` file under `src/` is compiled by `rustnative-markup`'s
 //! `.rsx` compiler into `OUT_DIR/rsx/<same relative path>.rs`, with its
 //! source map beside it (`….rs.map`). A module is then declared with
-//! `rustnative_core::rsx_mod!(name);`. Each file is recompiled only when its
+//! `rustnative_core::rsx_mod!(name);`, or, for a file in a directory,
+//! `rsx_mod!(name in "screens/mail");`. Each file is recompiled only when its
 //! content changes, and Cargo is told to rerun the build script per file.
 
 use std::path::{Path, PathBuf};

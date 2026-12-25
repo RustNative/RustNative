@@ -4,13 +4,14 @@
 //! task on another thread wakes the main looper; measurement is the
 //! host's; churn returns the census; and the shared guarantee suites hold.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
 use rustnative_core::{
     AccessibleAction, Alignment, Application, CalendarDate, ColumnStyle, Component,
-    ComponentContext, Event, KeyCode, KeyModifiers, LayoutStyle, Node, NodeId, Overflow, Size,
-    SizeMode, Window, WindowId,
+    ComponentContext, Composition, Event, KeyCode, KeyModifiers, LayoutStyle, MotionPreference,
+    Node, NodeId, Overflow, Size, SizeMode, Window, WindowId,
 };
 
 use super::harness::{Harness, Instrumentation, java, on_main};
@@ -515,6 +516,8 @@ struct AndroidHost;
 
 struct AndroidDriver<'a> {
     harness: &'a Harness,
+    /// What [`Driver::input_method`] asked each node's view for.
+    connections: HashMap<String, JavaRef>,
 }
 
 impl Driver for AndroidDriver<'_> {
@@ -570,7 +573,41 @@ impl Driver for AndroidDriver<'_> {
             self.harness.pump();
             std::thread::sleep(Duration::from_millis(2));
         }
+        // The suites run on the main looper, so Choreographer calls nothing
+        // until they return: its frame is run here, on the real clock.
+        self.harness
+            .with_registry(|registry| {
+                let window = WindowId::PRIMARY;
+                if registry.windows[&window].animation.timeline.is_active() {
+                    return crate::animation::frame(registry, window, 0);
+                }
+                Ok(())
+            })
+            .expect("a frame");
         self.harness.pump();
+    }
+
+    fn set_motion(&mut self, motion: MotionPreference) -> Result<(), Unsupported> {
+        self.harness.with_registry(|registry| registry.traits.motion = motion);
+        self.harness.with_application(|application| application.set_motion_preference(motion));
+        Ok(())
+    }
+
+    fn top(&self, key: &str) -> Result<i32, Unsupported> {
+        // Its offset in each parent up to the root, less what each scrolled.
+        let int = |view: &JavaRef, method: &str| {
+            crate::jni_host::call(view, method, "()I", &[]).map_or(0, Ret::int)
+        };
+        let root = self.harness.root().expect("the window has a root");
+        let mut view = self.harness.expect(key);
+        let mut top = 0;
+        while !same(&view, &root) {
+            let parent = call_obj(&view, "getParent", "()Landroid/view/ViewParent;", &[])
+                .unwrap_or_else(|| panic!("`{key}` is not inside the root"));
+            top += int(&view, "getTop") - int(&parent, "getScrollY");
+            view = parent;
+        }
+        Ok(top)
     }
 
     fn realized_objects(&self) -> usize {
@@ -681,24 +718,34 @@ impl Driver for AndroidDriver<'_> {
     // (`onCreateInputConnection`), the object the system's keyboard holds.
     fn compose(&mut self, key: &str, preedit: &str, commit: &str) -> Result<(), Unsupported> {
         let field = self.at_end(key);
-        let info = new_object("android/view/inputmethod/EditorInfo", "()V", &[]);
-        let connection = call_obj(
-            &field,
-            "onCreateInputConnection",
-            "(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/InputConnection;",
-            &[Arg::Obj(&info)],
-        )
-        .unwrap_or_else(|| panic!("`{key}` gives an input method no connection"));
+        let connection = input_connection(key, &field);
         for (method, text) in [("setComposingText", preedit), ("commitText", commit)] {
-            let done = crate::jni_host::call(
-                &connection,
-                method,
-                "(Ljava/lang/CharSequence;I)Z",
-                &[Arg::Str(text), Arg::Int(1)],
-            )
-            .is_ok_and(Ret::bool);
-            assert!(done, "`{key}` took {method}");
-            self.harness.pump();
+            self.say(key, &connection, method, text);
+        }
+        Ok(())
+    }
+
+    // The same connection for each step, as the system's keyboard holds it,
+    // also after focus has left the view.
+    fn input_method(&mut self, key: &str, step: Composition) -> Result<(), Unsupported> {
+        if !self.connections.contains_key(key) {
+            let connection = input_connection(key, &self.harness.expect(key));
+            self.connections.insert(key.to_owned(), connection);
+        }
+        let connection = &self.connections[key];
+        match step {
+            // An `InputConnection` is not told that a composition starts.
+            Composition::Started => {}
+            Composition::Updated { text, .. } => {
+                self.say(key, connection, "setComposingText", &text);
+            }
+            Composition::Committed { text } => self.say(key, connection, "commitText", &text),
+            Composition::Cancelled => {
+                self.say(key, connection, "setComposingText", "");
+                let done = crate::jni_host::call(connection, "finishComposingText", "()Z", &[]);
+                assert!(done.is_ok(), "`{key}` finishes composing");
+                self.harness.pump();
+            }
         }
         Ok(())
     }
@@ -782,6 +829,19 @@ const FOCUS_BACKWARD: i32 = 1;
 const FOCUS_FORWARD: i32 = 2;
 
 impl AndroidDriver<'_> {
+    /// An input method's `method` with `text`, through `connection` to `key`.
+    fn say(&self, key: &str, connection: &JavaRef, method: &str, text: &str) {
+        let done = crate::jni_host::call(
+            connection,
+            method,
+            "(Ljava/lang/CharSequence;I)Z",
+            &[Arg::Str(text), Arg::Int(1)],
+        )
+        .is_ok_and(Ret::bool);
+        assert!(done, "`{key}` took {method}");
+        self.harness.pump();
+    }
+
     /// Focuses the text field `key` with the caret after its text.
     fn at_end(&self, key: &str) -> JavaRef {
         let field = self.harness.expect(key);
@@ -794,6 +854,18 @@ impl AndroidDriver<'_> {
         self.harness.pump();
         field
     }
+}
+
+/// The connection `view`, which realizes `key`, gives an input method.
+fn input_connection(key: &str, view: &JavaRef) -> JavaRef {
+    let info = new_object("android/view/inputmethod/EditorInfo", "()V", &[]);
+    call_obj(
+        view,
+        "onCreateInputConnection",
+        "(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/InputConnection;",
+        &[Arg::Obj(&info)],
+    )
+    .unwrap_or_else(|| panic!("`{key}` gives an input method no connection"))
 }
 
 /// Whether `a` and `b` are the same Java object.
@@ -831,7 +903,7 @@ impl ConformanceHost for AndroidHost {
         F: Fn() -> C + 'static,
     {
         let harness = Harness::launch(Application::new(root(), window));
-        script(&mut AndroidDriver { harness: &harness });
+        script(&mut AndroidDriver { harness: &harness, connections: HashMap::new() });
     }
 }
 

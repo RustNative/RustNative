@@ -142,8 +142,10 @@ pub(crate) fn frame(
     _nanos: i64,
 ) -> Result<(), Error> {
     rustnative_core::perf::frame();
+    let motion = registry.traits.motion;
     let Some(runtime) = registry.windows.get_mut(&window) else { return Ok(()) };
     runtime.animation.frame_requested = false;
+    runtime.animation.timeline.set_motion_preference(motion);
     let now = runtime.animation.clock.now();
     let output = runtime.animation.timeline.tick(now);
     if let Some(renderer) = runtime.renderer.as_mut() {

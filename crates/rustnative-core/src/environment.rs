@@ -428,6 +428,26 @@ impl Locale {
 
 /// The framework's own environment keys, fed from host traits by every
 /// backend so no component queries the host directly.
+///
+/// Each has one way in, so two readers of a trait never disagree. Everything
+/// that follows a trait (the style variants, the
+/// [`crate::ComponentContext`] shorthands) reads it here.
+///
+/// | key | fed by |
+/// | --- | --- |
+/// | `LOCALE` | [`crate::Application::set_locale`], with the host's locale |
+/// | `LAYOUT_DIRECTION` | [`crate::Application::set_locale`], from the locale |
+/// | `TEXT_SCALE` | the backend, from the host's text size |
+/// | `SIZE_CLASS` | [`crate::Application`], from each window's size |
+/// | `COLOR_SCHEME` | the backend, from the host's colour scheme |
+/// | `REDUCED_MOTION` | [`crate::Application::set_motion_preference`], with the host's setting |
+/// | `CONTRAST` | the backend, from the host's contrast setting |
+/// | `POSTURE` | the backend, per window, where a device folds |
+/// | `SAFE_AREA` | the backend, per window, where a host has insets |
+/// | `WINDOW_MODE` | the backend, per window, where windows share a display |
+/// | `WINDOW_WIDTH` | [`crate::Application`], from each window's size |
+/// | `POINTER` | the backend, per window, where a finger can be the pointer |
+/// | `CAPABILITIES` | the backend, from what it realizes |
 pub mod keys {
     use super::{
         ColorScheme, Contrast, EnvKey, Locale, PointerPrecision, Posture, SizeClasses, WindowMode,
@@ -479,6 +499,23 @@ pub mod keys {
     /// host (a server page, a unit test) is told nothing is available.
     pub const CAPABILITIES: EnvKey<crate::capability::PlatformCapabilities> =
         EnvKey::new("rustnative.capabilities", crate::capability::PlatformCapabilities::default);
+
+    /// The name of every key above.
+    pub const ALL: [&str; 13] = [
+        LOCALE.name(),
+        LAYOUT_DIRECTION.name(),
+        TEXT_SCALE.name(),
+        SIZE_CLASS.name(),
+        COLOR_SCHEME.name(),
+        REDUCED_MOTION.name(),
+        CONTRAST.name(),
+        POSTURE.name(),
+        SAFE_AREA.name(),
+        WINDOW_MODE.name(),
+        WINDOW_WIDTH.name(),
+        POINTER.name(),
+        CAPABILITIES.name(),
+    ];
 }
 
 /// The precision of the host's primary pointer.
@@ -535,6 +572,23 @@ mod tests {
         assert_eq!(SizeClass::of(840), SizeClass::Expanded);
         assert!(Breakpoint::Md.reached_by(768));
         assert!(!Breakpoint::Md.reached_by(767));
+    }
+
+    // Task 3.6: every key is in `ALL` and has one feeder in the table.
+    #[test]
+    fn every_key_is_listed_with_the_one_thing_that_feeds_it() {
+        let source = include_str!("environment.rs");
+        let (docs, keys_module) = source.split_once("\npub mod keys {").unwrap();
+        let (declared, _) = keys_module.split_once("pub const ALL").unwrap();
+        let mut names = Vec::new();
+        for declaration in declared.split("pub const ").skip(1) {
+            let (constant, rest) = declaration.split_once(": EnvKey<").unwrap();
+            let name = rest.split('"').nth(1).unwrap();
+            let row = format!("/// | `{constant}` | ");
+            assert_eq!(docs.matches(&row).count(), 1, "{constant} has one row in the table");
+            names.push(name);
+        }
+        assert_eq!(names, keys::ALL);
     }
 
     #[test]

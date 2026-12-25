@@ -28,6 +28,12 @@ fn clicked(event: &Event, key: &str) -> bool {
     matches!(event, Event::Click { target } if *target == NodeId::from_key(key))
 }
 
+/// `node` with its own accessibility metadata changed by `change`.
+fn named(node: Node, change: impl FnOnce(AccessibilityInfo) -> AccessibilityInfo) -> Node {
+    let info = change(node.accessibility().clone());
+    node.with_accessibility(info)
+}
+
 fn store<T: 'static>(name: &str, value: T) -> Store<T> {
     Store::new(name, value)
 }
@@ -293,12 +299,10 @@ impl Component for RadioGroup {
         let selected = context.select(&self.props.selected, |selected| *selected);
         let count = u32::try_from(self.props.options.len()).unwrap_or(u32::MAX);
         let options = self.props.options.iter().enumerate().map(|(index, option)| {
-            let radio = Node::radio(format!("option-{index}"), option.clone(), index == selected);
-            let info = radio
-                .accessibility()
-                .clone()
-                .position_in_set(u32::try_from(index + 1).unwrap_or(0), count);
-            radio.with_accessibility(info)
+            named(
+                Node::radio(format!("option-{index}"), option.clone(), index == selected),
+                |info| info.position_in_set(u32::try_from(index + 1).unwrap_or(0), count),
+            )
         });
         Node::column(
             "group",
@@ -501,7 +505,7 @@ impl ProgressIndicator {
                     "header",
                     [Node::label("label", self.props.label.clone()), Node::label("status", status)],
                 ),
-                Node::progress("bar", self.props.percent),
+                named(Node::progress("bar", self.props.percent), |info| info.labelled_by("label")),
             ],
         )
     }
@@ -810,6 +814,8 @@ impl Component for TabView {
 /// A list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListViewProps {
+    /// What the list is of: its accessible name, since it takes focus.
+    pub label: String,
     /// The items, in order.
     pub items: Vec<String>,
     /// Section headers, each before the item index it names.
@@ -820,7 +826,12 @@ pub struct ListViewProps {
 
 impl Default for ListViewProps {
     fn default() -> Self {
-        Self { items: Vec::new(), sections: Vec::new(), selected: store("selection", None) }
+        Self {
+            label: String::new(),
+            items: Vec::new(),
+            sections: Vec::new(),
+            selected: store("selection", None),
+        }
     }
 }
 
@@ -934,7 +945,11 @@ impl Component for ListView {
             VirtualListStyle::new(rows.len(), ItemExtent::Fixed(28)),
             visible,
         )
-        .with_accessibility(AccessibilityInfo::new(AccessibilityRole::List).focusable(true))
+        .with_accessibility(
+            AccessibilityInfo::new(AccessibilityRole::List)
+                .name(self.props.label.clone())
+                .focusable(true),
+        )
     }
 }
 
@@ -1215,6 +1230,8 @@ impl Component for DataTable {
 /// A tree view.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TreeViewProps {
+    /// What the tree is of: its accessible name, since it takes focus.
+    pub label: String,
     /// The items, parents before children.
     pub items: Vec<TreeItem>,
 }
@@ -1270,8 +1287,11 @@ impl Component for TreeView {
             Node::button(format!("node-{}", item.id), format!("{indent}{marker}{}", item.label))
                 .with_accessibility(info)
         });
-        Node::column("tree", rows.collect::<Vec<_>>())
-            .with_accessibility(AccessibilityInfo::new(AccessibilityRole::Tree).focusable(true))
+        Node::column("tree", rows.collect::<Vec<_>>()).with_accessibility(
+            AccessibilityInfo::new(AccessibilityRole::Tree)
+                .name(self.props.label.clone())
+                .focusable(true),
+        )
     }
     fn update(&mut self, event: Event) {
         match event {

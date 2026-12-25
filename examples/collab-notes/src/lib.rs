@@ -10,7 +10,9 @@
 
 use std::sync::Arc;
 
-use rustnative_core::{Component, ComponentContext, Event, Node, NodeId};
+use rustnative_core::{
+    AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, Node, NodeId,
+};
 use rustnative_sync::{
     ConflictPolicy, Crdt, HlcClock, Record, Rga, SyncError, SyncReport, SyncTransport,
     SyncedCollection,
@@ -182,7 +184,11 @@ impl Component for Editor {
         Node::column(
             "editor",
             [
-                Node::text_input("text", self.text.clone()),
+                Node::text_input("text", self.text.clone()).with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::TextInput)
+                        .name("Shared note")
+                        .focusable(true),
+                ),
                 Node::row(
                     "bar",
                     [Node::button("sync", "Sync"), Node::label("status", self.status.clone())],

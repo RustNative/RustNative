@@ -6,8 +6,9 @@
 //! goes into the field, Ctrl+S is a command, and Ctrl+C closes.
 
 use rustnative_core::{
-    Alignment, ColumnStyle, Command, CommandId, Component, ComponentContext, Control, EdgeInsets,
-    Event, KeyCode, LayoutStyle, Node, NodeId, RowStyle, Shortcut, SizeMode,
+    AccessibilityInfo, AccessibilityRole, Alignment, ColumnStyle, Command, CommandId, Component,
+    ComponentContext, Control, EdgeInsets, Event, KeyCode, LayoutStyle, Node, NodeId, RowStyle,
+    Shortcut, SizeMode,
 };
 
 /// The command that adds the typed task.
@@ -99,6 +100,9 @@ impl Component for Todo {
             .collect();
         let selected =
             self.selected.and_then(|chosen| shown.iter().position(|index| *index == chosen));
+        let tasks = Control::ListBox { items, selected };
+        // Its text is the chosen task: the list itself needs a name.
+        let announced = tasks.accessibility().name("Tasks");
         let done = self.tasks.iter().filter(|task| task.done).count();
         let current = self.selected.and_then(|index| self.tasks.get(index));
         Node::column_with_layout(
@@ -109,9 +113,10 @@ impl Component for Todo {
                 Node::tab_bar("filter", ["All", "Open", "Done"], self.filter, LayoutStyle::new()),
                 Node::control_with_layout(
                     "tasks",
-                    Control::ListBox { items, selected },
+                    tasks,
                     LayoutStyle::new().height(SizeMode::Fixed(8 * 16)),
-                ),
+                )
+                .with_accessibility(announced),
                 Node::control(
                     "done",
                     Control::Checkbox {
@@ -130,6 +135,11 @@ impl Component for Todo {
                             "draft",
                             self.draft.clone(),
                             LayoutStyle::new().width(SizeMode::Fill),
+                        )
+                        .with_accessibility(
+                            AccessibilityInfo::new(AccessibilityRole::TextInput)
+                                .name("New task")
+                                .focusable(true),
                         ),
                         Node::button("add", "Add").with_command(ADD),
                         Node::button("remove", "Remove").disabled(current.is_none()),

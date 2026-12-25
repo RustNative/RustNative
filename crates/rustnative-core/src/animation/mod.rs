@@ -40,7 +40,8 @@
 //! A person who has asked their system for less motion gets it: with
 //! [`MotionPreference::Reduced`], a transition completes on its first
 //! frame, and an explicit animation does whatever its
-//! [`ReducedMotion`] says.
+//! [`ReducedMotion`] says. Turned on while something moves, it ends that
+//! on the next frame too.
 
 mod easing;
 mod interpolate;
@@ -421,7 +422,7 @@ pub enum AnimationOwner {
 ///
 /// The backend's real clock reads a monotonic timer; [`ManualFrameClock`]
 /// is told what time it is, which is what makes animation behavior
-/// testable to the millisecond.
+/// testable to the nanosecond.
 pub trait FrameClock: std::fmt::Debug {
     /// The time now, on a monotonic clock whose origin does not matter.
     fn now(&self) -> Duration;
@@ -430,6 +431,7 @@ pub trait FrameClock: std::fmt::Debug {
 /// A [`FrameClock`] that only moves when told to.
 #[derive(Debug, Default, Clone)]
 pub struct ManualFrameClock {
+    /// In nanoseconds: enough for more than five centuries.
     now: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -442,20 +444,20 @@ impl ManualFrameClock {
 
     /// Moves the clock forward by `delta`.
     pub fn advance(&self, delta: Duration) {
-        let millis = u64::try_from(delta.as_millis()).unwrap_or(u64::MAX);
-        self.now.fetch_add(millis, std::sync::atomic::Ordering::Relaxed);
+        let nanos = u64::try_from(delta.as_nanos()).unwrap_or(u64::MAX);
+        self.now.fetch_add(nanos, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Sets the clock to `now`.
     pub fn set(&self, now: Duration) {
-        let millis = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
-        self.now.store(millis, std::sync::atomic::Ordering::Relaxed);
+        let nanos = u64::try_from(now.as_nanos()).unwrap_or(u64::MAX);
+        self.now.store(nanos, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
 impl FrameClock for ManualFrameClock {
     fn now(&self) -> Duration {
-        Duration::from_millis(self.now.load(std::sync::atomic::Ordering::Relaxed))
+        Duration::from_nanos(self.now.load(std::sync::atomic::Ordering::Relaxed))
     }
 }
 
@@ -472,6 +474,9 @@ mod tests {
         assert_eq!(clock.now(), Duration::from_millis(32));
         clock.set(Duration::from_secs(1));
         assert_eq!(clock.now(), Duration::from_secs(1));
+        // L3-F45: a 60 Hz frame is not a whole number of milliseconds.
+        clock.advance(Duration::from_micros(16_667));
+        assert_eq!(clock.now(), Duration::from_micros(1_016_667));
     }
 
     #[test]

@@ -394,18 +394,18 @@ fn prune(directory: &Path, keep: usize) -> usize {
             Ok(()) => {
                 left -= 1;
                 if let Err(error) = remove_if_present(&report.with_extension("dmp")) {
-                    eprintln!(
+                    crate::log::error(&format!(
                         "rustnative: the crash dump beside {} was not removed: {error}",
                         report.display()
-                    );
+                    ));
                 }
             }
             Err(error) => {
                 stuck += 1;
-                eprintln!(
+                crate::log::error(&format!(
                     "rustnative: the crash report {} cannot be removed ({error}); it is kept, outside the limit of {keep}",
                     report.display()
-                );
+                ));
             }
         }
     }

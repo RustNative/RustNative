@@ -86,7 +86,15 @@ impl<T: Row> LocalTable<T> {
                 Ok(rows) => rows,
                 Err(error) => {
                     store.quarantine(&key)?;
-                    eprintln!("rustnative-data: table {key} no longer decodes, set aside: {error}");
+                    // Where, not what: the error quotes the value, which may
+                    // be what a person typed.
+                    rustnative_core::log::error(&format!(
+                        "rustnative-data: table {key} no longer decodes, set aside: \
+                         {:?} error at line {}, column {}",
+                        error.classify(),
+                        error.line(),
+                        error.column()
+                    ));
                     BTreeMap::new()
                 }
             },
@@ -103,7 +111,9 @@ impl<T: Row> LocalTable<T> {
                 .map_err(|error| ServiceError::new(error.to_string()))
                 .and_then(|bytes| store.save(key, &bytes));
             if let Err(error) = saved {
-                eprintln!("rustnative-data: could not save table {key}: {error}");
+                rustnative_core::log::error(&format!(
+                    "rustnative-data: could not save table {key}: {error}"
+                ));
             }
         }
     }
@@ -242,7 +252,9 @@ impl<T: Row + Send> PagingSource<T> {
                         table.upsert_all(rows);
                         loaded.borrow_mut().insert(page);
                     }
-                    Err(error) => eprintln!("rustnative-data: page {page} failed: {error}"),
+                    Err(error) => rustnative_core::log::error(&format!(
+                        "rustnative-data: page {page} failed: {error}"
+                    )),
                 }
             });
         }

@@ -13,9 +13,9 @@
 use std::time::Duration;
 
 use rustnative_core::inspect::{
-    ComponentInfo, Endpoint, HistoryEntry, LayoutExplanation, MAX_CONNECTIONS, MAX_LINE, NoBackend,
-    NodeInfo, Origin, OverlayMode, Recording, Reply, Request, StyleExplanation, TraceEntry,
-    TraceKind, send_request,
+    ComponentInfo, Endpoint, HistoryEntry, LayoutExplanation, MAX_CONNECTIONS, MAX_FIRST_LINE,
+    NoBackend, NodeInfo, Origin, OverlayMode, PROTOCOL_VERSION, Recording, Reply, Request,
+    StyleExplanation, TraceEntry, TraceKind, send_request,
 };
 use rustnative_core::{
     Application, Color, Component, ComponentContext, Event, LayoutStyle, Node, NodeId, Size,
@@ -401,14 +401,19 @@ fn hello_over_tcp(app: &mut Application, endpoint: &Endpoint) -> Reply {
     client.join().unwrap()
 }
 
-/// The first line the server writes on `stream`, or `None` if it closes
-/// without one.
-fn first_line(stream: std::net::TcpStream) -> Option<String> {
+/// The first line the server writes on `stream`; empty if it closes without
+/// one. The minute only keeps a server that never answers from hanging the
+/// test.
+fn first_line(stream: std::net::TcpStream) -> String {
     use std::io::BufRead;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let started = std::time::Instant::now();
     let mut line = String::new();
-    std::io::BufReader::new(stream).read_line(&mut line).ok()?;
-    (!line.is_empty()).then_some(line)
+    if let Err(error) = std::io::BufReader::new(stream).read_line(&mut line) {
+        let (kind, waited) = (error.kind(), started.elapsed());
+        panic!("no answer after {waited:?}: {kind:?}, {error}; read so far: {line:?}");
+    }
+    line
 }
 
 #[test]
@@ -417,36 +422,33 @@ fn a_line_over_the_limit_is_refused_before_the_token_and_the_server_keeps_servin
     let mut app = screen();
     let endpoint = app.enable_inspection(None).unwrap();
 
-    // One byte over the limit, with no line ending (no token, either).
+    // A request with the right token, but padded one byte over the limit and
+    // with no line ending: the length is judged before the token is read.
+    let request = json!({
+        "token": endpoint.token,
+        "version": PROTOCOL_VERSION,
+        "request": Request::Hello,
+    })
+    .to_string();
+    let line = format!("{request:<width$}", width = MAX_FIRST_LINE + 1);
     let mut hostile = std::net::TcpStream::connect(endpoint.addr).unwrap();
-    hostile.write_all(&vec![b'x'; MAX_LINE + 1]).unwrap();
+    hostile.write_all(line.as_bytes()).unwrap();
     let reply = first_line(hostile);
-    assert!(
-        reply.as_deref().is_some_and(|line| line.contains("line too long")),
-        "an over-long line is refused at once: {reply:?}"
-    );
+    assert!(reply.contains("line too long"), "an over-long line is refused: {reply:?}");
 
     assert!(matches!(hello_over_tcp(&mut app, &endpoint), Reply::Ok(_)));
 }
 
 #[test]
-fn connections_past_the_ceiling_are_refused_and_freed_slots_serve_again() {
+fn clients_that_hold_every_connection_open_keep_nobody_out() {
     let mut app = screen();
     let endpoint = app.enable_inspection(None).unwrap();
     let held: Vec<_> = (0..MAX_CONNECTIONS)
         .map(|_| std::net::TcpStream::connect(endpoint.addr).unwrap())
         .collect();
-    std::thread::sleep(Duration::from_millis(100));
-
-    let refused = first_line(std::net::TcpStream::connect(endpoint.addr).unwrap());
-    assert!(
-        refused.as_deref().is_some_and(|line| line.contains("too many inspection connections")),
-        "past the ceiling: {refused:?}"
-    );
-
-    drop(held);
-    std::thread::sleep(Duration::from_millis(100));
+    // None of them sent the token, so the oldest gives its place up.
     assert!(matches!(hello_over_tcp(&mut app, &endpoint), Reply::Ok(_)));
+    drop(held);
 }
 
 proptest::proptest! {

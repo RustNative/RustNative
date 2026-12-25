@@ -20,9 +20,9 @@ pub use unix::ProcessTerminal;
 pub use windows::ProcessTerminal;
 
 #[cfg(unix)]
-pub(crate) use unix::restore_now;
+pub(crate) use unix::{is_taken, restore_now};
 #[cfg(windows)]
-pub(crate) use windows::restore_now;
+pub(crate) use windows::{is_taken, restore_now};
 
 /// Something the host told the process, other than input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -42,6 +42,7 @@ pub(crate) fn set_main(main: Option<fn()>) {
 
 /// The process loaded the library (`RnBridge.nativeInit`, main thread).
 pub(crate) fn init(context: JavaRef) {
+    rustnative_core::log::set_error_log(crate::log::error);
     crate::looper::install();
     CONTEXT.with(|slot| *slot.borrow_mut() = Some(context.clone()));
     crate::services::set_context(context);

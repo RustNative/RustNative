@@ -190,13 +190,16 @@ fn focus_and_keys_go_to_the_focused_node() {
             log.borrow().contains(&Event::FocusGained { target: custom })
         });
         assert!(log.borrow().contains(&Event::FocusLost { target: field }));
-        post(Work::Composition { window: WindowId::PRIMARY, composition: Composition::Started });
-        post(Work::Composition {
-            window: WindowId::PRIMARY,
-            composition: Composition::Updated { text: "ni".into(), cursor: 2 },
-        });
-        post(Work::Text { window: WindowId::PRIMARY, text: "你".into() });
-        post(Work::Text { window: WindowId::PRIMARY, text: "a".into() });
+        let say = |node, composition| {
+            post(Work::Composition { window: WindowId::PRIMARY, target: Some(node), composition });
+        };
+        let commit = |text: &str| Composition::Committed { text: text.into() };
+        say(custom, Composition::Started);
+        say(custom, Composition::Updated { text: "ni".into(), cursor: 2 });
+        say(custom, commit("你"));
+        say(custom, commit("a"));
+        // What an input method says late names the node it was for (H4).
+        say(field, commit("late"));
         harness.pump();
         let compositions: Vec<Event> = events(&log, |event| {
             matches!(event, Event::Composition { .. } | Event::TextInput { .. })
@@ -213,9 +216,25 @@ fn focus_and_keys_go_to_the_focused_node() {
                     target: Some(custom),
                     composition: Composition::Committed { text: "你".into() }
                 },
+                Event::TextInput { target: Some(custom), text: "你".into() },
                 Event::TextInput { target: Some(custom), text: "a".into() },
             ]
         );
+
+        // What is being composed when focus leaves stays in its node, and
+        // the input method goes on in no other (H3, H4).
+        log.borrow_mut().clear();
+        say(custom, Composition::Updated { text: "한".into(), cursor: 1 });
+        harness.pump();
+        harness.expect("field").grab_focus();
+        pump_until("focus back on the field", Duration::from_secs(2), || {
+            harness.pump();
+            log.borrow().contains(&Event::FocusGained { target: field })
+        });
+        say(custom, commit("한"));
+        harness.pump();
+        let text = events(&log, |event| matches!(event, Event::TextInput { .. }));
+        assert_eq!(text, [Event::TextInput { target: Some(custom), text: "한".into() }]);
     });
 }
 

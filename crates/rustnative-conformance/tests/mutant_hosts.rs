@@ -23,6 +23,7 @@ fn the_mutants_without_a_fault_pass_every_suite() {
     suites::one_message_is_one_render(&mut wrapped);
     suites::no_message_after_unmount(&mut wrapped);
     suites::mount_unmount_returns_to_baseline(&mut wrapped);
+    suites::animation_frames_render_nothing(&mut wrapped);
 }
 
 #[test]

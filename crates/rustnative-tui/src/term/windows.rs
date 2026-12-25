@@ -59,6 +59,11 @@ fn handle(value: &AtomicUsize) -> HANDLE {
     value.load(Ordering::Acquire) as HANDLE
 }
 
+/// Whether a session holds the terminal.
+pub(crate) fn is_taken() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
+
 /// Puts the console back as it was found, once; later calls do nothing
 /// until it is taken again.
 pub(crate) fn restore_now() {
@@ -114,7 +119,7 @@ fn control(event: u32) -> windows_sys::core::BOOL {
         while ACTIVE.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(3) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        restore_now();
+        crate::guard::restore();
     }
     1
 }
@@ -423,7 +428,7 @@ impl Terminal for ProcessTerminal {
 
 impl Drop for ProcessTerminal {
     fn drop(&mut self) {
-        restore_now();
+        crate::guard::restore();
         // SAFETY: removing the handler this value added, and closing the
         // handles it opened.
         unsafe {

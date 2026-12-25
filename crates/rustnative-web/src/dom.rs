@@ -273,10 +273,15 @@ pub struct Realizer<'a> {
     /// The island being realized: its owner's nodes go by their local keys
     /// under the island's scope, exactly as the browser realizes them.
     island: Option<ComponentId>,
-    flows: Vec<(usize, Flow)>,
+    /// Each island, how it is laid out, and whether a container it is in
+    /// is disabled.
+    flows: Vec<(usize, Flow, bool)>,
     forms: usize,
     /// Whether an image has been placed yet (the first is fetched first).
     placed_image: bool,
+    /// Whether the node being realized is disabled, itself or by a
+    /// container it is in.
+    disabled: bool,
 }
 
 impl std::fmt::Debug for Realizer<'_> {
@@ -317,14 +322,33 @@ impl<'a> Realizer<'a> {
             flows: Vec::new(),
             forms: 0,
             placed_image: false,
+            disabled: false,
         }
     }
 
-    /// Each island realized, with how its parent lays it out (what the
-    /// browser needs to realize it the same way), as JSON.
+    /// Each island realized, with how its parent lays it out and whether it
+    /// is disabled with it (what the browser needs to realize it the same
+    /// way), as JSON.
     #[must_use]
     pub fn island_flows(&self) -> Vec<(usize, serde_json::Value)> {
-        self.flows.iter().map(|(index, flow)| (*index, flow.to_json())).collect()
+        self.flows
+            .iter()
+            .map(|(index, flow, disabled)| {
+                let mut json = flow.to_json();
+                if *disabled {
+                    json["disabled"] = true.into();
+                }
+                (*index, json)
+            })
+            .collect()
+    }
+
+    /// The element for an island's `root`, laid out in `flow` as
+    /// [`Self::island_flows`] wrote it.
+    #[must_use]
+    pub fn island(&mut self, root: &Node, flow: &serde_json::Value) -> Element {
+        self.disabled = flow.get("disabled").and_then(serde_json::Value::as_bool) == Some(true);
+        self.element(root, Flow::from_json(flow))
     }
 
     /// `id`'s key in the element tree: inside an island, its owner's
@@ -342,16 +366,9 @@ impl<'a> Realizer<'a> {
         format!("{}{}", self.scope, self.wire(id))
     }
 
-    /// The element id a relationship names: the node with that local key
-    /// under the same owner as the node that names it, or any node with
-    /// that key.
-    fn related(&self, from: NodeId, to: NodeId) -> Option<String> {
-        let local = to.local_key()?;
-        let owner = to.owner().or_else(|| from.owner());
-        self.keys
-            .get(&(owner, local.clone()))
-            .or_else(|| self.keys.iter().find(|((_, key), _)| *key == local).map(|(_, id)| id))
-            .cloned()
+    /// The element id of the node a relationship names, if the tree has it.
+    fn related(&self, to: NodeId) -> Option<String> {
+        self.keys.get(&(to.owner(), to.local_key()?)).cloned()
     }
 
     /// The element for the tree `root`, laid out as the page's root.
@@ -363,6 +380,15 @@ impl<'a> Realizer<'a> {
     /// The element for `node`, laid out in `flow`.
     #[must_use]
     pub fn element(&mut self, node: &Node, flow: Flow) -> Element {
+        let above = self.disabled;
+        self.disabled = above || node.is_disabled();
+        let element = self.placed(node, flow, above);
+        self.disabled = above;
+        element
+    }
+
+    /// `above`: whether a container `node` is in is disabled.
+    fn placed(&mut self, node: &Node, flow: Flow, above: bool) -> Element {
         let island = node
             .id()
             .owner()
@@ -380,7 +406,7 @@ impl<'a> Realizer<'a> {
                 element.children.clear();
                 element.set("data-rn-fresh", "");
             }
-            self.flows.push((index, flow));
+            self.flows.push((index, flow, above));
             return element;
         }
         let form = self.marks.forms.get(&node.id()).cloned();
@@ -875,10 +901,10 @@ impl<'a> Realizer<'a> {
         if self.forms > 0 && native == AccessibilityRole::CheckBox {
             input.set("name", self.wire(node.id()));
         }
-        if node.is_disabled() {
+        if self.disabled {
             input.set("disabled", "");
         }
-        self.accessibility(&mut input, node, node.accessibility(), native, Some(label));
+        self.accessibility(&mut input, node.accessibility(), native, Some(label));
         let wrapper = Element::new("label").child(input).text(label.to_owned());
         let mut wrapper = self.classes(
             wrapper,
@@ -915,7 +941,7 @@ impl<'a> Realizer<'a> {
             Container::None => Display::Element,
         };
         let mut element = self.classes(element, node, flow, kind, &container, display);
-        if node.is_disabled() {
+        if self.disabled {
             if is_form_control(&element.tag) {
                 element.set("disabled", "");
             } else {
@@ -930,7 +956,7 @@ impl<'a> Realizer<'a> {
         } else {
             native
         };
-        self.accessibility(&mut element, node, node.accessibility(), native, visible_text);
+        self.accessibility(&mut element, node.accessibility(), native, visible_text);
         let elements = node.accessibility().elements();
         if !elements.is_empty() {
             // An image's children are presentational to assistive
@@ -1068,7 +1094,6 @@ impl<'a> Realizer<'a> {
     fn accessibility(
         &self,
         element: &mut Element,
-        node: &Node,
         info: &AccessibilityInfo,
         native: AccessibilityRole,
         visible_text: Option<&str>,
@@ -1167,18 +1192,16 @@ impl<'a> Realizer<'a> {
             element.set("aria-posinset", index.to_string());
             element.set("aria-setsize", size.to_string());
         }
-        let from = node.id();
-        if let Some(label) = info.labelled_by_node().and_then(|to| self.related(from, to)) {
+        if let Some(label) = info.labelled_by_node().and_then(|to| self.related(to)) {
             element.set("aria-labelledby", label);
         }
-        let ids = |nodes: &[NodeId]| -> Vec<String> {
-            nodes.iter().filter_map(|to| self.related(from, *to)).collect()
-        };
-        let described = ids(info.described_by_nodes());
+        let described: Vec<String> =
+            info.described_by_nodes().filter_map(|to| self.related(to)).collect();
         if !described.is_empty() {
             element.set("aria-describedby", described.join(" "));
         }
-        let controls = ids(info.controls_nodes());
+        let controls: Vec<String> =
+            info.controls_nodes().filter_map(|to| self.related(to)).collect();
         if !controls.is_empty() {
             element.set("aria-controls", controls.join(" "));
         }
@@ -1385,5 +1408,19 @@ mod tests {
         assert_eq!(slider.get("disabled"), Some(""));
         let Child::Element(gone) = &element.children[2] else { panic!() };
         assert_eq!(gone.get("hidden"), Some(""));
+    }
+
+    // L3-F46: a control in a disabled container could still be used.
+    #[test]
+    fn what_is_inside_a_disabled_container_is_disabled() {
+        let form = Node::column("form", [Node::button("go", "Go"), Node::label("note", "x")]);
+        let tree = Node::column("page", [form.disabled(true), Node::button("other", "Other")]);
+        let (element, _) = realize(&tree);
+        let Child::Element(form) = &element.children[0] else { panic!() };
+        assert_eq!(form.get("aria-disabled"), Some("true"));
+        let Child::Element(go) = &form.children[0] else { panic!() };
+        assert_eq!(go.get("disabled"), Some(""));
+        let Child::Element(other) = &element.children[1] else { panic!() };
+        assert_eq!(other.get("disabled"), None, "not inside it");
     }
 }

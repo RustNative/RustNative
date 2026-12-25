@@ -640,7 +640,13 @@ pub enum KeyCode {
     PageDown,
     /// A function key, `F1` through `F24`, carrying its number.
     Function(u8),
-    /// A printable character key, carrying the character it produces.
+    /// A printable character key, carrying the character it produces
+    /// without modifiers. While Ctrl, Alt, or the system key is held on a
+    /// layout that writes another script (Cyrillic, Arabic), it is the
+    /// Latin letter of that key instead, so shortcuts work on every layout
+    /// ([`crate::Shortcut::matches`]). Not on GTK, nor in a terminal that
+    /// does not speak the kitty keyboard protocol: those report the
+    /// layout's own letter.
     Character(char),
     /// A key this crate does not yet name explicitly, carrying the
     /// backend's native virtual-key code for diagnostics/escape-hatch use.

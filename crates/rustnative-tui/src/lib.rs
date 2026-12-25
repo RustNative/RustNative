@@ -35,6 +35,11 @@
 //! - [`TuiError`] has a new variant, [`TuiError::State`], which
 //!   [`TuiPlatform::run`](rustnative_core::Platform::run) returns when the run otherwise succeeded, and is
 //!   `#[non_exhaustive]`: an exhaustive `match` on it needs a `_ =>` arm.
+//!
+//! Since U36, [`model`] has no focus model of its own: Tab's order and where
+//! it goes on from are `rustnative_core::FocusPlace` and
+//! `TreeSnapshot::next_focus`. What the framework writes to its error log
+//! while a session holds the terminal is written once it is given back.
 #![deny(missing_docs)]
 
 pub mod color;

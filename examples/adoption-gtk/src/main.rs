@@ -11,52 +11,17 @@
 //! Run with `--self-test` to drive it and exit (what `tests/host.rs` does).
 
 #[cfg(target_os = "linux")]
+mod screens;
+
+#[cfg(target_os = "linux")]
 mod gtk_host {
     use std::time::{Duration, Instant};
 
     use gtk::prelude::*;
-    use rustnative_core::{
-        Application, Component, Event, LayoutStyle, Node, NodeId, Size, SizeMode, Window,
-    };
+    use rustnative_core::{Application, Component as _, Size, Window};
     use rustnative_linux::{ForeignWidget, LinuxPlatform, Ownership, register_foreign};
 
-    /// The Rust Native part: a planner panel that shows the host's
-    /// calendar and counts the days planned.
-    struct Planner {
-        planned: u32,
-    }
-
-    impl Component for Planner {
-        type Props = ();
-        type Message = ();
-        fn new((): ()) -> Self {
-            Self { planned: 0 }
-        }
-        fn props(&self) -> &() {
-            &()
-        }
-        fn set_props(&mut self, (): ()) {}
-        fn view(&self) -> Node {
-            Node::column(
-                "planner",
-                [
-                    Node::label("planned", format!("Days planned: {}", self.planned)),
-                    Node::button("plan", "Plan this day"),
-                    // The host's own calendar, adopted as a leaf.
-                    Node::foreign(
-                        "calendar",
-                        "host-calendar",
-                        LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(220)),
-                    ),
-                ],
-            )
-        }
-        fn update(&mut self, event: Event) {
-            if matches!(event, Event::Click { target } if target == NodeId::from_key("plan")) {
-                self.planned += 1;
-            }
-        }
-    }
+    use crate::screens::Planner;
 
     /// The descendant of `widget` that is a `T` and satisfies `matches`.
     fn find<T: IsA<gtk::Widget>>(widget: &gtk::Widget, matches: &dyn Fn(&T) -> bool) -> Option<T> {

@@ -6,7 +6,9 @@
 //! The component is the same one a Windows or headless backend would
 //! realize; here nothing realizes it, and the host reads the view instead.
 
-use rustnative_core::{Component, ComponentTree, Event, Node, NodeId};
+use rustnative_core::{
+    AccessibilityInfo, AccessibilityRole, Component, ComponentTree, Event, Node, NodeId,
+};
 
 include!(concat!(env!("OUT_DIR"), "/counter.rs"));
 
@@ -32,7 +34,11 @@ impl Component for CounterModel {
             "root",
             [
                 Node::label("label", format!("{}: {}", self.name, self.count)),
-                Node::text_input("name", self.name.clone()),
+                Node::text_input("name", self.name.clone()).with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::TextInput)
+                        .name("Name")
+                        .focusable(true),
+                ),
                 Node::button("increment", "Increment"),
             ],
         )

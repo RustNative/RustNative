@@ -42,12 +42,15 @@ impl ComponentTree {
     /// Removes every component below `boundary`, records the failure on
     /// it, and returns its policy.
     pub(crate) fn contain(&mut self, boundary: ComponentId, message: String) -> SupervisionPolicy {
-        let doomed = self
+        let mut doomed = self
             .parents
             .keys()
             .copied()
             .filter(|id| self.is_descendant(*id, boundary))
             .collect::<Vec<_>>();
+        // Children after their parents, oldest first, whatever order the
+        // map gives them in.
+        doomed.sort_unstable();
         for id in doomed {
             // Every component is still in the map, the ones rendering when
             // the panic unwound included (`abandon_render`), so each is torn
@@ -67,6 +70,7 @@ impl ComponentTree {
             self.forget(id);
             self.pending_children.remove(&id);
             self.pending_effects.remove(&id);
+            self.composed.remove(&id);
             self.animation_requests.borrow_mut().push_back(AnimationRequest::CancelOwner(id));
         }
         if let Some(entry) = self.components.get_mut(&boundary) {
@@ -75,6 +79,8 @@ impl ComponentTree {
         if let Some(children) = self.pending_children.get_mut(&boundary) {
             children.clear();
         }
+        // What stands in for the failed subtree may use its keys.
+        self.composed.remove(&boundary);
         // The panic hook recorded this panic for a development run's error
         // dialog; it was contained, so there is nothing to show.
         #[expect(
@@ -91,10 +97,10 @@ impl ComponentTree {
         state.failures = state.failures.saturating_add(1);
         state.retry = state.policy.restart_delay(state.failures);
         let failure = Failure { component, message, attempt: state.failures };
-        eprintln!(
+        crate::log::error(&format!(
             "rustnative-core: contained a failure in {}: {}",
             failure.component, failure.message
-        );
+        ));
         state.failure = Some(failure.clone());
         // Kept for whoever reads them, but bounded: an application that
         // never asks must not accumulate every failure of a long run.
@@ -116,15 +122,18 @@ impl ComponentTree {
         self.mark_dirty(boundary, RenderCause::Failure);
     }
 
+    /// Whether `id` is a boundary that contains failures.
+    pub(super) fn contains_failures(&self, id: ComponentId) -> bool {
+        self.boundaries
+            .get(&id)
+            .is_some_and(|state| state.borrow().policy != SupervisionPolicy::Escalate)
+    }
+
     /// The nearest boundary above `id` that contains failures.
     pub(super) fn containing_boundary(&self, id: ComponentId) -> Option<ComponentId> {
         let mut current = self.parents.get(&id).copied();
         while let Some(ancestor) = current {
-            let contains = self
-                .boundaries
-                .get(&ancestor)
-                .is_some_and(|state| state.borrow().policy != SupervisionPolicy::Escalate);
-            if contains {
+            if self.contains_failures(ancestor) {
                 return Some(ancestor);
             }
             current = self.parents.get(&ancestor).copied();
@@ -184,6 +193,8 @@ impl ComponentTree {
             .filter(|(_, selections)| selections.iter().any(Selection::is_stale))
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
+        // `dirty` is a set of ids, so the order they are marked in is not
+        // seen by anything.
         for id in stale {
             if self.components.contains_key(&id) {
                 self.mark_dirty(id, RenderCause::Store);

@@ -13,10 +13,11 @@ mod input;
 
 pub use input::{
     a_close_request_reaches_the_root, a_composition_commits_into_the_field,
-    a_drag_reports_its_movement, a_lifecycle_change_reaches_the_root,
-    a_paste_inserts_into_the_field, a_resize_reaches_the_window_width,
-    a_shortcut_reaches_its_command_before_the_focused_field,
-    an_accessibility_invoke_reaches_the_node, hovering_enters_the_node, tab_moves_focus_in_order,
+    a_drag_reports_its_movement, a_focus_move_commits_what_was_composed,
+    a_lifecycle_change_reaches_the_root, a_paste_inserts_into_the_field,
+    a_resize_reaches_the_window_width, a_shortcut_reaches_its_command_before_the_focused_field,
+    an_accessibility_invoke_reaches_the_node, composed_text_arrives_once, hovering_enters_the_node,
+    tab_moves_focus_in_order,
 };
 
 use std::cell::{Cell, RefCell};
@@ -24,11 +25,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rustnative_core::{
-    ColumnStyle, Component, ComponentContext, Event, LayoutStyle, Node, NodeId, Overflow, Size,
-    SizeMode, Window,
+    AnimatedProperty, ColumnStyle, Component, ComponentContext, Easing, Event, LayoutStyle,
+    MotionPreference, Node, NodeId, Overflow, Size, SizeMode, Transition, Window,
 };
 
-use crate::host::{ConformanceHost, Driver};
+use crate::host::{ConformanceHost, Driver, Unsupported};
 
 /// Runs `script` on `host` showing `root`, and fails unless the host ran
 /// the script exactly once: a host that never runs it would otherwise pass
@@ -666,9 +667,179 @@ pub fn a_task_that_wakes_itself_leaves_input_and_paint(host: &mut impl Conforman
     });
 }
 
+// ---------------------------------------------------------------------------
+// Animation (Milestone 27)
+// ---------------------------------------------------------------------------
+
+/// How long the panel takes to move: long enough that a host's real frames
+/// land well inside it on a loaded machine.
+const MOTION: Duration = Duration::from_millis(1_000);
+
+/// A panel that moves down, over [`MOTION`], when the space above it grows.
+struct Mover {
+    probe: Probe,
+    lowered: bool,
+}
+
+impl Component for Mover {
+    type Props = Probe;
+    type Message = ();
+    fn new(probe: Probe) -> Self {
+        Self { probe, lowered: false }
+    }
+    fn props(&self) -> &Probe {
+        &self.probe
+    }
+    fn set_props(&mut self, probe: Probe) {
+        self.probe = probe;
+    }
+    fn view(&self) -> Node {
+        let fixed =
+            |height| LayoutStyle::new().width(SizeMode::Fixed(80)).height(SizeMode::Fixed(height));
+        let above = if self.lowered { 96 } else { 0 };
+        Node::column(
+            "root",
+            [
+                Node::button("move", "Move"),
+                Node::column_with_layout("space", [], fixed(above), ColumnStyle::new()),
+                Node::column_with_layout("panel", [], fixed(32), ColumnStyle::new())
+                    .with_transition(
+                        AnimatedProperty::Position,
+                        Transition::new(MOTION).easing(Easing::Linear),
+                    ),
+            ],
+        )
+    }
+    fn render(&mut self, _: &mut ComponentContext<'_, ()>) -> Node {
+        self.probe.rendered("mover");
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { target } if is(target, "move")) {
+            self.lowered = true;
+        }
+    }
+}
+
+/// Clicks `move` under `motion`, and reads where the panel is drawn before
+/// the click and then every ten milliseconds for `watched`; `check` takes
+/// those places and how many times the panel's component rendered meanwhile.
+fn watch_the_panel(
+    host: &mut impl ConformanceHost,
+    suite: &'static str,
+    (motion, watched): (MotionPreference, Duration),
+    check: impl Fn(&[i32], u32),
+) {
+    let probe = Probe::default();
+    let root = probe.clone();
+    let name = host.name();
+    let mut outcome = Ok(());
+    let step = Duration::from_millis(10);
+    let watch = |driver: &mut dyn Driver| -> Result<(), Unsupported> {
+        driver.set_motion(motion)?;
+        let before = probe.renders("mover");
+        let mut tops = vec![driver.top("panel")?];
+        driver.click("move");
+        for _ in 0..watched.as_millis() / step.as_millis() {
+            driver.advance(step);
+            tops.push(driver.top("panel")?);
+        }
+        check(&tops, probe.renders("mover") - before);
+        Ok(())
+    };
+    run(host, window(), move || Mover::new(root.clone()), &mut |driver| outcome = watch(driver));
+    match outcome {
+        Ok(()) => crate::gaps::reached(name, suite),
+        Err(Unsupported) => crate::gaps::unreachable(name, suite),
+    }
+}
+
+/// A declared transition moves the host's own object through places between
+/// the old and the new, ends at the new one, and renders nothing on the way.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot watch
+/// a transition there and the gap is not declared.
+pub fn animation_frames_render_nothing(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    let motion = (MotionPreference::Full, 2 * MOTION);
+    watch_the_panel(host, "animation_frames_render_nothing", motion, |tops, renders| {
+        // Clicking a button can be more than one message (it takes focus),
+        // each its own render.
+        assert!(
+            (1..=2).contains(&renders),
+            "{name}: the click rendered, and no animation frame did: {renders} renders"
+        );
+        let (first, last) = (tops[0], tops[tops.len() - 1]);
+        assert!(first < last, "{name}: the panel ended lower: {tops:?}");
+        assert!(
+            tops.iter().any(|top| first < *top && *top < last),
+            "{name}: the panel was drawn between where it was and where it went: {tops:?}"
+        );
+    });
+}
+
+/// With reduced motion, what would have moved is at its end from the first
+/// frame, and never drawn between.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot watch
+/// a transition there and the gap is not declared.
+pub fn reduced_motion_arrives_at_once(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    // Half the motion's length: it cannot have ended by running.
+    let motion = (MotionPreference::Reduced, MOTION / 2);
+    watch_the_panel(host, "reduced_motion_arrives_at_once", motion, |tops, _| {
+        let (first, last) = (tops[0], tops[tops.len() - 1]);
+        assert!(first < last, "{name}: the panel ended lower: {tops:?}");
+        assert!(
+            tops.iter().all(|top| *top == first || *top == last),
+            "{name}: reduced motion drew no place between the two: {tops:?}"
+        );
+    });
+}
+
+/// Reduced motion turned on while something moves takes it to its end, and
+/// it moves no more.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot watch
+/// a transition there and the gap is not declared.
+pub fn reduced_motion_ends_what_is_moving(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    let suite = "reduced_motion_ends_what_is_moving";
+    let mut outcome = Ok(());
+    let watch = |driver: &mut dyn Driver| -> Result<(), Unsupported> {
+        driver.set_motion(MotionPreference::Full)?;
+        let first = driver.top("panel")?;
+        driver.click("move");
+        driver.advance(MOTION / 8);
+        driver.set_motion(MotionPreference::Reduced)?;
+        // Several frames, on a host that draws at its own pace.
+        driver.advance(MOTION / 8);
+        let ended = driver.top("panel")?;
+        assert!(first < ended, "{name}: the panel moved: {first}, {ended}");
+        // Well before the motion would have ended by running.
+        for _ in 0..10 {
+            driver.advance(MOTION / 50);
+            assert_eq!(driver.top("panel")?, ended, "{name}: the panel is at its end");
+        }
+        Ok(())
+    };
+    let root = Probe::default();
+    run(host, window(), move || Mover::new(root.clone()), &mut |driver| outcome = watch(driver));
+    match outcome {
+        Ok(()) => crate::gaps::reached(name, suite),
+        Err(Unsupported) => crate::gaps::unreachable(name, suite),
+    }
+}
+
 /// Every suite, in order: the five behavioural guarantees, then one suite
 /// per input category of the driver (L4-F8), then the responsiveness of a
-/// window whose task wakes itself.
+/// window whose task wakes itself, then animation.
 pub fn all(host: &mut impl ConformanceHost) {
     typing_renders_only_the_owning_component(host);
     scrolling_renders_nothing(host);
@@ -683,9 +854,14 @@ pub fn all(host: &mut impl ConformanceHost) {
     hovering_enters_the_node(host);
     a_drag_reports_its_movement(host);
     a_composition_commits_into_the_field(host);
+    composed_text_arrives_once(host);
+    a_focus_move_commits_what_was_composed(host);
     a_paste_inserts_into_the_field(host);
     an_accessibility_invoke_reaches_the_node(host);
     a_task_that_wakes_itself_leaves_input_and_paint(host);
+    animation_frames_render_nothing(host);
+    reduced_motion_arrives_at_once(host);
+    reduced_motion_ends_what_is_moving(host);
 }
 
 /// The name of every suite [`all`] runs, in order.
@@ -703,7 +879,12 @@ pub const NAMES: &[&str] = &[
     "hovering_enters_the_node",
     "a_drag_reports_its_movement",
     "a_composition_commits_into_the_field",
+    "composed_text_arrives_once",
+    "a_focus_move_commits_what_was_composed",
     "a_paste_inserts_into_the_field",
     "an_accessibility_invoke_reaches_the_node",
     "a_task_that_wakes_itself_leaves_input_and_paint",
+    "animation_frames_render_nothing",
+    "reduced_motion_arrives_at_once",
+    "reduced_motion_ends_what_is_moving",
 ];

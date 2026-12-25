@@ -219,6 +219,8 @@ impl WindowRegistry {
                 self.resized(window, width, height)?;
             }
         }
+        // The views about to be made are new: none has the focus yet.
+        self.with_application(|application| application.adopt_focus(window, None));
         self.render(window)?;
         if let Some(intent) = intent {
             if window == WindowId::PRIMARY {

@@ -148,6 +148,11 @@ struct ComponentEntry {
 pub struct ComponentTree {
     components: HashMap<ComponentId, ComponentEntry>,
     pending_children: HashMap<ComponentId, HashMap<String, ComponentId>>,
+    /// The child keys each component being rendered has composed so far:
+    /// a second use of one is reported.
+    composed: HashMap<ComponentId, HashSet<String>>,
+    /// The deferred keys each has used so far, likewise.
+    deferred_keys: HashMap<ComponentId, HashSet<String>>,
     node_owners: HashMap<NodeId, (ComponentId, NodeId)>,
     /// Each local key's owners, with the global id each gave it.
     local_node_owners: HashMap<NodeId, Vec<(ComponentId, NodeId)>>,
@@ -205,18 +210,22 @@ pub struct ComponentTree {
     window_commands: Rc<RefCell<VecDeque<WindowCommand>>>,
     input_requests: Rc<RefCell<VecDeque<InputRequest>>>,
     animation_requests: Rc<RefCell<VecDeque<AnimationRequest>>>,
-    motion: std::cell::Cell<crate::animation::MotionPreference>,
     scheduler: Scheduler,
     /// The pool `!Send` component tasks run on (see
     /// [`crate::LocalExecutor`]), polled by [`Self::pump_tasks`].
     local: Rc<dyn crate::LocalExecutor>,
     pending_effects: HashMap<ComponentId, Vec<DeclaredEffect>>,
     /// Structured, user-triggerable composition problems collected during
-    /// the render pass currently in progress; drained (and the first one
-    /// surfaced) at the end of [`Self::render`]. See
-    /// [`RenderError`]'s own docs for why these do not panic.
+    /// the current render, drained (and the first one surfaced) at its
+    /// end. See [`RenderError`]'s own docs for why these do not panic.
     pending_render_errors: Vec<RenderError>,
     last_render_error: Option<RenderError>,
+    /// Every error since [`Self::take_render_errors`] was last called.
+    render_errors: Vec<RenderError>,
+    /// The distinct errors written to the error log so far.
+    logged_errors: Vec<RenderError>,
+    /// How many renders in a row ended before the tree settled.
+    unsettled: u32,
     services: Services,
     theme: Theme,
     /// Each component's key path — the chain of child keys from this tree's
@@ -280,9 +289,13 @@ pub struct ComponentTree {
     /// Whether the whole window is in the background (minimized).
     backgrounded: bool,
     /// Deferred values, by component and key.
-    deferreds: HashMap<(ComponentId, String), Rc<dyn Any>>,
+    deferreds: HashMap<ComponentId, HashMap<String, Rc<dyn Any>>>,
     /// Props types seen to compare unequal to their own clone.
     unskippable: std::collections::BTreeSet<&'static str>,
+    /// The node its focus events last left focused.
+    focused: Option<NodeId>,
+    /// The input-method composition in progress, if there is one.
+    composing: Option<composition::Composing>,
 }
 
 impl ComponentTree {
@@ -339,6 +352,8 @@ impl ComponentTree {
         let mut tree = Self {
             components: HashMap::new(),
             pending_children: HashMap::new(),
+            composed: HashMap::new(),
+            deferred_keys: HashMap::new(),
             node_owners: HashMap::new(),
             local_node_owners: HashMap::new(),
             key_holds: crate::identity::KeyHolds::default(),
@@ -361,12 +376,14 @@ impl ComponentTree {
             window_commands: Rc::new(RefCell::new(VecDeque::new())),
             input_requests: Rc::new(RefCell::new(VecDeque::new())),
             animation_requests: Rc::new(RefCell::new(VecDeque::new())),
-            motion: std::cell::Cell::new(crate::animation::MotionPreference::default()),
             scheduler,
             local,
             pending_effects: HashMap::new(),
             pending_render_errors: Vec::new(),
             last_render_error: None,
+            render_errors: Vec::new(),
+            logged_errors: Vec::new(),
+            unsettled: 0,
             services,
             theme,
             // The root's path is the window's state key: chosen by the
@@ -402,6 +419,8 @@ impl ComponentTree {
             backgrounded: false,
             deferreds: HashMap::new(),
             unskippable: std::collections::BTreeSet::new(),
+            focused: None,
+            composing: None,
         };
         let root_scope =
             TaskScope::new(tree.scheduler.clone(), Rc::clone(&tree.local), ComponentId::ROOT);
@@ -472,15 +491,30 @@ impl ComponentTree {
     /// exhaustion rather than silently wrap and reuse a live id"
     )]
     fn render_pass(&mut self, force: bool) -> Result<(), RenderError> {
-        self.pending_render_errors.clear();
         self.render_log.clear();
         let mut force = force || self.root_view.is_none();
         // A provided value can change while its provider renders, after a
         // reader has already been reused in the same pass; a second pass
-        // settles it. Three is a backstop, not an expectation.
-        for _ in 0..3 {
+        // settles it, and a chain of such values takes one more for each.
+        // The limit is for components that never settle: what is still
+        // stale then is reported, and renders in the next pass. Once the
+        // retry did not settle it either, a render that no change asked for
+        // (a host that renders on every turn of its loop) goes over it once.
+        let limit = if force && self.unsettled > 1 { 1 } else { RENDER_PASSES };
+        let mut settled = true;
+        for pass in 0..=limit {
             self.mark_stale_readers();
             if !force && self.dirty.is_empty() {
+                // The one thing left that can change a component.
+                self.end_refused_composition();
+                if self.dirty.is_empty() {
+                    break;
+                }
+            }
+            if pass == limit {
+                let components = self.stale_components();
+                self.pending_render_errors.push(RenderError::Unsettled { components });
+                settled = false;
                 break;
             }
             self.generation = self
@@ -515,12 +549,43 @@ impl ComponentTree {
             self.commit_effects();
             force = false;
         }
+        // Nothing need ever happen in this window again to render the rest:
+        // the host is asked for one more pump, which renders it
+        // ([`Self::retries_render`]). After that it waits for a change, or
+        // components that never settle would keep the window busy for good.
+        self.unsettled = if settled { 0 } else { self.unsettled.saturating_add(1) };
+        if self.retries_render() {
+            self.scheduler.request_resume();
+        }
 
-        self.last_render_error = self.pending_render_errors.first().cloned();
+        let errors = std::mem::take(&mut self.pending_render_errors);
+        self.last_render_error = errors.first().cloned();
+        self.keep_errors(errors);
         match &self.last_render_error {
             Some(error) => Err(error.clone()),
             None => Ok(()),
         }
+    }
+
+    /// The components waiting to render, by path.
+    fn stale_components(&self) -> Vec<String> {
+        let mut components = self.dirty.keys().map(|id| self.path_of(*id)).collect::<Vec<_>>();
+        components.sort();
+        components
+    }
+
+    /// The [`RenderError::Unsettled`] of the most recent render, if it
+    /// stopped before the tree settled. Unlike [`Self::last_render_error`],
+    /// it says so whatever other mistake that render found first.
+    #[must_use]
+    pub fn unsettled(&self) -> Option<RenderError> {
+        (self.unsettled > 0).then(|| RenderError::Unsettled { components: self.stale_components() })
+    }
+
+    /// Whether the last render stopped before the tree settled and the next
+    /// pump is to go on with it though nothing changed: once.
+    const fn retries_render(&self) -> bool {
+        self.unsettled == 1
     }
 
     /// Who rendered in the most recent render pass, and why — every other
@@ -540,8 +605,12 @@ impl ComponentTree {
         self.on_path.clear();
         self.path_children.clear();
         let mut seen = HashSet::new();
-        for id in self.dirty.keys() {
-            let mut current = *id;
+        // By age, not in the map's order: the same changes render in the
+        // same order on every run.
+        let mut dirty = self.dirty.keys().copied().collect::<Vec<_>>();
+        dirty.sort_unstable();
+        for id in dirty {
+            let mut current = id;
             while seen.insert(current) {
                 crate::perf::visit(1);
                 let Some(parent) = self.parents.get(&current).copied() else { break };
@@ -558,15 +627,23 @@ impl ComponentTree {
         self.mark_stale_selections();
         let mut stale = Vec::new();
         for (id, seen) in &self.env_seen {
-            if let Some((name, _)) =
-                seen.iter().find(|(name, version)| self.env_version_at(*id, name) != **version)
+            // The first by name of several, so the cause a render record
+            // names does not depend on the map's order.
+            if let Some(name) = seen
+                .iter()
+                .filter(|(name, version)| self.env_version_at(*id, name) != **version)
+                .map(|(name, _)| *name)
+                .min()
             {
                 stale.push((*id, RenderCause::Environment(name)));
             }
         }
         for (id, seen) in &self.preferences_seen {
-            if let Some((name, _)) =
-                seen.iter().find(|(name, publishers)| &self.publishers(*id, name) != *publishers)
+            if let Some(name) = seen
+                .iter()
+                .filter(|(name, publishers)| &self.publishers(*id, name) != *publishers)
+                .map(|(name, _)| *name)
+                .min()
             {
                 stale.push((*id, RenderCause::Preference(name)));
             }
@@ -578,90 +655,103 @@ impl ComponentTree {
         }
     }
 
-    #[allow(
-        clippy::expect_used,
-        reason = "an invariant this runtime itself just established, not a condition an application can \
-    /// trigger"
-    )]
     fn render_or_reuse(&mut self, id: ComponentId, generation: u64) -> Node {
         let has_view = self.components.get(&id).is_some_and(|entry| entry.view.is_some());
         let cause = if self.force_pass {
-            Some(RenderCause::Forced)
-        } else if !has_view {
-            Some(RenderCause::Initial)
+            RenderCause::Forced
+        } else if let Some(cause) = has_view.then(|| self.dirty.remove(&id)).flatten() {
+            cause
+        } else if let Some(view) = self.components.get(&id).and_then(|entry| entry.view.clone()) {
+            if self.on_path.contains(&id) {
+                return self.splice_or_contain(id, view, generation);
+            }
+            self.mark_used(id, generation);
+            return view;
         } else {
-            self.dirty.remove(&id)
+            RenderCause::Initial
         };
-        if let Some(cause) = cause {
-            let path = self.paths.get(&id).cloned().unwrap_or_default();
-            self.render_log.push(RenderRecord { component: id, path, cause });
-            return self.render_component(id, generation);
+        let path = self.paths.get(&id).cloned().unwrap_or_default();
+        self.render_log.push(RenderRecord { component: id, path, cause });
+        self.render_component(id, generation)
+    }
+
+    /// [`Self::splice_changed`], for a boundary too: a component below it
+    /// that renders on its own fails inside no render of the boundary's, so
+    /// its panic is contained here (U36, found by R11's programs).
+    fn splice_or_contain(&mut self, id: ComponentId, view: Node, generation: u64) -> Node {
+        if !self.contains_failures(id) {
+            return self.splice_changed(id, view, generation);
         }
-        if self.on_path.contains(&id) {
-            // Clean itself, but a descendant is not: keep this component's
-            // output and splice in each changed child's new output.
-            let mut view = {
-                let entry = self
-                    .components
-                    .get_mut(&id)
-                    .expect("component tree entry must exist while rendering");
-                entry.used_generation = generation;
-                entry.view.clone().expect("checked above")
-            };
-            // Only the children that changed: a clean child keeps its place
-            // and needs no mark, since only a rendered parent prunes.
-            let children = self.path_children.remove(&id).unwrap_or_default();
-            let mut deepest = 0;
-            for child in children {
-                // The child's own previous output: what it set on its
-                // root itself, as opposed to what this parent added.
-                let previous_root = self
-                    .components
-                    .get(&child)
-                    .and_then(|entry| entry.view.as_ref())
-                    .map(|own| (own.id(), own.is_hidden(), own.item_index()));
-                let previous_resolved = self
-                    .components
-                    .get(&child)
-                    .and_then(|entry| entry.resolved.as_ref())
-                    .map(|(_, own, _)| (own.is_hidden(), own.item_index()));
-                let fresh = self.render_or_reuse(child, generation);
-                let fresh_depth = fresh.depth();
-                if let Some((previous_root, hidden, index)) = previous_root {
-                    // Where it was spliced last time, or else where
-                    // the visibility walk last found it below this
-                    // parent's root: a first splice need not search
-                    // the parent's whole output (L3-F30).
-                    let known = self.placements.get(&child).cloned().or_else(|| {
-                        let below = &self.above.get(&child)?.path;
-                        let parent = &self.above.get(&id)?.path;
-                        below.strip_prefix(parent.as_slice()).map(<[usize]>::to_vec)
-                    });
-                    if let Some(path) =
-                        replace_subtree(&mut view, previous_root, fresh, (hidden, index), known)
-                    {
-                        deepest = deepest.max(path.len() + fresh_depth);
-                        self.splice_resolved(id, child, previous_root, previous_resolved, &path);
-                        self.place_handed(id, child, &path, &mut view);
-                        self.placements.insert(child, path);
-                    } else {
-                        self.drop_resolved(id);
-                    }
+        let depth = crate::i18n::depth();
+        match crate::panic::catch(true, || self.splice_changed(id, view, generation)) {
+            Ok(view) => view,
+            Err(payload) => {
+                crate::i18n::truncate(depth);
+                self.contain(id, crate::scheduler::panic_message(&*payload));
+                self.mark_dirty(id, RenderCause::Failure);
+                self.render_or_reuse(id, generation)
+            }
+        }
+    }
+
+    /// The output of a component that is clean itself but has a descendant
+    /// that is not: its last output, `view`, with each changed child's new
+    /// output spliced in.
+    fn splice_changed(&mut self, id: ComponentId, mut view: Node, generation: u64) -> Node {
+        if let Some(entry) = self.components.get_mut(&id) {
+            entry.used_generation = generation;
+        }
+        // Only the children that changed: a clean child keeps its place
+        // and needs no mark, since only a rendered parent prunes.
+        let children = self.path_children.remove(&id).unwrap_or_default();
+        let mut deepest = 0;
+        for child in children {
+            // The child's own previous output: what it set on its
+            // root itself, as opposed to what this parent added.
+            let previous_root = self
+                .components
+                .get(&child)
+                .and_then(|entry| entry.view.as_ref())
+                .map(|own| (own.id(), own.is_hidden(), own.item_index()));
+            let previous_resolved = self
+                .components
+                .get(&child)
+                .and_then(|entry| entry.resolved.as_ref())
+                .map(|(_, own, _)| (own.is_hidden(), own.item_index()));
+            let fresh = self.render_or_reuse(child, generation);
+            let fresh_depth = fresh.depth();
+            if let Some((previous_root, hidden, index)) = previous_root {
+                // Where it was spliced last time, or else where
+                // the visibility walk last found it below this
+                // parent's root: a first splice need not search
+                // the parent's whole output (L3-F30).
+                let known = self.placements.get(&child).cloned().or_else(|| {
+                    let below = &self.above.get(&child)?.path;
+                    let parent = &self.above.get(&id)?.path;
+                    below.strip_prefix(parent.as_slice()).map(<[usize]>::to_vec)
+                });
+                if let Some(path) =
+                    replace_subtree(&mut view, previous_root, fresh, (hidden, index), known)
+                {
+                    deepest = deepest.max(path.len() + fresh_depth);
+                    self.splice_resolved(id, child, previous_root, previous_resolved, &path);
+                    self.place_handed(id, child, &path, &mut view);
+                    self.placements.insert(child, path);
+                } else {
+                    self.drop_resolved(id);
                 }
             }
-            // A deeper child spliced into a parent that fit can exceed it;
-            // measured where it was spliced, not over the whole output.
-            if deepest > Node::MAX_DEPTH {
-                self.cut_too_deep(id, &mut view);
-                self.drop_resolved(id);
-            }
-            if let Some(entry) = self.components.get_mut(&id) {
-                entry.view = Some(view.clone());
-            }
-            return view;
         }
-        self.mark_used(id, generation);
-        self.components.get(&id).and_then(|entry| entry.view.clone()).expect("checked above")
+        // A deeper child spliced into a parent that fit can exceed it;
+        // measured where it was spliced, not over the whole output.
+        if deepest > Node::MAX_DEPTH {
+            self.cut_too_deep(id, &mut view);
+            self.drop_resolved(id);
+        }
+        if let Some(entry) = self.components.get_mut(&id) {
+            entry.view = Some(view.clone());
+        }
+        view
     }
 
     /// Puts `child`'s re-resolved output into `parent`'s resolved output at
@@ -782,9 +872,50 @@ impl ComponentTree {
     /// [`RenderError::TooDeep`] when anything was cut.
     fn cut_too_deep(&mut self, id: ComponentId, node: &mut Node) {
         if node.truncate_depth(Node::MAX_DEPTH) {
+            let component = self.path_of(id);
             self.pending_render_errors
-                .push(RenderError::TooDeep { component: id, limit: Node::MAX_DEPTH });
+                .push(RenderError::TooDeep { component, limit: Node::MAX_DEPTH });
         }
+    }
+
+    /// Component `id`'s key path, as a [`RenderError`] names it.
+    fn path_of(&self, id: ComponentId) -> String {
+        self.paths.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// Reports `error`, found outside a render, at once: as the last
+    /// render's own.
+    pub(crate) fn refuse(&mut self, error: RenderError) {
+        self.last_render_error = Some(error.clone());
+        self.keep_errors(vec![error]);
+    }
+
+    /// Keeps `errors` for [`Self::take_render_errors`], the newest 64: an
+    /// application that never asks must not accumulate a long run's. For
+    /// that application each is written to the error log too, the first
+    /// time it is found.
+    fn keep_errors(&mut self, errors: Vec<RenderError>) {
+        for error in &errors {
+            if self.logged_errors.contains(error) {
+                continue;
+            }
+            crate::log::error(&format!("rustnative-core: {error}"));
+            // ponytail: starts over at 256 distinct errors, so one may be
+            // written again; a run with that many has them in its log.
+            if self.logged_errors.len() == 256 {
+                self.logged_errors.clear();
+            }
+            self.logged_errors.push(error.clone());
+        }
+        self.render_errors.extend(errors);
+        let extra = self.render_errors.len().saturating_sub(64);
+        self.render_errors.drain(..extra);
+    }
+
+    /// Every error found since the last call, oldest first, where
+    /// [`Self::last_render_error`] is the first of the most recent render's.
+    pub fn take_render_errors(&mut self) -> Vec<RenderError> {
+        std::mem::take(&mut self.render_errors)
     }
 
     /// Marks `id` used in this pass. Only a rendered parent prunes, and
@@ -1340,7 +1471,23 @@ impl ComponentTree {
     /// through a container) is refused here, for every backend and wire
     /// alike; news about such a node (focus leaving it, an animation
     /// ending) still arrives.
+    ///
+    /// Input-method composition is made whole here, for every host alike
+    /// ([`crate::Composition`]'s contract): one event may reach components as
+    /// several, or as none.
     pub fn dispatch(&mut self, event: Event) -> bool {
+        let mut handled = false;
+        for event in self.follow_composition(event) {
+            handled |= self.deliver_event(event);
+        }
+        handled
+    }
+
+    /// Delivers one event [`Self::follow_composition`] gave.
+    pub(crate) fn deliver_event(&mut self, event: Event) -> bool {
+        if !self.composition_holds(&event) {
+            return false;
+        }
         let routed = event.target().map(|target| self.route(target));
         if let Some(Some((_, global, _))) = routed {
             if acts_on_target(&event) && self.is_inert(global) {
@@ -1349,21 +1496,7 @@ impl ComponentTree {
         }
         // A node bound to a command invokes it when activated.
         if let Event::Click { target } = &event {
-            // Looked up in the owning component's output, not the tree.
-            let view = self
-                .node_owners
-                .get(target)
-                .and_then(|(owner, _)| self.components.get(owner)?.view.as_ref())
-                .or(self.root_view.as_ref());
-            let bound = view.and_then(|view| {
-                let path = path_to(view, *target)?;
-                let mut node = view;
-                for index in path {
-                    node = &node.child_nodes()[index];
-                }
-                node.command()
-            });
-            if let Some(command) = bound {
+            if let Some(command) = self.node(*target).and_then(Node::command) {
                 return self.invoke_command(command, Some(*target));
             }
         }
@@ -1407,6 +1540,20 @@ impl ComponentTree {
             [(owner, global)] => Some((*owner, *global, target)),
             _ => None,
         }
+    }
+
+    /// The rendered node `global`, looked up in its owning component's
+    /// output rather than in the tree.
+    fn node(&self, global: NodeId) -> Option<&Node> {
+        let mut node = self
+            .node_owners
+            .get(&global)
+            .and_then(|(owner, _)| self.components.get(owner)?.view.as_ref())
+            .or(self.root_view.as_ref())?;
+        for index in path_to(node, global)? {
+            node = &node.child_nodes()[index];
+        }
+        Some(node)
     }
 
     /// Whether the rendered node `global` is disabled or hidden, itself or
@@ -1509,7 +1656,8 @@ impl ComponentTree {
         if completed.is_empty() {
             // Local work (a data layer's fetch, say) may have updated a
             // store without delivering a message to anyone.
-            if self.stores_changed() || had_messages {
+            // Or an earlier render stopped before the tree settled.
+            if self.stores_changed() || had_messages || self.retries_render() {
                 let before = self.generation;
                 #[expect(
                     clippy::let_underscore_must_use,
@@ -1558,47 +1706,19 @@ impl ComponentTree {
                 }
             };
             let delivered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.call(target, |_, entry| {
-                    let delivered = entry.component.message_any(message);
-                    if delivered {
-                        entry.component.updated();
-                    }
-                    delivered
-                })
+                self.deliver(target, message)
             }));
-            let delivered = match delivered {
-                Ok(delivered) => delivered,
+            match delivered {
+                Ok(delivered) => changed |= delivered,
                 Err(payload) => {
                     // Not contained: the other results wait for the next
                     // pump rather than being lost.
                     self.scheduler.requeue(completed);
                     std::panic::resume_unwind(payload);
                 }
-            };
-            let Called::Done(delivered) = delivered else {
-                changed = true;
-                continue;
-            };
-            if delivered {
-                self.dirty.entry(target).or_insert(RenderCause::Message);
-                changed = true;
-            } else {
-                // See `drain_messages` below for why this is not a normal,
-                // ignorable outcome.
-                debug_assert!(
-                    false,
-                    "task result for {target:?} did not match its own component's Message type; \
-                     this indicates a framework bug in component identity/keying, not a \
-                     legitimate runtime condition"
-                );
-                eprintln!(
-                    "rustnative-core: dropped a task result for {target:?} because it did not \
-                     match the target component's Message type (framework bug, not application \
-                     code)"
-                );
             }
         }
-        if changed || self.stores_changed() || had_messages {
+        if changed || self.stores_changed() || had_messages || self.retries_render() {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
@@ -1637,17 +1757,6 @@ impl ComponentTree {
 
     pub(crate) fn animation_requests(&self) -> &Rc<RefCell<VecDeque<AnimationRequest>>> {
         &self.animation_requests
-    }
-
-    /// Whether the person has asked for reduced motion.
-    #[must_use]
-    pub fn motion_preference(&self) -> crate::animation::MotionPreference {
-        self.motion.get()
-    }
-
-    /// Records the platform's reduced-motion setting.
-    pub fn set_motion_preference(&self, motion: crate::animation::MotionPreference) {
-        self.motion.set(motion);
     }
 
     pub(crate) fn message_sink(&self) -> &Rc<RefCell<VecDeque<QueuedMessage>>> {
@@ -1705,10 +1814,46 @@ impl ComponentTree {
             // through the render result instead of panicking. The
             // second/duplicate registration for this key is dropped; the
             // first one already declared for this render stands.
+            let component = self.path_of(component);
             self.pending_render_errors.push(RenderError::DuplicateEffectKey { component, key });
             return;
         }
         effects.push(DeclaredEffect { key, dependencies, run });
+    }
+
+    /// Hands `message` to component `target`, the one way a callback's
+    /// message, a deferred one, or a task's result arrives. Returns whether
+    /// anything changed: `target` took it, or panicked and its boundary
+    /// shows the failure.
+    ///
+    /// A message can be of the wrong type only when an untyped spawn (an
+    /// effect's, or a [`crate::scheduler::TaskScope`]'s) finished with
+    /// something other than the component's `Message`: a callback is typed,
+    /// and an id is never given to a component of another type (L3-F11).
+    /// That is the application's mistake, so it is reported rather than
+    /// asserted.
+    fn deliver(&mut self, target: ComponentId, message: Box<dyn Any>) -> bool {
+        let called = self.call(target, |_, entry| {
+            if entry.component.message_any(message) {
+                entry.component.updated();
+                Ok(())
+            } else {
+                Err(entry.component.type_name())
+            }
+        });
+        match called {
+            Called::Missing => false,
+            Called::Contained => true,
+            Called::Done(Ok(())) => {
+                self.mark_dirty(target, RenderCause::Message);
+                true
+            }
+            Called::Done(Err(component_type)) => {
+                let component = self.path_of(target);
+                self.refuse(RenderError::MessageType { component, component_type });
+                false
+            }
+        }
     }
 
     fn drain_messages(&mut self) {
@@ -1722,41 +1867,8 @@ impl ComponentTree {
                 self.deferred_messages.push_back(QueuedMessage { target, message, priority });
                 continue;
             }
-            let delivered = self.call(target, |_, entry| {
-                let delivered = entry.component.message_any(message);
-                if delivered {
-                    entry.component.updated();
-                }
-                delivered
-            });
-            let Called::Done(delivered) = delivered else {
-                continue;
-            };
-            if delivered {
-                self.dirty.entry(target).or_insert(RenderCause::Message);
-            } else {
-                // `message_any` returns `false` only when the boxed
-                // `Message` failed to downcast to the target component's
-                // own `C::Message` — every message queued through
-                // `ComponentContext<C::Message>` is constructed with that
-                // exact type, so this is only reachable if a component's
-                // identity/keying is broken (e.g. two different component
-                // types ended up sharing a `ComponentId`), not a normal
-                // "message for someone else" situation. Silently dropping
-                // it here is exactly the "my button's onClick just...
-                // didn't arrive" trap the standards audit calls out (P1.4):
-                // surface it loudly instead of swallowing it.
-                debug_assert!(
-                    false,
-                    "message for {target:?} did not match its own component's Message type; \
-                     this indicates a framework bug in component identity/keying, not a \
-                     legitimate runtime condition"
-                );
-                eprintln!(
-                    "rustnative-core: dropped a message for {target:?} because it did not match \
-                     the target component's Message type (framework bug, not application code)"
-                );
-            }
+            // Every caller renders after draining, whatever changed.
+            self.deliver(target, message);
         }
     }
 
@@ -1830,22 +1942,27 @@ impl ComponentTree {
         C: Component,
         F: FnOnce(C::Props) -> C,
     {
-        let existing_id =
+        if !self.composed.entry(parent).or_default().insert(key.clone()) {
+            let component = self.path_of(parent);
+            self.pending_render_errors
+                .push(RenderError::DuplicateChildKey { component, key: key.clone() });
+        }
+        let keyed =
             self.pending_children.get(&parent).and_then(|children| children.get(&key).copied());
+        let reused = keyed.filter(|id| {
+            self.components
+                .get(id)
+                .is_some_and(|entry| entry.component_type == std::any::TypeId::of::<C>())
+        });
+        // A component of another type under the same key is another
+        // component: with an id of its own, whatever is still addressed to
+        // the old one (a deferred message, a task's result) finds no one
+        // rather than a stranger (L3-F11).
+        let id = reused.unwrap_or_else(|| self.allocate_component_id());
 
-        let needs_create = match existing_id {
-            Some(existing_id) => self
-                .components
-                .get(&existing_id)
-                .is_none_or(|entry| entry.component_type != std::any::TypeId::of::<C>()),
-            None => true,
-        };
-
-        let id = existing_id.unwrap_or_else(|| self.allocate_component_id());
-
-        if needs_create {
-            if let Some(existing_id) = existing_id {
-                self.remove_component(existing_id);
+        if reused.is_none() {
+            if let Some(replaced) = keyed {
+                self.remove_component(replaced);
             }
 
             // Built before anything records it: a constructor or `mounted`
@@ -1923,6 +2040,8 @@ impl ComponentTree {
         entry.used_generation = generation;
         let task_scope = entry.task_scope.clone();
         self.pending_children.insert(id, entry.children.clone());
+        self.composed.remove(&id);
+        self.deferred_keys.remove(&id);
         self.pending_effects.insert(id, Vec::new());
         self.env_seen.remove(&id);
         self.preferences_seen.remove(&id);
@@ -1948,6 +2067,7 @@ impl ComponentTree {
             entry.component.render(self, id, generation, task_scope)
         }));
         drop(rendering);
+        self.composed.remove(&id);
         let mut node = match rendered {
             Ok(node) => node,
             Err(payload) => {
@@ -1974,27 +2094,14 @@ impl ComponentTree {
         }) {
             self.drop_resolved_below(id);
         }
-        let child_node_ids = self
-            .pending_children
-            .get(&id)
-            .into_iter()
-            .flat_map(|children| children.values())
-            .filter_map(|child| self.components.get(child))
-            .filter_map(|child| child.view.as_ref())
-            .flat_map(|view| {
-                let mut ids = Vec::new();
-                view.visit(&mut |node, _, _| ids.push(node.id()));
-                ids
-            })
-            .collect::<HashSet<_>>();
         let mut node_ids = HashMap::new();
-        scope_component_node_ids(
-            id,
-            &mut node,
-            &child_node_ids,
-            &mut node_ids,
-            &mut self.pending_render_errors,
-        );
+        let mut repeated = Vec::new();
+        scope_component_node_ids(id, &mut node, &mut node_ids, &mut repeated);
+        for local in repeated {
+            let component = self.path_of(id);
+            let key = local.local_key().unwrap_or_default();
+            self.pending_render_errors.push(RenderError::DuplicateNodeKey { component, key });
+        }
         self.owners_changed.insert(id);
         let child_roots = self
             .pending_children
@@ -2086,24 +2193,23 @@ impl ComponentTree {
         // Effects and their cleanups are the component's own code: a panic
         // in one is contained like a panic in `update` (L3-F3).
         let _ = self.call(id, move |tree, entry| {
-            let mut declared = declarations
-                .into_iter()
-                .map(|effect| (effect.key.clone(), effect))
-                .collect::<HashMap<_, _>>();
-
-            let obsolete = entry
+            let mut obsolete = entry
                 .effects
                 .keys()
-                .filter(|key| !declared.contains_key(*key))
+                .filter(|key| !declarations.iter().any(|declared| declared.key == **key))
                 .cloned()
                 .collect::<Vec<_>>();
+            obsolete.sort();
             for key in obsolete {
                 if let Some(mut effect) = entry.effects.remove(&key) {
                     Self::dispose_effect(&mut effect);
                 }
             }
 
-            for (key, declaration) in declared.drain() {
+            // In the order they were declared, so two runs of one program
+            // run them alike.
+            for declaration in declarations {
+                let key = declaration.key.clone();
                 let should_restart = entry
                     .effects
                     .get(&key)
@@ -2144,13 +2250,14 @@ impl ComponentTree {
     /// panics is kept in `failure` (the first one) and the rest still run,
     /// so one bad callback cannot leave the others in place (L3-F3).
     fn dispose_effects(entry: &mut ComponentEntry, failure: &mut Failed, contains: bool) {
-        for effect in entry.effects.values_mut() {
+        let mut effects = entry.effects.drain().collect::<Vec<_>>();
+        effects.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
+        for (_, mut effect) in effects {
             if let Some(cleanup) = effect.cleanup.take() {
                 keep_first(failure, crate::panic::catch(contains, cleanup));
             }
             effect.task_scope.cancel_all();
         }
-        entry.effects.clear();
     }
 
     /// Brings the node-owner maps up to date for the components whose node
@@ -2198,7 +2305,7 @@ impl ComponentTree {
         crate::identity::KeyHolds::sweep();
     }
     fn prune_unused_children(&mut self, parent: ComponentId, generation: u64) {
-        let stale = self
+        let mut stale = self
             .components
             .get(&parent)
             .map(|entry| {
@@ -2218,6 +2325,8 @@ impl ComponentTree {
         if stale.is_empty() {
             return;
         }
+        // Oldest first: unmounting runs the application's code.
+        stale.sort_unstable();
 
         if let Some(entry) = self.components.get_mut(&parent) {
             entry.children.retain(|_, id| !stale.contains(id));
@@ -2253,7 +2362,8 @@ impl ComponentTree {
         self.animation_requests.borrow_mut().push_back(AnimationRequest::CancelOwner(id));
         entry.task_scope.cancel_all();
         Self::dispose_effects(&mut entry, failure, contains);
-        let children = entry.children.values().copied().collect::<Vec<_>>();
+        let mut children = entry.children.values().copied().collect::<Vec<_>>();
+        children.sort_unstable();
         for child in children {
             self.teardown(child, failure, contains);
         }
@@ -2284,7 +2394,9 @@ impl ComponentTree {
         self.scoped.remove(&id);
         self.boundaries.remove(&id);
         self.hidden.remove(&id);
-        self.deferreds.retain(|(owner, _), _| *owner != id);
+        self.deferreds.remove(&id);
+        self.deferred_keys.remove(&id);
+        self.composed.remove(&id);
     }
 
     fn update_component(&mut self, id: ComponentId, event: &Event) -> bool {
@@ -2311,6 +2423,11 @@ pub(crate) const PUMP_BUDGET: std::time::Duration = std::time::Duration::from_mi
 /// The most passes one [`ComponentTree::pump_tasks`] makes, for a clock
 /// that does not move while it polls ([`crate::ManualExecutor`]).
 pub(crate) const PUMP_PASSES: usize = 64;
+
+/// The most times one render goes over the tree before what is still
+/// stale waits for the next one ([`RenderError::Unsettled`]). As many as a
+/// tree nests: values each derived from the one above it settle within it.
+const RENDER_PASSES: usize = Node::MAX_DEPTH;
 
 impl Drop for ComponentTree {
     fn drop(&mut self) {
@@ -2341,7 +2458,7 @@ fn keep_first(failure: &mut Failed, outcome: std::thread::Result<()>) {
 }
 
 /// Rewrites every node an authored view directly contributed (i.e., every
-/// node id *not* already present in `child_node_ids`, meaning it came from a
+/// node id with no owner yet; one that has an owner came from a
 /// nested managed child's already-scoped view — see
 /// `crate::component::context::ComponentContext::child`) from its
 /// declarative local key into the framework-wide identity a platform
@@ -2350,24 +2467,22 @@ fn keep_first(failure: &mut Failed, outcome: std::thread::Result<()>) {
 ///
 /// Detects — without panicking — the one composition mistake this step can
 /// discover: the same component authoring the same local key more than once
-/// in a single render. That is reported as
-/// [`RenderError::DuplicateNodeKey`] rather than the `debug_assert!` this
-/// function used before this rewrite (standards audit P1.10); the second
+/// in a single render. Each such key is left in `repeated`, for the caller
+/// to report as [`RenderError::DuplicateNodeKey`]; the second
 /// occurrence's scoped id is still assigned, so the tree remains
 /// structurally well-formed even though the application has a bug to fix.
 fn scope_component_node_ids(
     owner: ComponentId,
     node: &mut Node,
-    child_node_ids: &HashSet<NodeId>,
     node_ids: &mut HashMap<NodeId, NodeId>,
-    errors: &mut Vec<RenderError>,
+    repeated: &mut Vec<NodeId>,
 ) {
     let local = node.id();
     // A node another component already scoped — a child's view, or one
     // handed to this component in its props (a card's body holding the
     // parent's badges) — keeps its identity: scoping it again would keep
     // only its local key and make two such nodes collide.
-    if child_node_ids.contains(&local) || local.owner().is_some() {
+    if local.owner().is_some() {
         return;
     }
 
@@ -2392,18 +2507,18 @@ fn scope_component_node_ids(
     // `crate::accessibility`'s "Relationship keys").
     node.accessibility_mut().scope_relationships(&scope);
     if node_ids.insert(global, local).is_some() {
-        errors.push(RenderError::DuplicateNodeKey { component: owner });
+        repeated.push(local);
     }
 
     match node {
         Node::Column(column) => {
             for child in column.children_mut() {
-                scope_component_node_ids(owner, child, child_node_ids, node_ids, errors);
+                scope_component_node_ids(owner, child, node_ids, repeated);
             }
         }
         Node::Row(row) => {
             for child in row.children_mut() {
-                scope_component_node_ids(owner, child, child_node_ids, node_ids, errors);
+                scope_component_node_ids(owner, child, node_ids, repeated);
             }
         }
         Node::Label(_)
@@ -2416,6 +2531,7 @@ fn scope_component_node_ids(
     }
 }
 
+mod composition;
 mod inspection;
 mod resilience;
 mod responsiveness;
@@ -2424,12 +2540,13 @@ pub use responsiveness::Deferred;
 
 /// Whether `event` is something a person does to its target, refused at a
 /// disabled or hidden node, rather than news about it (focus moving, a
-/// pointer passing, a list scrolled, an animation ending), which arrives
-/// whatever the node's state.
+/// pointer passing, a list scrolled, an animation or a composition ending),
+/// which arrives whatever the node's state.
 const fn acts_on_target(event: &Event) -> bool {
     !matches!(
         event,
-        Event::FocusGained { .. }
+        Event::Composition { composition: crate::input::Composition::Cancelled, .. }
+            | Event::FocusGained { .. }
             | Event::FocusLost { .. }
             | Event::PointerMove { .. }
             | Event::PointerCancel { .. }

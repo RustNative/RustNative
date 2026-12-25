@@ -28,103 +28,22 @@
     reason = "a measurement harness: a step that fails is a failed run, reported by its exit status"
 )]
 
+mod screens;
+
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use rustnative_core::perf;
 use rustnative_core::{
-    AnimatedProperty, Component, ComponentContext, ComponentTree, Event, LayoutEngine, LayoutStyle,
-    Node, NodeId, Size, SizeMode, Transition, TreeDiff, TreeSnapshot, Window,
+    Component as _, ComponentTree, Event, LayoutEngine, Node, NodeId, Size, TreeDiff, TreeSnapshot,
+    Window,
 };
 use serde_json::{Value, json};
 
+use screens::{List, Screen};
+
 /// The window title the helper threads find the window by.
 const TITLE: &str = "RustNative budget scenario";
-
-/// A typical form: a heading, forty labelled rows, and a counter.
-struct Screen {
-    clicks: u32,
-}
-
-impl Component for Screen {
-    type Props = ();
-    type Message = ();
-    fn new((): ()) -> Self {
-        Self { clicks: 0 }
-    }
-    fn props(&self) -> &() {
-        &()
-    }
-    fn set_props(&mut self, (): ()) {}
-    fn view(&self) -> Node {
-        let rows = (0..40).map(|row| {
-            Node::row(
-                format!("row-{row}"),
-                [
-                    Node::label(format!("label-{row}"), format!("Field {row}")),
-                    Node::text_input(format!("input-{row}"), ""),
-                ],
-            )
-        });
-        Node::column(
-            "screen",
-            [
-                Node::label("heading", "Budget scenario"),
-                Node::label("count", self.clicks.to_string()),
-            ]
-            .into_iter()
-            .chain([Node::button("increment", "Increment")])
-            .chain(rows),
-        )
-    }
-    fn update(&mut self, event: Event) {
-        if matches!(event, Event::Click { .. }) {
-            self.clicks += 1;
-        }
-    }
-}
-
-/// A box whose width transitions each time a timer flips it.
-#[cfg_attr(
-    not(any(windows, target_os = "linux")),
-    allow(dead_code, reason = "measured by the native scenarios")
-)]
-struct Animated {
-    wide: bool,
-}
-
-impl Component for Animated {
-    type Props = ();
-    type Message = ();
-    fn new((): ()) -> Self {
-        Self { wide: false }
-    }
-    fn props(&self) -> &() {
-        &()
-    }
-    fn set_props(&mut self, (): ()) {}
-    fn view(&self) -> Node {
-        let width = if self.wide { 400 } else { 40 };
-        Node::column(
-            "stage",
-            [Node::label_with_layout(
-                "box",
-                "moving",
-                LayoutStyle::new().width(SizeMode::Fixed(width)),
-            )
-            .with_transition(AnimatedProperty::Size, Transition::new(Duration::from_millis(900)))],
-        )
-    }
-    fn update(&mut self, _: Event) {}
-    fn message(&mut self, (): ()) {
-        self.wide = !self.wide;
-    }
-    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        let delay = context.sleep(Duration::from_secs(1));
-        context.spawn(delay);
-        self.view()
-    }
-}
 
 fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1e3
@@ -149,34 +68,6 @@ fn thousand_labels(changed: usize) -> Node {
             Node::label(format!("row-{index}"), text)
         }),
     )
-}
-
-/// A component rendering a thousand rows, for the re-render cost.
-struct List {
-    generation: u32,
-}
-
-impl Component for List {
-    type Props = ();
-    type Message = ();
-    fn new((): ()) -> Self {
-        Self { generation: 0 }
-    }
-    fn props(&self) -> &() {
-        &()
-    }
-    fn set_props(&mut self, (): ()) {}
-    fn view(&self) -> Node {
-        Node::column(
-            "list",
-            [Node::button("bump", "Bump")].into_iter().chain((0..1_000).map(|index| {
-                Node::label(format!("row-{index}"), format!("{} {index}", self.generation))
-            })),
-        )
-    }
-    fn update(&mut self, _: Event) {
-        self.generation += 1;
-    }
 }
 
 fn core() -> Value {
@@ -582,7 +473,7 @@ mod native {
     }
 
     pub(super) fn animation() -> Value {
-        run(super::Animated::new(()), || {
+        run(super::screens::Animated::new(()), || {
             wait_for(StartupPhase::Interactive);
             perf::record_frames();
             std::thread::sleep(Duration::from_millis(3_200));

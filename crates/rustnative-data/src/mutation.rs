@@ -504,9 +504,9 @@ impl QueryClient {
             // adopts it.
             let mut mutations = self.inner.mutations.borrow_mut();
             if !std::mem::replace(&mut mutations.told_held, true) {
-                eprintln!(
+                rustnative_core::log::error(
                     "rustnative-data: mutations are held, not sent, until the application names \
-                     who is signed in (QueryClient::set_owner); held ones expire after a day"
+                     who is signed in (QueryClient::set_owner); held ones expire after a day",
                 );
             }
             mutations.unowned.insert(queued.key.clone());
@@ -611,7 +611,10 @@ impl QueryClient {
             (mutations.handlers.get(&mutation.kind).cloned(), mutations.conflict)
         };
         let Some(handler) = handler else {
-            eprintln!("rustnative-data: no handler registered for mutation {:?}", mutation.kind);
+            rustnative_core::log::error(&format!(
+                "rustnative-data: no handler registered for mutation {:?}",
+                mutation.kind
+            ));
             self.reject(mutation, snapshots);
             return Outcome::Settled;
         };

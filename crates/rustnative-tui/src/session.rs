@@ -1474,7 +1474,7 @@ impl<T: Terminal> Session<T> {
                     KeyCode::ArrowUp | KeyCode::ArrowDown => {
                         let delta: i32 = if key.code == KeyCode::ArrowUp { 1 } else { -1 };
                         let (mut year, mut month, mut day) =
-                            (date.year, i32::from(date.month), i32::from(date.day));
+                            (date.year(), i32::from(date.month()), i32::from(date.day()));
                         match widget.segment {
                             0 => year += delta,
                             1 => month = (month - 1 + delta).rem_euclid(12) + 1,

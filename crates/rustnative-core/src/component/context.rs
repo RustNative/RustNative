@@ -60,7 +60,7 @@ impl WindowRequests {
     pub fn open<C: Component>(&self, component: C, window: Window, modal_parent: Option<WindowId>) {
         self.sink.borrow_mut().push_back(WindowCommand::Open(Box::new(
             move |application: &mut crate::application::Application| {
-                application.open_window(component, window, modal_parent)
+                application.add_window(component, window, modal_parent)
             },
         )));
     }
@@ -97,6 +97,15 @@ pub enum InputRequest {
     /// The answer to the most recent `DragEnter`/`DragOver`: what would
     /// happen if the data were dropped now.
     SetDropEffect(DropEffect),
+    /// The composition in `node` (`None`: the window's root) is over, and
+    /// not because the input method said so: focus left the node, or it no
+    /// longer takes text. Discard what the native input method is still
+    /// composing there, without committing it: its text has gone where it
+    /// goes. The framework asks for this, not a component.
+    EndComposition {
+        /// The framework-wide identity of the node that was composing.
+        node: Option<NodeId>,
+    },
 }
 
 /// A component's handle for requesting pointer capture and answering drag
@@ -476,9 +485,18 @@ impl<M: Send + 'static> ComponentContext<'_, M> {
         self.parent
     }
 
-    /// Creates a typed child-to-parent callback for this component.
+    /// This component's node `key`, for a node of another component to be
+    /// labelled by, described by, or in control of: hand it down in that
+    /// component's props (see [`crate::RelationTarget`]).
     #[must_use]
-    pub fn callback<Msg: 'static>(&self) -> Callback<Msg> {
+    pub fn relation_target(&self, key: &str) -> crate::RelationTarget {
+        crate::RelationTarget::of(self.parent, key)
+    }
+
+    /// Creates a typed child-to-parent callback for this component. It
+    /// carries this component's `Message`, the only type it can receive.
+    #[must_use]
+    pub fn callback(&self) -> Callback<M> {
         Callback::new(self.parent, Rc::clone(self.tree.message_sink()))
     }
 
@@ -667,9 +685,11 @@ impl<M: Send + 'static> ComponentContext<'_, M> {
     /// Transitions and animations already honor this without being asked
     /// (see [`crate::animation`]); read it when a component wants to choose
     /// *different content* — a static illustration instead of a moving one.
+    /// This reads [`crate::environment::keys::REDUCED_MOTION`], so the
+    /// component re-renders when the setting changes.
     #[must_use]
-    pub fn motion_preference(&self) -> MotionPreference {
-        self.tree.motion_preference()
+    pub fn motion_preference(&mut self) -> MotionPreference {
+        self.env(&crate::environment::keys::REDUCED_MOTION)
     }
 
     /// A value this component keeps across runs, under `key`, starting as

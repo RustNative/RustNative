@@ -15,6 +15,9 @@ pub(super) fn between(
     to: AnimatedValue,
     progress: f32,
 ) -> Option<AnimatedValue> {
+    // A curve whose control points overflow has no progress to apply; the
+    // property is where it was going rather than at zero.
+    let progress = if progress.is_finite() { progress } else { 1.0 };
     Some(match (from, to) {
         (AnimatedValue::Offset(from), AnimatedValue::Offset(to)) => AnimatedValue::Offset(
             Point::new(coordinate(from.x, to.x, progress), coordinate(from.y, to.y, progress)),
@@ -34,7 +37,13 @@ pub(super) fn between(
 }
 
 fn lerp(from: f32, to: f32, progress: f32) -> f32 {
-    from + (to - from) * progress
+    let distance = to - from;
+    if distance.is_finite() {
+        from + distance * progress
+    } else {
+        // Further apart than an `f32` holds: weighted, so neither end is lost.
+        from * (1.0 - progress) + to * progress
+    }
 }
 
 /// Interpolates one signed coordinate, rounding to the nearest pixel and
@@ -119,6 +128,20 @@ mod tests {
             between(from, to, 0.5),
             Some(AnimatedValue::Color(Color::rgba(128, 50, 25, 100)))
         );
+    }
+
+    // L3-F45: a value that overflowed on the way became zero, so the
+    // element jumped to the corner.
+    #[test]
+    fn a_frame_is_never_lost_to_overflow() {
+        let (low, high) = (Scalar::new(-f32::MAX), Scalar::new(f32::MAX));
+        let middle = between(AnimatedValue::Scalar(low), AnimatedValue::Scalar(high), 0.5);
+        assert_eq!(middle, Some(AnimatedValue::Scalar(Scalar::ZERO)));
+        let from = AnimatedValue::Offset(Point::new(10, 10));
+        let to = AnimatedValue::Offset(Point::new(20, 30));
+        for progress in [f32::NAN, f32::INFINITY] {
+            assert_eq!(between(from, to, progress), Some(to));
+        }
     }
 
     #[test]

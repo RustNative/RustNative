@@ -259,6 +259,12 @@ pub struct HostFacts {
     /// The laid-out size of each node the session watches
     /// ([`ServerFrame::Watch`]), by wire key.
     pub sizes: Vec<(String, u32, u32)>,
+    /// The node that has the focus, by wire key, if one of the session's
+    /// has. A page sends its facts on every welcome, so a session's tree
+    /// knows it however it began: over the server's markup, resumed, or
+    /// made anew. Absent from an older page: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<String>,
 }
 
 /// What the client sends.
@@ -745,8 +751,8 @@ fn root_snapshot(tree: &ComponentTree) -> Option<Value> {
 }
 
 /// Feeds a browser's host facts to the session's tree, as a native backend
-/// feeds its own: the window's size classes, the safe area, and the sizes of
-/// the nodes a component reads.
+/// feeds its own: the window's size classes, the safe area, the sizes of
+/// the nodes a component reads, and the focus.
 fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts) {
     use rustnative_core::environment::{SizeClasses, keys};
     let (width, height) = facts.viewport;
@@ -759,6 +765,9 @@ fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts) {
     tree.report_sizes(facts.sizes.into_iter().filter_map(|(key, width, height)| {
         Some((keys.node(&key)?, rustnative_core::Size::new(width, height)))
     }));
+    tree.adopt_focus(facts.focused.and_then(|key| keys.node(&key)));
+    // As for an event: the browser has the pointer and the input method.
+    drop(tree.take_input_requests());
 }
 
 /// One session's thread: owns the tree, applies events, pumps tasks, and
@@ -809,6 +818,9 @@ fn run_session<A: LiveApp>(
                             if tree.handle_shortcut(key, modifiers, target) => {}
                         Some(event) => {
                             tree.dispatch(event);
+                            // The person's own machine has the input method
+                            // and the pointer: nothing here acts on these.
+                            drop(tree.take_input_requests());
                         }
                         None => {}
                     }
@@ -1922,10 +1934,73 @@ mod tests {
                     // A key the session never sent is not measured.
                     ("7~never-sent".to_owned(), 5, 5),
                 ],
+                focused: None,
             },
         );
         assert_eq!(arrangement(&tree), "roomy", "the container decides by its own size");
         assert_eq!(tree.environment(&keys::SIZE_CLASS).width, SizeClass::Expanded);
         assert_eq!(tree.environment(&keys::SAFE_AREA), EdgeInsets::logical(24, 0, 0, 16));
+    }
+
+    /// Keeps which of its fields it heard has the focus.
+    #[derive(Default)]
+    struct Fields(Option<rustnative_core::NodeId>, u32);
+
+    impl Component for Fields {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self::default()
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            let heard = match self.0.and_then(rustnative_core::NodeId::local_key) {
+                Some(key) => format!("{key} after {}", self.1),
+                None => format!("none after {}", self.1),
+            };
+            Node::column(
+                "form",
+                [
+                    Node::label("arrangement", heard),
+                    Node::text_input("name", ""),
+                    Node::text_input("city", ""),
+                ],
+            )
+        }
+        fn update(&mut self, event: Event) {
+            self.1 += 1;
+            match event {
+                Event::FocusGained { target } => self.0 = Some(target),
+                Event::FocusLost { .. } => self.0 = None,
+                _ => {}
+            }
+        }
+    }
+
+    // U36 R3: a session never knew which of its fields the person was in.
+    #[test]
+    fn a_browsers_focus_reaches_each_tree_the_session_has() {
+        // An older page's facts name no focus.
+        let mut facts: HostFacts =
+            serde_json::from_str(r#"{"viewport":[800,600],"safe_area":[0,0,0,0],"sizes":[]}"#)
+                .unwrap();
+        // The second is a session made anew, behind the same page.
+        for _ in 0..2 {
+            let mut tree = ComponentTree::new(Fields::default());
+            let keys = rustnative_core::wire::WireKeys::of(&tree.view());
+            let mut heard = |focused: Option<&str>| {
+                facts.focused = focused.map(str::to_owned);
+                apply_host(&mut tree, &keys, facts.clone());
+                arrangement(&tree)
+            };
+            assert_eq!(heard(None), "none after 0");
+            assert_eq!(heard(Some("name")), "name after 1");
+            assert_eq!(heard(Some("name")), "name after 1", "said again, heard once");
+            assert_eq!(heard(Some("city")), "city after 3");
+            assert_eq!(heard(Some("7~never-sent")), "none after 4");
+        }
     }
 }

@@ -687,7 +687,12 @@ fn update_control(widget: &gtk::Widget, control: &Control) {
         }
         Control::DatePicker { date } => {
             if let Some(button) = widget.downcast_ref::<gtk::MenuButton>() {
-                button.set_label(&format!("{:04}-{:02}-{:02}", date.year, date.month, date.day));
+                button.set_label(&format!(
+                    "{:04}-{:02}-{:02}",
+                    date.year(),
+                    date.month(),
+                    date.day()
+                ));
                 let calendar = button
                     .popover()
                     .and_then(|popover| popover.child())
@@ -695,9 +700,9 @@ fn update_control(widget: &gtk::Widget, control: &Control) {
                 if let Some(calendar) = calendar {
                     if calendar_date(&calendar.date()) != Some(*date) {
                         if let Ok(value) = glib::DateTime::from_local(
-                            date.year,
-                            i32::from(date.month),
-                            i32::from(date.day),
+                            date.year(),
+                            i32::from(date.month()),
+                            i32::from(date.day()),
                             0,
                             0,
                             0.0,

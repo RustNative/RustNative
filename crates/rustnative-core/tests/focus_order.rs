@@ -1,0 +1,185 @@
+//! Keyboard traversal on the portable tree (L3-F30): stepping from the
+//! focused node visits what the whole tree's order visits.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failed expectation in an integration test is the test failing"
+)]
+
+use proptest::prelude::*;
+use rustnative_core::{FocusPlace, Node, NodeId, TreeSnapshot, perf};
+
+/// A tree's shape: `(hidden, disabled, children)`; no children is a button.
+#[derive(Debug, Clone)]
+struct Shape(bool, bool, Vec<Shape>);
+
+fn shape() -> impl Strategy<Value = Shape> {
+    let flags = || (prop::bool::weighted(0.2), prop::bool::weighted(0.2));
+    let leaf = flags().prop_map(|(hidden, disabled)| Shape(hidden, disabled, Vec::new()));
+    leaf.prop_recursive(4, 40, 5, move |inner| {
+        (flags(), prop::collection::vec(inner, 0..5))
+            .prop_map(|((hidden, disabled), children)| Shape(hidden, disabled, children))
+    })
+}
+
+fn build(shape: &Shape, next: &mut u32) -> Node {
+    let key = format!("n{next}");
+    *next += 1;
+    let node = if shape.2.is_empty() {
+        Node::button(&key, "x")
+    } else {
+        Node::column(&key, shape.2.iter().map(|child| build(child, next)).collect::<Vec<_>>())
+    };
+    node.hidden(shape.0).disabled(shape.1)
+}
+
+/// Every stop in tree order, found the slow way.
+fn order(snapshot: &TreeSnapshot) -> Vec<NodeId> {
+    snapshot
+        .ordered_nodes()
+        .into_iter()
+        .filter(|node| {
+            node.accessibility.is_focusable()
+                && !node.disabled
+                && !snapshot.is_effectively_hidden(node.id)
+        })
+        .map(|node| node.id)
+        .collect()
+}
+
+/// Where Tab goes in `after` when `from` had the focus in `before`.
+fn step(
+    before: &TreeSnapshot,
+    after: &TreeSnapshot,
+    from: Option<NodeId>,
+    backwards: bool,
+) -> Option<NodeId> {
+    let mut place = FocusPlace::default();
+    place.follow(before, from);
+    place.follow(after, from.filter(|node| after.contains(*node)));
+    after.next_focus(&place, backwards, |_| true)
+}
+
+/// `shape` without the subtrees whose nodes are not in `kept`.
+fn without(shape: &Shape, kept: &mut impl Iterator<Item = bool>, next: &mut u32) -> Option<Node> {
+    let key = format!("n{next}");
+    *next += 1;
+    let keep = kept.next().unwrap_or(true) || key == "n0";
+    let children: Vec<Node> =
+        shape.2.iter().filter_map(|child| without(child, kept, next)).collect();
+    let node =
+        if shape.2.is_empty() { Node::button(&key, "x") } else { Node::column(&key, children) };
+    keep.then(|| node.hidden(shape.0).disabled(shape.1))
+}
+
+proptest! {
+    #[test]
+    fn stepping_from_a_stop_reaches_the_next_one_in_tree_order(shape in shape()) {
+        let snapshot = TreeSnapshot::from_node(&build(&shape, &mut 0)).unwrap();
+        let order = order(&snapshot);
+        let step = |from, backwards| step(&snapshot, &snapshot, from, backwards);
+        prop_assert_eq!(step(None, false), order.first().copied());
+        prop_assert_eq!(step(None, true), order.last().copied());
+        for (at, stop) in order.iter().enumerate() {
+            let count = order.len();
+            prop_assert_eq!(step(Some(*stop), false), Some(order[(at + 1) % count]));
+            prop_assert_eq!(step(Some(*stop), true), Some(order[(at + count - 1) % count]));
+        }
+    }
+
+    // U36 M9: every host goes on from where the focused node stood. What
+    // the old order says comes next, of what is left of it, is next.
+    #[test]
+    fn stepping_from_a_removed_stop_reaches_what_was_beside_it(
+        shape in shape(),
+        kept in prop::collection::vec(prop::bool::weighted(0.6), 0..40),
+    ) {
+        let before = TreeSnapshot::from_node(&build(&shape, &mut 0)).unwrap();
+        let left = without(&shape, &mut kept.into_iter(), &mut 0).unwrap();
+        let after = TreeSnapshot::from_node(&left).unwrap();
+        // As a host has it: the same snapshot, updated by a render.
+        let mut updated = before.clone();
+        updated.update(&left, None).unwrap();
+        let (old, left) = (order(&before), order(&after));
+        for (at, stop) in old.iter().enumerate() {
+            let left = |id: &&NodeId| left.contains(*id);
+            let next = old[at + 1..].iter().chain(&old[..=at]).find(left).copied();
+            let previous = old[..at].iter().rev().chain(old[at..].iter().rev()).find(left).copied();
+            prop_assert_eq!(step(&before, &after, Some(*stop), false), next, "after {:?}", stop);
+            prop_assert_eq!(step(&before, &after, Some(*stop), true), previous, "before {:?}", stop);
+            prop_assert_eq!(step(&before, &updated, Some(*stop), false), next, "updated, after {:?}", stop);
+            prop_assert_eq!(step(&before, &updated, Some(*stop), true), previous, "updated, before {:?}", stop);
+        }
+    }
+}
+
+#[test]
+fn a_node_that_replaced_the_focused_one_is_the_next_stop() {
+    let rows = |keys: [&str; 4]| {
+        TreeSnapshot::from_node(&Node::column("rows", keys.map(|key| Node::button(key, "x"))))
+            .unwrap()
+    };
+    let (before, after) = (rows(["a", "b", "c", "d"]), rows(["a", "b", "new", "d"]));
+    let [c, new] = ["c", "new"].map(|key| Some(NodeId::from_key(key)));
+    assert_eq!(step(&before, &after, c, false), new);
+    assert_eq!(step(&before, &after, c, true), new);
+}
+
+// Windows gives a destroyed control's focus to the container it was in, and
+// that is not a move: Tab started over from the container's first row.
+#[test]
+fn focus_that_fell_to_a_removed_nodes_container_stays_where_the_node_was() {
+    let rows = |keys: &[&str]| {
+        let rows = keys.iter().map(|key| Node::button(*key, "x"));
+        TreeSnapshot::from_node(&Node::column("page", [Node::column("rows", rows)])).unwrap()
+    };
+    let id = |key: &str| Some(NodeId::from_key(key));
+    let after = rows(&["a", "b", "d"]);
+    for container in ["rows", "page"] {
+        let mut place = FocusPlace::default();
+        place.follow(&rows(&["a", "b", "c", "d"]), id("c"));
+        // After the render, and again at the key press.
+        place.follow(&after, id(container));
+        place.follow(&after, id(container));
+        assert_eq!(after.next_focus(&place, false, |_| true), id("d"), "{container}");
+        assert_eq!(after.next_focus(&place, true, |_| true), id("b"), "{container}");
+    }
+}
+
+// A person who clicked away from everything starts over.
+#[test]
+fn stepping_after_focus_was_given_up_starts_from_the_first_stop() {
+    let rows = ["a", "b", "c"].map(|key| Node::button(key, "x"));
+    let snapshot = TreeSnapshot::from_node(&Node::column("rows", rows)).unwrap();
+    let mut place = FocusPlace::default();
+    place.follow(&snapshot, Some(NodeId::from_key("b")));
+    place.follow(&snapshot, None);
+    assert_eq!(snapshot.next_focus(&place, false, |_| true), Some(NodeId::from_key("a")));
+}
+
+// U36 L3: crossing a run of nodes that take no focus searched the whole run
+// for its place in it at every step.
+#[test]
+fn crossing_ten_times_as_many_labels_visits_ten_times_as_many_nodes() {
+    let cross = |labels: usize, backwards| {
+        let run = (0..labels).map(|index| Node::label(format!("l{index}"), "x"));
+        let ends = |key: &str| std::iter::once(Node::button(key, "x"));
+        let rows = ends("first").chain(run).chain(ends("last"));
+        let snapshot = TreeSnapshot::from_node(&Node::column("rows", rows)).unwrap();
+        let [first, last] = ["first", "last"].map(NodeId::from_key);
+        let (from, to) = if backwards { (last, first) } else { (first, last) };
+        let mut place = FocusPlace::default();
+        place.follow(&snapshot, Some(from));
+        let _before_these = perf::take_visits();
+        assert_eq!(snapshot.next_focus(&place, backwards, |_| true), Some(to));
+        perf::take_visits()
+    };
+    for backwards in [false, true] {
+        let (small, large) = (cross(1_000, backwards), cross(10_000, backwards));
+        println!("{small} visits across 1000 labels, {large} across 10000");
+        if cfg!(debug_assertions) {
+            assert!(small >= 1_000, "the crossing was counted");
+            assert!(large <= 11 * small, "{small} visits, {large} across ten times as many");
+        }
+    }
+}

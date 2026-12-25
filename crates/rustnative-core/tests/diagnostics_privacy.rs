@@ -52,7 +52,8 @@ fn type_secrets(app: &mut Application) {
     let note = NodeId::from_key("note");
     let password = NodeId::from_key("password");
     app.dispatch(Event::TextChanged { target: note, value: MARKER.into() });
-    app.dispatch(Event::TextInput { target: Some(note), text: MARKER.into() });
+    let canvas = NodeId::from_key("form");
+    app.dispatch(Event::TextInput { target: Some(canvas), text: MARKER.into() });
     for character in MARKER.chars() {
         app.dispatch(Event::KeyDown {
             target: Some(password),

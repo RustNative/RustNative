@@ -203,7 +203,7 @@ pub(super) fn filter() -> Value {
 }
 
 pub(super) fn animation() -> Value {
-    run(super::Animated::new(()), || {
+    run(super::screens::Animated::new(()), || {
         wait_for(StartupPhase::Interactive);
         perf::record_frames();
         std::thread::sleep(Duration::from_millis(3_200));

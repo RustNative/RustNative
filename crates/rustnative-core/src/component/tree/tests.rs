@@ -911,7 +911,7 @@ impl Component for Backlog {
                 cx.waker().wake_by_ref();
                 std::task::Poll::Pending
             }));
-            let callback = context.callback::<()>();
+            let callback = context.callback();
             for _ in 0..10 {
                 callback.send_with(crate::Priority::Deferrable, ());
             }

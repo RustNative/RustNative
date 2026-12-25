@@ -101,9 +101,39 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "terminal",
+        suite: "a_focus_move_commits_what_was_composed",
+        kind: Kind::Platform,
+        reason: "a terminal's input method composes outside the application and sends only committed text",
+    },
+    Gap {
+        backend: "terminal",
         suite: "an_accessibility_invoke_reaches_the_node",
         kind: Kind::Platform,
         reason: "a terminal exposes no accessibility tree to assistive technology",
+    },
+    Gap {
+        backend: "terminal",
+        suite: "animation_frames_render_nothing",
+        kind: Kind::Platform,
+        reason: "the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there",
+    },
+    Gap {
+        backend: "terminal",
+        suite: "composed_text_arrives_once",
+        kind: Kind::Platform,
+        reason: "a terminal's input method composes outside the application and sends only committed text",
+    },
+    Gap {
+        backend: "terminal",
+        suite: "reduced_motion_arrives_at_once",
+        kind: Kind::Platform,
+        reason: "the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there",
+    },
+    Gap {
+        backend: "terminal",
+        suite: "reduced_motion_ends_what_is_moving",
+        kind: Kind::Platform,
+        reason: "the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there",
     },
     Gap {
         backend: "windows",

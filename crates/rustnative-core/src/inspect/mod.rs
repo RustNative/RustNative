@@ -73,8 +73,9 @@ pub use record::{
     RecordedInput, Recording, RecordingHttp, RecordingPolicy, ReplayError,
 };
 pub use server::{
-    AUTH_TIMEOUT, Endpoint, InspectServer, MAX_CONNECTIONS, MAX_LINE, endpoint_directory,
-    new_token, published_endpoint, published_endpoints, request as send_request,
+    AUTH_TIMEOUT, Endpoint, InspectServer, MAX_CONNECTIONS, MAX_FIRST_LINE, MAX_LINE,
+    endpoint_directory, new_token, published_endpoint, published_endpoints,
+    request as send_request,
 };
 pub(crate) use trace::{Inspection, describe as describe_event};
 pub use trace::{PassInfo, RenderInfo, TraceEntry, TraceKind};

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
 use rustnative_core::{
-    AccessibleAction, Application, Component, KeyCode, KeyModifiers, Lifecycle, Size, Window,
-    WindowId,
+    AccessibleAction, Application, Component, Composition, KeyCode, KeyModifiers, Lifecycle,
+    MotionPreference, Size, Window, WindowId,
 };
 use windows::Win32::UI::Accessibility::{IUIAutomationInvokePattern, UIA_InvokePatternId};
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -224,6 +224,35 @@ impl Driver for WindowsDriver<'_> {
         self.harness.post(target, WM_LBUTTONDOWN, 0x0001, client_point(x, y));
         self.harness.post(target, WM_MOUSEMOVE, 0x0001, client_point(to_x, to_y));
         self.harness.post(target, WM_LBUTTONUP, 0, client_point(to_x, to_y));
+        Ok(())
+    }
+
+    // The preference alone is set: the frames are the backend's own, from its
+    // driver thread and its real clock.
+    fn set_motion(&mut self, motion: MotionPreference) -> Result<(), Unsupported> {
+        self.harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+            runtime.animation.set_motion_preference(motion);
+            runtime.with_application(|application| application.set_motion_preference(motion));
+        });
+        Ok(())
+    }
+
+    fn top(&self, key: &str) -> Result<i32, Unsupported> {
+        Ok(screen_rect(self.harness.expect_control(WindowId::PRIMARY, key)).top)
+    }
+
+    // What `ime::handle` says to core of an input method's messages, whose
+    // text only an installed one can supply. As there, core hears of the
+    // focus first.
+    fn input_method(&mut self, key: &str, step: Composition) -> Result<(), Unsupported> {
+        let target = Some(NodeId::from_key(key));
+        self.harness
+            .with_runtime_mut(WindowId::PRIMARY, |runtime| {
+                super::input::sync_focus(runtime);
+                runtime.dispatch(Event::Composition { target, composition: step })
+            })
+            .unwrap_or_else(|error| panic!("an input-method step in `{key}`: {error}"));
+        self.harness.pump();
         Ok(())
     }
 

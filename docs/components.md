@@ -49,10 +49,10 @@ Each role below is asserted by the library's tests
 | `Dialog` | a container | a dialog; button order follows the host's idiom |
 | `Toast` | a label | a polite status that dismisses itself |
 | `TabView` | a tab strip and a panel | a tab list and a tab panel |
-| `ListView` | a virtual list | a list with position-in-set and selection |
+| `ListView` | a virtual list | a list, named by its `label`, with position-in-set and selection |
 | `SectionedView` | a virtual list of sections | headings, then a list per section |
 | `DataTable` | a table of cells | a table; the sort is a view over the rows |
-| `TreeView` | a list of tree items | a tree with level, expanded state, and position |
+| `TreeView` | a list of tree items | a tree, named by its `label`, with level, expanded state, and position |
 | `CommandPalette` | an edit and a list | a dialog that filters the command registry |
 | `AdaptiveNavigation` | a bottom bar, rail, or sidebar | a tab list of destinations |
 | `Chart` | a canvas | a table of every data point, read by arrow keys |
@@ -266,6 +266,12 @@ renders every script (`TextProfile::full()`).
   not ids, for nodes a render made: remember an event's target by
   `target.local_key()`, and compare with `target.is_key("row-7")`, which
   does not intern. `NodeId::interned_keys()` reports the table's size.
+- `ListViewProps` and `TreeViewProps` have a `label`, the accessible name
+  of the list or tree itself, which takes keyboard focus and had none (U36,
+  L8.1). A struct literal without `..Default::default()` needs it.
+- `rsx_mod!(pub inbox in "screens/mail")` declares a `.rsx` file in a
+  directory under `src` (U36). The core's own changes of the same unit are in
+  the migration notes of `rustnative_core`'s crate documentation.
 
 ## Further reading
 

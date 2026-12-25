@@ -67,13 +67,13 @@ let_ignore = 0
 
 [crates."rustnative-core"]
 unsafe = 2
-allow = 35
+allow = 34
 allow_bare = 0
-expect_attr = 33
+expect_attr = 34  # U36: `log::standard_error` has nowhere to say that stderr cannot be written
 unwrap = 13
 expect = 22
 panic = 15
-let_ignore = 41
+let_ignore = 42  # U36: the same write
 
 [crates."rustnative-data"]
 unsafe = 0
@@ -256,7 +256,7 @@ panic = 0
 let_ignore = 1
 
 [crates."rustnative-web"]
-unsafe = 14
+unsafe = 15  # U36: `rn_log`, the import that writes to the browser's console
 allow = 20
 allow_bare = 0
 expect_attr = 15
@@ -296,7 +296,7 @@ panic = 1
 let_ignore = 16
 
 [crates."rustnative-windows"]
-unsafe = 546
+unsafe = 550  # U36: `OutputDebugStringW` in crash.rs; `ImmGetContext`, `ImmNotifyIME`, `ImmReleaseContext` in ime.rs
 allow = 32
 allow_bare = 0
 expect_attr = 47

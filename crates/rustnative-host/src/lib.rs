@@ -443,10 +443,10 @@ mod host {
         // `$XDG_STATE_HOME/<id>/crashes`.
         let on = rustnative_core::crash::install(&app.id, version);
         if !on {
-            eprintln!(
+            rustnative_core::log::error(&format!(
                 "rustnative: crash capture is off: no private crash directory for {:?}",
                 app.id
-            );
+            ));
         }
         on
     }
@@ -507,7 +507,7 @@ mod host {
         match backend::crash::install(version) {
             Ok(()) => true,
             Err(error) => {
-                eprintln!("rustnative: crash capture is off: {error}");
+                rustnative_core::log::error(&format!("rustnative: crash capture is off: {error}"));
                 false
             }
         }
@@ -547,10 +547,10 @@ mod host {
     pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) -> bool {
         let on = rustnative_core::crash::install(&app.id, version);
         if !on {
-            eprintln!(
+            rustnative_core::log::error(&format!(
                 "rustnative: crash capture is off: no private crash directory for {:?}",
                 app.id
-            );
+            ));
         }
         on
     }

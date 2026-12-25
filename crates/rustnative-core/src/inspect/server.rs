@@ -9,20 +9,23 @@
 //! (the endpoint file `rustnative inspect` reads, or the host's own log).
 //!
 //! Connections are served on their own threads, at most
-//! [`MAX_CONNECTIONS`] at once; requests are answered on the UI thread,
+//! [`MAX_CONNECTIONS`] at once: one more takes the place of the oldest that
+//! has not sent the token yet. Requests are answered on the UI thread,
 //! which the server wakes and which drains them in [`InspectServer::poll`]
 //! — the application is never touched off its thread. A line is at most
-//! [`MAX_LINE`] bytes, and a connection that has not yet sent the token
-//! has [`AUTH_TIMEOUT`] for each line.
+//! [`MAX_LINE`] bytes. A connection that has not yet sent the token may
+//! send one line of at most [`MAX_FIRST_LINE`] bytes, all of it within
+//! [`AUTH_TIMEOUT`] of being accepted; a longer request follows a short one
+//! that carried the token, on the same connection.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::{PROTOCOL_VERSION, Reply, Request};
@@ -35,12 +38,18 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// answered with an error and the connection is closed.
 pub const MAX_LINE: usize = 1024 * 1024;
 
-/// The most connections served at once; one more is answered with an
-/// error and closed.
+/// The longest first line, in bytes: the one that must carry the token. It
+/// is short because anyone who reaches the port may send it.
+pub const MAX_FIRST_LINE: usize = 4 * 1024;
+
+/// The most connections served at once. One more closes the oldest that has
+/// not sent the token and takes its place, so clients that only hold a
+/// connection open keep nobody out; when every one of them has sent the
+/// token, the new one is answered with an error and closed.
 pub const MAX_CONNECTIONS: usize = 16;
 
-/// How long a connection that has not yet sent the token may take over
-/// each line.
+/// How long a connection has to send the token, from being accepted and
+/// however it spreads its bytes.
 pub const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Where an inspection server listens, and the token it requires.
@@ -59,6 +68,44 @@ struct Envelope {
     token: String,
     version: u32,
     request: Request,
+}
+
+/// A stream whose reads and writes all fail once a deadline passes. A
+/// socket's own timeouts restart with every byte, so a peer that drips
+/// bytes would never meet one (L9-F45).
+struct Timed {
+    stream: TcpStream,
+    /// When its reads and writes stop; `None` for never.
+    deadline: Option<Instant>,
+}
+
+impl Timed {
+    /// What is left until the deadline, as a socket timeout.
+    fn left(&self) -> io::Result<Option<Duration>> {
+        let Some(deadline) = self.deadline else { return Ok(None) };
+        match deadline.checked_duration_since(Instant::now()) {
+            Some(left) if !left.is_zero() => Ok(Some(left)),
+            _ => Err(io::ErrorKind::TimedOut.into()),
+        }
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(self.left()?)?;
+        self.stream.read(buffer)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(self.left()?)?;
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
 }
 
 struct Pending {
@@ -121,29 +168,39 @@ impl InspectServer {
     ///
     /// The address cannot be bound.
     pub fn start(bind: SocketAddr, wake: Arc<dyn Fn() + Send + Sync>) -> io::Result<Self> {
+        Self::listen(bind, wake, AUTH_TIMEOUT)
+    }
+
+    /// [`Self::start`], giving a client `handshake` to send the token.
+    fn listen(
+        bind: SocketAddr,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        handshake: Duration,
+    ) -> io::Result<Self> {
         let listener = TcpListener::bind(bind)?;
         let endpoint =
             Endpoint { addr: listener.local_addr()?, token: new_token()?, pid: std::process::id() };
         let (sender, requests) = mpsc::channel();
         let token = endpoint.token.clone();
         std::thread::Builder::new().name("rustnative-inspect".into()).spawn(move || {
-            let connections = Arc::new(AtomicUsize::new(0));
-            while let Some(mut stream) = accept(&listener) {
-                if connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                    connections.fetch_sub(1, Ordering::SeqCst);
+            let connections = Arc::new(Mutex::new(Connections::default()));
+            while let Some(stream) = accept(&listener) {
+                // Without a second handle to close it by, it cannot be served.
+                let Ok(handle) = stream.try_clone() else { continue };
+                let mut stream = Timed { stream, deadline: Instant::now().checked_add(handshake) };
+                let admitted = connections.lock().admit(handle);
+                let Some(id) = admitted else {
                     let busy = Reply::Error("too many inspection connections".into());
-                    #[expect(clippy::let_underscore_must_use, reason = "the refused client may already be gone; the connection is dropped either way")]
-                    let _ = writeln!(stream, "{}", encode(&busy));
+                    refuse(&mut stream, &busy);
                     continue;
-                }
-                let slot = Slot(Arc::clone(&connections));
+                };
+                let slot = Slot { id, connections: Arc::clone(&connections) };
                 let (sender, wake, token) = (sender.clone(), Arc::clone(&wake), token.clone());
                 #[expect(clippy::let_underscore_must_use, reason = "a connection whose thread cannot be spawned is dropped, which the client sees as a closed connection")]
                 let _ = std::thread::Builder::new()
                     .name("rustnative-inspect-connection".into())
                     .spawn(move || {
-                        let _slot = slot;
-                        serve(stream, &sender, wake.as_ref(), &token);
+                        serve(stream, &slot, &sender, wake.as_ref(), &token);
                     });
             }
         })?;
@@ -281,27 +338,74 @@ fn accept(listener: &TcpListener) -> Option<TcpStream> {
     }
 }
 
-/// Gives a connection's slot back when its thread ends.
-struct Slot(Arc<AtomicUsize>);
+/// The connections being served, oldest first.
+#[derive(Default)]
+struct Connections {
+    /// The next connection's id.
+    next: u64,
+    /// Each connection's id, and until it sends the token a handle to close
+    /// it by.
+    open: Vec<(u64, Option<TcpStream>)>,
+}
 
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+impl Connections {
+    /// Takes a slot for the connection `handle` closes, closing the oldest
+    /// without the token when none is free. `None` when every slot is an
+    /// authenticated client's.
+    fn admit(&mut self, handle: TcpStream) -> Option<u64> {
+        if self.open.len() >= MAX_CONNECTIONS {
+            let oldest = self.open.iter().position(|(_, waiting)| waiting.is_some())?;
+            if let (_, Some(displaced)) = self.open.remove(oldest) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "it fails only on a connection that is closed already"
+                )]
+                let _ = displaced.shutdown(Shutdown::Both);
+            }
+        }
+        let id = self.next;
+        self.next += 1;
+        self.open.push((id, Some(handle)));
+        Some(id)
     }
 }
 
-/// One line of at most [`MAX_LINE`] bytes, without its line ending:
-/// `Ok(None)` at the end of the stream, an error for a longer line.
-fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
+/// A connection's slot, given back when its thread ends.
+struct Slot {
+    id: u64,
+    connections: Arc<Mutex<Connections>>,
+}
+
+impl Slot {
+    /// Keeps the slot for good: its client sent the token. `false` when the
+    /// connection was displaced first.
+    fn authenticate(&self) -> bool {
+        let mut connections = self.connections.lock();
+        let slot = connections.open.iter_mut().find(|(id, _)| *id == self.id);
+        let Some((_, waiting)) = slot else { return false };
+        *waiting = None;
+        true
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.connections.lock().open.retain(|(id, _)| *id != self.id);
+    }
+}
+
+/// One line of at most `max` bytes, without its line ending: `Ok(None)` at
+/// the end of the stream, an error for a longer line.
+fn read_line(reader: &mut impl BufRead, max: usize) -> io::Result<Option<String>> {
     let mut line = Vec::new();
-    let limit = u64::try_from(MAX_LINE).unwrap_or(u64::MAX).saturating_add(1);
+    let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
     reader.take(limit).read_until(b'\n', &mut line)?;
     if line.is_empty() {
         return Ok(None);
     }
     if line.last() == Some(&b'\n') {
         line.pop();
-    } else if line.len() > MAX_LINE {
+    } else if line.len() > max {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
     }
     String::from_utf8(line)
@@ -319,24 +423,21 @@ fn refuse(writer: &mut impl Write, reply: &Reply) {
     let _ = writeln!(writer, "{}", encode(reply));
 }
 
+/// Serves one connection, whose deadline is the one for its token.
 fn serve(
-    stream: TcpStream,
+    stream: Timed,
+    slot: &Slot,
     sender: &Sender<Pending>,
     wake: &(dyn Fn() + Send + Sync),
     token: &str,
 ) {
-    let Ok(mut writer) = stream.try_clone() else { return };
-    // Until the token arrives, every line has a deadline; and a client that
-    // stops reading cannot hold the thread on a reply.
-    if stream.set_read_timeout(Some(AUTH_TIMEOUT)).is_err()
-        || stream.set_write_timeout(Some(AUTH_TIMEOUT)).is_err()
-    {
-        return;
-    }
+    let Ok(writer) = stream.stream.try_clone() else { return };
+    let mut writer = Timed { stream: writer, deadline: stream.deadline };
     let mut authenticated = false;
     let mut reader = BufReader::new(stream);
     loop {
-        let line = match read_line(&mut reader) {
+        let max = if authenticated { MAX_LINE } else { MAX_FIRST_LINE };
+        let line = match read_line(&mut reader, max) {
             Ok(Some(line)) => line,
             Ok(None) => return,
             Err(error) => {
@@ -346,7 +447,8 @@ fn serve(
                 return;
             }
         };
-        if line.trim().is_empty() {
+        // Before the token, an empty line is a line that is not a request.
+        if authenticated && line.trim().is_empty() {
             continue;
         }
         let reply = match serde_json::from_str::<Envelope>(&line) {
@@ -367,14 +469,11 @@ fn serve(
             }
             Ok(envelope) => {
                 // With the token, a client may stay quiet as long as it likes.
-                if !authenticated {
-                    if reader.get_ref().set_read_timeout(None).is_err()
-                        || reader.get_ref().set_write_timeout(Some(ANSWER_TIMEOUT)).is_err()
-                    {
-                        return;
-                    }
-                    authenticated = true;
+                if !authenticated && !slot.authenticate() {
+                    return;
                 }
+                authenticated = true;
+                reader.get_mut().deadline = None;
                 if envelope.version == PROTOCOL_VERSION {
                     let (reply, answer) = mpsc::channel();
                     if sender.send(Pending { request: envelope.request, reply }).is_err() {
@@ -394,6 +493,8 @@ fn serve(
                 }
             }
         };
+        // A client that stops reading cannot hold the thread on a reply.
+        writer.deadline = Instant::now().checked_add(ANSWER_TIMEOUT);
         if writeln!(writer, "{}", encode(&reply)).is_err() {
             return;
         }
@@ -405,26 +506,71 @@ fn encode(reply: &Reply) -> String {
 }
 
 /// Sends one request to `endpoint` and waits for the reply — what the
-/// `rustnative inspect` client does.
+/// `rustnative inspect` client does. A request longer than
+/// [`MAX_FIRST_LINE`] (a style file) follows a [`Request::Hello`] that
+/// carries the token.
+///
+/// A connection that ends without an answer is tried once more: a crowd of
+/// other clients can displace this one before the server has read its token,
+/// and nothing was done for it then. Displaced twice, it is an error.
 ///
 /// # Errors
 ///
-/// The server cannot be reached, or its reply cannot be read.
+/// The server cannot be reached, or its reply cannot be read or does not
+/// arrive in time.
 pub fn request(endpoint: &Endpoint, request: &Request) -> io::Result<Reply> {
-    let mut stream = TcpStream::connect(endpoint.addr)?;
-    stream.set_read_timeout(Some(ANSWER_TIMEOUT + Duration::from_secs(5)))?;
+    use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    match ask(endpoint, request) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe
+            ) =>
+        {
+            ask(endpoint, request)
+        }
+        answered => answered,
+    }
+}
+
+/// [`request`], over one connection.
+fn ask(endpoint: &Endpoint, request: &Request) -> io::Result<Reply> {
+    let stream = TcpStream::connect(endpoint.addr)?;
+    let mut client = BufReader::new(Timed { stream, deadline: None });
+    let line = envelope(endpoint, request)?;
+    if line.len() > MAX_FIRST_LINE {
+        let hello = exchange(&mut client, &envelope(endpoint, &Request::Hello)?)?;
+        if matches!(hello, Reply::Error(_)) {
+            return Ok(hello);
+        }
+    }
+    exchange(&mut client, &line)
+}
+
+/// `request` as the line `endpoint` takes.
+fn envelope(endpoint: &Endpoint, request: &Request) -> io::Result<String> {
     let envelope = Envelope {
         token: endpoint.token.clone(),
         version: PROTOCOL_VERSION,
         request: request.clone(),
     };
-    writeln!(stream, "{}", serde_json::to_string(&envelope).map_err(io::Error::other)?)?;
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line)?;
-    serde_json::from_str(&line).map_err(io::Error::other)
+    serde_json::to_string(&envelope).map_err(io::Error::other)
+}
+
+/// Sends `line` and waits for its reply, for a little longer than the
+/// server waits for the application.
+fn exchange(client: &mut BufReader<Timed>, line: &str) -> io::Result<Reply> {
+    client.get_mut().deadline = Instant::now().checked_add(ANSWER_TIMEOUT + Duration::from_secs(5));
+    writeln!(client.get_mut(), "{line}")?;
+    let mut reply = String::new();
+    if client.read_line(&mut reply)? == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    serde_json::from_str(&reply).map_err(io::Error::other)
 }
 
 #[cfg(all(test, feature = "os-random"))]
+#[allow(clippy::unwrap_used, reason = "a failed expectation in a test is the test failing")]
 mod tests {
     use super::*;
 
@@ -448,7 +594,211 @@ mod tests {
         assert!(!path.exists(), "removed when the server stops");
     }
 
-    // L3-F20 (and L9-F45's remainder)
+    /// Writes `bytes` to every stream over and over, as a client that is
+    /// never quiet for long, until the server has closed them all.
+    fn drip_until_closed(mut streams: Vec<TcpStream>, bytes: &[u8]) {
+        for stream in &streams {
+            stream.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        }
+        let started = Instant::now();
+        while !streams.is_empty() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{} dripping clients still hold a connection",
+                streams.len()
+            );
+            streams.retain_mut(|stream| {
+                if stream.write_all(bytes).is_err() {
+                    return false;
+                }
+                match stream.read(&mut [0; 256]) {
+                    Ok(read) => read > 0,
+                    Err(error) => {
+                        matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+                    }
+                }
+            });
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    // L9-F45: the deadline was per read, so a client that sent a byte, or
+    // an empty line, now and then held its slot for good.
+    #[test]
+    fn clients_that_drip_bytes_or_empty_lines_do_not_keep_the_inspector_from_others() {
+        for bytes in [&b"x"[..], b"\n"] {
+            let server = InspectServer::listen(
+                ([127, 0, 0, 1], 0).into(),
+                Arc::new(|| {}),
+                Duration::from_millis(500),
+            )
+            .unwrap();
+            let endpoint = server.endpoint().clone();
+            let held =
+                (0..MAX_CONNECTIONS).map(|_| TcpStream::connect(endpoint.addr).unwrap()).collect();
+            drip_until_closed(held, bytes);
+            // The slots come back as the serving threads end.
+            let client = std::thread::spawn(move || {
+                let started = Instant::now();
+                loop {
+                    let reply = request(&endpoint, &Request::Hello);
+                    if matches!(reply, Ok(Reply::Ok(_)))
+                        || started.elapsed() > Duration::from_secs(5)
+                    {
+                        return reply;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            });
+            while !client.is_finished() {
+                server.poll(|_| Reply::Ok(serde_json::Value::Null));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(client.join().unwrap().unwrap(), Reply::Ok(serde_json::Value::Null));
+        }
+    }
+
+    /// Asks `endpoint` for a hello from another thread while `server`
+    /// answers.
+    fn hello(server: &InspectServer) -> io::Result<Reply> {
+        let endpoint = server.endpoint().clone();
+        let client = std::thread::spawn(move || request(&endpoint, &Request::Hello));
+        while !client.is_finished() {
+            server.poll(|_| Reply::Ok(serde_json::Value::Null));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        client.join().unwrap()
+    }
+
+    /// Whether the server closed `stream`, waiting up to `wait` for it.
+    fn closed(stream: &mut TcpStream, wait: Duration) -> bool {
+        stream.set_read_timeout(Some(wait)).unwrap();
+        match stream.read(&mut [0; 1]) {
+            Ok(read) => read == 0,
+            Err(error) => {
+                !matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+            }
+        }
+    }
+
+    // L9-F45: idle clients held every slot until their deadline.
+    #[test]
+    fn a_new_client_takes_the_place_of_the_oldest_without_the_token() {
+        let server = InspectServer::start(([127, 0, 0, 1], 0).into(), Arc::new(|| {})).unwrap();
+        let addr = server.endpoint().addr;
+        let mut idle: Vec<_> =
+            (0..MAX_CONNECTIONS).map(|_| TcpStream::connect(addr).unwrap()).collect();
+        assert_eq!(hello(&server).unwrap(), Reply::Ok(serde_json::Value::Null));
+        assert!(closed(&mut idle[0], Duration::from_secs(5)), "the oldest gave way");
+        for (at, stream) in idle.iter_mut().enumerate().skip(1) {
+            assert!(!closed(stream, Duration::from_millis(20)), "idle client {at} was closed");
+        }
+    }
+
+    // U36 R13: a client displaced before its first line was read failed.
+    #[test]
+    fn a_request_displaced_before_it_was_read_is_asked_again() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = Endpoint {
+            addr: listener.local_addr().unwrap(),
+            token: "token".to_owned(),
+            pid: std::process::id(),
+        };
+        let server = std::thread::spawn(move || {
+            let (displaced, _) = listener.accept().unwrap();
+            displaced.shutdown(Shutdown::Both).unwrap();
+            drop(displaced);
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let line = read_line(&mut reader, MAX_LINE).unwrap().unwrap();
+            writeln!(reader.get_mut(), "{}", encode(&Reply::Ok(line.len().into()))).unwrap();
+            line.len()
+        });
+        let reply = request(&endpoint, &Request::Hello).unwrap();
+        assert_eq!(reply, Reply::Ok(server.join().unwrap().into()));
+    }
+
+    // L9-F45
+    #[test]
+    fn a_client_with_the_token_is_never_displaced() {
+        let server = InspectServer::start(([127, 0, 0, 1], 0).into(), Arc::new(|| {})).unwrap();
+        // A version it does not speak is answered without the application.
+        let other = Envelope {
+            token: server.endpoint().token.clone(),
+            version: PROTOCOL_VERSION + 1,
+            request: Request::Hello,
+        };
+        let line = serde_json::to_string(&other).unwrap();
+        let ask = |stream: &mut TcpStream| {
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            writeln!(stream, "{line}").unwrap();
+            let mut reply = String::new();
+            BufReader::new(stream).read_line(&mut reply).unwrap();
+            assert!(reply.contains("protocol"), "{reply}");
+        };
+        let mut clients: Vec<_> = (0..MAX_CONNECTIONS)
+            .map(|_| {
+                let mut stream = TcpStream::connect(server.endpoint().addr).unwrap();
+                ask(&mut stream);
+                stream
+            })
+            .collect();
+        let refused = TcpStream::connect(server.endpoint().addr).unwrap();
+        refused.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut reply = String::new();
+        BufReader::new(refused).read_line(&mut reply).unwrap();
+        assert!(reply.contains("too many"), "{reply}");
+        clients.iter_mut().for_each(ask);
+    }
+
+    // L9-F45: the short first line does not limit what the token's holder
+    // may ask.
+    #[test]
+    fn a_request_longer_than_the_first_line_is_answered() {
+        let server = InspectServer::start(([127, 0, 0, 1], 0).into(), Arc::new(|| {})).unwrap();
+        let endpoint = server.endpoint().clone();
+        let long = Request::SetStyleFile { css: "x".repeat(MAX_FIRST_LINE * 4) };
+        let client = {
+            let long = long.clone();
+            std::thread::spawn(move || request(&endpoint, &long).unwrap())
+        };
+        let mut asked = Vec::new();
+        while !client.is_finished() {
+            server.poll(|request| {
+                asked.push(request.clone());
+                Reply::Ok(serde_json::Value::Null)
+            });
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(client.join().unwrap(), Reply::Ok(serde_json::Value::Null));
+        assert_eq!(asked, [Request::Hello, long]);
+    }
+
+    #[test]
+    fn a_line_over_the_limit_after_the_token_ends_the_connection() {
+        let server = InspectServer::start(([127, 0, 0, 1], 0).into(), Arc::new(|| {})).unwrap();
+        let mut stream = TcpStream::connect(server.endpoint().addr).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // A version it does not speak is answered without the application.
+        let other = Envelope {
+            token: server.endpoint().token.clone(),
+            version: PROTOCOL_VERSION + 1,
+            request: Request::Hello,
+        };
+        writeln!(stream, "{}", serde_json::to_string(&other).unwrap()).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut reply = String::new();
+        reader.read_line(&mut reply).unwrap();
+        assert!(reply.contains("protocol"), "{reply}");
+        stream.write_all(&vec![b'x'; MAX_LINE + 1]).unwrap();
+        reply.clear();
+        reader.read_line(&mut reply).unwrap();
+        assert!(reply.contains("line too long"), "{reply}");
+        reply.clear();
+        assert!(!matches!(reader.read_line(&mut reply), Ok(1..)), "still open: {reply}");
+    }
+
+    // L3-F20
     #[test]
     fn a_client_without_the_token_is_closed_after_its_first_bad_line() {
         let server = InspectServer::start(([127, 0, 0, 1], 0).into(), Arc::new(|| {})).unwrap();

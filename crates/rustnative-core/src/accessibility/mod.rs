@@ -36,9 +36,12 @@
 //! Relationship targets are written as the same component-local keys nodes
 //! are, and the component runtime scopes them exactly as it scopes node
 //! keys (see `crate::identity`), so `labelled_by("title")` inside a reusable
-//! component refers to *that* component's `"title"`. A target that does not
-//! resolve to a node in the current tree is ignored, not an error:
-//! relationships are advisory metadata.
+//! component refers to *that* component's `"title"`. A field in a child
+//! component is labelled by its parent's node through a [`RelationTarget`]
+//! the parent makes ([`crate::ComponentContext::relation_target`]) and hands
+//! down in the child's props. A target that does not resolve to a node in
+//! the current tree is ignored, not an error: relationships are advisory
+//! metadata.
 
 mod tree;
 
@@ -248,9 +251,52 @@ impl AccessibleAction {
 /// (component-scoped) identities.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Relationships {
-    labelled_by: Option<NodeId>,
-    described_by: Vec<NodeId>,
-    controls: Vec<NodeId>,
+    labelled_by: Option<RelationTarget>,
+    described_by: Vec<RelationTarget>,
+    controls: Vec<RelationTarget>,
+}
+
+/// What an accessibility relationship points at: a key, naming a node of
+/// the component that declares the relationship, or the node of another
+/// component that made this with [`crate::ComponentContext::relation_target`]
+/// (see "Relationship keys" in the module documentation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RelationTarget {
+    id: NodeId,
+    /// Whether `id` already names a node of one component, rather than a
+    /// key of whichever one declares the relationship.
+    placed: bool,
+}
+
+impl RelationTarget {
+    /// The node `key` of the component `owner`.
+    pub(crate) fn of(owner: crate::identity::ComponentId, key: &str) -> Self {
+        let local = NodeId::from_key(key);
+        let id = if owner == crate::identity::ComponentId::ROOT {
+            local
+        } else {
+            NodeId::scoped(owner, local)
+        };
+        Self { id, placed: true }
+    }
+}
+
+impl From<&str> for RelationTarget {
+    fn from(key: &str) -> Self {
+        Self { id: NodeId::from_key(key), placed: false }
+    }
+}
+
+impl From<&String> for RelationTarget {
+    fn from(key: &String) -> Self {
+        key.as_str().into()
+    }
+}
+
+impl From<String> for RelationTarget {
+    fn from(key: String) -> Self {
+        key.as_str().into()
+    }
 }
 
 /// Portable accessibility metadata attached to a node (or to a
@@ -463,25 +509,27 @@ impl AccessibilityInfo {
         self
     }
 
-    /// Names the node whose text labels this one, by local key.
+    /// Names the node whose text labels this one: a key of this component,
+    /// or a [`RelationTarget`] another component made.
     #[must_use]
-    pub fn labelled_by(mut self, key: impl AsRef<str>) -> Self {
-        self.relationships.labelled_by = Some(NodeId::from_key(key.as_ref()));
+    pub fn labelled_by(mut self, target: impl Into<RelationTarget>) -> Self {
+        self.relationships.labelled_by = Some(target.into());
         self
     }
 
-    /// Adds a node whose text describes this one, by local key.
+    /// Adds a node whose text describes this one, named as for
+    /// [`Self::labelled_by`].
     #[must_use]
-    pub fn described_by(mut self, key: impl AsRef<str>) -> Self {
-        self.relationships.described_by.push(NodeId::from_key(key.as_ref()));
+    pub fn described_by(mut self, target: impl Into<RelationTarget>) -> Self {
+        self.relationships.described_by.push(target.into());
         self
     }
 
-    /// Adds a node whose content or presence this one controls, by local
-    /// key.
+    /// Adds a node whose content or presence this one controls, named as
+    /// for [`Self::labelled_by`].
     #[must_use]
-    pub fn controls(mut self, key: impl AsRef<str>) -> Self {
-        self.relationships.controls.push(NodeId::from_key(key.as_ref()));
+    pub fn controls(mut self, target: impl Into<RelationTarget>) -> Self {
+        self.relationships.controls.push(target.into());
         self
     }
 
@@ -590,20 +638,18 @@ impl AccessibilityInfo {
 
     /// Returns the node this one is labelled by, if declared.
     #[must_use]
-    pub const fn labelled_by_node(&self) -> Option<NodeId> {
-        self.relationships.labelled_by
+    pub fn labelled_by_node(&self) -> Option<NodeId> {
+        self.relationships.labelled_by.map(|target| target.id)
     }
 
-    /// Returns the nodes that describe this one.
-    #[must_use]
-    pub fn described_by_nodes(&self) -> &[NodeId] {
-        &self.relationships.described_by
+    /// Iterates the nodes that describe this one, in declaration order.
+    pub fn described_by_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.relationships.described_by.iter().map(|target| target.id)
     }
 
-    /// Returns the nodes this one controls.
-    #[must_use]
-    pub fn controls_nodes(&self) -> &[NodeId] {
-        &self.relationships.controls
+    /// Iterates the nodes this one controls, in declaration order.
+    pub fn controls_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.relationships.controls.iter().map(|target| target.id)
     }
 
     /// Returns the semantic children with no native object of their own.
@@ -618,14 +664,18 @@ impl AccessibilityInfo {
         self.elements.iter().find_map(|element| element.find(id))
     }
 
-    /// Rewrites every relationship target through `scope` — how the
-    /// component runtime turns local keys into the component-scoped
-    /// identities nodes are realized under.
+    /// Rewrites every relationship target that is still a key through
+    /// `scope` — how the component runtime turns local keys into the
+    /// component-scoped identities nodes are realized under.
     pub(crate) fn scope_relationships(&mut self, scope: &impl Fn(NodeId) -> NodeId) {
         let relationships = &mut self.relationships;
-        relationships.labelled_by = relationships.labelled_by.map(scope);
-        for id in relationships.described_by.iter_mut().chain(relationships.controls.iter_mut()) {
-            *id = scope(*id);
+        let targets = relationships
+            .labelled_by
+            .iter_mut()
+            .chain(&mut relationships.described_by)
+            .chain(&mut relationships.controls);
+        for target in targets.filter(|target| !target.placed) {
+            *target = RelationTarget { id: scope(target.id), placed: true };
         }
         for element in &mut self.elements {
             element.info.scope_relationships(scope);
@@ -762,8 +812,8 @@ mod tests {
         assert!(info.supports(AccessibleActionKind::Toggle));
         assert!(!info.supports(AccessibleActionKind::Invoke));
         assert_eq!(info.labelled_by_node(), Some(NodeId::from_key("caption")));
-        assert_eq!(info.described_by_nodes(), [NodeId::from_key("hint")]);
-        assert_eq!(info.controls_nodes(), [NodeId::from_key("panel")]);
+        assert!(info.described_by_nodes().eq([NodeId::from_key("hint")]));
+        assert!(info.controls_nodes().eq([NodeId::from_key("panel")]));
     }
 
     #[test]

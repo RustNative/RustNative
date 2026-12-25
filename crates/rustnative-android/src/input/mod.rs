@@ -73,8 +73,6 @@ pub(crate) struct InputState {
     pub(crate) fine_pointer: bool,
     /// The pointer tracking state (`pointer`).
     pub(crate) pointer: pointer::PointerState,
-    /// An input-method composition is in progress for a custom target.
-    pub(crate) composing: bool,
     /// What the component under a drag answered it would do with a drop.
     pub(crate) drop_effect: Option<rustnative_core::DropEffect>,
     /// Connected game controllers (`gamepad`).
@@ -84,11 +82,9 @@ pub(crate) struct InputState {
 }
 
 impl InputState {
-    /// Releases what input holds outside the views (pointer capture, a
-    /// composition).
+    /// Releases what input holds outside the views (pointer capture).
     pub(crate) fn release(&mut self) {
         self.pointer = pointer::PointerState::default();
-        self.composing = false;
     }
 }
 
@@ -195,38 +191,39 @@ mod platform {
         cursor: i32,
     ) -> Result<(), Error> {
         use rustnative_core::Composition;
-        let Some(runtime) = registry.windows.get_mut(&window) else { return Ok(()) };
-        let target = runtime
-            .renderer
-            .as_ref()
-            .and_then(|renderer| renderer.registry.node_for_tag(tag))
-            .or(runtime.input.focused);
-        let composing = runtime.input.composing;
-        let mut events = Vec::new();
-        match step {
-            1 => {
-                if !composing {
-                    events.push(Composition::Started);
-                }
-                runtime.input.composing = true;
-                events.push(Composition::Updated {
-                    text,
-                    cursor: usize::try_from(cursor).unwrap_or(0),
-                });
-            }
-            2 if composing => {
-                runtime.input.composing = false;
-                events.push(Composition::Committed { text });
-            }
-            2 => return registry.dispatch(window, Event::TextInput { target, text }),
-            _ if composing => {
-                runtime.input.composing = false;
-                events.push(Composition::Cancelled);
-            }
-            _ => {}
+        let Some(runtime) = registry.windows.get(&window) else { return Ok(()) };
+        // The view the connection was made for. One that is gone has nobody
+        // to hear what its input method still says.
+        let target =
+            runtime.renderer.as_ref().and_then(|renderer| renderer.registry.node_for_tag(tag));
+        if target.is_none() {
+            return Ok(());
         }
-        for composition in events {
-            registry.dispatch(window, Event::Composition { target, composition })?;
+        // Core makes the sessions of it (`Composition`'s contract).
+        let composition = match step {
+            1 => Composition::Updated { text, cursor: usize::try_from(cursor).unwrap_or(0) },
+            2 => Composition::Committed { text },
+            _ => Composition::Cancelled,
+        };
+        registry.dispatch(window, Event::Composition { target, composition })
+    }
+
+    /// Has the input method let go of what it is composing in `node`
+    /// ([`rustnative_core::InputRequest::EndComposition`]): the view gets a
+    /// new connection. What the old one says as it closes is late, and core
+    /// drops it.
+    pub(super) fn end_composition(
+        registry: &mut WindowRegistry,
+        window: WindowId,
+        node: Option<rustnative_core::NodeId>,
+    ) -> Result<(), Error> {
+        use crate::jni_host::{Arg, Class, call_static};
+        let view = node.and_then(|node| {
+            let renderer = registry.windows.get(&window)?.renderer.as_ref()?;
+            Some(renderer.registry.get(node)?.view.clone())
+        });
+        if let Some(view) = view {
+            call_static(Class::Input, "restart", "(Landroid/view/View;)V", &[Arg::Obj(&view)])?;
         }
         Ok(())
     }

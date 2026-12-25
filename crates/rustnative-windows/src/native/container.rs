@@ -6,7 +6,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{FillRect, HDC};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetClientRect, SendMessageW, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
-    WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_NCDESTROY, WM_NOTIFY, WM_SIZE,
+    WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_NCDESTROY,
+    WM_NOTIFY, WM_SIZE,
 };
 
 use super::context::{root_window, with_runtime};
@@ -82,11 +83,18 @@ fn container_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
         ime::WM_IME_STARTCOMPOSITION | ime::WM_IME_COMPOSITION | ime::WM_IME_ENDCOMPOSITION => {
             // A focusable container composes IME text itself; see
             // `native::input::ime`.
-            let handled = with_runtime(root_window(hwnd), |runtime| {
-                ime::handle(runtime, hwnd, message, lparam)
-            })
-            .unwrap_or(false);
-            if handled { 0 } else { default() }
+            let heard = ime::discarding()
+                || with_runtime(root_window(hwnd), |runtime| {
+                    ime::handle(runtime, hwnd, message, lparam);
+                })
+                .is_some();
+            if heard { 0 } else { default() }
+        }
+        WM_KILLFOCUS => {
+            // Before the window focus goes to has it (`ime::discard`). Core
+            // hears that focus moved right after, and commits the text here.
+            ime::discard(hwnd);
+            default()
         }
         WM_ERASEBKGND => {
             // A container paints its own background directly, because —

@@ -84,6 +84,10 @@ public class RnInstrumentation extends Instrumentation {
         }
         connection.setComposingText(composing, 1);
         connection.commitText(committed, 1);
+        // A keyboard that finishes what it is composing without a commit of
+        // its own: the text stays.
+        connection.setComposingText("kept", 1);
+        connection.finishComposingText();
         return true;
     }
 

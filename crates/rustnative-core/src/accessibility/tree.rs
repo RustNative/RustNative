@@ -44,7 +44,7 @@ pub struct AccessibleNode {
     pub parent: Option<NodeId>,
     /// Its visible text, if it has any.
     pub text: Option<String>,
-    /// Whether it is disabled.
+    /// Whether it is disabled, itself or by a container it is in.
     pub disabled: bool,
 }
 
@@ -230,8 +230,8 @@ impl AccessibilityTree {
                 TreeOp::Insert(node) | TreeOp::Update(node) => {
                     let info = &node.accessibility;
                     if info.labelled_by_node().is_some()
-                        || !info.described_by_nodes().is_empty()
-                        || !info.controls_nodes().is_empty()
+                        || info.described_by_nodes().next().is_some()
+                        || info.controls_nodes().next().is_some()
                         || !info.elements().is_empty()
                     {
                         watched.insert(node.id);
@@ -384,8 +384,8 @@ impl AccessibilityTree {
         };
         let targets: Vec<NodeId> = match relation {
             Relation::LabelledBy => node.info.labelled_by_node().into_iter().collect(),
-            Relation::DescribedBy => node.info.described_by_nodes().to_vec(),
-            Relation::Controls => node.info.controls_nodes().to_vec(),
+            Relation::DescribedBy => node.info.described_by_nodes().collect(),
+            Relation::Controls => node.info.controls_nodes().collect(),
         };
         targets.into_iter().filter(|target| self.nodes.contains_key(target)).collect()
     }

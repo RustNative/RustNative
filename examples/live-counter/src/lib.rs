@@ -3,7 +3,7 @@
 //! with [`rustnative_sync::live::RemoteView`] and survives a reconnect and a
 //! deploy without losing its state.
 
-use rustnative_core::{Component, Event, Node, NodeId};
+use rustnative_core::{AccessibilityInfo, AccessibilityRole, Component, Event, Node, NodeId};
 use rustnative_sync::live::LiveApp;
 use serde_json::{Value, json};
 
@@ -41,7 +41,11 @@ impl Component for Counter {
                     "buttons",
                     [Node::button("decrement", "−"), Node::button("increment", "+")],
                 ),
-                Node::text_input("note", self.note.clone()),
+                Node::text_input("note", self.note.clone()).with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::TextInput)
+                        .name("Note")
+                        .focusable(true),
+                ),
                 Node::label("served-by", format!("Served by process {}", std::process::id())),
             ],
         )

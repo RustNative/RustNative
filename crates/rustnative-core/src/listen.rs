@@ -34,7 +34,9 @@ pub async fn accept(listener: &TcpListener) -> io::Result<(TcpStream, SocketAddr
             Err(error) if concerns_one_connection(&error) => {}
             Err(error) => {
                 if backoff == MIN_BACKOFF {
-                    eprintln!("rustnative: accepting a connection: {error}; retrying");
+                    crate::log::error(&format!(
+                        "rustnative: accepting a connection: {error}; retrying"
+                    ));
                 }
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(MAX_BACKOFF);

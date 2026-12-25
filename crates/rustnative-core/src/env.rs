@@ -6,7 +6,8 @@
 //! [`Var::development`]: a build without `debug_assertions` ignores it, so
 //! nothing a user, a parent process, or another program puts in the
 //! environment changes what a released application does. The platform's
-//! own directory conventions (`XDG_*`, `HOME`, `TMPDIR`, `LOCALAPPDATA`)
+//! own directory conventions (`XDG_*`, `HOME`, `USERPROFILE`, `TMPDIR`,
+//! `LOCALAPPDATA`)
 //! are honoured everywhere: they say where this user's files belong.
 //!
 //! No other module of the core calls `std::env::var`;
@@ -81,8 +82,15 @@ pub(crate) fn resource(name: &str) -> Option<OsString> {
 }
 
 /// The platform's directory variables, which every build honours.
-const PLATFORM: [&str; 6] =
-    ["XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "XDG_STATE_HOME", "HOME", "TMPDIR", "LOCALAPPDATA"];
+const PLATFORM: [&str; 7] = [
+    "XDG_RUNTIME_DIR",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "HOME",
+    "USERPROFILE",
+    "TMPDIR",
+    "LOCALAPPDATA",
+];
 
 /// Platform directory variable `name`, one of [`PLATFORM`].
 pub(crate) fn platform_os(name: &'static str) -> Option<OsString> {

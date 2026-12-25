@@ -57,8 +57,8 @@ pub fn accessibility(info: &AccessibilityInfo) -> Value {
         },
         "position": info.position(),
         "labelledby": info.labelled_by_node().map(key),
-        "describedby": info.described_by_nodes().iter().map(|id| key(*id)).collect::<Vec<_>>(),
-        "controls": info.controls_nodes().iter().map(|id| key(*id)).collect::<Vec<_>>(),
+        "describedby": info.described_by_nodes().map(key).collect::<Vec<_>>(),
+        "controls": info.controls_nodes().map(key).collect::<Vec<_>>(),
     })
 }
 

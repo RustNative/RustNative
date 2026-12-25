@@ -113,6 +113,45 @@ fn tab_traversal_follows_tree_order_and_skips_disabled_controls() -> Result<(), 
     Ok(())
 }
 
+/// Rows of buttons; Delete removes the focused one.
+struct Deletable(Vec<&'static str>);
+
+impl Component for Deletable {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(vec!["a", "b", "c", "d"])
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("rows", self.0.iter().map(|key| Node::button(*key, *key)))
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::KeyDown { target: Some(target), key: KeyCode::Delete, .. } = event {
+            self.0.retain(|key| target != NodeId::from_key(key));
+        }
+    }
+}
+
+// U36 M9: hosts disagreed on where Tab goes once the focused node is gone.
+#[test]
+fn tab_after_the_focused_row_was_deleted_goes_to_its_neighbour() {
+    for (backwards, neighbour) in [(false, "d"), (true, "b")] {
+        let window = Window::new("rows", Size::new(300, 200));
+        let mut app = HeadlessApp::launch(window, || Deletable::new(()));
+        for _ in 0..3 {
+            app.tab();
+        }
+        app.press(KeyCode::Delete, KeyModifiers::default());
+        assert_eq!(app.realized().focused(), None, "`c` had it");
+        app.press(KeyCode::Tab, KeyModifiers { shift: backwards, ..KeyModifiers::default() });
+        assert_eq!(app.realized().focused(), Some(NodeId::from_key(neighbour)));
+    }
+}
+
 #[test]
 fn enter_activates_a_focused_button() -> Result<(), QueryError> {
     let mut app = form();

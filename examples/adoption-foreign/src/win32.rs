@@ -7,10 +7,7 @@
 //! Run with `--self-test` to drive it under an external loop and exit
 //! (what `tests/foreign.rs` does).
 
-use rustnative_core::{
-    Alignment, Application, Component, Event, LayoutStyle, Node, NodeId, Platform, Size, SizeMode,
-    Window,
-};
+use rustnative_core::{Application, Component as _, Platform, Size, Window};
 use rustnative_windows::{ForeignControl, Ownership, WindowsPlatform, register_foreign};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Controls::{
@@ -22,44 +19,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PM_REMOVE, PeekMessageW, SendMessageW, TranslateMessage, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
 };
 
+use crate::screens::Planner;
+
 /// The preferred sizes the factories report, which layout honours.
 const CALENDAR: Size = Size::new(240, 180);
 const PICKER: Size = Size::new(160, 26);
-
-struct Planner {
-    showing: bool,
-}
-
-impl Component for Planner {
-    type Props = ();
-    type Message = ();
-    fn new((): ()) -> Self {
-        Self { showing: true }
-    }
-    fn props(&self) -> &() {
-        &()
-    }
-    fn set_props(&mut self, (): ()) {}
-    fn view(&self) -> Node {
-        // Aligned to the start, so each keeps its natural width rather than
-        // stretching across the column.
-        let auto = LayoutStyle::new()
-            .width(SizeMode::Auto)
-            .height(SizeMode::Auto)
-            .align_self(Alignment::Start);
-        let mut children = vec![Node::button("toggle", if self.showing { "Hide" } else { "Show" })];
-        if self.showing {
-            children.push(Node::foreign("calendar", "month-calendar", auto));
-            children.push(Node::foreign("picker", "date-picker", auto));
-        }
-        Node::column("root", children)
-    }
-    fn update(&mut self, event: Event) {
-        if matches!(event, Event::Click { target } if target == NodeId::from_key("toggle")) {
-            self.showing = !self.showing;
-        }
-    }
-}
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()

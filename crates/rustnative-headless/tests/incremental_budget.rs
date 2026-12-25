@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use rustnative_core::{
-    Component, ComponentContext, Event, LayoutStyle, Node, NodeId, RowStyle, Size, SizeMode,
-    Window, classes, perf,
+    Component, ComponentContext, Event, KeyCode, KeyModifiers, LayoutStyle, Node, NodeId, RowStyle,
+    Size, SizeMode, Window, classes, perf,
 };
 use rustnative_headless::HeadlessApp;
 
@@ -240,8 +240,10 @@ static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 struct Cost {
     /// Allocations of the most allocating of ten clicks.
     allocations: usize,
-    /// Time of the slowest.
+    /// Time of the slowest, and of the median click: the slowest is often
+    /// the machine's doing.
     time: Duration,
+    median: Duration,
     /// Nodes in the window.
     nodes: usize,
     /// Allocations of the last click, per node whose window rectangle it
@@ -273,7 +275,7 @@ fn click_in(shape: Shape) -> Cost {
         .find(|node| node.text.as_deref().is_some_and(|text| text.starts_with(&prefix)))
         .expect("the target cell")
         .id;
-    let (mut allocations, mut time, mut last, mut visits) = (0, Duration::ZERO, 0, 0);
+    let (mut allocations, mut times, mut last, mut visits) = (0, Vec::new(), 0, 0);
     let rects = |app: &HeadlessApp| {
         app.realized().nodes().map(|node| (node.id, node.window_rect)).collect::<Vec<_>>()
     };
@@ -286,7 +288,7 @@ fn click_in(shape: Shape) -> Cost {
         let _before_this_click = perf::take_visits();
         let started = Instant::now();
         app.dispatch(Event::Click { target });
-        time = time.max(started.elapsed());
+        times.push(started.elapsed());
         visits = visits.max(perf::take_visits());
         last = ALLOCATIONS.load(Ordering::Relaxed) - before;
         allocations = allocations.max(last);
@@ -298,7 +300,16 @@ fn click_in(shape: Shape) -> Cost {
     assert!(text.contains('#') || text.ends_with('!'), "the click rendered: {text}");
     #[allow(clippy::cast_precision_loss, reason = "counts far below 2^52")]
     let per_moved = last as f64 / moved.max(1) as f64;
-    Cost { allocations, time, nodes, per_moved, moved, visits }
+    let (time, median) = slowest_and_median(times);
+    Cost { allocations, time, median, nodes, per_moved, moved, visits }
+}
+
+fn slowest_and_median(mut times: Vec<Duration>) -> (Duration, Duration) {
+    times.sort_unstable();
+    (
+        times.last().copied().unwrap_or_default(),
+        times.get(times.len() / 2).copied().unwrap_or_default(),
+    )
 }
 
 fn ratio(small: usize, large: usize) -> f64 {
@@ -314,15 +325,18 @@ fn ratio(small: usize, large: usize) -> f64 {
 fn one_click_costs_the_same_in_a_window_ten_times_larger() {
     let (small, large) = (one_click(3, false), one_click(4, false));
     println!(
-        "same size: {} nodes {} allocations {} visits {:?}; {} nodes {} allocations {} visits {:?}",
+        "same size: {} nodes {} allocations {} visits, slowest {:?} median {:?}; \
+         {} nodes {} allocations {} visits, slowest {:?} median {:?}",
         small.nodes,
         small.allocations,
         small.visits,
         small.time,
+        small.median,
         large.nodes,
         large.allocations,
         large.visits,
-        large.time
+        large.time,
+        large.median
     );
     assert!(large.nodes > 9 * small.nodes);
     // Visits are counted in debug builds only.
@@ -513,7 +527,8 @@ impl Component for List {
 
 /// The costliest of ten clicks on the fourth row of a list of `rows`, one
 /// for each last digit of its count (a digit can change the row's width):
-/// its visits and its allocations, and each click's visits.
+/// its visits and its allocations, and each click's visits. Prints the
+/// slowest and the median click's time.
 fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize, usize, Vec<usize>) {
     let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut app = HeadlessApp::launch(Window::new("budget", Size::new(4000, 3000)), move || {
@@ -526,17 +541,22 @@ fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize, usize, Vec
         .find(|node| node.text.as_deref().is_some_and(|text| text.starts_with("row 3#")))
         .expect("the fourth row")
         .id;
-    let (mut each, mut allocations) = (Vec::new(), 0);
+    let (mut each, mut allocations, mut times) = (Vec::new(), 0, Vec::new());
     for _ in 0..10 {
         let before = ALLOCATIONS.load(Ordering::Relaxed);
         let _before_this_click = perf::take_visits();
+        let started = Instant::now();
         app.dispatch(Event::Click { target });
+        let took = started.elapsed();
         each.push(perf::take_visits());
         allocations = allocations.max(ALLOCATIONS.load(Ordering::Relaxed) - before);
+        times.push(took);
     }
     let text = app.realized().get(target).and_then(|node| node.text.clone()).unwrap_or_default();
     assert!(text.ends_with("#0"), "the clicks rendered: {text}");
     let visits = each.iter().copied().max().unwrap_or(0);
+    let (slowest, median) = slowest_and_median(times);
+    println!("list of {rows}: slowest click {slowest:?}, median {median:?}");
     (nodes, visits, allocations, each)
 }
 
@@ -566,6 +586,32 @@ fn list_ten_times_longer(declares: bool) {
         "declares {declares}: {small_allocations} allocations at {small_nodes} nodes, \
          {large_allocations} at {large_nodes}"
     );
+}
+
+/// The visits of a Tab and a Shift+Tab in the middle of a list of `rows`.
+fn tabs_in_a_list(rows: usize) -> usize {
+    let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = HeadlessApp::launch(Window::new("budget", Size::new(4000, 3000)), move || {
+        List::new((rows, false))
+    });
+    for _ in 0..5 {
+        app.tab();
+    }
+    let _before_these = perf::take_visits();
+    app.tab();
+    app.press(KeyCode::Tab, KeyModifiers { shift: true, ..KeyModifiers::default() });
+    perf::take_visits()
+}
+
+/// L3-F30: Tab read every node of the window to find the next stop.
+#[test]
+fn tab_in_a_list_ten_times_longer_visits_about_as_many_nodes() {
+    let (small, large) = (tabs_in_a_list(1_000), tabs_in_a_list(10_000));
+    println!("tab: {small} visits in a list of 1000, {large} in one of 10000");
+    if cfg!(debug_assertions) {
+        assert!(small > 0, "the keys were counted");
+        assert!(ratio(small, large) <= 1.5, "{small} visits, {large} in ten times the list");
+    }
 }
 
 #[test]

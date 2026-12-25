@@ -139,6 +139,7 @@ impl Platform for TuiPlatform {
     type Error = TuiError;
 
     fn run(&mut self, application: &mut Application) -> Result<(), Self::Error> {
+        rustnative_core::log::set_error_log(crate::guard::log);
         let terminal = crate::term::open().map_err(TuiError::Terminal)?;
         let adopted = application.take();
         let mut session = Session::new(
@@ -165,7 +166,9 @@ impl Platform for TuiPlatform {
         // The run already failed for another reason, which is returned; the
         // lost state is said here, on the terminal now given back.
         if let Err(error) = flushed {
-            eprintln!("rustnative-tui: the final state was not saved: {error}");
+            rustnative_core::log::error(&format!(
+                "rustnative-tui: the final state was not saved: {error}"
+            ));
         }
         Err(failure)
     }

@@ -242,7 +242,14 @@ fn problems(terminal: &TuiHarness, context: &str) -> Vec<String> {
             }
         }
     }
-    let reachable: BTreeSet<_> = model.focus_model().order().iter().copied().collect();
+    let mut reachable = BTreeSet::new();
+    let mut place = rustnative_core::FocusPlace::default();
+    while let Some(stop) = model.snapshot().next_focus(&place, false, |_| true) {
+        if !reachable.insert(stop) {
+            break;
+        }
+        place.follow(model.snapshot(), Some(stop));
+    }
     for node in model.nodes() {
         if node.accessibility.is_focusable()
             && !node.disabled

@@ -211,7 +211,9 @@ What a terminal cannot tell apart it cannot report, and that is a capability
 answer, not a bug. Without the kitty protocol: Ctrl+I is Tab, Ctrl+M is
 Enter, Ctrl+[ is Escape, Ctrl+H is Ctrl+Backspace, Ctrl+Shift+letter is
 Ctrl+letter, and key releases are not reported (`KeyUp` follows each
-`KeyDown`).
+`KeyDown`). With it, the terminal also names the key a letter is on
+(alternate keys), so Ctrl+С on a Cyrillic layout is Ctrl+C; without it, a
+Ctrl+letter of a non-Latin layout is whatever the terminal makes of it.
 
 | Terminal | Keys with modifiers | Kitty protocol | Mouse | Bracketed paste | Focus |
 |---|---|---|---|---|---|

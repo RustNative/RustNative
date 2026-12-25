@@ -36,7 +36,7 @@ pub fn cases() -> Vec<(&'static str, Node)> {
         ("progress", <Progress key="upload" percent={Some(40)} />),
         ("select", <Select key="size" options={["S", "M"]} selected={Some(1)} />),
         ("list_box", <ListBox key="fruit" items={["Apple", "Pear"]} selected={None} />),
-        ("date_picker", <DatePicker key="due" date={rustnative_core::CalendarDate { year: 2026, month: 9, day: 25 }} />),
+        ("date_picker", <DatePicker key="due" date={syntax::due()} />),
         ("spinner", <Spinner key="copies" value=2 min=1 max=9 />),
         ("separator", <Separator key="rule" />),
         ("link", <Link key="help" text="Help" />),

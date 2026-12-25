@@ -16,67 +16,18 @@
     reason = "a measurement harness: a step that fails is a failed run, reported by its exit status"
 )]
 
+mod screens;
+
 use std::time::{Duration, Instant};
 
-use rustnative_core::{
-    ColumnStyle, Component, EdgeInsets, Event, KeyCode, KeyModifiers, LayoutStyle, Node, NodeId,
-    Size, Window,
-};
+use rustnative_core::{Component as _, KeyCode, KeyModifiers, Size, Window};
 use rustnative_tui::TuiHarness;
 use serde_json::json;
 
+use screens::Screen;
+
 const COLUMNS: u16 = 120;
 const ROWS: u16 = 40;
-
-/// Forty rows of text, a button, and a field.
-struct Screen {
-    clicks: u32,
-    text: String,
-    generation: u32,
-}
-
-impl Component for Screen {
-    type Props = ();
-    type Message = ();
-    fn new((): ()) -> Self {
-        Self { clicks: 0, text: String::new(), generation: 0 }
-    }
-    fn props(&self) -> &() {
-        &()
-    }
-    fn set_props(&mut self, (): ()) {}
-    fn view(&self) -> Node {
-        let mut children = vec![
-            Node::label("clicks", format!("clicks {}", self.clicks)),
-            Node::button("increment", "Increment"),
-            Node::text_input("field", self.text.clone()),
-        ];
-        children.extend((0..36).map(|row| {
-            Node::label(
-                format!("row-{row}"),
-                format!(
-                    "row {row:>2} generation {:>6} — {}",
-                    self.generation,
-                    "the quick brown fox jumps over the lazy dog ".repeat(2)
-                ),
-            )
-        }));
-        Node::column_with_layout(
-            "root",
-            children,
-            LayoutStyle::new(),
-            ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0),
-        )
-    }
-    fn update(&mut self, event: Event) {
-        match event {
-            Event::Click { target } if target == NodeId::from_key("increment") => self.clicks += 1,
-            Event::TextChanged { value, .. } => self.text = value,
-            Event::KeyDown { key: KeyCode::Function(5), .. } => self.generation += 1,
-            _ => {}
-        }
-    }
-}
 
 fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1e3

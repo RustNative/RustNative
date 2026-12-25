@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use rustnative_core::{
     Component, ComponentContext, Control, Event, ExtentCache, ItemExtent, LayoutStyle, Lifecycle,
-    Node, NodeId, ServiceError, Services, Size, SizeMode, StateStore, Theme, VirtualListStyle,
-    VirtualRange, Window,
+    Node, NodeId, ServiceError, Services, Size, SizeMode, StateStore, Store, Theme,
+    VirtualListStyle, VirtualRange, Window,
 };
 use rustnative_headless::{HeadlessApp, Query};
 
@@ -109,6 +109,107 @@ impl Component for Restless {
 #[should_panic(expected = "did not settle")]
 fn a_tree_that_never_settles_fails() {
     let _app = HeadlessApp::launch(Window::new("busy", Size::new(100, 100)), || Restless::new(()));
+}
+
+/// Changes what it reads each time it renders.
+struct Chasing(Store<u32>);
+
+impl Component for Chasing {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(Store::new("ticks", 0))
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("chasing", "chasing")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let ticks = context.select(&self.0, |ticks| *ticks);
+        self.0.set(ticks + 1);
+        self.view()
+    }
+}
+
+/// U36 R4: settling stopped once the tree was no longer retried, as if it
+/// had settled.
+#[test]
+#[should_panic(expected = "did not settle: rendering did not settle: component `main`")]
+fn components_that_keep_each_other_stale_are_named() {
+    let _app = HeadlessApp::launch(Window::new("stale", Size::new(100, 100)), || Chasing::new(()));
+}
+
+/// [`Chasing`], once its container has a size: a layout after the first
+/// render.
+struct ChasingOnceMeasured(Chasing);
+
+impl Component for ChasingOnceMeasured {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(Chasing::new(()))
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("panel", [self.0.view()])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if context.container_classes("panel").is_some() {
+            self.0.render(context);
+        }
+        self.view()
+    }
+}
+
+/// U36 N1: settling looked before it reported the sizes, and not after.
+#[test]
+#[should_panic(expected = "did not settle: rendering did not settle: component `main`")]
+fn components_that_a_size_sets_off_are_named() {
+    let _app = HeadlessApp::launch(Window::new("sized", Size::new(400, 300)), || {
+        ChasingOnceMeasured::new(())
+    });
+}
+
+/// [`Chasing`], with a mistake that each render finds first.
+struct ChasingWithAMistake(Chasing);
+
+impl Component for ChasingWithAMistake {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(Chasing::new(()))
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        self.0.view()
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        for _ in 0..2 {
+            context.deferred("twice", (), |()| ());
+        }
+        self.0.render(context)
+    }
+}
+
+/// U36 N1: only the first error of a render was looked at.
+#[test]
+#[should_panic(expected = "did not settle: rendering did not settle: component `main`")]
+fn components_that_keep_each_other_stale_are_named_beside_another_mistake() {
+    let _app = HeadlessApp::launch(Window::new("both", Size::new(100, 100)), || {
+        ChasingWithAMistake::new(())
+    });
 }
 
 /// Renders the items of its visible range, each 40 pixels tall, from an

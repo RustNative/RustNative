@@ -41,6 +41,8 @@ struct Visit<'a> {
     parent: Option<NodeId>,
     index: usize,
     depth: usize,
+    /// Whether `parent` is disabled.
+    disabled: bool,
     /// The item count of the virtual list `parent` is, if it is one.
     list_count: Option<usize>,
 }
@@ -140,9 +142,15 @@ impl TreeSnapshot {
         let mut updates = Vec::new();
         let mut replaced = HashMap::new();
         let mut geometry = false;
-        let mut pending =
-            vec![Visit { node: root, parent: None, index: 0, depth: 0, list_count: None }];
-        while let Some(Visit { node, parent, index, depth, list_count }) = pending.pop() {
+        let mut pending = vec![Visit {
+            node: root,
+            parent: None,
+            index: 0,
+            depth: 0,
+            disabled: false,
+            list_count: None,
+        }];
+        while let Some(Visit { node, parent, index, depth, disabled, list_count }) = pending.pop() {
             tally(1);
             let id = node.id();
             if depth >= Node::MAX_DEPTH {
@@ -151,7 +159,7 @@ impl TreeSnapshot {
             if !visited.insert(id) {
                 return Err(TreeError::DuplicateNodeId(id));
             }
-            let mut next = TreeNode::from_node(node, parent, index);
+            let mut next = TreeNode::from_node(node, parent, index, disabled);
             if let Some(theme) = theme {
                 next.resolve_style(theme);
             }
@@ -174,13 +182,15 @@ impl TreeSnapshot {
                     }
                 }
                 // Same list, same place in the tree, and the same item
-                // count for its items to announce: nothing below changed.
+                // count and disabled state for what is inside to take from
+                // it: nothing below changed.
                 let same_list = match (node.child_list(), self.sources.get(&id)) {
                     (Some(list), Some(seen)) => list.same(seen),
                     (None, None) => true,
                     _ => false,
                 };
                 let same_place = self.depths.get(&id) == Some(&depth)
+                    && old.disabled == next.disabled
                     && old.virtualization.map(|style| style.item_count)
                         == next.virtualization.map(|style| style.item_count);
                 descend = !same_list || !same_place;
@@ -213,6 +223,7 @@ impl TreeSnapshot {
                             parent: Some(id),
                             index,
                             depth: depth + 1,
+                            disabled: next.disabled,
                             list_count: count,
                         });
                     }

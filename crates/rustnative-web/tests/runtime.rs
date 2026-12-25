@@ -206,13 +206,18 @@ fn the_javascript_realizer_writes_what_the_rust_one_writes() {
         eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
         return;
     }
-    let cases: Vec<Value> = corpus()
+    // As a page's root, and as an island in a disabled container (U36 M7).
+    let flows = [json!({ "t": "root" }), json!({ "t": "root", "disabled": true })];
+    let corpus = corpus();
+    let cases: Vec<Value> = corpus
         .iter()
-        .map(|node| {
+        .flat_map(|node| flows.iter().map(move |flow| (node, flow)))
+        .map(|(node, flow)| {
             let mut sheet = StyleSheet::new();
-            let element = Realizer::new(&mut sheet, "i0-", node).root(node);
+            let element = Realizer::new(&mut sheet, "i0-", node).island(node, flow);
             json!({
                 "node": rustnative_web::jsnode::from_node(node),
+                "flow": flow,
                 "element": serde_json::to_value(&element).unwrap(),
                 "rules": sheet.entries(),
             })
@@ -223,7 +228,7 @@ import * as rn from "./rn.mjs";
 import { readFileSync } from "node:fs";
 const cases = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const out = cases.map((c) => {
-  const { element, sheet } = rn.realize(c.node, "i0-");
+  const { element, sheet } = rn.realize(c.node, "i0-", c.flow);
   return { element, rules: sheet.entries() };
 });
 process.stdout.write(JSON.stringify(out));
@@ -379,6 +384,90 @@ process.stdout.write(JSON.stringify({ floats, text }));
         }
     }
     assert!(failures.is_empty(), "{} differences:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// U36 R2, R3: every kind of island hears the focus the page has already as
+/// it takes over, and of text composed in a field its new value alone. (A
+/// component heard the composition and the text it committed as well.)
+#[test]
+fn an_island_hears_the_focus_it_finds_and_composed_text_as_a_change() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+const heardBy = (make) => {
+  const handlers = {};
+  const root = {
+    nodeType: 3, nodeValue: "shown", parentNode: null,
+    addEventListener: (type, handler) => { (handlers[type] ??= []).push(handler); },
+  };
+  const field = { nodeType: 1, id: "i0-name", localName: "input", type: "text", value: "", parentNode: root };
+  root.getRootNode = () => ({ activeElement: field });
+  const heard = [];
+  const island = make(root, (event) => { heard.push(event); });
+  island.realize = () => "shown";
+  island.schedule = () => {};
+  island.attach();
+  const fire = (type, data) => { for (const handler of handlers[type] ?? []) handler({ target: field, data }); };
+  fire("compositionstart", "");
+  fire("compositionupdate", "に");
+  field.value = "日本";
+  fire("input", "日本");
+  fire("compositionend", "日本");
+  return heard;
+};
+const spec = { i: 0, component: "c", s: null };
+process.stdout.write(JSON.stringify([
+  heardBy((root, hear) => new rn.Island(0, { update: (_, event) => hear(event) }, null, root, { t: "root" })),
+  heardBy((root, hear) => Object.assign(new rn.WasmIsland(spec, root), { subtree: { dispatch: hear } })),
+  heardBy((root, hear) => Object.assign(new rn.WorkerIsland(spec, root), { sent: 0, worker: { postMessage: ({ event }) => hear(event) } })),
+]));
+"#;
+    let expected = json!([
+        { "type": "FocusGained", "target": "name" },
+        { "type": "TextChanged", "target": "name", "value": "日本" },
+    ]);
+    assert_eq!(run_node(script, &Value::Null), json!([expected, expected, expected]));
+}
+
+/// U36 M6: a shortcut is the same key on every layout.
+#[test]
+fn a_key_held_with_a_command_modifier_is_the_latin_letter_of_its_key() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+const press = (key, code, held = {}, altGraph = false) =>
+  rn.keyCode({ key, code, ...held, getModifierState: (name) => name === "AltGraph" && altGraph });
+process.stdout.write(JSON.stringify([
+  press("с", "KeyC", { ctrlKey: true }),
+  press("å", "KeyA", { altKey: true }),
+  press("с", "KeyC"),
+  press("a", "KeyQ", { ctrlKey: true }),
+  press("ł", "KeyL", { ctrlKey: true, altKey: true }, true),
+  press("Enter", "Enter", { ctrlKey: true }),
+]));
+"#;
+    let keys = run_node(script, &Value::Null);
+    let character = |character: &str| json!({ "Character": character });
+    assert_eq!(
+        keys,
+        json!([
+            // Russian Ctrl+C; Option+A on a Mac; the letter as typed.
+            character("c"),
+            character("a"),
+            character("с"),
+            // A French keyboard's Ctrl+A is where English has Q.
+            character("a"),
+            // Polish AltGr+L types; no command modifier is held.
+            character("ł"),
+            "Enter",
+        ])
+    );
 }
 
 /// L3-F22: an island resumed after a pass that left tasks ready goes on as a

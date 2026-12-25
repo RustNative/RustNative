@@ -38,19 +38,19 @@
     reason = "the harness reads the counters from standard output; a failed step is reported on standard error"
 )]
 
+mod screens;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use rustnative_conformance::reference::{ReferenceScreen, Variant};
-use rustnative_core::{
-    Color, Component, Event, KeyCode, KeyModifiers, Node, Size, VisualStyle, Window,
-};
+use rustnative_core::{Component as _, KeyCode, KeyModifiers, Size, Window};
 use rustnative_durable::{LocalEngine, Status, WorkflowEngine};
 use rustnative_headless::HeadlessApp;
 use rustnative_server::db::Db;
@@ -62,11 +62,11 @@ use rustnative_tui::TuiHarness;
 use serde::{Deserialize, Serialize};
 use tokio_tungstenite::tungstenite::Message;
 
+use screens::{Churn, OPS};
+
 /// The bytes live allocations hold. Signed: a free on one thread can be
 /// counted before the allocation it frees, made on another, is.
 static LIVE: AtomicIsize = AtomicIsize::new(0);
-/// Rounds of the scenario finished.
-static OPS: AtomicU64 = AtomicU64::new(0);
 
 /// The system allocator, counting what is live.
 struct Counting;
@@ -542,44 +542,6 @@ fn headless() {
         drop(app.golden());
         drop(app);
         done();
-    }
-}
-
-/// A screen whose every frame (F5) has new node ids and new colours.
-struct Churn {
-    frame: u32,
-}
-
-impl Component for Churn {
-    type Props = ();
-    type Message = ();
-    fn new((): ()) -> Self {
-        Self { frame: 0 }
-    }
-    fn props(&self) -> &() {
-        &()
-    }
-    fn set_props(&mut self, (): ()) {}
-    fn view(&self) -> Node {
-        // A frame reaching the view is a round done.
-        OPS.fetch_max(u64::from(self.frame), Ordering::Relaxed);
-        let [red, green, blue, _] = self.frame.to_le_bytes();
-        let rows = (0..16_u8)
-            .map(|row| {
-                Node::label(format!("item-{}-{row}", self.frame), format!("frame {}", self.frame))
-                    .with_style(
-                        VisualStyle::new()
-                            .foreground(Color::rgb(red, green, blue ^ row))
-                            .background(Color::rgb(blue, red ^ row, green)),
-                    )
-            })
-            .collect::<Vec<_>>();
-        Node::column(format!("root-{}", self.frame), rows)
-    }
-    fn update(&mut self, event: Event) {
-        if let Event::KeyDown { key: KeyCode::Function(5), .. } = event {
-            self.frame = self.frame.wrapping_add(1);
-        }
     }
 }
 

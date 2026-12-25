@@ -73,6 +73,16 @@ fn a_composition_commits_into_the_field() {
 }
 
 #[test]
+fn composed_text_arrives_once() {
+    suites::composed_text_arrives_once(&mut HeadlessHost);
+}
+
+#[test]
+fn a_focus_move_commits_what_was_composed() {
+    suites::a_focus_move_commits_what_was_composed(&mut HeadlessHost);
+}
+
+#[test]
 fn a_paste_inserts_into_the_field() {
     suites::a_paste_inserts_into_the_field(&mut HeadlessHost);
 }
@@ -85,4 +95,19 @@ fn an_accessibility_invoke_reaches_the_node() {
 #[test]
 fn a_task_that_wakes_itself_leaves_input_and_paint() {
     suites::a_task_that_wakes_itself_leaves_input_and_paint(&mut HeadlessHost);
+}
+
+#[test]
+fn animation_frames_render_nothing() {
+    suites::animation_frames_render_nothing(&mut HeadlessHost);
+}
+
+#[test]
+fn reduced_motion_arrives_at_once() {
+    suites::reduced_motion_arrives_at_once(&mut HeadlessHost);
+}
+
+#[test]
+fn reduced_motion_ends_what_is_moving() {
+    suites::reduced_motion_ends_what_is_moving(&mut HeadlessHost);
 }

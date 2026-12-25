@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use rustnative_core::environment::keys;
 use rustnative_core::{
-    AccessibleAction, ColumnStyle, Command, CommandId, Component, ComponentContext, Composition,
-    Event, InputInterest, KeyCode, KeyModifiers, LayoutStyle, Lifecycle, Node, Shortcut, Size,
-    SizeMode,
+    AccessibilityInfo, AccessibilityRole, AccessibleAction, ColumnStyle, Command, CommandId,
+    Component, ComponentContext, Composition, Event, InputInterest, KeyCode, KeyModifiers,
+    LayoutStyle, Lifecycle, Node, Shortcut, Size, SizeMode,
 };
 
 use super::{Probe, is, run, window};
@@ -31,6 +31,8 @@ pub(crate) enum Scene {
     Pointer,
     /// A field that starts with `ab`.
     Field,
+    /// Two focusable containers that take text themselves.
+    Editors,
     /// A button.
     Action,
 }
@@ -93,6 +95,19 @@ impl Component for Recorder {
                 .with_input(InputInterest::new().pointer())],
             ),
             Scene::Field => Node::column("root", [Node::text_input("field", "ab")]),
+            Scene::Editors => Node::column(
+                "root",
+                ["first", "second"].map(|key| {
+                    let info = AccessibilityInfo::new(AccessibilityRole::TextInput);
+                    Node::column_with_layout(
+                        key,
+                        [],
+                        LayoutStyle::new().width(SizeMode::Fixed(160)).height(SizeMode::Fixed(32)),
+                        ColumnStyle::new(),
+                    )
+                    .with_accessibility(info.name(key).focusable(true))
+                }),
+            ),
             Scene::Action => Node::column("root", [Node::button("go", "Go")]),
         }
     }
@@ -114,6 +129,13 @@ impl Component for Recorder {
             Event::PointerUp { target, pointer } => {
                 let at = pointer.position();
                 probe.record(format!("up:{}:{},{}", key_of(target), at.x, at.y));
+            }
+            Event::TextInput { target, text } => {
+                let key = target.map(key_of).unwrap_or_default();
+                probe.record(format!("typed:{key}:{text}"));
+            }
+            Event::Composition { target, composition: Composition::Started } => {
+                probe.record(format!("started:{}", target.map(key_of).unwrap_or_default()));
             }
             Event::Composition { composition: Composition::Committed { text }, .. } => {
                 probe.record(format!("committed:{text}"));
@@ -321,7 +343,9 @@ pub fn a_drag_reports_its_movement(host: &mut impl ConformanceHost) {
     });
 }
 
-/// Text composed with an input method lands in the field when committed.
+/// Text composed with an input method lands in the field when committed. A
+/// native field owns its input: the component hears of its new text, and of
+/// nothing else.
 ///
 /// # Panics
 ///
@@ -338,6 +362,84 @@ pub fn a_composition_commits_into_the_field(host: &mut impl ConformanceHost) {
             "{name}: the committed text, not the composition, is in the field: {events:?}"
         );
         assert!(!events.iter().any(|event| event.contains("nihon")), "{name}: {events:?}");
+        let raw = |event: &&String| {
+            ["started:", "typed:", "committed:"].iter().any(|kind| event.starts_with(kind))
+        };
+        assert_eq!(events.iter().find(raw), None, "{name}: the text came again: {events:?}");
+        Ok(())
+    });
+}
+
+/// What was typed, and where, in the order it arrived.
+fn typed(probe: &Probe) -> Vec<String> {
+    probe.events().into_iter().filter(|event| event.starts_with("typed:")).collect()
+}
+
+fn updated(text: &str) -> Composition {
+    Composition::Updated { text: text.to_owned(), cursor: text.chars().count() }
+}
+
+fn committed(text: &str) -> Composition {
+    Composition::Committed { text: text.to_owned() }
+}
+
+/// Text an input method commits to a node that takes text itself arrives
+/// once, also when the input method goes on with the next syllable without
+/// saying it started (Hangul), and when it commits with no composition.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot drive
+/// an input method there and the gap is not declared.
+pub fn composed_text_arrives_once(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "composed_text_arrives_once", Scene::Editors, |driver, probe| {
+        driver.press(KeyCode::Tab, KeyModifiers::default())?;
+        driver.input_method("first", Composition::Started)?;
+        for step in [updated("ㅎ"), updated("한"), committed("한"), updated("글"), committed("글")]
+        {
+            driver.input_method("first", step)?;
+        }
+        driver.input_method("first", committed("!"))?;
+        assert_eq!(
+            typed(probe),
+            ["typed:first:한", "typed:first:글", "typed:first:!"],
+            "{name}: each committed text once: {:?}",
+            probe.events()
+        );
+        Ok(())
+    });
+}
+
+/// Moving focus while composing commits what was composed to the node it
+/// was composed in, and what the input method says after that goes nowhere: a
+/// node without the focus cannot be composed in.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot drive
+/// an input method there and the gap is not declared.
+pub fn a_focus_move_commits_what_was_composed(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "a_focus_move_commits_what_was_composed", Scene::Editors, |driver, probe| {
+        driver.press(KeyCode::Tab, KeyModifiers::default())?;
+        driver.input_method("first", Composition::Started)?;
+        driver.input_method("first", updated("ni"))?;
+        driver.press(KeyCode::Tab, KeyModifiers::default())?;
+        assert_eq!(driver.focused()?.as_deref(), Some("second"), "{name}: Tab moved focus");
+        // The rest of what was composed, and a composition begun by keys
+        // that waited behind the Tab.
+        for step in [committed("日"), Composition::Started, updated("hon"), committed("本")] {
+            driver.input_method("first", step)?;
+        }
+        let events = probe.events();
+        assert_eq!(
+            typed(probe),
+            ["typed:first:ni"],
+            "{name}: the composed text stays where it was composed: {events:?}"
+        );
+        let started = events.iter().filter(|event| event.starts_with("started:")).count();
+        assert_eq!(started, 1, "{name}: nothing began in a node without the focus: {events:?}");
         Ok(())
     });
 }

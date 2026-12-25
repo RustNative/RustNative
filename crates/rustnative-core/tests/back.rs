@@ -98,7 +98,12 @@ fn taking_an_application_leaves_an_empty_one_and_moves_every_window() {
         Application::new(Screens::new(()), Window::new("Screens", Size::new(300, 200)));
     application.dispatch(Event::Click { target: rustnative_core::NodeId::from_key("push") });
     let mut adopted = application.take();
-    assert!(application.window_ids().is_empty(), "the taken-from application keeps no windows");
+    // L3-F14: what is left behind answers whatever an application is asked.
+    assert_eq!(application.window_ids(), [WindowId::PRIMARY]);
+    assert_eq!(application.window().title(), "");
+    assert_eq!(application.view().depth(), 1);
+    assert!(application.components().last_render_error().is_none());
+    assert!(!application.pump_tasks());
     assert!(
         !application.dispatch(Event::Click { target: rustnative_core::NodeId::from_key("push") })
     );

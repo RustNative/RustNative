@@ -63,10 +63,13 @@ pub(crate) enum Work {
         modifiers: rustnative_core::KeyModifiers,
         pressed: bool,
     },
-    /// Text an input method committed.
-    Text { window: WindowId, text: String },
-    /// An input-method composition step.
-    Composition { window: WindowId, composition: rustnative_core::Composition },
+    /// What an input method said, committed text included.
+    Composition {
+        window: WindowId,
+        /// The node the input method was for.
+        target: Option<rustnative_core::NodeId>,
+        composition: rustnative_core::Composition,
+    },
     /// Keyboard focus moved within a window.
     FocusChanged(WindowId),
     /// A gesture recognizer's long-press deadline passed.
@@ -102,7 +105,6 @@ impl std::fmt::Debug for Work {
             Self::Key { window, key, pressed, .. } => {
                 write!(f, "Key({window:?}, {key:?}, {pressed})")
             }
-            Self::Text { window, .. } => write!(f, "Text({window:?})"),
             Self::Composition { window, .. } => write!(f, "Composition({window:?})"),
             Self::FocusChanged(window) => write!(f, "FocusChanged({window:?})"),
             Self::LongPress(window) => write!(f, "LongPress({window:?})"),
@@ -413,7 +415,6 @@ impl Backend {
             | Work::CloseRequested(window)
             | Work::Destroyed(window)
             | Work::Key { window, .. }
-            | Work::Text { window, .. }
             | Work::Composition { window, .. }
             | Work::FocusChanged(window)
             | Work::LongPress(window)

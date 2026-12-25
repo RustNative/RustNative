@@ -118,7 +118,14 @@ pub fn notes_view(owner: &str, notes: &[Note], draft: &str) -> Node {
             ),
             Node::row(
                 "compose",
-                [Node::text_input("draft", draft), Node::button("add", "Add note")],
+                [
+                    Node::text_input("draft", draft).with_accessibility(
+                        AccessibilityInfo::new(AccessibilityRole::TextInput)
+                            .name("New note")
+                            .focusable(true),
+                    ),
+                    Node::button("add", "Add note"),
+                ],
             ),
             Node::column(
                 "list",

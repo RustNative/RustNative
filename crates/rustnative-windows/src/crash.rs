@@ -14,19 +14,31 @@ use windows_sys::Win32::Foundation::{GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE
 use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     EXCEPTION_POINTERS, MINIDUMP_EXCEPTION_INFORMATION, MiniDumpWithDataSegs, MiniDumpWriteDump,
-    SetUnhandledExceptionFilter,
+    OutputDebugStringW, SetUnhandledExceptionFilter,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
 };
+
+/// The error log of an application with windows, which usually has no
+/// standard error: the debugger's output as well.
+pub(crate) fn log(line: &str) {
+    rustnative_core::log::standard_error(line);
+    let line: Vec<u16> = line.encode_utf16().chain([u16::from(b'\n'), 0]).collect();
+    // SAFETY: a nul-terminated string that outlives the call.
+    unsafe { OutputDebugStringW(line.as_ptr()) };
+}
 
 /// Turns crash capture on for application `id` at `version`: the portable
 /// panic report, a minidump beside each report of a panic that ends the
 /// application, and unhandled exceptions reported. Nothing, when there is
 /// no crash directory for `id` ([`directory`]).
 pub fn install(id: &str, version: &str) {
+    rustnative_core::log::set_error_log(log);
     if !rustnative_core::crash::install(id, version) {
-        eprintln!("rustnative: crash capture is off: no private crash directory for {id:?}");
+        rustnative_core::log::error(&format!(
+            "rustnative: crash capture is off: no private crash directory for {id:?}"
+        ));
         return;
     }
     rustnative_core::crash::set_dump_writer(|path| write_dump(path, None));

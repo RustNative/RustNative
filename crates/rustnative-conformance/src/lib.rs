@@ -56,6 +56,19 @@
 //!   it twice, fails every suite.
 //! - **[`suites::NAMES`]** lists every suite in [`suites::all`] by name,
 //!   for gap tables and reports.
+//!
+//! # Migration (layer-solidity U36)
+//!
+//! - **New driver methods, all defaulted** to [`host::Unsupported`]:
+//!   `set_motion` (the person's reduced-motion setting), `top` (where a node
+//!   is drawn now, in the host's units) and `input_method` (one step an input
+//!   method reports, for the named node).
+//! - **New suites:** `reduced_motion_arrives_at_once`,
+//!   `reduced_motion_ends_what_is_moving`, `animation_frames_render_nothing`,
+//!   `composed_text_arrives_once` and `a_focus_move_commits_what_was_composed`.
+//!   Implement the methods, or declare a gap for each suite.
+//! - **`a_composition_commits_into_the_field`** also fails a host whose native
+//!   field reports the composition, or its text as typed, beside the change.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -73,3 +86,13 @@ rustnative_core::rsx_mod!(
     /// The `.rsx` spelling of every case (`src/markup_file.rsx`).
     pub markup_file
 );
+
+// L3-F47: the macro could not name a `.rsx` file in a directory.
+#[cfg(test)]
+rustnative_core::rsx_mod!(label in "nested");
+
+#[cfg(test)]
+#[test]
+fn a_markup_file_in_a_directory_is_a_module() {
+    assert_eq!(label::view(), rustnative_core::Node::label("nested", "From a directory"));
+}

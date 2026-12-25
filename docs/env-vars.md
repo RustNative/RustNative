@@ -31,7 +31,8 @@ only), or **test only** (a test helper compiled into the library).
 | `XDG_RUNTIME_DIR` | `rustnative-core/src/env.rs` | honoured: the platform's per-user runtime directory | Where private files (the inspector's endpoint) live on Linux. |
 | `XDG_CACHE_HOME` | `rustnative-core/src/env.rs` | honoured: the platform's per-user cache directory | The fallback for private files on Linux. |
 | `XDG_STATE_HOME` | `rustnative-core/src/env.rs`, `rustnative-linux/src/services/state_store.rs`, `rustnative-tui/src/services.rs` | honoured: the platform's per-user state directory | Where crash reports and persisted state live on Linux. |
-| `HOME` | `rustnative-core/src/env.rs`, `rustnative-linux/src/services/state_store.rs`, `rustnative-tui/src/services.rs` | honoured: the platform's home directory | The fallback base for the directories above. |
+| `HOME` | `rustnative-core/src/env.rs`, `rustnative-linux/src/services/state_store.rs`, `rustnative-tui/src/services.rs` | honoured: the platform's home directory | The fallback base for the directories above; written as `~` in the error log. |
+| `USERPROFILE` | `rustnative-core/src/env.rs` | honoured: Windows' home directory | Written as `~` in the error log. |
 | `TMPDIR` | `rustnative-core/src/env.rs` | honoured: macOS's per-user temporary directory | Where private files live on macOS. |
 | `LOCALAPPDATA` | `rustnative-core/src/env.rs`, `rustnative-windows/src/services/state_store.rs`, `rustnative-tui/src/services.rs` | honoured: Windows' per-user local data directory | Where private files, crash reports, and persisted state live on Windows. |
 | `RUSTNATIVE_EXIT_AT` | `rustnative-windows/src/native/message_loop.rs`, `rustnative-linux/src/gtk/app.rs` | honoured: `rustnative bench` and `rustnative pgo` measure release builds with it | `interactive` ends the run once the application is interactive. |

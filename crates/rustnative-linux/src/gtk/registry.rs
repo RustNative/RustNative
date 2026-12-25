@@ -360,8 +360,9 @@ impl WindowRegistry {
             Work::Key { window, key, modifiers, pressed } => {
                 self.key(window, key, modifiers, pressed)?;
             }
-            Work::Text { window, text } => self.text(window, text)?,
-            Work::Composition { window, composition } => self.composition(window, composition)?,
+            Work::Composition { window, target, composition } => {
+                self.dispatch(window, Event::Composition { target, composition })?;
+            }
             Work::FocusChanged(window) => self.focus_changed(window)?,
             Work::LongPress(window) => self.long_press(window)?,
             Work::Frame(window) => self.animation_frame(window)?,

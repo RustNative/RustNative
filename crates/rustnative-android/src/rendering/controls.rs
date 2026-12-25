@@ -259,9 +259,9 @@ fn update_control(view: &JavaRef, control: &Control) -> Result<(), Error> {
             &format!("({VIEW}IIILjava/lang/String;)V"),
             &[
                 Arg::Obj(view),
-                Arg::Int(date.year),
-                Arg::Int(i32::from(date.month)),
-                Arg::Int(i32::from(date.day)),
+                Arg::Int(date.year()),
+                Arg::Int(i32::from(date.month())),
+                Arg::Int(i32::from(date.day())),
                 Arg::Str(&date.to_string()),
             ],
         ),

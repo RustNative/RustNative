@@ -70,6 +70,8 @@ struct Track {
     repeat: Repeat,
     autoreverse: bool,
     fill: Fill,
+    /// Whether reduced motion takes it to its end.
+    skippable: bool,
     last: Option<AnimatedValue>,
 }
 
@@ -122,8 +124,10 @@ impl Timeline {
         Self::default()
     }
 
-    /// Sets whether the person has asked for reduced motion; applies to
-    /// animations started afterwards.
+    /// Sets whether the person has asked for reduced motion. With
+    /// [`MotionPreference::Reduced`] every animation, running or started
+    /// later, is at its end on the next [`Self::tick`], which reports it
+    /// finished; one that says [`ReducedMotion::Run`] runs all the same.
     pub fn set_motion_preference(&mut self, motion: MotionPreference) {
         self.motion = motion;
     }
@@ -187,7 +191,6 @@ impl Timeline {
             return None;
         }
         let id = self.allocate();
-        let reduced = self.motion == MotionPreference::Reduced;
         self.tracks.insert(
             (node, property),
             Track {
@@ -200,15 +203,12 @@ impl Timeline {
                 // stops overriding rather than pinning the same value
                 // forever.
                 rest: None,
-                transition: if reduced { instant(transition) } else { transition },
-                start: now.saturating_add(if reduced {
-                    Duration::ZERO
-                } else {
-                    transition.start_delay()
-                }),
+                transition,
+                start: now.saturating_add(transition.start_delay()),
                 repeat: Repeat::Once,
                 autoreverse: false,
                 fill: Fill::None,
+                skippable: true,
                 last: Some(from),
             },
         );
@@ -236,8 +236,6 @@ impl Timeline {
             .or(current)
             .unwrap_or_else(|| animation.end_value());
         let id = self.allocate();
-        let skipped = self.motion == MotionPreference::Reduced
-            && animation.reduced_behavior() == ReducedMotion::Skip;
         let transition = animation.transition();
         self.tracks.insert(
             (node, property),
@@ -247,16 +245,12 @@ impl Timeline {
                 from,
                 to: animation.end_value(),
                 rest: property.constant_rest().or(current),
-                transition: if skipped { instant(transition) } else { transition },
-                start: now.saturating_add(if skipped {
-                    Duration::ZERO
-                } else {
-                    transition.start_delay()
-                }),
-                // A skipped animation runs its one instant iteration.
-                repeat: if skipped { Repeat::Once } else { animation.repetitions() },
+                transition,
+                start: now.saturating_add(transition.start_delay()),
+                repeat: animation.repetitions(),
                 autoreverse: animation.is_autoreversed(),
                 fill: animation.fill_mode(),
+                skippable: animation.reduced_behavior() == ReducedMotion::Skip,
                 last: Some(from),
             },
         );
@@ -300,7 +294,7 @@ impl Timeline {
         let mut output = TickOutput::default();
         let mut completed = Vec::new();
         for (key, track) in &mut self.tracks {
-            let (value, done) = evaluate(track, now);
+            let (value, done) = evaluate(track, now, self.motion);
             let changed = track.last != Some(value);
             track.last = Some(value);
             if done {
@@ -344,16 +338,10 @@ impl Timeline {
         now: Duration,
     ) -> AnimatedValue {
         match self.tracks.get(&(node, property)) {
-            Some(track) => evaluate(track, now).0,
+            Some(track) => evaluate(track, now, self.motion).0,
             None => fallback,
         }
     }
-}
-
-/// A copy of `transition` that completes immediately, keeping nothing but
-/// the fact that it happened — how reduced motion is honored.
-fn instant(transition: Transition) -> Transition {
-    Transition::new(Duration::ZERO).easing(transition.easing_curve())
 }
 
 fn rest_frame(node: NodeId, property: AnimatedProperty, track: &Track) -> Frame {
@@ -368,7 +356,11 @@ fn rest_frame(node: NodeId, property: AnimatedProperty, track: &Track) -> Frame 
 }
 
 /// This track's value at `now`, and whether it has finished.
-fn evaluate(track: &Track, now: Duration) -> (AnimatedValue, bool) {
+fn evaluate(track: &Track, now: Duration, motion: MotionPreference) -> (AnimatedValue, bool) {
+    let at = |progress| track.from.interpolate(track.to, progress).unwrap_or(track.to);
+    if track.skippable && motion == MotionPreference::Reduced {
+        return (at(end_progress(track)), true);
+    }
     if now < track.start {
         // Still in its delay: hold at the starting value.
         return (track.from, false);
@@ -381,23 +373,31 @@ fn evaluate(track: &Track, now: Duration) -> (AnimatedValue, bool) {
     } else {
         timed_progress(track, elapsed)
     };
-    let value = track.from.interpolate(track.to, progress).unwrap_or(track.to);
-    (value, done)
+    (at(progress), done)
+}
+
+/// Where a track's motion ends: at its target, but where it began for a
+/// curve that turns round an even number of times.
+fn end_progress(track: &Track) -> f32 {
+    let turns_back = track.autoreverse
+        && !track.transition.easing_curve().is_spring()
+        && matches!(track.repeat, Repeat::Times(times) if times.max(1) % 2 == 0);
+    if turns_back { 0.0 } else { 1.0 }
 }
 
 /// Progress for a duration-based curve, accounting for repeats and
 /// autoreversal.
 ///
-/// Counted in whole milliseconds rather than floating-point seconds: which
+/// Counted in whole nanoseconds rather than floating-point seconds: which
 /// iteration an animation is in, and whether it is done, are integer
 /// questions, and answering them in integers keeps a long-running repeat
 /// from drifting.
 fn timed_progress(track: &Track, elapsed: Duration) -> (f32, bool) {
-    let duration = track.transition.duration_hint().as_millis();
+    let duration = track.transition.duration_hint().as_nanos();
     if duration == 0 {
-        return (1.0, true);
+        return (end_progress(track), true);
     }
-    let elapsed = elapsed.as_millis();
+    let elapsed = elapsed.as_nanos();
     let iteration = elapsed / duration;
     let total = match track.repeat {
         Repeat::Once => Some(1),
@@ -406,10 +406,7 @@ fn timed_progress(track: &Track, elapsed: Duration) -> (f32, bool) {
     };
     let curve = track.transition.easing_curve();
     if total.is_some_and(|total| iteration >= total) {
-        // An even number of autoreversed iterations ends back at the start.
-        let ends_at_start = track.autoreverse && total.is_some_and(|total| total % 2 == 0);
-        let fraction = if ends_at_start { 0.0 } else { 1.0 };
-        return (curve.progress(fraction), true);
+        return (curve.progress(end_progress(track)), true);
     }
     let mut fraction = fraction_of(elapsed % duration, duration);
     if track.autoreverse && iteration % 2 == 1 {
@@ -418,10 +415,10 @@ fn timed_progress(track: &Track, elapsed: Duration) -> (f32, bool) {
     (curve.progress(fraction), false)
 }
 
-/// How far `position` is through `duration`, both in milliseconds.
+/// How far `position` is through `duration`, both in nanoseconds.
 #[allow(
     clippy::cast_precision_loss,
-    reason = "a position within one iteration, so both values are that iteration's duration at               most — milliseconds far below f32's exact-integer range for any real animation"
+    reason = "both are rounded to f32's 24 bits, a ten-millionth of the fraction"
 )]
 fn fraction_of(position: u128, duration: u128) -> f32 {
     position as f32 / duration as f32
@@ -474,6 +471,96 @@ mod tests {
         );
         assert!(id.is_none());
         assert!(!timeline.is_active());
+    }
+
+    // L3-F45: whole milliseconds dropped the rest of each 60 Hz frame.
+    #[test]
+    fn a_frame_between_milliseconds_has_its_own_value() {
+        let mut timeline = Timeline::new();
+        start_linear(&mut timeline, 100_000, 0);
+        let frames = timeline.tick(Duration::from_micros(16_667)).frames;
+        assert_eq!(frames[0].value, Some(offset(16_667)));
+    }
+
+    // Task 3.7: reduced motion reaches the end state in one frame. A spring
+    // kept its physics, so it moved all the same.
+    #[test]
+    fn reduced_motion_ends_every_curve_on_its_first_frame() {
+        let spring = Easing::spring(180.0, 12.0, 1.0);
+        for easing in [Easing::Linear, Easing::EaseInOut, spring] {
+            let mut timeline = Timeline::new();
+            timeline.set_motion_preference(MotionPreference::Reduced);
+            timeline.transition(
+                node(),
+                AnimatedProperty::Translation,
+                offset(0),
+                offset(100),
+                linear(200).easing(easing).delay(ms(50)),
+                ms(10),
+            );
+            let first = timeline.tick(ms(10));
+            assert_eq!(first.finished.len(), 1, "{easing:?}");
+            assert!(!timeline.is_active(), "{easing:?} asks for no more frames");
+        }
+    }
+
+    // U36 M2: the preference applied only to what started after it, so a
+    // pulse went on for ever.
+    #[test]
+    fn turning_on_reduced_motion_ends_what_is_running_on_the_next_frame() {
+        let mut timeline = Timeline::new();
+        let owner = AnimationOwner::Component(crate::identity::ComponentId::ROOT);
+        let pulse = Animation::new(AnimatedProperty::Translation, offset(100), linear(100))
+            .from(offset(0))
+            .repeat(Repeat::Forever)
+            .autoreverse(true);
+        let kept =
+            Animation::new(AnimatedProperty::Opacity, AnimatedValue::opacity(0.0), linear(100))
+                .from(AnimatedValue::opacity(1.0))
+                .reduced_motion(ReducedMotion::Run);
+        timeline.start(node(), &pulse, owner, None, Duration::ZERO);
+        timeline.start(node(), &kept, owner, None, Duration::ZERO);
+        let held = linear(100).delay(ms(500));
+        let property = AnimatedProperty::Position;
+        timeline.transition(node(), property, offset(0), offset(9), held, Duration::ZERO);
+        assert_eq!(timeline.tick(ms(50)).finished.len(), 0);
+
+        timeline.set_motion_preference(MotionPreference::Reduced);
+        let next = timeline.tick(ms(51));
+        let ended: Vec<_> = next.finished.iter().map(|ended| ended.property).collect();
+        assert_eq!(ended.len(), 2, "{ended:?}");
+        assert!(!ended.contains(&AnimatedProperty::Opacity), "it asked to run: {ended:?}");
+        assert_eq!(timeline.len(), 1);
+        assert!(timeline.tick(ms(52)).finished.is_empty(), "each ends once");
+    }
+
+    // U36 L2: reduced motion left it at its target.
+    #[test]
+    fn a_skipped_animation_ends_where_it_would_have_ended() {
+        for (times, end) in [(0, 100), (1, 100), (2, 0), (3, 100), (4, 0)] {
+            for duration in [0, 100] {
+                for motion in [MotionPreference::Full, MotionPreference::Reduced] {
+                    let property = AnimatedProperty::Translation;
+                    let animation = Animation::new(property, offset(100), linear(duration))
+                        .from(offset(0))
+                        .repeat(Repeat::Times(times))
+                        .autoreverse(true)
+                        .fill(Fill::Forwards);
+                    let owner = AnimationOwner::Transition(node());
+                    let mut timeline = Timeline::new();
+                    timeline.set_motion_preference(motion);
+                    timeline.start(node(), &animation, owner, None, Duration::ZERO);
+                    let last = timeline.tick(ms(1_000));
+                    assert_eq!(last.finished.len(), 1);
+                    let value = last.frames[0].value;
+                    assert_eq!(
+                        value,
+                        Some(offset(end)),
+                        "{times} times, {duration} ms, {motion:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

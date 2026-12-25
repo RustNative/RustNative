@@ -16,7 +16,7 @@ rustnative_web::wasm_subtree! {
 
 #[rustnative_web::client]
 pub mod counter {
-    use rustnative_core::{Event, Node, NodeId};
+    use rustnative_core::{AccessibilityInfo, AccessibilityRole, Event, Node, NodeId};
     use rustnative_web::Effects;
     use serde::{Deserialize, Serialize};
 
@@ -55,7 +55,11 @@ pub mod counter {
                     Node::label("count", format!("Count: {}", self.count)),
                     Node::button("add", "Add"),
                     Node::button("reset", "Reset"),
-                    Node::text_input("name", self.name.clone()),
+                    Node::text_input("name", self.name.clone()).with_accessibility(
+                        AccessibilityInfo::new(AccessibilityRole::TextInput)
+                            .name("Name")
+                            .focusable(true),
+                    ),
                     Node::label("greeting", format!("Hello, {}", self.name)),
                     Node::toggle("on", "On", self.on),
                 ],

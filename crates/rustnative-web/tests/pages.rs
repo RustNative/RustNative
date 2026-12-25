@@ -71,18 +71,21 @@ fn page_data(html: &str) -> Value {
     serde_json::from_str(data).unwrap()
 }
 
-/// A static root with a client component inside a column.
-struct WithIsland;
+/// A static root with a client component inside a column, which is
+/// disabled when the props are negative.
+struct WithIsland(i32);
 impl Component for WithIsland {
     type Props = i32;
     type Message = ();
-    fn new(_: i32) -> Self {
-        Self
+    fn new(props: i32) -> Self {
+        Self(props)
     }
     fn props(&self) -> &i32 {
-        &0
+        &self.0
     }
-    fn set_props(&mut self, _: i32) {}
+    fn set_props(&mut self, props: i32) {
+        self.0 = props;
+    }
     fn view(&self) -> Node {
         Node::column("page", [])
     }
@@ -93,7 +96,7 @@ impl Component for WithIsland {
             counter::Counter { count: 3 },
             Client::new,
         );
-        Node::column("page", [Node::label("title", "Counter"), island])
+        Node::column("page", [Node::label("title", "Counter"), island]).disabled(self.0 < 0)
     }
 }
 
@@ -146,6 +149,18 @@ fn an_island_is_marked_with_its_local_ids_and_its_page_data() {
     assert_eq!(html.matches("<script type=\"module\"").count(), 1);
     assert!(html.contains(&rustnative_web::runtime::runtime_url("/_rn/")));
     assert!(html.contains("nonce=\"n0nce\"></script>"));
+}
+
+// U36 M7: the browser realized it enabled, and so did its first render.
+#[test]
+fn an_island_in_a_disabled_container_is_told_it_is_disabled() {
+    let rendered = render(Page::new::<WithIsland>(head(), -1), &cx("/"));
+    let island = &page_data(&rendered.html)["islands"][0];
+    assert_eq!(island["flow"]["disabled"], true);
+    let button = rendered.html.split("<button").nth(1).unwrap().split('>').next().unwrap();
+    assert!(button.contains(" disabled"), "{button}");
+    let enabled = render(Page::new::<WithIsland>(head(), 0), &cx("/"));
+    assert_eq!(page_data(&enabled.html)["islands"][0]["flow"].get("disabled"), None);
 }
 
 #[test]

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::{Above, Called, ComponentTree, RenderCause, node_at};
+use super::{Above, ComponentTree, RenderError, node_at};
 use crate::identity::ComponentId;
 use crate::node::Node;
 use crate::scheduler::TaskHandle;
@@ -61,23 +61,7 @@ impl ComponentTree {
         let started = self.scheduler.now();
         let mut delivered = false;
         while let Some(queued) = self.deferred_messages.pop_front() {
-            let target = queued.target;
-            let outcome = self.call(target, |_, entry| {
-                let accepted = entry.component.message_any(queued.message);
-                if accepted {
-                    entry.component.updated();
-                }
-                accepted
-            });
-            match outcome {
-                Called::Missing | Called::Done(false) => {}
-                Called::Done(true) => {
-                    self.mark_dirty(target, RenderCause::Message);
-                    delivered = true;
-                }
-                // Contained at a boundary, which now shows its fallback.
-                Called::Contained => delivered = true,
-            }
+            delivered |= self.deliver(queued.target, queued.message);
             if self.scheduler.now().saturating_sub(started) >= self.render_budget {
                 break;
             }
@@ -85,13 +69,13 @@ impl ComponentTree {
         delivered
     }
 
-    /// Delivers one slice of deferrable messages â€” as many as fit the
-    /// render budget â€” and renders. Returns whether anything changed.
+    /// Delivers one slice of deferrable messages — as many as fit the
+    /// render budget — and renders. Returns whether anything changed.
     ///
     /// A host calls this when no input is waiting, and again (after
     /// handling any input that arrived) while [`Self::has_deferred_work`]:
     /// so deferrable work never delays the response to input, and each
-    /// slice commits whole â€” a frame never shows half of one.
+    /// slice commits whole — a frame never shows half of one.
     pub fn pump_deferred(&mut self) -> bool {
         if !self.deliver_deferred_slice() {
             return false;
@@ -349,7 +333,7 @@ impl ComponentTree {
         paths
     }
 
-    /// The components whose props type compared unequal to its own clone â€”
+    /// The components whose props type compared unequal to its own clone —
     /// they re-render whenever their parent does, because their props can
     /// never be found equal (`C04-1`). Checked in debug builds.
     #[must_use]
@@ -364,7 +348,7 @@ impl ComponentTree {
 pub struct Deferred<T> {
     /// The most recent result, if any has been computed.
     pub current: Option<T>,
-    /// Whether a newer result is being computed â€” what a component shows
+    /// Whether a newer result is being computed — what a component shows
     /// as "stale" or "updating".
     pub pending: bool,
 }
@@ -389,7 +373,7 @@ impl<M: Send + 'static> crate::ComponentContext<'_, M> {
     /// under `key` (`C02`).
     ///
     /// When `input` changes (by value), the computation for the previous
-    /// input is cancelled â€” superseded work is discarded â€” and a new one
+    /// input is cancelled — superseded work is discarded — and a new one
     /// starts. Until it finishes, [`Deferred::current`] is the previous
     /// result and [`Deferred::pending`] is `true`, so the component keeps
     /// showing content and can show that it is updating. The component
@@ -399,10 +383,11 @@ impl<M: Send + 'static> crate::ComponentContext<'_, M> {
     /// Choose an `O` that is cheap to clone (an `Arc` of a large result):
     /// the component receives a copy on every render.
     ///
-    /// # Panics
-    ///
-    /// If `key` was used by this component for a deferred value of other
-    /// types.
+    /// `key` names one value of one type. In a later render with other
+    /// types it starts afresh, cancelling the earlier computation, and the
+    /// render reports [`RenderError::DeferredType`]. A second use in one
+    /// render computes nothing and is never pending: the first use stands,
+    /// and the render reports [`RenderError::DuplicateDeferredKey`].
     pub fn deferred<I, O>(
         &mut self,
         key: &str,
@@ -414,21 +399,37 @@ impl<M: Send + 'static> crate::ComponentContext<'_, M> {
         O: Clone + PartialEq + Send + 'static,
     {
         let owner = self.parent;
-        let slot = self
-            .tree
-            .deferreds
-            .entry((owner, key.to_owned()))
-            .or_insert_with(|| {
-                Rc::new(DeferredSlot::<I, O> {
+        // A second use in one render would replace what the first computes,
+        // which would replace this one's in turn: the two would render
+        // their component for good.
+        if !self.tree.deferred_keys.entry(owner).or_default().insert(key.to_owned()) {
+            let component = self.tree.path_of(owner);
+            self.tree
+                .pending_render_errors
+                .push(RenderError::DuplicateDeferredKey { component, key: key.to_owned() });
+            return Deferred { current: None, pending: false };
+        }
+        let kept = self.tree.deferreds.get(&owner).and_then(|kept| kept.get(key)).cloned();
+        let slot = match kept.map(Rc::downcast::<DeferredSlot<I, O>>) {
+            Some(Ok(slot)) => slot,
+            missing_or_other => {
+                if missing_or_other.is_some() {
+                    let component = self.tree.path_of(owner);
+                    self.tree
+                        .pending_render_errors
+                        .push(RenderError::DeferredType { component, key: key.to_owned() });
+                }
+                let slot = Rc::new(DeferredSlot::<I, O> {
                     input: RefCell::new(None),
                     requested: Cell::new(0),
                     result: Store::new(format!("deferred {key}"), (None, 0)),
                     task: RefCell::new(None),
-                }) as Rc<dyn Any>
-            })
-            .clone()
-            .downcast::<DeferredSlot<I, O>>()
-            .unwrap_or_else(|_| panic!("the deferred value {key:?} changed type"));
+                });
+                let kept = Rc::clone(&slot) as Rc<dyn Any>;
+                self.tree.deferreds.entry(owner).or_default().insert(key.to_owned(), kept);
+                slot
+            }
+        };
         let changed = slot.input.borrow().as_ref() != Some(&input);
         if changed {
             *slot.input.borrow_mut() = Some(input.clone());

@@ -7,12 +7,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rustnative_core::{
-    Application, Component, ComponentContext, Event, LayoutStyle, Lifecycle, MemoryStateStore,
-    Node, Persisted, Services, Size, StateStore, Window, WindowId,
+    Application, Component, ComponentContext, Event, KeyCode, LayoutStyle, Lifecycle,
+    MemoryStateStore, Node, NodeId, Persisted, Services, Size, StateStore, Window, WindowId,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Controls::TCM_GETITEMRECT;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_TAB};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_DELETE, VK_TAB};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_ENDSESSION,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_TIMER,
@@ -159,6 +159,48 @@ fn a_hidden_page_is_skipped_by_tab_traversal() {
         reached_hidden |= unsafe { GetFocus() } == hidden_button;
     }
     assert!(!reached_hidden, "focus never lands on a control nobody can see");
+}
+
+/// Rows of buttons; Delete removes the focused one.
+struct Rows(Vec<&'static str>);
+
+impl Component for Rows {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(vec!["a", "b", "c", "d"])
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("rows", self.0.iter().map(|key| Node::button(*key, *key)))
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::KeyDown { target: Some(target), key: KeyCode::Delete, .. } = event {
+            self.0.retain(|key| target != NodeId::from_key(key));
+        }
+    }
+}
+
+// U36 M9: hosts disagreed on where Tab goes once the focused node is gone.
+#[test]
+fn tab_after_the_focused_row_was_deleted_goes_to_its_neighbour() {
+    let window = Window::new("rows", Size::new(300, 200));
+    let mut application = Application::new(Rows::new(()), window);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    // SAFETY: `GetFocus` takes no arguments.
+    let focus = || unsafe { GetFocus() };
+    for _ in 0..3 {
+        harness.press_key(WindowId::PRIMARY, u32::from(VK_TAB));
+    }
+    assert_eq!(focus(), harness.expect_control(WindowId::PRIMARY, "c"));
+    harness.press_key(WindowId::PRIMARY, u32::from(VK_DELETE));
+    assert!(harness.control(WindowId::PRIMARY, "c").is_none(), "the row is gone");
+    harness.press_key(WindowId::PRIMARY, u32::from(VK_TAB));
+    assert_eq!(focus(), harness.expect_control(WindowId::PRIMARY, "d"));
 }
 
 #[test]

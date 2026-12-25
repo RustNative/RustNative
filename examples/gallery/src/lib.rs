@@ -90,6 +90,7 @@ impl Gallery {
         let tree = context.child_with_props::<TreeView, _>(
             "files",
             TreeViewProps {
+                label: "Files".into(),
                 items: vec![
                     TreeItem { id: "src".into(), parent: None, label: "src".into() },
                     TreeItem {

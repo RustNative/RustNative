@@ -768,8 +768,16 @@ fn csi_event(
         }
         (None, b'u') => {
             // kitty: CSI code[:shifted[:base]] ; modifiers[:event] ; text u
-            let code = u32::from(first(params, 0).unwrap_or(0));
+            let part = |index| params.first()?.get(index).copied().map(u32::from);
             let modifiers = first(params, 1).map_or_else(KeyModifiers::default, modifiers_from);
+            // `KeyCode::Character`: with a command modifier held, a key that
+            // types another script is the Latin letter it has on the
+            // keyboard.
+            let command = modifiers.ctrl || modifiers.alt || modifiers.meta;
+            let latin = |base: &u32| u8::try_from(*base).is_ok_and(|b| b.is_ascii_alphabetic());
+            let typed = part(0).unwrap_or(0);
+            let code =
+                part(2).filter(|base| command && typed > 0x7F && latin(base)).unwrap_or(typed);
             let kind = match params.get(1).and_then(|param| param.get(1)) {
                 Some(2) => KeyKind::Repeat,
                 Some(3) => KeyKind::Release,
@@ -928,6 +936,16 @@ mod tests {
         assert_eq!(only_key(b"\x1b[57364u").code, KeyCode::Function(1));
         assert_eq!(only_key(b"\x1b[27;6;65~"), key(KeyCode::Character('A'), true, false, true));
         assert!(keys(b"\x1b[57441u").is_empty(), "a modifier alone is no key");
+    }
+
+    // L3-F47 (U36 M6): Ctrl+C on a Russian layout; a key alone types what it
+    // types, and a Latin layout's own letter stands.
+    #[test]
+    fn a_key_held_with_a_command_modifier_is_the_latin_letter_of_its_key() {
+        let ctrl = |character| key(KeyCode::Character(character), false, false, true);
+        assert_eq!(only_key(b"\x1b[1089::99;5u"), ctrl('c'));
+        assert_eq!(only_key(b"\x1b[1089::99;1u").code, KeyCode::Character('с'));
+        assert_eq!(only_key(b"\x1b[97::113;5u"), ctrl('a'));
     }
 
     #[test]

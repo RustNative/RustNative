@@ -147,6 +147,11 @@ impl Shortcut {
 
     /// Whether a key press matches, comparing letters case-insensitively
     /// (Shift is compared as a modifier, not through the letter's case).
+    ///
+    /// A shortcut names a key, not what the key types: on a keyboard whose
+    /// layout writes another script, the backend reports the Latin letter
+    /// of the key (see [`KeyCode::Character`]), so Ctrl+C is the same key
+    /// on a Russian layout as on an English one.
     #[must_use]
     pub fn matches(&self, key: KeyCode, modifiers: KeyModifiers) -> bool {
         let same_key = match (self.key, key) {
@@ -156,22 +161,35 @@ impl Shortcut {
         same_key && self.modifiers == modifiers
     }
 
-    /// The label a Windows or Linux menu shows (`Ctrl+Shift+S`).
+    /// The label a menu on this host shows: `Ctrl+Shift+S`, or `⌃⇧S` on a
+    /// Mac. The host is the machine this code runs on: a page rendered by a
+    /// server shows the server's keys, not the reader's.
     #[must_use]
     pub fn label(&self) -> String {
-        let mut parts = Vec::new();
-        if self.modifiers.ctrl {
-            parts.push("Ctrl".to_owned());
-        }
-        if self.modifiers.alt {
-            parts.push("Alt".to_owned());
-        }
-        if self.modifiers.shift {
-            parts.push("Shift".to_owned());
-        }
-        if self.modifiers.meta {
-            parts.push("Win".to_owned());
-        }
+        self.label_on(std::env::consts::OS)
+    }
+
+    /// [`Self::label`] on the operating system `os`, named as
+    /// [`std::env::consts::OS`] names it.
+    fn label_on(&self, os: &str) -> String {
+        let KeyModifiers { ctrl, alt, shift, meta } = self.modifiers;
+        let apple = matches!(os, "macos" | "ios");
+        let names = if apple {
+            ["⌃", "⌥", "⇧", "⌘"]
+        } else {
+            let meta = match os {
+                "windows" => "Win",
+                "linux" | "freebsd" | "openbsd" | "netbsd" | "dragonfly" => "Super",
+                _ => "Meta",
+            };
+            ["Ctrl", "Alt", "Shift", meta]
+        };
+        let mut parts = [ctrl, alt, shift, meta]
+            .into_iter()
+            .zip(names)
+            .filter(|(held, _)| *held)
+            .map(|(_, name)| name.to_owned())
+            .collect::<Vec<_>>();
         parts.push(match self.key {
             KeyCode::Character(character) => character.to_uppercase().to_string(),
             KeyCode::Function(number) => format!("F{number}"),
@@ -182,7 +200,7 @@ impl Shortcut {
             KeyCode::Space => "Space".to_owned(),
             other => format!("{other:?}"),
         });
-        parts.join("+")
+        parts.join(if apple { "" } else { "+" })
     }
 }
 
@@ -487,5 +505,12 @@ mod tests {
         );
         assert_eq!(shortcut.label(), "Ctrl+Shift+S");
         assert_eq!(Shortcut::new(KeyCode::Function(5), KeyModifiers::default()).label(), "F5");
+        // L3-F47: the label named the Windows key on every host.
+        let every = KeyModifiers { shift: true, ctrl: true, alt: true, meta: true };
+        let shortcut = Shortcut::new(KeyCode::Character('s'), every);
+        assert_eq!(shortcut.label_on("windows"), "Ctrl+Alt+Shift+Win+S");
+        assert_eq!(shortcut.label_on("linux"), "Ctrl+Alt+Shift+Super+S");
+        assert_eq!(shortcut.label_on("android"), "Ctrl+Alt+Shift+Meta+S");
+        assert_eq!(shortcut.label_on("macos"), "⌃⌥⇧⌘S");
     }
 }

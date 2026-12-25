@@ -52,21 +52,30 @@ enum TraceFrame {
     Tasks,
     Edit,
     Failure,
+    RenderError,
 }
 
 impl TraceFrame {
     /// Every frame, in id order.
-    const ALL: [Self; 6] =
-        [Self::Event, Self::Render, Self::Skip, Self::Tasks, Self::Edit, Self::Failure];
+    const ALL: [Self; 7] = [
+        Self::Event,
+        Self::Render,
+        Self::Skip,
+        Self::Tasks,
+        Self::Edit,
+        Self::Failure,
+        Self::RenderError,
+    ];
 
     /// Every frame's format, in id order.
-    const FORMATS: [&'static str; 6] = [
+    const FORMATS: [&'static str; 7] = [
         Self::ALL[0].format(),
         Self::ALL[1].format(),
         Self::ALL[2].format(),
         Self::ALL[3].format(),
         Self::ALL[4].format(),
         Self::ALL[5].format(),
+        Self::ALL[6].format(),
     ];
 
     const fn format(self) -> &'static str {
@@ -77,6 +86,7 @@ impl TraceFrame {
             Self::Tasks => "tasks delivered cost={}us",
             Self::Edit => "edit {} field={} cost={}us",
             Self::Failure => "failure {} attempt={} message={}",
+            Self::RenderError => "render error: {}",
         }
     }
 
@@ -253,6 +263,9 @@ fn frames(entry: &TraceEntry) -> Vec<(TraceFrame, Vec<Arg>)> {
             ),
             None,
         ),
+        TraceKind::RenderError { message } => {
+            ((TraceFrame::RenderError, vec![text(message)]), None)
+        }
     };
     std::iter::once(head).chain(pass.map(pass_frames).unwrap_or_default()).collect()
 }
@@ -331,6 +344,7 @@ mod tests {
                 message: "boom".into(),
                 attempt: 2,
             },
+            TraceKind::RenderError { message: "twice".into() },
         ];
         for kind in kinds {
             let entry = TraceEntry { seq: 1, window: 0, micros: 7, kind };

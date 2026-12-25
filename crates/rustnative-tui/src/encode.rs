@@ -45,8 +45,9 @@ pub mod seq {
     pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
     /// Mouse reporting off.
     pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
-    /// The kitty keyboard protocol, "disambiguate" flag, pushed.
-    pub const KITTY_KEYS_ON: &str = "\x1b[>1u";
+    /// The kitty keyboard protocol pushed: "disambiguate" (1) and "report
+    /// alternate keys" (4), which says what a key is on a Latin layout.
+    pub const KITTY_KEYS_ON: &str = "\x1b[>5u";
     /// The kitty keyboard protocol popped.
     pub const KITTY_KEYS_OFF: &str = "\x1b[<u";
     /// The window title saved (xterm's title stack).

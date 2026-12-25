@@ -27,7 +27,7 @@
 //! printed. Under `panic = "abort"` every panic ends the process, so every
 //! panic restores.
 
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, Once, PoisonError};
 use std::thread::ThreadId;
 
 use rustnative_core::{Restoration, TeardownPolicy};
@@ -67,9 +67,46 @@ fn ends_the_run() -> bool {
 
 /// Restores the terminal now, if a session holds it — what an application
 /// calls before it hands the terminal to another program itself. Safe to
-/// call any number of times, from any thread.
+/// call any number of times, from any thread. What the framework had to say
+/// meanwhile is written then ([`rustnative_core::log`]).
 pub fn restore() {
+    // With the lock held: a line said meanwhile waits until the screen is
+    // back, rather than be written to the one that goes away.
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     crate::term::restore_now();
+    let (lines, more) = std::mem::take(&mut *kept);
+    drop(kept);
+    for line in lines {
+        rustnative_core::log::standard_error(&line);
+    }
+    if more > 0 {
+        rustnative_core::log::standard_error(&format!("rustnative-tui: and {more} more errors"));
+    }
+}
+
+/// The most lines kept while a session holds the terminal; the rest are
+/// counted.
+const KEPT_LINES: usize = 1_000;
+
+/// The error log's lines since the terminal was taken, and how many more
+/// there were.
+static KEPT: Mutex<(Vec<String>, usize)> = Mutex::new((Vec::new(), 0));
+
+/// The error log of a terminal application: kept while the application
+/// draws on the screen, which a line would write over. Lost when a second
+/// signal ends a stuck application: its handler may not take a lock.
+pub(crate) fn log(line: &str) {
+    // Asked with the lock held: a line kept here is seen by the
+    // [`restore`] that gives it back.
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if !crate::term::is_taken() {
+        drop(kept);
+        rustnative_core::log::standard_error(line);
+    } else if kept.0.len() < KEPT_LINES {
+        kept.0.push(line.to_owned());
+    } else {
+        kept.1 += 1;
+    }
 }
 
 /// What this backend restores, on normal exit and on panic (Milestone 39):

@@ -16,8 +16,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rustnative_core::{
-    AccessibleAction, ColumnStyle, Component, ComponentContext, Event, KeyCode, KeyModifiers,
-    LayoutStyle, Lifecycle, Node, NodeId, Size, SizeMode, Store, Window,
+    AccessibleAction, ColumnStyle, Component, ComponentContext, Composition, Event, KeyCode,
+    KeyModifiers, LayoutStyle, Lifecycle, MotionPreference, Node, NodeId, Size, SizeMode, Store,
+    Window,
 };
 use rustnative_headless::HeadlessApp;
 
@@ -49,8 +50,12 @@ pub enum Action {
     Drag,
     /// [`Driver::compose`].
     Compose,
+    /// [`Driver::input_method`].
+    InputMethod,
     /// [`Driver::paste`].
     Paste,
+    /// [`Driver::set_motion`].
+    SetMotion,
     /// [`Driver::accessibility_action`].
     AccessibilityAction,
 }
@@ -69,7 +74,9 @@ pub const ACTIONS: &[Action] = &[
     Action::Hover,
     Action::Drag,
     Action::Compose,
+    Action::InputMethod,
     Action::Paste,
+    Action::SetMotion,
     Action::AccessibilityAction,
 ];
 
@@ -88,6 +95,9 @@ pub enum Mutation {
     RenderOnTyping,
     /// Renders the whole tree again on every scroll.
     RenderOnScroll,
+    /// Renders the whole tree again on every frame of an animation, with
+    /// each step of time.
+    RenderOnFrame,
     /// Renders the whole tree again after every click: a click is more
     /// renders than messages.
     RenderAfterClick,
@@ -114,6 +124,12 @@ pub enum Mutation {
     /// A composition commits what was being composed, not what was
     /// committed.
     CommitPreedit,
+    /// The host types what its input method commits, besides saying it was
+    /// committed.
+    TypesCommitsToo,
+    /// What an input method says goes to the focused node, whichever node
+    /// it was for.
+    InputMethodToFocused,
     /// A paste replaces what the field held.
     PasteReplaces,
     /// An accessibility action goes to the node's parent.
@@ -242,6 +258,18 @@ pub const ALL: &[Case] = &[
         "the committed text",
     ),
     (
+        "composed_text_arrives_once",
+        suites::composed_text_arrives_once,
+        || MutantHost::new(Mutation::TypesCommitsToo),
+        "each committed text once",
+    ),
+    (
+        "a_focus_move_commits_what_was_composed",
+        suites::a_focus_move_commits_what_was_composed,
+        || MutantHost::new(Mutation::InputMethodToFocused),
+        "stays where it was composed",
+    ),
+    (
         "a_paste_inserts_into_the_field",
         suites::a_paste_inserts_into_the_field,
         || MutantHost::new(Mutation::PasteReplaces),
@@ -258,6 +286,24 @@ pub const ALL: &[Case] = &[
         suites::a_task_that_wakes_itself_leaves_input_and_paint,
         || MutantHost::new(Mutation::InputBehindTasks),
         "the click reached the window while the task spun",
+    ),
+    (
+        "animation_frames_render_nothing",
+        suites::animation_frames_render_nothing,
+        || MutantHost::new(Mutation::RenderOnFrame),
+        "no animation frame did",
+    ),
+    (
+        "reduced_motion_arrives_at_once",
+        suites::reduced_motion_arrives_at_once,
+        || MutantHost::skipping(Action::SetMotion),
+        "drew no place between",
+    ),
+    (
+        "reduced_motion_ends_what_is_moving",
+        suites::reduced_motion_ends_what_is_moving,
+        || MutantHost::skipping(Action::SetMotion),
+        "the panel is at its end",
     ),
 ];
 
@@ -395,8 +441,13 @@ impl Driver for MutantDriver {
     }
 
     fn advance(&mut self, duration: Duration) {
-        if !self.skips(Action::Advance) {
-            self.inner.advance(duration);
+        if self.skips(Action::Advance) {
+            return;
+        }
+        self.inner.advance(duration);
+        if self.mutation == Mutation::RenderOnFrame {
+            self.faults.update(|faults| faults.0 += 1);
+            self.inner.0.settle();
         }
     }
 
@@ -493,6 +544,24 @@ impl Driver for MutantDriver {
         self.inner.compose(key, preedit, commit)
     }
 
+    fn input_method(&mut self, key: &str, step: Composition) -> Result<(), Unsupported> {
+        if self.skips(Action::InputMethod) {
+            return Ok(());
+        }
+        let focused = self.inner.0.realized().focused();
+        let key = match focused.and_then(NodeId::local_key) {
+            Some(focused) if self.mutation == Mutation::InputMethodToFocused => focused,
+            _ => key.to_owned(),
+        };
+        self.inner.input_method(&key, step.clone())?;
+        if let (Mutation::TypesCommitsToo, Composition::Committed { text }) = (self.mutation, step)
+        {
+            let target = Some(self.inner.id(&key));
+            self.inner.0.dispatch(Event::TextInput { target, text });
+        }
+        Ok(())
+    }
+
     fn paste(&mut self, key: &str, text: &str) -> Result<(), Unsupported> {
         if self.skips(Action::Paste) {
             return Ok(());
@@ -502,6 +571,17 @@ impl Driver for MutantDriver {
             return Ok(());
         }
         self.inner.paste(key, text)
+    }
+
+    fn set_motion(&mut self, motion: MotionPreference) -> Result<(), Unsupported> {
+        if self.skips(Action::SetMotion) {
+            return Ok(());
+        }
+        self.inner.set_motion(motion)
+    }
+
+    fn top(&self, key: &str) -> Result<i32, Unsupported> {
+        self.inner.top(key)
     }
 
     fn accessibility_action(
@@ -537,6 +617,7 @@ impl ConformanceHost for MutantHost {
             Mutation::Wrapped
                 | Mutation::RenderOnTyping
                 | Mutation::RenderOnScroll
+                | Mutation::RenderOnFrame
                 | Mutation::RenderAfterClick
                 | Mutation::TaskOutlivesUnmount
                 | Mutation::LeakPerClick

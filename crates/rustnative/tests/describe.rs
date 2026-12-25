@@ -56,18 +56,49 @@ fn the_committed_description_is_current() {
 
 #[test]
 fn the_event_list_is_the_enums() {
-    let source =
-        std::fs::read_to_string(workspace().join("crates/rustnative-core/src/event.rs")).unwrap();
-    let file = syn::parse_file(&source).unwrap();
-    let variants: Vec<String> = file
+    let variants: Vec<String> =
+        variants("event.rs", "Event").iter().map(|variant| variant.ident.to_string()).collect();
+    assert_eq!(variants, rustnative_core::event::EVENT_NAMES);
+}
+
+/// The variants of the enum `name` in `file` of `rustnative-core`.
+fn variants(file: &str, name: &str) -> Vec<syn::Variant> {
+    let path = workspace().join("crates/rustnative-core/src").join(file);
+    let source = std::fs::read_to_string(path).unwrap();
+    syn::parse_file(&source)
+        .unwrap()
         .items
-        .iter()
+        .into_iter()
         .find_map(|item| match item {
-            syn::Item::Enum(item) if item.ident == "Event" => {
-                Some(item.variants.iter().map(|variant| variant.ident.to_string()).collect())
+            syn::Item::Enum(item) if item.ident == name => {
+                Some(item.variants.into_iter().collect())
             }
             _ => None,
         })
-        .unwrap();
-    assert_eq!(variants, rustnative_core::event::EVENT_NAMES);
+        .unwrap()
+}
+
+// L3-F47: a capability missing from the list was missing from inspection
+// and from the description, with nothing to say so.
+#[test]
+fn the_capability_list_is_the_enums() {
+    let mut expected = Vec::new();
+    for variant in variants("capability.rs", "Capability") {
+        let name = variant.ident.to_string();
+        match &variant.fields {
+            syn::Fields::Unit => expected.push(name),
+            // One capability per kind, so the kinds are listed too.
+            fields => {
+                let field = fields.iter().next().unwrap();
+                let syn::Type::Path(kind) = &field.ty else { panic!("{name}: a kind") };
+                let kind = kind.path.segments.last().unwrap().ident.to_string();
+                for one in variants("capability.rs", &kind) {
+                    expected.push(format!("{name}({})", one.ident));
+                }
+            }
+        }
+    }
+    let listed: Vec<String> =
+        rustnative_core::Capability::ALL.iter().map(|one| format!("{one:?}")).collect();
+    assert_eq!(listed, expected);
 }

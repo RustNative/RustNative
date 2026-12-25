@@ -104,6 +104,7 @@
 //! | Module | Owns |
 //! |---|---|
 //! | `env` | The environment variables the core reads, and the one release rule for them |
+//! | [`mod@log`] | Where the framework writes what went wrong, and what a line leaves out |
 //! | [`identity`] | [`NodeId`]/[`ComponentId`]/[`WindowId`] allocation and the collision-free key interner |
 //! | [`perf`] | The startup phases and costs the budgets measure |
 //! | [`capability`] | What a host advertises it supports |
@@ -270,6 +271,91 @@
 //!   its own end, through a channel for example:
 //!   `ExecutorHandle::is_finished` after the drop does not prove it.
 //!
+//! # Migration notes (2026-12, `U36`)
+//!
+//! - **`RenderError`** names components by key path (`main/list/row-3`) in
+//!   place of opaque ids, is `#[non_exhaustive]`, and has new variants
+//!   (`DuplicateChildKey`, `DuplicateDeferredKey`, `DeferredType`,
+//!   `MessageType`, `Unsettled`, `TooManyWindows`): match its fields by
+//!   name, with a wildcard arm. Each error is in the inspector's trace too
+//!   (`TraceKind::RenderError`, a new variant), and
+//!   `ComponentTree::take_render_errors` hands them over. Each distinct one
+//!   is also written once to the error log: standard error, or what the
+//!   host gave `log::set_error_log` (`log` has the table), without the
+//!   credentials and queries of the URLs in it.
+//! - **A key reused with another type** no longer panics: a child gets a
+//!   fresh identity, and a `ComponentContext::deferred` value starts afresh;
+//!   both are reported. A `deferred` key used twice in one render keeps the
+//!   first use; the second has no value and is reported.
+//! - **A tree that does not settle** is given `Node::MAX_DEPTH` passes in one
+//!   render, was three. What is still stale then is reported and rendered by
+//!   one more pump; a tree that has not settled by then waits for its next
+//!   change. `ComponentTree::unsettled` says whether the last render ended
+//!   so, and `HeadlessApp::settle` panics on it, naming the components.
+//! - **`ComponentContext::callback`** takes its message type from the
+//!   component: drop the turbofish.
+//! - **Closing the last window** through `Application::take` leaves one
+//!   window with nothing in it. One transaction opens at most 64 windows,
+//!   those that opened windows open included; the rest are refused with
+//!   `RenderError::TooManyWindows`.
+//! - **The motion preference** is the environment's `REDUCED_MOTION` and
+//!   nothing else: `ComponentTree::motion_preference` and
+//!   `set_motion_preference` are gone (use `Application`'s),
+//!   `ComponentContext::motion_preference` takes `&mut self` and re-renders
+//!   its reader when the preference changes, and
+//!   `Application::motion_preference` is no longer `const`.
+//! - **`CalendarDate`** is always a day that exists: its fields are private
+//!   (`year()`, `month()`, `day()`, and the checked constructor), its year
+//!   is 1 to `CalendarDate::MAX_YEAR` (9999), and a stored or received date
+//!   that is not one fails to deserialize.
+//!   Controls are normalized as a node takes them, however it was built, so
+//!   a progress of 150 reads back as 100.
+//! - **Relationships**: `labelled_by`, `described_by` and `controls` also
+//!   take a `ComponentContext::relation_target`, which names a node of the
+//!   component that made it from inside a child; `described_by_nodes` and
+//!   `controls_nodes` return iterators in place of slices.
+//! - **`TreeNode::disabled` and `AccessibleNode::disabled`** say whether the
+//!   node is disabled by itself or by an ancestor.
+//! - **Shortcut labels** name the host's own keys: a label compared in a
+//!   test depends on the host.
+//! - **Springs** end within `Easing::SPRING_LIMIT`, whatever their
+//!   parameters, easing to the target over the last second before it, and
+//!   timelines and `ManualFrameClock` keep nanoseconds.
+//! - **Turning on reduced motion** ends what is already running too, on the
+//!   next frame, where it would have ended, with one
+//!   `Event::AnimationFinished`. An animation that asks to run regardless
+//!   still does.
+//! - **Tab** goes on from where a removed node stood on the hosts that move
+//!   focus themselves. `TreeSnapshot::next_focus` takes a `FocusPlace`, which
+//!   the host keeps (`FocusPlace::follow` after each render and focus move).
+//! - **Composition** is one session a window, kept by `ComponentTree` for
+//!   every host (`Composition` states the rule): it ends in the node it
+//!   started in. When focus moves, the text being composed is committed to
+//!   that node before its `Event::FocusLost`; a node that no longer takes
+//!   text hears `Composition::Cancelled`. A non-empty
+//!   `Composition::Committed` is followed by one `Event::TextInput` of the
+//!   same text: handle one of them, not both. A backend sends what its input
+//!   method says and no `TextInput` of its own for committed text, and
+//!   resets its input method on `InputRequest::EndComposition` (a new
+//!   variant). Recordings made before this replay as they did: the text
+//!   arrives once.
+//! - **Native text controls** (a text input, several lines of text, a
+//!   spinner, a date picker) hear no `Event::Composition` and no
+//!   `Event::TextInput`, on any host: read `Event::TextChanged`. In a browser
+//!   an island heard both, the text twice; and since a browser composes only
+//!   in its own controls, an island now hears no composition at all.
+//! - **Composition needs the focus**: a step for a node that does not have
+//!   it is dropped. A host that puts a tree behind UI that is there already
+//!   calls `ComponentTree::adopt_focus` or `Application::adopt_focus`; a test
+//!   that composes sends `Event::FocusGained` first. An application moved
+//!   with `Application::take` has nothing focused.
+//! - **The inspector** closes a connection that has not presented the token
+//!   within the handshake's one deadline, sends an empty line first, or
+//!   whose first line is over `inspect::MAX_FIRST_LINE`: send a short
+//!   request, such as `hello`, first (`inspect::send_request` does). When all
+//!   `inspect::MAX_CONNECTIONS` slots are taken, a new connection takes the
+//!   place of the oldest that has not sent the token.
+//!
 //! # Documentation coverage
 //!
 //! Every public item — including individual struct fields and enum
@@ -357,12 +443,25 @@ extern crate self as rustnative_core;
 /// ```ignore
 /// rustnative_core::rsx_mod!(inbox); // src/inbox.rsx
 /// ```
+///
+/// A file in a directory under `src` names the directory, relative to
+/// `src`, whichever module declares it:
+///
+/// ```ignore
+/// rustnative_core::rsx_mod!(pub inbox in "screens/mail"); // src/screens/mail/inbox.rsx
+/// ```
 #[macro_export]
 macro_rules! rsx_mod {
     ($(#[$attribute:meta])* $visibility:vis $name:ident) => {
         $(#[$attribute])*
         $visibility mod $name {
             include!(concat!(env!("OUT_DIR"), "/rsx/", stringify!($name), ".rs"));
+        }
+    };
+    ($(#[$attribute:meta])* $visibility:vis $name:ident in $directory:literal) => {
+        $(#[$attribute])*
+        $visibility mod $name {
+            include!(concat!(env!("OUT_DIR"), "/rsx/", $directory, "/", stringify!($name), ".rs"));
         }
     };
 }
@@ -483,6 +582,7 @@ pub mod lifecycle;
 #[cfg(feature = "listen")]
 pub mod listen;
 pub mod localization;
+pub mod log;
 pub mod menu;
 pub mod navigation;
 pub mod node;
@@ -510,7 +610,7 @@ pub mod wire;
 
 pub use accessibility::{
     AccessibilityTree, AccessibleAction, AccessibleActionKind, AccessibleNode, AccessibleValue,
-    CheckedState, LiveRegion, Relation, VirtualElement,
+    CheckedState, LiveRegion, Relation, RelationTarget, VirtualElement,
 };
 pub use affinity::{ThreadAffinity, UiThread};
 pub use animation::{
@@ -571,7 +671,7 @@ pub use panic::{PanicAction, PanicPolicy, PanicReport};
 pub use permission::{FixedPermissions, Permission, PermissionService, PermissionState};
 pub use persistence::{MemoryStateStore, Persisted, StateStore};
 pub use platform::{Platform, UnsupportedPlatform};
-pub use reconcile::{TreeDiff, TreeNode, TreeOp, TreeSnapshot};
+pub use reconcile::{FocusPlace, TreeDiff, TreeNode, TreeOp, TreeSnapshot};
 #[cfg(feature = "threads")]
 pub use scheduler::TokioExecutor;
 pub use scheduler::{

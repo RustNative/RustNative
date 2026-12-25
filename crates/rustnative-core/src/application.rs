@@ -31,6 +31,34 @@ struct WindowEntry {
     state_root: Option<String>,
 }
 
+/// The most windows one transaction opens. A window whose first render
+/// opens more like itself would never stop.
+const WINDOWS_AT_ONCE: usize = 64;
+
+/// The root of what [`Application::take`] leaves behind: nothing.
+struct Vacant;
+
+impl Component for Vacant {
+    type Props = ();
+    type Message = ();
+
+    fn new((): ()) -> Self {
+        Self
+    }
+
+    fn props(&self) -> &() {
+        &()
+    }
+
+    fn set_props(&mut self, (): ()) {}
+
+    fn view(&self) -> Node {
+        Node::column("vacant", [])
+    }
+
+    fn update(&mut self, _: Event) {}
+}
+
 /// Owns every open window's component tree and routes events, task
 /// completions, and deferred window-open/close requests between them.
 ///
@@ -89,7 +117,6 @@ pub struct Application {
     services: Services,
     theme: Theme,
     panic_policy: PanicPolicy,
-    motion: crate::MotionPreference,
     /// Makes each window's scheduler, when the host supplied a way
     /// ([`Self::with_executor`], [`Self::with_host`]); otherwise each
     /// window's scheduler uses the shared default.
@@ -256,7 +283,6 @@ impl Application {
             services,
             theme,
             panic_policy: PanicPolicy::default(),
-            motion: crate::MotionPreference::default(),
             schedulers,
             ui_thread: crate::UiThread::claim(),
             environment: crate::environment::Environment::new(),
@@ -273,15 +299,15 @@ impl Application {
         application
     }
 
-    /// Moves the application out, leaving an empty one with no windows in
-    /// its place.
+    /// Moves the application out, leaving an empty one in its place.
     ///
     /// For a host whose loop the application cannot block in: Android's
     /// main thread belongs to the host's own loop, so its backend's
     /// `Platform::run` adopts the application it was handed and returns,
-    /// and the host's loop drives it from then on. What is left behind has
-    /// no windows, no components, and default services; dropping it does
-    /// nothing.
+    /// and the host's loop drives it from then on. What is left behind is
+    /// an application like any other, with default services and one window
+    /// that shows nothing, so nothing that can be asked of an application
+    /// fails on it; dropping it does nothing.
     ///
     /// ```
     /// use rustnative_core::{Application, Component, Event, Node, Size, Window};
@@ -298,26 +324,28 @@ impl Application {
     /// let mut application = Application::new(Root, Window::new("Root", Size::new(320, 200)));
     /// let adopted = application.take();
     /// assert_eq!(adopted.window_ids().len(), 1);
-    /// assert!(application.window_ids().is_empty());
+    /// assert_eq!(application.window().title(), "");
+    /// assert_eq!(application.view().depth(), 1);
     /// ```
     #[must_use]
     pub fn take(&mut self) -> Self {
-        let empty = Self {
-            windows: HashMap::new(),
-            primary_window: WindowId::PRIMARY,
-            next_window_id: 1,
-            services: Services::default(),
-            theme: Theme::default(),
-            panic_policy: PanicPolicy::default(),
-            motion: crate::MotionPreference::default(),
-            schedulers: None,
-            ui_thread: crate::UiThread::claim(),
-            environment: crate::environment::Environment::new(),
-            inspection: crate::inspect::Inspection::default(),
-            host_palette: None,
-            orphaned_state: Vec::new(),
-        };
-        std::mem::replace(self, empty)
+        let vacant = Self::new(Vacant, Window::new("", crate::layout::Size::new(0, 0)));
+        let mut taken = std::mem::replace(self, vacant);
+        // The host it is taken to starts with nothing focused.
+        for window in taken.window_ids() {
+            taken.adopt_focus(window, None);
+        }
+        taken
+    }
+
+    /// Tells window `id` which of its nodes has the focus, as a host shows
+    /// it in UI that is there already or made anew
+    /// ([`ComponentTree::adopt_focus`]).
+    pub fn adopt_focus(&mut self, id: WindowId, node: Option<crate::identity::NodeId>) {
+        let Some(entry) = self.windows.get(&id) else { return };
+        for event in entry.components.focus_changes(node) {
+            self.dispatch_to_window(id, event);
+        }
     }
 
     /// Dispatches `event` to the primary window. Returns whether it was
@@ -330,6 +358,19 @@ impl Application {
     /// returns `false` without effect if `event` names a different window,
     /// or if `id` does not name an open window.
     pub fn dispatch_to_window(&mut self, id: WindowId, event: Event) -> bool {
+        // One input can be several events (`Composition`'s contract), each
+        // recorded and traced as itself: a recording holds composed text as
+        // it holds typing.
+        let Some(entry) = self.windows.get_mut(&id) else { return false };
+        let mut handled = false;
+        for event in entry.components.follow_composition(event) {
+            handled |= self.dispatch_one(id, event);
+        }
+        handled
+    }
+
+    /// Dispatches one event, recorded and traced while inspected.
+    fn dispatch_one(&mut self, id: WindowId, event: Event) -> bool {
         if !self.inspection.active() {
             return self.dispatch_untraced(id, event);
         }
@@ -343,25 +384,36 @@ impl Application {
             pass: handled.then_some(pass),
             target,
         });
-        self.trace_failures(id);
+        self.trace_failures();
         handled
     }
 
-    /// Traces the failures window `id`'s error boundaries contained since
-    /// the last call.
-    pub(crate) fn trace_failures(&mut self, id: WindowId) {
-        let Some(entry) = self.windows.get_mut(&id) else { return };
-        for failure in entry.components.take_failures() {
-            self.inspection.push(
-                id.get(),
-                0,
-                crate::inspect::TraceKind::Failure {
-                    component: failure.component,
-                    // A panic's text is free text (U37 fix round 4).
-                    message: crate::inspect::REDACTED.to_owned(),
-                    attempt: failure.attempt,
-                },
-            );
+    /// Traces the failures each window's error boundaries contained, and
+    /// the errors its renders found, since the last call. Every window's:
+    /// one window's event can open another, whose first render has its own.
+    pub(crate) fn trace_failures(&mut self) {
+        for id in self.window_ids() {
+            let Some(entry) = self.windows.get_mut(&id) else { continue };
+            for failure in entry.components.take_failures() {
+                self.inspection.push(
+                    id.get(),
+                    0,
+                    crate::inspect::TraceKind::Failure {
+                        component: failure.component,
+                        // A panic's text is free text (U37 fix round 4).
+                        message: crate::inspect::REDACTED.to_owned(),
+                        attempt: failure.attempt,
+                    },
+                );
+            }
+            for error in entry.components.take_render_errors() {
+                let message = error.to_string();
+                self.inspection.push(
+                    id.get(),
+                    0,
+                    crate::inspect::TraceKind::RenderError { message },
+                );
+            }
         }
     }
 
@@ -379,21 +431,22 @@ impl Application {
             }
         }
 
-        // A menu item bound to a command invokes it.
-        if let Event::MenuAction { item, .. } = &event {
-            let command = self
-                .windows
-                .get(&id)
-                .and_then(|entry| entry.window.menu())
-                .and_then(|menu| menu.find(*item))
-                .and_then(crate::menu::MenuItem::bound_command);
-            if let Some(command) = command {
-                return self.invoke_command(id, command, None);
-            }
-        }
         let Some(entry) = self.windows.get_mut(&id) else {
             return false;
         };
+        // A menu item bound to a command invokes it, for whatever the
+        // person was working in when they opened the menu.
+        if let Event::MenuAction { item, .. } = &event {
+            let command = entry
+                .window
+                .menu()
+                .and_then(|menu| menu.find(*item))
+                .and_then(crate::menu::MenuItem::bound_command);
+            if let Some(command) = command {
+                let focused = entry.components.focused();
+                return self.invoke_command(id, command, focused);
+            }
+        }
         let resized = matches!(event, Event::WindowResized { .. });
         apply_window_event(&mut entry.state, &event);
         if resized {
@@ -406,9 +459,8 @@ impl Application {
             );
             entry.components.set_environment(&crate::environment::keys::WINDOW_WIDTH, size.width);
         }
-        let handled = entry.components.dispatch(event);
-        let commands = entry.components.take_window_commands();
-        self.apply_window_commands(commands);
+        let handled = entry.components.deliver_event(event);
+        self.apply_queued_window_commands();
         handled
     }
 
@@ -420,23 +472,6 @@ impl Application {
             crate::environment::SizeClasses::of(size.width, size.height),
         );
         entry.components.set_environment(&crate::environment::keys::WINDOW_WIDTH, size.width);
-    }
-
-    /// Applies deferred window-open/close requests queued by a component
-    /// through `ComponentContext::windows()`. Applied after the requesting
-    /// window's own dispatch/task-pump/render finishes so a component never
-    /// mutates the window registry while it is itself mid-render.
-    fn apply_window_commands(&mut self, commands: Vec<WindowCommand>) {
-        for command in commands {
-            match command {
-                WindowCommand::Open(constructor) => {
-                    constructor(self);
-                }
-                WindowCommand::Close(id) => {
-                    self.close_window(id);
-                }
-            }
-        }
     }
 
     /// Writes every window's buffered persisted state to the state store
@@ -555,16 +590,12 @@ impl Application {
     ///
     /// # Panics
     ///
-    /// Panics if the primary window has been closed. `Application` does not
-    /// currently expose a way to close the primary window itself (only
-    /// secondary windows via `ComponentContext::windows`), so this cannot
-    /// happen through the public API today.
+    /// Never through this API: there always is a primary window. It cannot
+    /// be closed, and [`Self::take`] leaves an empty one.
     #[must_use]
     #[allow(
         clippy::expect_used,
-        reason = "an invariant this runtime itself just established, not a condition an application can \
-    /// trigger — see `crate::component::RenderError` for the line this crate draws between \
-    /// the two"
+        reason = "`build` inserts the primary window and `close_window` refuses to remove it"
     )]
     pub fn view(&self) -> Node {
         self.view_for(self.primary_window).expect("primary window must exist")
@@ -650,11 +681,10 @@ impl Application {
             return false;
         };
         let changed = entry.components.pump_tasks();
-        let commands = entry.components.take_window_commands();
-        self.apply_window_commands(commands);
+        self.apply_queued_window_commands();
         if changed && self.inspection.active() {
             self.trace_change(id, started, |pass| crate::inspect::TraceKind::Tasks { pass });
-            self.trace_failures(id);
+            self.trace_failures();
         }
         changed
     }
@@ -679,20 +709,20 @@ impl Application {
 
     /// Whether the person has asked their system for reduced motion.
     #[must_use]
-    pub const fn motion_preference(&self) -> crate::MotionPreference {
-        self.motion
+    pub fn motion_preference(&self) -> crate::MotionPreference {
+        self.environment.get(&crate::environment::keys::REDUCED_MOTION)
     }
 
     /// Records the platform's reduced-motion setting, for this application
     /// and every window it owns. A backend calls this at startup and
     /// whenever the system setting changes.
     ///
-    /// This is the one channel for the trait: it drives the animation
-    /// timelines and [`crate::ComponentContext::motion_preference`], and
-    /// sets [`crate::environment::keys::REDUCED_MOTION`], which components
-    /// read and the `motion-reduce:` style variant resolves against.
+    /// This is [`crate::environment::keys::REDUCED_MOTION`] and nothing
+    /// else: components read it there (or through
+    /// [`crate::ComponentContext::motion_preference`]) and the
+    /// `motion-reduce:` style variant resolves against it. A backend gives
+    /// its own [`crate::Timeline`]s the same value.
     pub fn set_motion_preference(&mut self, motion: crate::MotionPreference) {
-        // `set_environment` recognises the key and updates the timelines.
         self.set_environment(&crate::environment::keys::REDUCED_MOTION, motion);
     }
 
@@ -743,6 +773,22 @@ impl Application {
         window: Window,
         modal_parent: Option<WindowId>,
     ) -> WindowId {
+        let id = self.add_window(component, window, modal_parent);
+        // The new root has already rendered and may itself have queued
+        // follow-up requests. Apply them now so initial rendering is a
+        // complete lifecycle transaction, including nested requests.
+        self.apply_queued_window_commands();
+        id
+    }
+
+    /// [`Self::open_window`] without what the new window asked for in its
+    /// first render, which waits for [`Self::apply_queued_window_commands`].
+    pub(crate) fn add_window<C: Component>(
+        &mut self,
+        component: C,
+        window: Window,
+        modal_parent: Option<WindowId>,
+    ) -> WindowId {
         let id = self.allocate_window_id();
         // A window persists under its own key, and only while no other open
         // window has the same one (see `Window::with_state_key`); otherwise
@@ -783,14 +829,9 @@ impl Application {
             },
         );
         if let Some(entry) = self.windows.get_mut(&id) {
-            entry.components.set_motion_preference(self.motion);
             entry.components.inherit_environment(&self.environment);
         }
         self.update_size_class(id);
-        // The new root has already rendered and may itself have queued
-        // follow-up requests. Apply them now so initial rendering is a
-        // complete lifecycle transaction, including nested requests.
-        self.apply_queued_window_commands();
         id
     }
 
@@ -891,7 +932,10 @@ impl Application {
     /// Delivers a slice of window `id`'s deferrable messages (see
     /// [`ComponentTree::pump_deferred`]). Returns whether anything changed.
     pub fn pump_deferred_for(&mut self, id: WindowId) -> bool {
-        self.windows.get_mut(&id).is_some_and(|entry| entry.components.pump_deferred())
+        let Some(entry) = self.windows.get_mut(&id) else { return false };
+        let changed = entry.components.pump_deferred();
+        self.apply_queued_window_commands();
+        changed
     }
 
     /// [`Self::pump_deferred_for`] every window.
@@ -947,8 +991,7 @@ impl Application {
     ) -> bool {
         let Some(entry) = self.windows.get_mut(&id) else { return false };
         let changed = entry.components.report_sizes(sizes);
-        let commands = entry.components.take_window_commands();
-        self.apply_window_commands(commands);
+        self.apply_queued_window_commands();
         changed
     }
 
@@ -961,8 +1004,7 @@ impl Application {
     ) -> bool {
         let Some(entry) = self.windows.get_mut(&id) else { return false };
         let invoked = entry.components.invoke_command(command, focused);
-        let commands = entry.components.take_window_commands();
-        self.apply_window_commands(commands);
+        self.apply_queued_window_commands();
         invoked
     }
 
@@ -984,8 +1026,7 @@ impl Application {
             focused,
             &Event::BackProgress { window: id, phase },
         );
-        let commands = entry.components.take_window_commands();
-        self.apply_window_commands(commands);
+        self.apply_queued_window_commands();
         delivered
     }
 
@@ -1011,8 +1052,7 @@ impl Application {
     ) -> bool {
         let Some(entry) = self.windows.get_mut(&id) else { return false };
         let handled = entry.components.handle_shortcut(key, modifiers, focused);
-        let commands = entry.components.take_window_commands();
-        self.apply_window_commands(commands);
+        self.apply_queued_window_commands();
         handled
     }
 
@@ -1043,19 +1083,6 @@ impl Application {
         key: &crate::environment::EnvKey<T>,
         value: T,
     ) {
-        // Reduced motion is one trait with two readers — the environment
-        // (components, `motion-reduce:`) and the animation timelines — so
-        // setting it either way reaches both.
-        if key.name() == crate::environment::keys::REDUCED_MOTION.name() {
-            if let Some(motion) =
-                (&value as &dyn std::any::Any).downcast_ref::<crate::MotionPreference>()
-            {
-                self.motion = *motion;
-                for entry in self.windows.values() {
-                    entry.components.set_motion_preference(*motion);
-                }
-            }
-        }
         let _ = self.environment.set(key, value.clone(), 0);
         for entry in self.windows.values_mut() {
             entry.components.set_environment(key, value.clone());
@@ -1161,22 +1188,42 @@ impl Application {
         WindowId::next(&mut self.next_window_id)
     }
 
+    /// Applies the window-open/close requests components queued through
+    /// `ComponentContext::windows()`: what every transaction ends with, so
+    /// a component never changes the windows while it is itself mid-render.
+    /// A window opened here may ask for more in its first render; those are
+    /// applied too, up to [`WINDOWS_AT_ONCE`] in all.
     fn apply_queued_window_commands(&mut self) {
+        let mut opened = 0;
         loop {
-            let commands = self
-                .window_ids()
-                .into_iter()
-                .flat_map(|id| {
-                    self.windows
-                        .get_mut(&id)
-                        .map(|entry| entry.components.take_window_commands())
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>();
+            let mut commands = Vec::new();
+            for id in self.window_ids() {
+                if let Some(entry) = self.windows.get_mut(&id) {
+                    let queued = entry.components.take_window_commands();
+                    commands.extend(queued.into_iter().map(|command| (id, command)));
+                }
+            }
             if commands.is_empty() {
                 break;
             }
-            self.apply_window_commands(commands);
+            for (from, command) in commands {
+                match command {
+                    WindowCommand::Open(open) if opened < WINDOWS_AT_ONCE => {
+                        opened += 1;
+                        open(self);
+                    }
+                    WindowCommand::Open(_) => {
+                        if let Some(entry) = self.windows.get_mut(&from) {
+                            entry
+                                .components
+                                .refuse(RenderError::TooManyWindows { limit: WINDOWS_AT_ONCE });
+                        }
+                    }
+                    WindowCommand::Close(id) => {
+                        self.close_window(id);
+                    }
+                }
+            }
         }
     }
 }

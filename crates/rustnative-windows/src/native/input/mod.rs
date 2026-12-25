@@ -29,9 +29,10 @@ use super::runtime::Runtime;
 #[derive(Debug, Default)]
 pub(crate) struct InputState {
     pub(crate) pointer: pointer::PointerState,
-    pub(crate) ime: ime::ImeState,
     pub(crate) drag: drop_target::DragState,
     pub(crate) gamepad: gamepad::GamepadInputState,
+    /// Where the next Tab goes on from, also when the focused node is gone.
+    pub(crate) focus_place: rustnative_core::FocusPlace,
     /// The first half of a surrogate pair `WM_CHAR` delivered, waiting for
     /// the second, with the node it was typed into (L6-F22). Dropped when
     /// focus moves.
@@ -44,14 +45,18 @@ pub(crate) fn apply_requests(runtime: &mut Runtime, requests: Vec<InputRequest>)
     for request in requests {
         match request {
             InputRequest::SetDropEffect(effect) => runtime.input.drag.effect = effect,
+            InputRequest::EndComposition { node } => ime::end_composition(runtime, node),
             other => pointer::apply_request(runtime, other),
         }
     }
 }
 
 /// Reconciles input state with a freshly rendered tree: forgets nodes that
-/// no longer exist and starts or stops controller polling.
+/// no longer exist, notes where focus is, and starts or stops controller
+/// polling.
 pub(crate) fn after_render(runtime: &mut Runtime) {
+    let focused = focus::focused_node(runtime).or(runtime.focused);
+    runtime.input.focus_place.follow(&runtime.renderer.snapshot, focused);
     pointer::prune(runtime);
     gamepad::sync_timer(runtime);
 }

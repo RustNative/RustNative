@@ -13,7 +13,7 @@ use std::rc::Rc;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibilityTree, AccessibleAction,
     AccessibleActionKind, Application, Component, ComponentContext, Event, Node, NodeId, Relation,
-    Size, TreeSnapshot, Window,
+    RelationTarget, Size, TreeSnapshot, Window,
 };
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -101,6 +101,85 @@ fn sliders(application: &Application) -> (AccessibilityTree, Vec<NodeId>) {
         .map(|node| node.id)
         .collect();
     (tree, ids)
+}
+
+/// An input named by whatever node its parent says, with a caption of its
+/// own under the very key the parent's label has.
+struct Bare {
+    label: Option<RelationTarget>,
+}
+
+impl Component for Bare {
+    type Props = Option<RelationTarget>;
+    type Message = ();
+
+    fn new(label: Self::Props) -> Self {
+        Self { label }
+    }
+    fn props(&self) -> &Self::Props {
+        &self.label
+    }
+    fn set_props(&mut self, label: Self::Props) {
+        self.label = label;
+    }
+    fn view(&self) -> Node {
+        let mut info = AccessibilityInfo::new(AccessibilityRole::Slider);
+        if let Some(label) = self.label {
+            info = info.labelled_by(label).described_by("caption");
+        }
+        let input = Node::column("input", []).with_accessibility(info);
+        Node::column("bare", [Node::label("caption", "Its own"), input])
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+/// Labels a child's input with a caption of its own; `nested` puts a second
+/// such component inside the first, so the label's owner is not the root.
+struct Captioned {
+    nested: bool,
+}
+
+impl Component for Captioned {
+    type Props = bool;
+    type Message = ();
+
+    fn new(nested: bool) -> Self {
+        Self { nested }
+    }
+    fn props(&self) -> &bool {
+        &self.nested
+    }
+    fn set_props(&mut self, nested: bool) {
+        self.nested = nested;
+    }
+    fn view(&self) -> Node {
+        Node::column("captioned", [])
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let label = Some(context.relation_target("caption"));
+        let field = context.child_with_props("field", label, Bare::new);
+        let text = if self.nested { "Outer" } else { "Inner" };
+        let mut children = vec![Node::label("caption", text), field];
+        if self.nested {
+            children.push(context.child_with_props("nested", false, Self::new));
+        }
+        Node::column("captioned", children)
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+// L3-F46: a child's field could not be labelled by its parent's label.
+#[test]
+fn a_field_is_labelled_by_the_node_its_parent_hands_it() {
+    let application = Application::new(Captioned::new(true), Window::new("t", Size::new(10, 10)));
+    let (tree, ids) = sliders(&application);
+    let names: Vec<_> = ids.iter().filter_map(|id| tree.name_of(*id)).collect();
+    assert_eq!(names, ["Outer", "Inner"]);
+    for id in ids {
+        let described = tree.resolve(id, Relation::DescribedBy);
+        assert_eq!(described.len(), 1, "its own key still names its own node");
+        assert_ne!(described, tree.resolve(id, Relation::LabelledBy));
+    }
 }
 
 #[test]

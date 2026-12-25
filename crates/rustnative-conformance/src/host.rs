@@ -6,8 +6,8 @@
 //!
 //! The driver covers every input category of the backend checklist (L4-F8):
 //! pointer clicks, typing, scrolling, keys and shortcuts, focus, resizing,
-//! lifecycle, closing, hovering, dragging, composition, pasting, and
-//! assistive-technology actions. A category a backend's driver cannot reach
+//! lifecycle, closing, hovering, dragging, composition, pasting, the motion
+//! preference, and assistive-technology actions. A category a backend's driver cannot reach
 //! answers [`Unsupported`]; the suite that needs it then fails unless the
 //! gap is declared in [`crate::gaps`] (and so in
 //! `docs/conformance/divergences.md`), and fails again once the gap closes
@@ -16,8 +16,8 @@
 use std::time::Duration;
 
 use rustnative_core::{
-    AccessibleAction, Component, Composition, Event, KeyCode, KeyModifiers, Lifecycle, NodeId,
-    Point, PointerEvent, PointerKind, Size, Window, WindowId,
+    AccessibleAction, Component, Composition, Event, KeyCode, KeyModifiers, Lifecycle,
+    MotionPreference, NodeId, Point, PointerEvent, PointerKind, Size, Window, WindowId,
 };
 use rustnative_headless::{HeadlessApp, Query, QueryError};
 
@@ -115,6 +115,17 @@ pub trait Driver {
     fn compose(&mut self, _key: &str, _preedit: &str, _commit: &str) -> Result<(), Unsupported> {
         Err(Unsupported)
     }
+    /// The input method attached to the focusable node whose key is `key`
+    /// says `step`, as the platform's own does while the node has focus, or
+    /// late, after focus has left it. (Unlike [`Self::compose`], which
+    /// drives a native text field.)
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot drive an input method on its host.
+    fn input_method(&mut self, _key: &str, _step: Composition) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
     /// Pastes `text` from the clipboard into the field whose key is `key`,
     /// at the end of what it holds.
     ///
@@ -122,6 +133,25 @@ pub trait Driver {
     ///
     /// The driver cannot paste on its host.
     fn paste(&mut self, _key: &str, _text: &str) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
+    /// Sets the person's motion preference, as the host's own setting
+    /// changing does, whatever the machine running the test is set to.
+    ///
+    /// # Errors
+    ///
+    /// The host does not move what the animation suites watch.
+    fn set_motion(&mut self, _motion: MotionPreference) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
+    /// How far down the node whose key is `key` is drawn right now, read
+    /// from the host's own objects, in the host's own units (the suites
+    /// compare it only with itself).
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot read where a node is drawn on its host.
+    fn top(&self, _key: &str) -> Result<i32, Unsupported> {
         Err(Unsupported)
     }
     /// Performs `action` on the node whose key is `key`, as assistive
@@ -290,12 +320,28 @@ impl Driver for HeadlessDriver {
         Ok(())
     }
 
+    fn input_method(&mut self, key: &str, step: Composition) -> Result<(), Unsupported> {
+        let target = Some(self.id(key));
+        self.0.dispatch(Event::Composition { target, composition: step });
+        Ok(())
+    }
+
     fn paste(&mut self, key: &str, text: &str) -> Result<(), Unsupported> {
         // A native field inserts what the clipboard holds and raises one
         // change for the whole insertion.
         let before = self.field_value(key);
         self.set_field(key, &format!("{before}{text}"));
         Ok(())
+    }
+
+    fn set_motion(&mut self, motion: MotionPreference) -> Result<(), Unsupported> {
+        self.0.application_mut().set_motion_preference(motion);
+        self.0.settle();
+        Ok(())
+    }
+
+    fn top(&self, key: &str) -> Result<i32, Unsupported> {
+        Ok(or_panic(&format!("find `{key}`"), self.0.drawn_rect(&Query::key(key))).y)
     }
 
     fn accessibility_action(

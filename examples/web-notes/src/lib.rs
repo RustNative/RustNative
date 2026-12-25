@@ -21,7 +21,9 @@
     reason = "client logic written as an application would"
 )]
 
-use rustnative_core::{Component, ComponentContext, Event, Node};
+use rustnative_core::{
+    AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, Node,
+};
 use rustnative_server::auth::session::{Session, Sessions};
 use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Principal};
 use rustnative_server::config::Secret;
@@ -38,7 +40,7 @@ pub use editor::{AddNote, Note};
 #[rustnative_web::client]
 pub mod editor {
     use rustnative_core::server_fn::{ServerFn, ServerFnError};
-    use rustnative_core::{Event, Node, NodeId};
+    use rustnative_core::{AccessibilityInfo, AccessibilityRole, Event, Node, NodeId};
     use rustnative_web::Effects;
     use serde::{Deserialize, Serialize};
 
@@ -125,7 +127,11 @@ pub mod editor {
                             Node::label(format!("n{}", note.id), format!("{}{mark}", note.title))
                         }),
                     ),
-                    Node::text_input("draft", self.draft.clone()),
+                    Node::text_input("draft", self.draft.clone()).with_accessibility(
+                        AccessibilityInfo::new(AccessibilityRole::TextInput)
+                            .name("New note")
+                            .focusable(true),
+                    ),
                     Node::button("add", "Add"),
                     Node::label("error", self.error.clone()),
                 ],
@@ -363,8 +369,16 @@ impl Component for SignInPage {
                     "sign-in",
                     "/sign-in",
                     [
-                        Node::text_input("name", ""),
-                        Node::text_input("password", ""),
+                        Node::text_input("name", "").with_accessibility(
+                            AccessibilityInfo::new(AccessibilityRole::TextInput)
+                                .name("Name")
+                                .focusable(true),
+                        ),
+                        Node::text_input("password", "").with_accessibility(
+                            AccessibilityInfo::new(AccessibilityRole::TextInput)
+                                .name("Password")
+                                .focusable(true),
+                        ),
                         Node::button("go", "Sign in"),
                     ],
                 ),

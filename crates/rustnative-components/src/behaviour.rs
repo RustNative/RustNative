@@ -582,7 +582,7 @@ impl DateEntry {
 
     /// Handles a key press.
     pub fn key(&mut self, key: KeyCode) -> Outcome {
-        let CalendarDate { year, month, day } = self.date;
+        let (year, month, day) = (self.date.year(), self.date.month(), self.date.day());
         let delta: i32 = match key {
             KeyCode::ArrowLeft => {
                 self.segment = match self.segment {
@@ -603,7 +603,9 @@ impl DateEntry {
             _ => return Outcome::Ignored,
         };
         self.date = match self.segment {
-            DateSegment::Year => Self::clamp(year + delta, month, day),
+            DateSegment::Year => {
+                Self::clamp((year + delta).clamp(1, CalendarDate::MAX_YEAR), month, day)
+            }
             DateSegment::Month => {
                 let month = (i32::from(month) - 1 + delta).rem_euclid(12) + 1;
                 Self::clamp(year, u8::try_from(month).unwrap_or(1), day)
@@ -806,5 +808,9 @@ mod tests {
         entry.key(KeyCode::ArrowRight);
         entry.key(KeyCode::ArrowUp);
         assert_eq!(entry.date(), CalendarDate::new(2024, 2, 1).unwrap_or_default(), "wraps");
+        let last = CalendarDate::new(CalendarDate::MAX_YEAR, 1, 1).unwrap_or_default();
+        let mut entry = DateEntry::new(last);
+        entry.key(KeyCode::ArrowUp);
+        assert_eq!(entry.date(), last, "stops at the last year");
     }
 }

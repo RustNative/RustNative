@@ -38,8 +38,8 @@ impl Component for Form {
         )
     }
     fn update(&mut self, event: Event) {
-        if let Event::TextInput { text, .. } = event {
-            self.password.push_str(&text);
+        if let Event::TextChanged { value, .. } = event {
+            self.password = value;
         }
     }
 }
@@ -90,9 +90,9 @@ fn reports_keep_no_typed_text_and_say_whether_the_panic_was_contained() {
 
     // A marker typed into a text input never reaches a report.
     let mut application = Application::new(Form::new(()), Window::new("Form", Size::new(0, 0)));
-    application.dispatch(Event::TextInput {
-        target: Some(NodeId::from_key("password")),
-        text: MARKER.to_owned(),
+    application.dispatch(Event::TextChanged {
+        target: NodeId::from_key("password"),
+        value: MARKER.to_owned(),
     });
     assert!(application.view().contains_id(NodeId::from_key("password")));
     let path = crash::write_report("a host failure", None::<fn(&Path) -> bool>).unwrap();

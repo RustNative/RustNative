@@ -148,6 +148,8 @@ pub(crate) fn best_effort<T, E: std::fmt::Display>(
     consequence: &str,
 ) {
     if let Err(error) = result {
-        eprintln!("rustnative: {operation} failed ({error}); {consequence}");
+        rustnative_core::log::error(&format!(
+            "rustnative: {operation} failed ({error}); {consequence}"
+        ));
     }
 }

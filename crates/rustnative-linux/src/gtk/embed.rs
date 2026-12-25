@@ -78,7 +78,9 @@ impl Drop for ExternalLoop<'_> {
             })
         });
         if let Err(error) = flushed {
-            eprintln!("rustnative: the embedded application's final state was not saved: {error}");
+            rustnative_core::log::error(&format!(
+                "rustnative: the embedded application's final state was not saved: {error}"
+            ));
         }
     }
 }

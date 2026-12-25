@@ -57,7 +57,13 @@ line is a `Reply`.
   mode `0700` and refused if another user owns it or can reach it; the file is
   created afresh with mode `0600`, never through a link. It is removed when the
   server stops. A connection that presents the wrong token gets one refusal and
-  is closed (the comparison is constant-time).
+  is closed (the comparison is constant-time). A client has one deadline, from
+  the moment it connects, to present the token, however it spreads its bytes;
+  an empty line before the token, or a first line over 4 KiB
+  (`inspect::MAX_FIRST_LINE`), ends the connection. Send a long request second.
+  At most 16 connections are served at once (`inspect::MAX_CONNECTIONS`): one
+  more takes the place of the oldest that has not presented the token, and is
+  refused when all of them have.
 - **Versioned.** A request for another protocol version is refused, not
   answered wrongly.
 - **Answered on the UI thread.** Connections are served on their own threads.

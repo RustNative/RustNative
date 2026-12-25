@@ -21,7 +21,8 @@ final class RnInput extends BaseInputConnection {
 
     private final View view;
     private final RnViews.Tag tag;
-    private boolean composing;
+    /** What the input method is composing; empty while it is not. */
+    private String composed = "";
 
     RnInput(View view, RnViews.Tag tag) {
         super(view, false);
@@ -51,6 +52,15 @@ final class RnInput extends BaseInputConnection {
         }
     }
 
+    /** Gives {@code view} a new connection, if it is the one being typed in. */
+    static void restart(View view) {
+        InputMethodManager manager = (InputMethodManager)
+            view.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (manager != null) {
+            manager.restartInput(view);
+        }
+    }
+
     /** Hides the soft keyboard. */
     static void hide(View view) {
         InputMethodManager manager = (InputMethodManager)
@@ -62,25 +72,30 @@ final class RnInput extends BaseInputConnection {
 
     @Override
     public boolean setComposingText(CharSequence text, int newCursorPosition) {
-        composing = true;
-        RnBridge.nativeText(tag.window, tag.tag, COMPOSE, text.toString(),
-            Math.max(0, Math.min(text.length(), newCursorPosition > 0 ? text.length() : 0)));
+        composed = text.toString();
+        // In code points, as `Composition::Updated` counts, not UTF-16 units.
+        int end = composed.codePointCount(0, composed.length());
+        RnBridge.nativeText(tag.window, tag.tag, COMPOSE, composed, newCursorPosition > 0 ? end : 0);
         return true;
     }
 
     @Override
     public boolean commitText(CharSequence text, int newCursorPosition) {
-        composing = false;
+        composed = "";
         RnBridge.nativeText(tag.window, tag.tag, COMMIT, text.toString(), text.length());
         return true;
     }
 
     @Override
     public boolean finishComposingText() {
-        if (composing) {
-            composing = false;
-            RnBridge.nativeText(tag.window, tag.tag, CANCEL, "", 0);
-        }
+        // The composing text stays as it is, now ordinary text: a keyboard
+        // does this when the person taps elsewhere in the text, or goes on.
+        String text = composed;
+        composed = "";
+        // With none left (or none ever) this ends a session that has nothing
+        // to give; core drops it when there is no session.
+        RnBridge.nativeText(tag.window, tag.tag, text.isEmpty() ? CANCEL : COMMIT, text,
+            text.length());
         return true;
     }
 

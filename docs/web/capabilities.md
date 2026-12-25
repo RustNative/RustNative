@@ -16,9 +16,18 @@ island's root:
 | `pointerdown/move/up/cancel` | `PointerDown/Move/Up/Cancel`, with a `PointerEvent` in the target's own coordinates |
 | `pointerover`, `pointerout` (crossing the node's boundary) | `PointerEnter`, `PointerLeave` |
 | `wheel` | `Wheel`: `Pixels`, or `Lines` in 1/120ths of a notch; positive `y` scrolls down |
-| `compositionstart/update/end` | `Composition`: `Started`, `Updated { text, cursor }`, `Committed { text }`, `Cancelled` |
 | `copy`, `cut`, `paste` | `Clipboard`: `Copy`, `Cut`, `Paste { text }` |
 | `visibilitychange` | `Lifecycle(Suspending)`, `Lifecycle(Resuming)` |
+
+An input method composes in the browser's own text controls, which own
+their input: a component hears `TextChanged`, and no `Composition` or
+`TextInput`. A node that takes raw text itself (a canvas editor) hears keys
+only in a browser; composing in one needs an editing host the runtime does
+not make yet.
+
+An island that takes over markup in which a node has the focus already hears
+`FocusGained` for it first, and a Live session is told the same on every
+connection.
 
 A handler that drags asks for the pointer: `fx.capture_pointer(key, id)`
 routes the pointer's events to `key` until `fx.release_pointer` or the
@@ -114,8 +123,8 @@ embedded third party, or injected script.
 
 ## Verified, and where
 
-In headless Microsoft Edge: an input method's composition and its final
-`TextChanged`; Tab order across islands; pointer capture delivering moves
+In headless Microsoft Edge: text composed with an input method arriving as
+`TextChanged` alone (U36, not run yet); Tab order across islands; pointer capture delivering moves
 and the release outside the node; client-side navigation keeping the
 runtime, with back and forward restoring each page's island state; a deep
 link with a typed query, with scripts off; lifecycle events (the test

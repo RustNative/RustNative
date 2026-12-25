@@ -67,6 +67,7 @@ pub mod pad {
                 Event::Composition { composition: Composition::Committed { text }, .. } => {
                     self.log.push(format!("committed {text}"));
                 }
+                Event::TextInput { text, .. } => self.log.push(format!("text {text}")),
                 _ => {}
             }
         }
@@ -342,19 +343,24 @@ fn input_navigation_and_services_in_a_browser() {
     // An input method: composition events, and the committed text as the
     // control's value.
     page.focus("#i0-ime").unwrap();
+    page.eval("window.composed = 0; addEventListener('compositionend', () => { composed++; })")
+        .unwrap();
     page.call(
         "Input.imeSetComposition",
         json!({ "text": "にほ", "selectionStart": 2, "selectionEnd": 2 }),
     )
     .unwrap();
     page.call("Input.insertText", json!({ "text": "日本" })).unwrap();
+    // The page counts the browser's own events, so what follows is read once
+    // the last of them has gone by (U36 R12).
     page.wait_until(
-        &format!("(async () => (await {rt}).islands[0].state.text === '日本')()"),
+        &format!("(async () => composed > 0 && (await {rt}).islands[0].state.text === '日本')()"),
         WAIT,
     )
     .unwrap();
-    let log = state(&page, 0)["log"].clone();
-    assert!(log.as_array().unwrap().iter().any(|line| line == "composing にほ"), "{log}");
+    // The field owns its input: its text, and nothing of the composition or
+    // of typing, which gave the same text again (U36 R2).
+    assert_eq!(state(&page, 0)["log"], json!([]), "one delivery");
 
     // Tab: the islands' controls in document order.
     page.press("Tab").unwrap();

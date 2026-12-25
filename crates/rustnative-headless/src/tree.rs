@@ -9,11 +9,13 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, AccessibilityTree, LayoutCache, LayoutEngine, Node,
-    NodeId, NodeKind, Overflow, Point, Rect, ResolvedStyle, Size, Tabs, Theme, TreeDiff, TreeNode,
-    TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
+    AccessibilityInfo, AccessibilityRole, AccessibilityTree, AnimatedProperty, AnimatedValue,
+    FocusPlace, LayoutCache, LayoutEngine, Node, NodeId, NodeKind, Overflow, Point, Rect,
+    ResolvedStyle, Size, Tabs, Theme, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualLists,
+    VirtualRange,
 };
 
+use crate::animation::Change;
 use crate::measure::HeadlessMeasurer;
 
 /// One realized node: the headless counterpart of a native control.
@@ -135,8 +137,15 @@ pub struct HeadlessTree {
     rendered_values: HashMap<NodeId, String>,
     scroll: HashMap<NodeId, Point>,
     focused: Option<NodeId>,
-    /// The objects the debug shadow has yet to sample in this cycle over a
-    /// large tree.
+    /// Where the next Tab goes on from, also when the focused node is gone.
+    focus_place: FocusPlace,
+    /// What the last realization moved or restyled of the properties nodes
+    /// declare transitions for, and the nodes it removed: what an animator
+    /// starts and forgets.
+    changes: Vec<Change>,
+    removed: Vec<NodeId>,
+    /// The objects the debug shadow has met in this cycle over a large tree
+    /// and not looked at yet.
     #[cfg(debug_assertions)]
     shadow_sample: std::cell::RefCell<Vec<NodeId>>,
     /// The sampled object whose children the debug shadow is part way
@@ -172,6 +181,20 @@ impl HeadlessTree {
             Ok(diff) => diff,
             Err(error) => panic!("the rendered tree cannot be realized: {error}"),
         };
+        self.changes.clear();
+        self.removed.clear();
+        // Matched geometry (`C25`): a node arriving with the shared identity
+        // of one that leaves moves from where that one was.
+        let mut leaving = HashMap::new();
+        for operation in diff.operations() {
+            if let TreeOp::Remove(node) = operation {
+                self.removed.push(node.id);
+                if let (Some(_), Some(old)) = (node.shared_id, self.nodes.get(&node.id)) {
+                    leaving.insert(node.id, old.rect);
+                }
+            }
+        }
+        let matched = rustnative_core::matched_geometry_of(&diff, &leaving, &self.snapshot);
         let touched = self.apply(&diff);
         if !diff.operations().is_empty() {
             self.stats.updates += 1;
@@ -215,6 +238,7 @@ impl HeadlessTree {
         {
             self.set_focused(None);
         }
+        self.focus_place.follow(&self.snapshot, self.focused);
 
         // What to realize again.
         let everything = self.placement != Some((size, direction, safe_area));
@@ -273,6 +297,19 @@ impl HeadlessTree {
                     let children = self.children.get(&Some(id)).cloned().unwrap_or_default();
                     queue.entry(level + 1).or_default().extend(children);
                 }
+            }
+        }
+        for arriving in matched {
+            let Some(node) = self.nodes.get(&arriving.node) else { continue };
+            let (from, to) = (arriving.from, node.rect);
+            let position = |rect: Rect| AnimatedValue::Offset(Point::new(rect.x, rect.y));
+            let size = |rect: Rect| AnimatedValue::Size(rect.size());
+            for (property, from, to) in [
+                (AnimatedProperty::Position, position(from), position(to)),
+                (AnimatedProperty::Size, size(from), size(to)),
+            ] {
+                let (node, transition) = (arriving.node, arriving.transition);
+                self.changes.push(Change { node, property, from, to, transition });
             }
         }
         self.size = size;
@@ -363,7 +400,11 @@ impl HeadlessTree {
         };
         let inherited =
             |node: &RealizedNode| (node.window_rect, node.visible_rect, node.hidden, node.scroll);
-        let changed = self.nodes.get(&id).is_none_or(|old| inherited(old) != inherited(&realized));
+        let old = self.nodes.get(&id);
+        let changed = old.is_none_or(|old| inherited(old) != inherited(&realized));
+        if let (Some(old), false) = (old, node.transitions.is_empty()) {
+            self.changes.extend(crate::animation::changes(old, &realized, &node.transitions));
+        }
         self.nodes.insert(id, realized);
         changed
     }
@@ -530,20 +571,19 @@ impl HeadlessTree {
                     snapshot.len()
                 ));
             }
-            // A cycle samples the objects there were when it began, SAMPLE
-            // entries a pass — an object's fields, or one of its children
-            // in order — so each one still there is checked within
-            // (objects + children) / SAMPLE + 1 passes however the tree
-            // churns meanwhile (what a cycle meets inserted, the operations
-            // check; what it meets removed, it skips). A wide list's
-            // children are compared a slice a pass, not all in the pass
-            // that sampled it, so no pass costs a list's width (U20b
-            // re-review 5). Taking the list is the cycle's one pass over the
-            // map, in a debug build only.
+            // A cycle walks the tree from its roots, SAMPLE entries a pass —
+            // an object's fields, or one of its children in order, which is
+            // when it meets that child — so it takes (objects + children) /
+            // SAMPLE + 1 passes. What changes meanwhile, the operations
+            // check; an object that slips past the walk as its siblings
+            // shift is met by the next one. A wide list's children are
+            // compared a slice a pass, not all in the pass that met it
+            // (U20b re-review 5), and no pass copies the map to begin a
+            // cycle (re-review 6): no pass costs the tree.
             let mut cycle = self.shadow_sample.borrow_mut();
             let mut list = self.shadow_list.borrow_mut();
             if cycle.is_empty() && list.is_none() {
-                cycle.extend(self.objects.keys().copied());
+                cycle.extend(self.children.get(&None).into_iter().flatten().copied());
             }
             let mut budget = SAMPLE;
             while budget > 0 {
@@ -557,6 +597,7 @@ impl HeadlessTree {
                     let from = from.min(applied.len());
                     let to = applied.len().min(from + budget);
                     rustnative_core::perf::visit(to - from);
+                    cycle.extend_from_slice(&applied[from..to]);
                     if applied.len() != wanted.len() || applied[from..to] != wanted[from..to] {
                         problems.push(format!("#{} has its children out of order", name(id)));
                     } else if to < applied.len() {
@@ -620,6 +661,12 @@ impl HeadlessTree {
         );
     }
 
+    /// What the last realization changed of what nodes declare transitions
+    /// for, and the nodes it removed.
+    pub(crate) fn take_changes(&mut self) -> (Vec<Change>, Vec<NodeId>) {
+        (std::mem::take(&mut self.changes), std::mem::take(&mut self.removed))
+    }
+
     /// The realized node for `id`.
     #[must_use]
     pub fn get(&self, id: NodeId) -> Option<&RealizedNode> {
@@ -658,6 +705,14 @@ impl HeadlessTree {
         self.size
     }
 
+    /// Where Tab (`backwards` false) or Shift+Tab moves focus: core's rule
+    /// ([`TreeSnapshot::next_focus`]), on from the focused node or from
+    /// where it stood before it went.
+    #[must_use]
+    pub fn next_focus(&self, backwards: bool) -> Option<NodeId> {
+        self.snapshot.next_focus(&self.focus_place, backwards, |_| true)
+    }
+
     /// The focused node, if any.
     #[must_use]
     pub const fn focused(&self) -> Option<NodeId> {
@@ -669,6 +724,7 @@ impl HeadlessTree {
             previous.focused = false;
         }
         self.focused = id;
+        self.focus_place.follow(&self.snapshot, id);
         if let Some(next) = id.and_then(|id| self.nodes.get_mut(&id)) {
             next.focused = true;
         }

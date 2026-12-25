@@ -161,7 +161,7 @@ impl Module {
             Ty::Constraints => "{ min_width: 0, max_width: null, min_height: 0, max_height: null }".into(),
             Ty::SizeMode => "\"Auto\"".into(),
             Ty::Alignment => "\"Stretch\"".into(),
-            Ty::Date => "{ year: 0, month: 0, day: 0 }".into(),
+            Ty::Date => "{ year: 1970, month: 1, day: 1 }".into(),
             other => return Err(refuse(span, &format!("`{other}::default()`"), "the subset has no default for it")),
         })
     }

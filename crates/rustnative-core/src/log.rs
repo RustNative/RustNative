@@ -1,0 +1,129 @@
+//! Where the framework writes what went wrong and nobody asked about: a
+//! failure an error boundary contained, a mistake in how the application
+//! composes its components ([`crate::RenderError`]).
+//!
+//! Standard error, unless the platform's own log is somewhere else and its
+//! host says so with [`set_error_log`]:
+//!
+//! | Backend | Where |
+//! |---|---|
+//! | headless, GTK, a server | standard error |
+//! | Windows | standard error, and the debugger's output: an application with windows usually has no standard error |
+//! | terminal | standard error, once the screen the application draws on is given back |
+//! | Android | `logcat` |
+//! | browser | the console |
+//!
+//! A line names components and node keys. A key made from what a person
+//! entered is then in the log: key a node by an identifier instead. A URL
+//! in a line loses its credentials, query and fragment, and the person's home
+//! directory is `~`. What an application says itself is otherwise written as
+//! it is: the message of a panic that a boundary contained, the error of a
+//! page that did not load or of a store that did not save. Keep what a person
+//! typed out of those.
+//!
+//! A mistake is written once for each window it is made in, so a server that
+//! holds its visitors' trees (Live) writes it once for each session.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+static WRITE: OnceLock<fn(&str)> = OnceLock::new();
+
+/// Writes the framework's errors with `write`, one line a call, in place of
+/// standard error. For a platform backend, once, before its application
+/// starts; a later call changes nothing.
+pub fn set_error_log(write: fn(&str)) {
+    WRITE.get_or_init(|| write);
+}
+
+/// Writes one line to the framework's error log. For the framework's own
+/// crates: an application has its own log.
+pub fn error(line: &str) {
+    // Windows' name for it and Unix's; a shell on Windows may set both.
+    let homes = ["USERPROFILE", "HOME"].into_iter().filter_map(crate::env::platform_os);
+    let line = private(line, homes.map(PathBuf::from));
+    WRITE.get().copied().unwrap_or(standard_error)(&line);
+}
+
+/// `line` without what other programs that read the log should not learn: the
+/// secrets of a URL, and the person's name in the path of their home. (Not
+/// a home at the root, `/root` or Android's `/data`: no one's name.)
+fn private(line: &str, homes: impl IntoIterator<Item = PathBuf>) -> String {
+    let mut line = scrubbed(line);
+    for home in homes {
+        let named = home.parent().is_some_and(|parent| parent.parent().is_some());
+        if let Some(home) = home.to_str().filter(|_| named) {
+            line = line.replace(home, "~");
+        }
+    }
+    line
+}
+
+/// `url` with its query string replaced by `?[redacted]`, its fragment
+/// dropped, and any credentials before the host (`user:secret@`) removed
+/// (U37 fix round 1).
+pub(crate) fn without_query(url: &str) -> String {
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    let (head, tail) = url.split_at(end);
+    let head = match head.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority = rest.find('/').unwrap_or(rest.len());
+            let (authority, path) = rest.split_at(authority);
+            let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+            format!("{scheme}://{host}{path}")
+        }
+        None => head.to_owned(),
+    };
+    if tail.starts_with('?') { format!("{head}?[redacted]") } else { head }
+}
+
+/// A text with every URL in it put through [`without_query`]: a failure names
+/// the URL it failed on (a refused redirect's `Location`, an OAuth callback's
+/// code and all), and the log and a recording's tape keep its text.
+pub(crate) fn scrubbed(text: &str) -> String {
+    text.split_inclusive(char::is_whitespace)
+        .map(|word| {
+            if !word.contains("://") && !word.contains('?') {
+                return word.to_owned();
+            }
+            let rest = word.trim_start_matches(|c: char| !(c.is_alphanumeric() || c == '/'));
+            let before = word.get(..word.len() - rest.len()).unwrap_or_default();
+            // The marks after it are the sentence's, a question's too.
+            let url = rest.trim_end_matches(|c: char| c.is_whitespace() || "\"'),.:?".contains(c));
+            let after = rest.get(url.len()..).unwrap_or_default();
+            [before, &without_query(url), after].concat()
+        })
+        .collect()
+}
+
+/// Writes one line to standard error. A closed one (the reader of a pipe
+/// went away) loses the line and nothing else: `eprintln!` panics there.
+pub fn standard_error(line: &str) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "there is nowhere left to say that the error log cannot be written"
+    )]
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // U36 N2: a signed URL reached the device's log, and the debugger's.
+    #[test]
+    fn a_line_keeps_no_secret_of_a_url_and_no_home_directory() {
+        let home = if cfg!(windows) { r"C:\Users\ann" } else { "/home/ann" };
+        let line = format!(
+            "could not cache https://ann:pw@host/a.png?sig=secret#part in {home}: full\nwhy? at \"https://host/b?code=secret\"."
+        );
+        assert_eq!(
+            private(&line, [PathBuf::from("/"), PathBuf::from(home)]),
+            "could not cache https://host/a.png?[redacted] in ~: full\nwhy? at \"https://host/b?[redacted]\"."
+        );
+        let unnamed = ["/", "/root"].map(PathBuf::from);
+        assert_eq!(private("in /root/a", unnamed), "in /root/a");
+        assert_eq!(private("in /root/a", []), "in /root/a");
+    }
+}

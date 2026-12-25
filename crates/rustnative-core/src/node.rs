@@ -329,11 +329,17 @@ impl Node {
     }
 
     /// Creates a native control with an explicit layout.
+    ///
+    /// What no host can show is brought into range here: a `min` above its
+    /// `max` is swapped with it, a value outside them moves to the nearer
+    /// one, a percentage stops at 100, and a selection past the end of its
+    /// list is none.
     pub fn control_with_layout(
         key: impl AsRef<str>,
         control: Control,
         layout: LayoutStyle,
     ) -> Self {
+        let control = control.normalized();
         let accessibility = control.accessibility();
         Self::Control(ControlNode::new(NodeId::from_key(key.as_ref()), control, layout))
             .with_accessibility(accessibility)
@@ -870,6 +876,21 @@ impl Node {
             Self::Surface(node) => node.opacity.get(),
             Self::Column(node) => node.opacity.get(),
             Self::Row(node) => node.opacity.get(),
+        }
+    }
+
+    /// Whether this is a native control a person types in, which owns its
+    /// input ([`crate::Composition`]).
+    pub(crate) const fn is_text_control(&self) -> bool {
+        match self {
+            Self::TextInput(_) => true,
+            Self::Control(node) => matches!(
+                node.control,
+                Control::MultilineText { .. }
+                    | Control::Spinner { .. }
+                    | Control::DatePicker { .. }
+            ),
+            _ => false,
         }
     }
 
@@ -1431,7 +1452,7 @@ impl Node {
             return Ok(());
         };
         if cfg!(debug_assertions) {
-            eprintln!("rustnative: {}", duplicate_diagnostic(id, first, second));
+            crate::log::error(&format!("rustnative: {}", duplicate_diagnostic(id, first, second)));
         }
         Err(TreeError::DuplicateNodeId(id))
     }

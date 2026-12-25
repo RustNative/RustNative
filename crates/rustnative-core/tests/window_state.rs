@@ -199,6 +199,48 @@ fn reduced_motion_is_one_channel() {
     );
 }
 
+/// Counts its renders, and asks for the preference the short way.
+struct Asker(u32);
+
+impl Component for Asker {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("unused", "")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.0 += 1;
+        Node::label("read", format!("{:?} {}", context.motion_preference(), self.0))
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+// Task 3.6: `ComponentContext::motion_preference` had a channel of its own,
+// which did not render the component again and which one window's own
+// setting never reached.
+#[test]
+fn a_component_that_asks_for_the_motion_preference_follows_it() {
+    let mut application = Application::new(Asker(0), Window::new("asker", Size::new(100, 100)));
+    assert_eq!(read(&application), "Full 1");
+    application.set_motion_preference(MotionPreference::Reduced);
+    application.pump_tasks();
+    assert_eq!(read(&application), "Reduced 2");
+    application.set_window_environment(
+        WindowId::PRIMARY,
+        &keys::REDUCED_MOTION,
+        MotionPreference::Full,
+    );
+    application.pump_tasks();
+    assert_eq!(read(&application), "Full 3");
+}
+
 #[test]
 fn capabilities_reach_components_through_the_environment() {
     let mut application = Application::new(Reader, Window::new("reader", Size::new(100, 100)));

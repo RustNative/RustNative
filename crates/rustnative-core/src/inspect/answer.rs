@@ -54,10 +54,10 @@ fn inspect_bind(value: &str, release: bool) -> Result<Option<SocketAddr>, String
                 ));
             }
             if !address.ip().is_loopback() {
-                eprintln!(
+                crate::log::error(&format!(
                     "rustnative: inspection on {address} is reachable from other machines; \
                      the token is all that guards it"
-                );
+                ));
             }
             Ok(Some(address))
         }
@@ -103,7 +103,7 @@ impl Application {
         let bind = match inspect_bind(&value, !cfg!(debug_assertions)) {
             Ok(bind) => bind,
             Err(message) => {
-                eprintln!("rustnative: {message}");
+                crate::log::error(&format!("rustnative: {message}"));
                 return None;
             }
         };
@@ -111,17 +111,20 @@ impl Application {
             Ok(endpoint) => {
                 let published = self.inspection.server.as_mut().map(InspectServer::publish);
                 match published {
-                    Some(Ok(path)) => eprintln!(
+                    Some(Ok(path)) => crate::log::error(&format!(
                         "rustnative: inspection listening on {} (endpoint in {})",
                         endpoint.addr,
                         path.display()
-                    ),
-                    _ => eprintln!("rustnative: inspection listening on {}", endpoint.addr),
+                    )),
+                    _ => crate::log::error(&format!(
+                        "rustnative: inspection listening on {}",
+                        endpoint.addr
+                    )),
                 }
                 Some(endpoint)
             }
             Err(error) => {
-                eprintln!("rustnative: inspection could not start: {error}");
+                crate::log::error(&format!("rustnative: inspection could not start: {error}"));
                 None
             }
         }
@@ -259,6 +262,7 @@ impl Application {
             TraceKind::Tasks { .. } => "tasks".to_owned(),
             TraceKind::Edit { component, field, .. } => format!("edit {component}.{field}"),
             TraceKind::Failure { component, .. } => format!("failure {component}"),
+            TraceKind::RenderError { .. } => "render error".to_owned(),
         };
         let seq = self.inspection.push(id.get(), micros, kind);
         self.inspection.remember(seq, cause, states);

@@ -27,6 +27,12 @@
 //! - `live::WireEvent::from_event` names a target by the key its node
 //!   arrived under ([`rustnative_core::wire::arrived_key`]), and returns
 //!   `None` for a target that did not come off the wire (U37 fix round 1).
+//! - `live::HostFacts` has a new field, `focused`: the wire key of the node
+//!   the browser has focused (U36). Code that builds one names it; a page
+//!   from before sends none. A session's components now hear
+//!   `Event::FocusGained` and `Event::FocusLost` from a browser. A native
+//!   `live::LiveClient` reports no focus yet: do not validate on
+//!   `FocusLost` alone.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

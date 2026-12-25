@@ -45,6 +45,11 @@ const SIGNALS: [c_int; 7] = [
     libc::SIGWINCH,
 ];
 
+/// Whether a session holds the terminal.
+pub(crate) fn is_taken() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
+
 /// Puts the terminal back as it was found, once; later calls do nothing
 /// until it is taken again. Async-signal-safe.
 pub(crate) fn restore_now() {
@@ -371,7 +376,7 @@ impl Terminal for ProcessTerminal {
     }
 
     fn suspend(&mut self) -> io::Result<()> {
-        restore_now();
+        crate::guard::restore();
         // SAFETY: default disposition, then stop ourselves; on SIGCONT the
         // process continues here.
         unsafe {
@@ -422,7 +427,7 @@ impl ProcessTerminal {
 
 impl Drop for ProcessTerminal {
     fn drop(&mut self) {
-        restore_now();
+        crate::guard::restore();
         self.uninstall_handlers();
         PIPE_WRITE.store(-1, Ordering::Release);
         TTY.store(-1, Ordering::Release);

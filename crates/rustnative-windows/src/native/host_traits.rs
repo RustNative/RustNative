@@ -218,6 +218,48 @@ fn user_locale() -> Option<String> {
 mod tests {
     use super::*;
 
+    struct Blank;
+
+    impl rustnative_core::Component for Blank {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> rustnative_core::Node {
+            rustnative_core::Node::label("blank", "")
+        }
+        fn update(&mut self, _: rustnative_core::Event) {}
+    }
+
+    // Task 3.6
+    #[test]
+    fn every_trait_read_reaches_its_key() {
+        let window = rustnative_core::Window::new("t", rustnative_core::Size::new(100, 100));
+        let mut application = Application::new(Blank, window);
+        let traits = HostTraits {
+            scheme: ColorScheme::Dark,
+            text_scale: Scalar::new(1.5),
+            contrast: Contrast::High,
+            locale: Locale::new("ar-EG"),
+            palette: HostPalette::default(),
+        };
+        apply(&mut application, &traits);
+        let of = rustnative_core::WindowId::PRIMARY;
+        assert_eq!(application.environment_for(of, &keys::COLOR_SCHEME), traits.scheme);
+        assert_eq!(application.environment_for(of, &keys::TEXT_SCALE), traits.text_scale);
+        assert_eq!(application.environment_for(of, &keys::CONTRAST), traits.contrast);
+        assert_eq!(application.environment_for(of, &keys::LOCALE), traits.locale);
+        assert_eq!(
+            application.environment_for(of, &keys::LAYOUT_DIRECTION),
+            rustnative_core::LayoutDirection::Rtl
+        );
+    }
+
     /// Checklist row 4: `WINDOW_MODE` from the snapped width.
     #[test]
     fn the_window_mode_follows_the_snapped_width() {

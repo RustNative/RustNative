@@ -21,7 +21,7 @@ Column #gallery [0,0 900x1400]
             Row #row-2 [0,52 406x26]
               Label #cell-2-0 "Alan Turing" [24,24 120x0] role=Cell
               Label #cell-2-1 "1912" [156,24 120x0] role=Cell
-        Column #tree [24,176 454x80] role=Tree
+        Column #tree [24,176 454x80] role=Tree name="Files"
           Button #node-src "▸ src" [24,24 406x32] role=TreeItem name="src"
         Column #sections [24,268 454x0]
           Column #section-0 [0,0 454x216]

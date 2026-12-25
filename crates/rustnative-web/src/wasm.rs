@@ -219,6 +219,9 @@ pub mod host {
         /// behind the input and rendering already queued (L3-F22), passed
         /// `resumed` = 1 so it reports the resume run (R2).
         fn rn_wake(delay: f64);
+        /// Writes the `length` bytes of text at `pointer` to the console, as
+        /// an error.
+        fn rn_log(pointer: usize, length: usize);
         /// A request of the component's services: `id`, and the request as
         /// JSON at `pointer` (`length` bytes). The answer arrives through
         /// `rn_complete`.
@@ -246,6 +249,14 @@ pub mod host {
     fn wake_after(delay: f64) {
         // SAFETY: an import the runtime provides, taking a number.
         unsafe { rn_wake(delay) };
+    }
+
+    /// A module has no standard error: what the framework logs goes to the
+    /// page's console.
+    fn log(line: &str) {
+        // SAFETY: an import the runtime provides, which reads the text
+        // before it returns.
+        unsafe { rn_log(line.as_ptr() as usize, line.len()) };
     }
 
     struct BrowserClock;
@@ -301,6 +312,7 @@ pub mod host {
     /// flow}`); `1` if it started.
     #[must_use]
     pub fn init(length: usize, components: &[(&'static str, Start)]) -> u32 {
+        rustnative_core::log::set_error_log(log);
         let input: Value = serde_json::from_slice(&inbox()[..length]).unwrap_or_default();
         let name = input.get("component").and_then(Value::as_str).unwrap_or_default();
         let Some((_, start)) = components.iter().find(|(candidate, _)| *candidate == name) else {
@@ -342,6 +354,9 @@ pub mod host {
             HOST.with(|host| {
                 if let Some(host) = host.borrow_mut().as_mut() {
                     host.tree.dispatch(event);
+                    // The browser captures pointers and composes on its own
+                    // page's terms.
+                    drop(host.tree.take_input_requests());
                 }
             });
         }

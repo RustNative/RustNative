@@ -825,6 +825,53 @@ fn native_ime_composition_on_a_focusable_container() {
     );
 }
 
+/// What is being composed when focus leaves goes to the node it was composed
+/// in, and what the IME still says of it to nobody (H4).
+///
+/// Catches: a session left open across an alt-tab or a click elsewhere, its
+/// text typed into the window that has focus next, and an IME's late answer
+/// left to `DefWindowProcW`, which makes keystrokes of it.
+#[test]
+fn native_ime_text_stays_in_the_container_focus_leaves() {
+    use rustnative_core::Composition;
+    use windows_sys::Win32::UI::Input::Ime::GCS_RESULTSTR;
+
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let top = harness.hwnd(WindowId::PRIMARY);
+    let editor = harness.expect_control(WindowId::PRIMARY, "editor");
+    // SAFETY: `editor` is a live window of this thread.
+    unsafe { SetFocus(editor) };
+    harness.post(top, 0, 0, 0);
+    fixture.take();
+
+    harness.send(editor, ime::WM_IME_STARTCOMPOSITION, 0, 0);
+    // No IME is guaranteed here, so its text comes the way `ime::handle`
+    // gives it rather than from an input context.
+    let composing = Event::Composition {
+        target: Some(NodeId::from_key("editor")),
+        composition: Composition::Updated { text: "ni".to_owned(), cursor: 2 },
+    };
+    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| runtime.dispatch(composing)).unwrap();
+    fixture.take();
+    let other = super::test_support::TestWindow::new_top_level();
+    // SAFETY: `other.hwnd` is a live window of this thread.
+    unsafe { SetFocus(other.hwnd) };
+    #[expect(clippy::cast_possible_wrap, reason = "`GCS_RESULTSTR` is a small positive flag")]
+    let result_flag = GCS_RESULTSTR as LPARAM;
+    harness.send(editor, ime::WM_IME_COMPOSITION, 0, result_flag);
+    harness.send(editor, ime::WM_IME_ENDCOMPOSITION, 0, 0);
+    harness.post(top, 0, 0, 0);
+    let heard = fixture.take();
+    let composed = heard
+        .iter()
+        .filter(|event| event.starts_with("ime:") || event.starts_with("text:"))
+        .collect::<Vec<_>>();
+    assert_eq!(composed, ["ime:Committed { text: \"ni\" }", "text:ni"], "{heard:?}");
+}
+
 /// Two touch contacts described by real `POINTER_INFO`s: each is
 /// implicitly captured to the node it went down on (so a contact sliding
 /// over another node still reports to the pad), and together they pinch.

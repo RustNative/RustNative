@@ -228,7 +228,10 @@ fn write_entry(file: &Path, url: &str, bytes: &[u8], budget: u64) {
     let written = std::fs::create_dir_all(directory)
         .and_then(|()| rustnative_core::fs::write_atomic(file, &entry));
     if let Err(error) = written {
-        eprintln!("rustnative-data: could not cache {url} in {}: {error}", file.display());
+        rustnative_core::log::error(&format!(
+            "rustnative-data: could not cache {url} in {}: {error}",
+            file.display()
+        ));
         return;
     }
     // ponytail: lists the directory on every write; keep a running index if

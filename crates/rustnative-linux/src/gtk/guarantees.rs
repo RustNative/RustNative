@@ -9,17 +9,21 @@
 //! close is GTK's own (`close-request`); Invoke goes through AT-SPI from
 //! another connection, as a screen reader performs it
 //! (`accessibility_integration.rs`). What cannot enter that way stays a
-//! declared gap (`rustnative_conformance::gaps`).
+//! declared gap (`rustnative_conformance::gaps`). The composition suites are
+//! the exception, and say so: their steps enter where the backend's own
+//! input method hands them over, below an installed one (`OWED.md`).
 
 use std::time::Duration;
 
 use gtk::prelude::*;
 use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
 use rustnative_core::{
-    AccessibleAction, Application, Component, KeyCode, KeyModifiers, Window, WindowId,
+    AccessibleAction, Application, Component, Composition, KeyCode, KeyModifiers, MotionPreference,
+    NodeId, Window, WindowId,
 };
 
 use super::atspi_reader::{self, Answer, Request};
+use super::backend::{Work, post};
 use super::testing::{Harness, on_gtk, pump_for};
 
 /// The GTK harness as a conformance host.
@@ -66,7 +70,36 @@ impl Driver for LinuxDriver<'_> {
 
     fn advance(&mut self, duration: Duration) {
         pump_for(duration);
+        // A window that was never shown has no frame clock, so its frame is
+        // run here as the tick callback runs it, on the real clock.
+        self.harness
+            .with_registry(|registry| {
+                let animates = |runtime: &super::registry::WindowRuntime| {
+                    runtime.animation.timeline.is_active()
+                };
+                if registry.windows.get(&WindowId::PRIMARY).is_some_and(animates) {
+                    return registry.animation_frame(WindowId::PRIMARY);
+                }
+                Ok(())
+            })
+            .expect("a frame");
         self.harness.pump();
+    }
+
+    fn set_motion(&mut self, motion: MotionPreference) -> Result<(), Unsupported> {
+        self.harness.with_registry(|registry| {
+            registry.set_motion_preference(motion);
+            registry.with_application(|application| application.set_motion_preference(motion));
+        });
+        Ok(())
+    }
+
+    fn top(&self, key: &str) -> Result<i32, Unsupported> {
+        let widget = self.harness.expect(key);
+        let parent = widget.parent().ok_or(Unsupported)?;
+        let layout =
+            parent.downcast::<super::layout_widget::RnLayout>().map_err(|_| Unsupported)?;
+        Ok(layout.placement(&widget).ok_or(Unsupported)?.y)
     }
 
     fn realized_objects(&self) -> usize {
@@ -149,6 +182,15 @@ impl Driver for LinuxDriver<'_> {
         self.pointer_to(x + f64::from(dx), y + f64::from(dy));
         xdotool(&["mouseup", "1"]);
         self.settle();
+        Ok(())
+    }
+
+    // What the backend's own input method says enters here, named by the node
+    // it is for (`input::input_method`).
+    fn input_method(&mut self, key: &str, step: Composition) -> Result<(), Unsupported> {
+        let target = Some(NodeId::from_key(key));
+        post(Work::Composition { window: WindowId::PRIMARY, target, composition: step });
+        self.harness.pump();
         Ok(())
     }
 

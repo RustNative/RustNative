@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustnative_core::{
-    Callback, Component, ComponentContext, Event, ItemExtent, LayoutStyle, Node, NodeId, SizeMode,
-    SuspendRule, TaskScope, VirtualListStyle, VirtualRange,
+    AccessibilityInfo, AccessibilityRole, Callback, Component, ComponentContext, Event, ItemExtent,
+    LayoutStyle, Node, NodeId, SizeMode, SuspendRule, TaskScope, VirtualListStyle, VirtualRange,
 };
 
 /// How many rows the data set holds.
@@ -88,7 +88,7 @@ impl Component for App {
         self.details = details;
     }
     fn render(&mut self, context: &mut ComponentContext<'_, bool>) -> Node {
-        let navigate = context.callback::<bool>();
+        let navigate = context.callback();
         let rows = Arc::clone(&self.rows);
         let filter = context
             .child_with_props::<FilterScreen, _>(
@@ -221,7 +221,11 @@ impl Component for FilterScreen {
         Node::column_with_layout(
             "filter-screen",
             [
-                Node::text_input("query", self.query.clone()),
+                Node::text_input("query", self.query.clone()).with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::TextInput)
+                        .name("Filter")
+                        .focusable(true),
+                ),
                 Node::label("status", status),
                 Node::label("clock", format!("Open for {} s", self.ticks)),
                 Node::button("open-details", "Details"),

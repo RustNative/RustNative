@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use rustnative_core::{
     AnimationRequest, Application, Component, Event, Executor, InputRequest, KeyCode, KeyModifiers,
-    Lifecycle, ManualExecutor, MemoryStateStore, NodeId, NodeKind, Point, Services, Size, Theme,
-    VirtualRange, Window, WindowId,
+    Lifecycle, ManualExecutor, MemoryStateStore, NodeId, NodeKind, NodeOverrides, Point, Rect,
+    Services, Size, Theme, VirtualRange, Window, WindowId,
 };
 
+use crate::animation::{Animator, FRAME};
 use crate::measure::HeadlessMeasurer;
 use crate::platform::headless_capabilities;
 use crate::query::{Query, QueryError, describe};
@@ -89,6 +90,9 @@ pub struct HeadlessApp {
     trees: HashMap<WindowId, HeadlessTree>,
     input_requests: Vec<(WindowId, InputRequest)>,
     animation_requests: Vec<(WindowId, AnimationRequest)>,
+    animators: HashMap<WindowId, Animator>,
+    /// When the next frame is due, while anything animates.
+    next_frame: Option<Duration>,
     flush_due: Option<Duration>,
     exhaustive: bool,
     window: WindowId,
@@ -160,6 +164,8 @@ impl HeadlessApp {
             trees: HashMap::new(),
             input_requests: Vec::new(),
             animation_requests: Vec::new(),
+            animators: HashMap::new(),
+            next_frame: None,
             flush_due: None,
             exhaustive: false,
             window: WindowId::PRIMARY,
@@ -295,6 +301,7 @@ impl HeadlessApp {
         );
         self.app.set_environment(&rustnative_core::keys::CAPABILITIES, capabilities);
         self.trees.clear();
+        self.animators.clear();
         self.settle();
     }
 
@@ -388,6 +395,44 @@ impl HeadlessApp {
     /// consumed so exhaustive mode does not report them.
     pub fn take_input_requests(&mut self) -> Vec<(WindowId, InputRequest)> {
         std::mem::take(&mut self.input_requests)
+    }
+
+    /// What is animating of the node matching `query`, as the last frame
+    /// drew it: each property is `None` when nothing moves it and it is what
+    /// the realized node says.
+    ///
+    /// # Errors
+    ///
+    /// See [`Query::one`].
+    pub fn animated(&self, query: &Query) -> Result<NodeOverrides, QueryError> {
+        let id = self.find(query)?.id;
+        let animator = self.animators.get(&self.window);
+        Ok(animator.map(|animator| animator.overrides.get(id)).unwrap_or_default())
+    }
+
+    /// Where the last frame drew the node matching `query`, in window
+    /// coordinates: its realized [`crate::RealizedNode::window_rect`], moved
+    /// by whatever animates it and what it is inside. Clicks and scrolling
+    /// go by the realized rectangle, where it will come to rest.
+    ///
+    /// # Errors
+    ///
+    /// See [`Query::one`].
+    pub fn drawn_rect(&self, query: &Query) -> Result<Rect, QueryError> {
+        let node = self.find(query)?;
+        let Some(animator) = self.animators.get(&self.window) else {
+            return Ok(node.window_rect);
+        };
+        let own = animator.overrides.rect_for(node.id, node.rect);
+        let mut drawn = Rect { width: own.width, height: own.height, ..node.window_rect };
+        let mut within = Some(node);
+        while let Some(node) = within {
+            let moved = animator.overrides.rect_for(node.id, node.rect);
+            drawn.x += moved.x - node.rect.x;
+            drawn.y += moved.y - node.rect.y;
+            within = node.parent.and_then(|parent| self.realized().get(parent));
+        }
+        Ok(drawn)
     }
 
     /// Animation requests components made, consumed so exhaustive mode does
@@ -662,26 +707,16 @@ impl HeadlessApp {
     /// Presses and releases `key` with `modifiers` on the focused node.
     ///
     /// A declared command whose shortcut matches takes the key first.
-    /// Tab and Shift+Tab move focus through [`HeadlessTree::tab_order`];
-    /// Enter and Space activate a focused button — the host behaviours a
-    /// native control provides, and which a component therefore never
-    /// implements itself.
+    /// Tab and Shift+Tab move focus through [`HeadlessTree::tab_order`]
+    /// ([`HeadlessTree::next_focus`]); Enter and Space activate a focused
+    /// button — the host behaviours a native control provides, and which a
+    /// component therefore never implements itself.
     pub fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) {
         let focused = self.realized().focused();
         if key == KeyCode::Tab && !modifiers.ctrl && !modifiers.alt {
-            let order = self.realized().tab_order();
-            if order.is_empty() {
-                return;
+            if let Some(next) = self.realized().next_focus(modifiers.shift) {
+                self.move_focus(Some(next));
             }
-            let position =
-                focused.and_then(|id| order.iter().position(|candidate| *candidate == id));
-            let next = match (position, modifiers.shift) {
-                (None, false) => order[0],
-                (None, true) => order[order.len() - 1],
-                (Some(index), false) => order[(index + 1) % order.len()],
-                (Some(index), true) => order[(index + order.len() - 1) % order.len()],
-            };
-            self.move_focus(Some(next));
             return;
         }
         // A command's shortcut takes the key before the focused control
@@ -905,6 +940,8 @@ impl HeadlessApp {
     /// there, so a delay armed in answer to one that fired — by a task on
     /// the window's thread, or by a component handling the message — fires
     /// within the same call, at its own time (M3), as on a real clock.
+    /// While anything animates, it stops at each frame too ([`FRAME`]
+    /// apart), and a component hears of its animations' ends.
     ///
     /// # Panics
     ///
@@ -913,15 +950,50 @@ impl HeadlessApp {
     pub fn advance(&mut self, duration: Duration) {
         let target = self.executor.now().saturating_add(duration);
         let mut standing = 0_u32;
-        while let Some(deadline) = self.executor.next_deadline().filter(|due| *due <= target) {
+        loop {
+            let delay = self.executor.next_deadline();
+            let next = delay.into_iter().chain(self.next_frame).min();
+            let Some(deadline) = next.filter(|due| *due <= target) else { break };
             let now = self.executor.now();
             standing = if deadline > now { 0 } else { standing + 1 };
             assert!(standing < 1_000_000, "delays are still due after a million steps");
             self.executor.advance(deadline.saturating_sub(now));
-            self.settle();
+            let framed = self.next_frame.is_some_and(|due| due <= deadline) && self.frame();
+            // A frame alone reaches no component, so it settles nothing.
+            if framed || delay.is_some_and(|due| due <= deadline) {
+                self.settle();
+            }
         }
         self.executor.advance(target.saturating_sub(self.executor.now()));
         self.settle();
+    }
+
+    /// Draws one frame in every window; returns whether a component heard
+    /// that an animation of its own ended.
+    fn frame(&mut self) -> bool {
+        rustnative_core::perf::frame();
+        let now = self.executor.now();
+        let mut ended = Vec::new();
+        for id in self.app.window_ids() {
+            let Some(animator) = self.animators.get_mut(&id) else { continue };
+            ended.extend(animator.frame(now).into_iter().map(|finished| (id, finished)));
+        }
+        self.next_frame = None;
+        self.schedule_frame();
+        for (window, finished) in &ended {
+            let (target, property) = (finished.node, finished.property);
+            self.app.dispatch_to_window(*window, Event::AnimationFinished { target, property });
+        }
+        !ended.is_empty()
+    }
+
+    /// Asks for a frame if anything animates and none is due.
+    fn schedule_frame(&mut self) {
+        if !self.animators.values().any(Animator::is_active) {
+            self.next_frame = None;
+        } else if self.next_frame.is_none() {
+            self.next_frame = Some(self.executor.now() + FRAME);
+        }
     }
 
     /// Whether a task of the application is ready for its next pump.
@@ -943,7 +1015,8 @@ impl HeadlessApp {
     /// # Panics
     ///
     /// When the application does not settle within the bound — tasks still
-    /// delivering, a range or size that never stops moving. A harness that
+    /// delivering, components that keep each other stale (named), a range or
+    /// size that never stops moving. A harness that
     /// stopped quietly would make it look settled (L4-F4).
     pub fn settle(&mut self) {
         // Requests from an attached inspector are answered between inputs,
@@ -973,6 +1046,7 @@ impl HeadlessApp {
             quiet,
             "the application did not settle: tasks were still delivering after 1000 rounds"
         );
+        self.assert_rendered();
         self.collect_requests();
         self.realize_all();
         // A range change renders new items, which can move the range again
@@ -1027,13 +1101,33 @@ impl HeadlessApp {
             if round == 4 {
                 break;
             }
+            // What a report left stale is rendered by the next pump.
+            self.executor.run_until_stalled();
+            self.app.pump_tasks();
+            self.collect_requests();
             self.realize_all();
         }
         assert!(
             resized,
             "the application did not settle: container sizes still changed after 4 rounds"
         );
+        // Again: a new range or size may be what sets components off.
+        self.assert_rendered();
         self.schedule_flush();
+    }
+
+    /// Panics if a window's components were left waiting to render.
+    fn assert_rendered(&self) {
+        for id in self.app.window_ids() {
+            let tree = self.app.components_for(id);
+            let unsettled = tree.and_then(rustnative_core::ComponentTree::unsettled);
+            let error = unsettled.map(|error| error.to_string());
+            assert!(
+                error.is_none(),
+                "the application did not settle: {}",
+                error.unwrap_or_default()
+            );
+        }
     }
 
     fn collect_requests(&mut self) {
@@ -1042,6 +1136,7 @@ impl HeadlessApp {
                 self.input_requests.push((id, request));
             }
             for request in self.app.take_animation_requests(id) {
+                self.animators.entry(id).or_default().requests.push(request.clone());
                 self.animation_requests.push((id, request));
             }
         }
@@ -1067,6 +1162,7 @@ impl HeadlessApp {
         rustnative_core::perf::realized();
         let ids = self.app.window_ids();
         self.trees.retain(|id, _| ids.contains(id));
+        self.animators.retain(|id, _| ids.contains(id));
         for id in ids {
             let (Some(view), Some(state)) = (self.app.view_for(id), self.app.window_state(id))
             else {
@@ -1076,15 +1172,13 @@ impl HeadlessApp {
             let theme = self.app.theme().clone();
             let direction = self.app.layout_direction(id);
             let safe_area = self.app.environment_for(id, &rustnative_core::keys::SAFE_AREA);
-            self.trees.entry(id).or_default().realize(
-                &view,
-                &theme,
-                size,
-                self.measurer,
-                direction,
-                safe_area,
-            );
+            let tree = self.trees.entry(id).or_default();
+            tree.realize(&view, &theme, size, self.measurer, direction, safe_area);
+            let motion = self.app.environment_for(id, &rustnative_core::keys::REDUCED_MOTION);
+            let now = self.executor.now();
+            self.animators.entry(id).or_default().after_realize(tree, motion, now);
         }
+        self.schedule_frame();
         if !self.trees.contains_key(&self.window) {
             self.window = WindowId::PRIMARY;
         }
@@ -1170,6 +1264,8 @@ impl HeadlessApp {
             trees: HashMap::new(),
             input_requests: Vec::new(),
             animation_requests: Vec::new(),
+            animators: HashMap::new(),
+            next_frame: None,
             flush_due: None,
             exhaustive,
             window: WindowId::PRIMARY,

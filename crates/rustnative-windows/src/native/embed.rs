@@ -150,6 +150,7 @@ impl<'a> ExternalLoop<'a> {
     }
 
     fn start(application: &'a mut Application, parent: HWND) -> Result<Self, Error> {
+        rustnative_core::log::set_error_log(crate::crash::log);
         register_window_classes(module_instance())?;
         let ole = OleApartment::enter();
         let host = HostLoop::enter();

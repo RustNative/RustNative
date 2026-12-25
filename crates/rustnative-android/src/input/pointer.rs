@@ -723,6 +723,9 @@ mod platform {
                 {
                     runtime.input.pointer.captures.remove(&pointer_id);
                 }
+                InputRequest::EndComposition { node } => {
+                    super::super::platform::end_composition(registry, window, node)?;
+                }
                 other => crate::input::drag::apply_request(registry, window, other)?,
             }
         }

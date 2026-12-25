@@ -8,7 +8,7 @@
 //! `set_bounds` when the host lays itself out. Run with `--self-test` to
 //! drive it and exit (what `tests/subtree.rs` does).
 
-use rustnative_core::{Application, Component, Event, Node, NodeId, Size, Window};
+use rustnative_core::{Application, Component as _, Size, Window};
 use rustnative_windows::{EmbeddedRoot, WindowsPlatform};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -20,42 +20,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_SIZE, WNDCLASSW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 
+use crate::screens::Counter;
+
 /// Posted by the host's own window procedure when it resizes, so the loop
 /// (which holds the embedded root) lays the subtree out again.
 const WM_HOST_RELAYOUT: u32 = WM_APP + 7;
 /// The strip the host keeps for itself above the embedded subtree.
 const HOST_BAND: i32 = 40;
-
-/// The Rust Native part: a counter.
-struct Counter {
-    count: u32,
-}
-
-impl Component for Counter {
-    type Props = ();
-    type Message = ();
-    fn new((): ()) -> Self {
-        Self { count: 0 }
-    }
-    fn props(&self) -> &() {
-        &()
-    }
-    fn set_props(&mut self, (): ()) {}
-    fn view(&self) -> Node {
-        Node::column(
-            "root",
-            [
-                Node::label("count", format!("Count: {}", self.count)),
-                Node::button("increment", "Increment"),
-            ],
-        )
-    }
-    fn update(&mut self, event: Event) {
-        if matches!(event, Event::Click { target } if target == NodeId::from_key("increment")) {
-            self.count += 1;
-        }
-    }
-}
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()

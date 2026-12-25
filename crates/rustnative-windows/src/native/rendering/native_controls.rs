@@ -235,9 +235,9 @@ fn set_items(hwnd: HWND, reset: u32, add: u32, items: &[String]) {
 
 fn system_time(date: CalendarDate) -> SYSTEMTIME {
     SYSTEMTIME {
-        wYear: u16::try_from(date.year).unwrap_or(1601),
-        wMonth: u16::from(date.month),
-        wDay: u16::from(date.day),
+        wYear: u16::try_from(date.year()).unwrap_or(1601),
+        wMonth: u16::from(date.month()),
+        wDay: u16::from(date.day()),
         ..SYSTEMTIME::default()
     }
 }

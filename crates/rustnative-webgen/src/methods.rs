@@ -54,11 +54,6 @@ pub fn framework_struct_fields(name: &str) -> Option<Vec<(String, Ty)>> {
             .iter()
             .map(|field| ((*field).to_owned(), Ty::Bool))
             .collect(),
-        "CalendarDate" => vec![
-            ("year".into(), Ty::Int(IntK::I32)),
-            ("month".into(), Ty::Int(IntK::U8)),
-            ("day".into(), Ty::Int(IntK::U8)),
-        ],
         "EdgeInsets" => ["top", "end", "bottom", "start"]
             .iter()
             .map(|field| ((*field).to_owned(), Ty::Int(IntK::I32)))
@@ -129,7 +124,6 @@ pub fn capability_signature(method: &str, message: &Ty) -> Option<(&'static str,
 pub fn framework_field(ty: &Ty, name: &str) -> Option<Ty> {
     let fields = match ty {
         Ty::Modifiers => framework_struct_fields("KeyModifiers")?,
-        Ty::Date => framework_struct_fields("CalendarDate")?,
         Ty::Point => framework_struct_fields("Point")?,
         Ty::Position => framework_struct_fields("Position")?,
         Ty::FileData => framework_struct_fields("FileData")?,
@@ -1979,7 +1973,11 @@ impl Cx<'_> {
                 "is_empty" => done!(format!("({r} === 0)"), Ty::Bool),
                 _ => unknown(self, &ty),
             },
-            Ty::Date => unknown(self, &ty),
+            Ty::Date => match method {
+                "year" => done!(format!("{r}.year"), Ty::Int(IntK::I32)),
+                "month" | "day" => done!(format!("{r}.{method}"), Ty::Int(IntK::U8)),
+                _ => unknown(self, &ty),
+            },
             Ty::ServerFnError | Ty::ParseError => unknown(self, &ty),
             Ty::Opt(inner) => {
                 let inner = *inner;
@@ -3399,11 +3397,10 @@ pub fn framework_struct(
 ) -> R<V> {
     let span = literal.span();
     let (fields, ty, wrap): (Vec<(String, Ty)>, Ty, Option<String>) = match (owner, name) {
-        (_, "EdgeInsets" | "Typography" | "CalendarDate" | "KeyModifiers") => {
+        (_, "EdgeInsets" | "Typography" | "KeyModifiers") => {
             let ty = match name {
                 "EdgeInsets" => Ty::Insets,
                 "Typography" => Ty::Typography,
-                "CalendarDate" => Ty::Date,
                 _ => Ty::Modifiers,
             };
             (framework_struct_fields(name).unwrap_or_default(), ty, None)

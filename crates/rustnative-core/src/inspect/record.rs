@@ -42,6 +42,7 @@ use crate::component::ComponentTree;
 use crate::event::{Event, KeyCode, KeyModifiers};
 use crate::identity::{NodeId, WindowId};
 use crate::layout::Size;
+use crate::log::{scrubbed, without_query};
 use crate::services::{HttpRequest, HttpResponse, HttpService, Method, ServiceError};
 
 /// Text recorded in place of a redacted value.
@@ -783,44 +784,6 @@ impl HttpTape {
     pub fn take(&self) -> Vec<RecordedHttp> {
         std::mem::take(&mut *self.exchanges.lock())
     }
-}
-
-/// `url` with its query string replaced by `?[redacted]`, its fragment
-/// dropped, and any credentials before the host (`user:secret@`) removed
-/// (U37 fix round 1).
-fn without_query(url: &str) -> String {
-    let end = url.find(['?', '#']).unwrap_or(url.len());
-    let (head, tail) = url.split_at(end);
-    let head = match head.split_once("://") {
-        Some((scheme, rest)) => {
-            let authority = rest.find('/').unwrap_or(rest.len());
-            let (authority, path) = rest.split_at(authority);
-            let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-            format!("{scheme}://{host}{path}")
-        }
-        None => head.to_owned(),
-    };
-    if tail.starts_with('?') { format!("{head}?{REDACTED}") } else { head }
-}
-
-/// An error's text with every URL in it put through [`without_query`]: a
-/// failure names the URL it failed on (a refused redirect's `Location`,
-/// an OAuth callback's code and all), and the tape keeps its text.
-fn scrubbed(error: &str) -> String {
-    error
-        .split(' ')
-        .map(|word| {
-            if !word.contains("://") && !word.contains('?') {
-                return word.to_owned();
-            }
-            let rest = word.trim_start_matches(|c: char| !(c.is_alphanumeric() || c == '/'));
-            let before = word.get(..word.len() - rest.len()).unwrap_or_default();
-            let url = rest.trim_end_matches(['"', '\'', ')', ',', '.', ':']);
-            let after = rest.get(url.len()..).unwrap_or_default();
-            format!("{before}{}{after}", without_query(url))
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// An HTTP service that records every exchange onto a tape, secrets

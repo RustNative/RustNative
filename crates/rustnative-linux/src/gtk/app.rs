@@ -46,8 +46,8 @@ pub(crate) fn run_application(
             // comes forward) and this one ends.
             Claim::AlreadyRunning => {
                 if !forward(app_id, options.launch_url.as_deref(), launch_token().as_deref()) {
-                    eprintln!(
-                        "rustnative: the running instance could not be reached; this launch ends"
+                    rustnative_core::log::error(
+                        "rustnative: the running instance could not be reached; this launch ends",
                     );
                 }
                 return Ok(());
