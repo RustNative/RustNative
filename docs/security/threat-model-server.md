@@ -14,4 +14,4 @@
 | Deployment previews (`x-revision` on the public proxy) | Any client reaches a revision nobody promoted: an unreviewed build, or an old one kept for rollback | `x-revision` is honoured only with the run's preview token in `x-preview-token`, compared in constant time, else `403`; a splitter without a token serves no previews; the proxy strips both headers before forwarding (`tests/deploy.rs::a_preview_needs_the_preview_token_and_the_revision_never_sees_it`) |
 | Service exposure | Operational endpoints leaking | `/__inspect`, `/__cache`, and the deploy control API are behind policies or loopback-only |
 | Supply chain | A compromised dependency | `cargo deny` in the gate (licenses, bans, advisories, sources); SBOM and inventory from `rustnative compliance` |
-| Observability | Secrets in logs and traces | `Secret<T>` never prints or serializes; spans carry paths, not query strings |
+| Observability | Secrets in logs and traces | `Secret<T>` never prints or serializes; spans carry routes, not paths or query strings, and only listed attributes |

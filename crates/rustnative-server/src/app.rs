@@ -15,6 +15,7 @@ use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, header};
 use http_body_util::{BodyExt, Limited};
 use rustnative_core::Route;
+use rustnative_core::panic::{catch_async, is_cancellation, panic_message};
 
 use crate::body::{Body, into_body};
 use crate::handler::{Guarded, MethodRouter};
@@ -58,7 +59,7 @@ pub struct RouteInfo {
 
 /// A server application; see the crate documentation.
 pub struct ServerApp {
-    routes: Vec<(Route, String, MethodRouter<Guarded>)>,
+    routes: Vec<(Route, Arc<str>, MethodRouter<Guarded>)>,
     state: TypeMap,
     security: Security,
     prefix: String,
@@ -194,7 +195,7 @@ impl ServerApp {
     pub fn route(mut self, pattern: &str, router: MethodRouter<Guarded>) -> Self {
         let route = Route::parse(pattern)
             .unwrap_or_else(|error| panic!("route pattern {pattern:?}: {error}"));
-        self.routes.push((route, pattern.to_owned(), router));
+        self.routes.push((route, pattern.into(), router));
         self
     }
 
@@ -286,7 +287,7 @@ impl ServerApp {
         self.routes
             .iter()
             .map(|(_, pattern, router)| RouteInfo {
-                pattern: pattern.clone(),
+                pattern: pattern.to_string(),
                 methods: router.methods().into_iter().cloned().collect(),
                 access: router.access,
             })
@@ -422,15 +423,20 @@ impl AppService {
             return self.answer(request, client).await;
         }
         let service = self.clone();
-        let task = tokio::spawn(async move { service.answer(request, client).await });
+        let task = tokio::spawn(catch_async(async move { service.answer(request, client).await }));
         let abort = task.abort_handle();
         let joined = match deadline {
             Some(deadline) => tokio::time::timeout(deadline, task).await.ok(),
             None => Some(task.await),
         };
         let mut response = match joined {
-            Some(Ok(response)) => return response,
-            Some(Err(_)) => ServerError::internal("the handler panicked").render(false),
+            Some(Ok(Ok(response))) => return response,
+            // Its offloaded work was dropped: cancelled, as below.
+            Some(Ok(Err(payload))) if is_cancellation(&*payload) => {
+                ServerError::new(StatusCode::SERVICE_UNAVAILABLE, panic_message(&*payload))
+                    .render(false)
+            }
+            Some(_) => ServerError::internal("the handler panicked").render(false),
             None => {
                 abort.abort();
                 ServerError::new(StatusCode::SERVICE_UNAVAILABLE, "The request took too long")
@@ -516,13 +522,16 @@ impl AppService {
             }
         }
 
-        let Some((params, order, router)) = app.routes.iter().find_map(|(route, _, router)| {
-            Some((
-                route.matches(&path)?,
-                route.parameter_names().into_iter().map(str::to_owned).collect(),
-                router,
-            ))
-        }) else {
+        let Some((params, order, pattern, router)) =
+            app.routes.iter().find_map(|(route, pattern, router)| {
+                Some((
+                    route.matches(&path)?,
+                    route.parameter_names().into_iter().map(str::to_owned).collect(),
+                    pattern,
+                    router,
+                ))
+            })
+        else {
             return fail(ServerError::not_found());
         };
         let Some(handler) = router.handler(&parts.method) else {
@@ -540,6 +549,7 @@ impl AppService {
         let mut context = RequestContext {
             method: parts.method.clone(),
             path,
+            route: Arc::clone(pattern),
             query: parts.uri.query().unwrap_or_default().to_owned(),
             headers: parts.headers,
             body,
@@ -673,6 +683,7 @@ impl AppService {
         let after_context = RequestContext {
             method: context.method.clone(),
             path: context.path.clone(),
+            route: Arc::clone(&context.route),
             query: context.query.clone(),
             headers: context.headers.clone(),
             body: Bytes::new(),
@@ -840,7 +851,7 @@ impl AppService {
             let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else { continue };
             let service = self.clone();
             let mut stop = stop.clone();
-            connections.spawn(async move {
+            connections.spawn(catch_async(async move {
                 let _slot = slot;
                 let deadline = service.0.app.security.body_timeout;
                 let header_timeout = service.0.app.security.header_timeout;
@@ -904,7 +915,7 @@ impl AppService {
                         let _ = connection.await;
                     }
                 }
-            });
+            }));
         };
         drop(listener);
         #[expect(

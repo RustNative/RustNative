@@ -167,7 +167,28 @@ impl ExecutorHandle for TokioHandle {
     }
 }
 
+/// Ends its runtime without waiting for it. A `Runtime` that is merely
+/// dropped waits for its threads, and panics where a thread may not block:
+/// in an async task, and so on its own workers. Whoever has the last clone
+/// of a [`TokioExecutor`] cannot be expected to know that (U48).
+#[cfg(feature = "threads")]
+struct RuntimeOwner(Option<tokio::runtime::Runtime>);
+
+#[cfg(feature = "threads")]
+impl Drop for RuntimeOwner {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 /// The default [`Executor`], backed by a Tokio multi-thread runtime.
+///
+/// The last clone may be dropped on any thread, in async code too. That ends
+/// the runtime without waiting: its tasks are dropped where they next wait,
+/// synchronous work not yet started never starts, and work that has started
+/// runs on by itself to its end, or the process's.
 ///
 /// It exists with the `threads` feature (on by default); a build for a host
 /// without threads — a browser, a WASI sandbox — turns the feature off and
@@ -175,7 +196,9 @@ impl ExecutorHandle for TokioHandle {
 #[cfg(feature = "threads")]
 #[derive(Clone)]
 pub struct TokioExecutor {
-    runtime: Arc<tokio::runtime::Runtime>,
+    runtime: tokio::runtime::Handle,
+    /// Held by every clone, and by nothing that runs on the runtime.
+    _owner: Arc<RuntimeOwner>,
     /// Places for synchronous work running at once ([`Executor::spawn_blocking`]).
     computing: Arc<tokio::sync::Semaphore>,
 }
@@ -211,7 +234,8 @@ impl TokioExecutor {
     /// # Panics
     ///
     /// Panics if the underlying Tokio runtime fails to start (for example,
-    /// if the process cannot spawn threads), matching this crate's existing
+    /// if the process cannot spawn threads, or cannot have an I/O driver
+    /// where the program uses Tokio's `net`), matching this crate's existing
     /// policy of treating executor startup failure as unrecoverable rather
     /// than something every `Scheduler::new()` call site should have to
     /// handle.
@@ -224,11 +248,15 @@ impl TokioExecutor {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(worker_threads.max(1))
             .thread_name("rustnative-async")
-            .enable_time()
+            // The timer, and I/O where the program has it: a task may use a
+            // client over Tokio's sockets (`tokio/net`), which panics on a
+            // runtime without the driver (U48).
+            .enable_all()
             .build()
             .expect("failed to start a dedicated framework async runtime");
         Self {
-            runtime: Arc::new(runtime),
+            runtime: runtime.handle().clone(),
+            _owner: Arc::new(RuntimeOwner(Some(runtime))),
             computing: Arc::new(tokio::sync::Semaphore::new(computing_places())),
         }
     }
@@ -243,14 +271,6 @@ impl TokioExecutor {
     pub fn shared() -> Arc<Self> {
         static SHARED: OnceLock<Arc<TokioExecutor>> = OnceLock::new();
         Arc::clone(SHARED.get_or_init(|| Arc::new(Self::dedicated(2))))
-    }
-
-    /// Grants access to the underlying `tokio::runtime::Runtime`. Used by
-    /// this crate's synchronous test helper (`block_on_for_test`) to drive
-    /// an `async fn` from a non-`async` `#[test]` function.
-    #[cfg(test)]
-    pub(super) fn runtime(&self) -> &tokio::runtime::Runtime {
-        &self.runtime
     }
 }
 
@@ -282,8 +302,8 @@ impl Executor for TokioExecutor {
         // goes into the work itself, so it is held until the work ends,
         // even when the handle is aborted meanwhile.
         // The runtime is reached through the task's own context, not
-        // captured: a task holding the last `Arc` of its runtime would drop
-        // the runtime on one of its own workers.
+        // captured: a task holding the last clone of its executor would
+        // keep the runtime alive for itself.
         let computing = Arc::clone(&self.computing);
         let join_handle = self.runtime.spawn(async move {
             let Ok(place) = computing.acquire_owned().await else { return };
@@ -580,6 +600,7 @@ mod tests {
     /// through this instead of sleeping a fixed interval and hoping. The
     /// deadline is long enough that only a real hang reaches it, and the
     /// poll interval is short enough that a passing test costs milliseconds.
+    #[cfg(feature = "threads")]
     fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
@@ -594,6 +615,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
+    #[cfg(feature = "threads")]
     #[test]
     fn dedicated_executor_is_independent_of_the_shared_one() {
         let dedicated = TokioExecutor::dedicated(1);
@@ -609,6 +631,38 @@ mod tests {
         assert!(ran.load(AtomicOrdering::SeqCst));
     }
 
+    // U48 re-review R2: whoever has the last clone, on whatever thread.
+    #[cfg(feature = "threads")]
+    #[tokio::test]
+    async fn the_last_clone_of_an_executor_may_be_dropped_in_async_code() {
+        // Here, in a task of another runtime, with work of both kinds left.
+        let executor = TokioExecutor::dedicated(1);
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let _work = executor.spawn_blocking(Box::new(move || {
+            blocked.recv().ok();
+        }));
+        let task = executor.spawn(Box::pin(std::future::pending()));
+        drop(executor);
+        assert!(wait_until(|| task.is_finished()), "its tasks are dropped");
+        drop(release);
+
+        // On the runtime's own worker.
+        let executor = TokioExecutor::dedicated(1);
+        let last = executor.clone();
+        let (go, gone) = tokio::sync::oneshot::channel();
+        let (say, dropped) = std::sync::mpsc::channel();
+        let _task = executor.spawn(Box::pin(async move {
+            gone.await.ok();
+            drop(last);
+            say.send(()).ok();
+        }));
+        drop(executor);
+        go.send(()).ok();
+        let dropped = dropped.recv_timeout(Duration::from_secs(10));
+        assert_eq!(dropped, Ok(()), "the worker went on after the drop");
+    }
+
+    #[cfg(feature = "threads")]
     #[test]
     fn abort_prevents_further_progress_of_a_pending_task() {
         let executor = TokioExecutor::dedicated(1);
@@ -745,6 +799,7 @@ mod tests {
 
     // M4: blocking work runs at most `computing_places()` at a time, the
     // rest waiting for a place, and every piece still runs.
+    #[cfg(feature = "threads")]
     #[test]
     fn blocking_work_is_bounded_to_the_computing_places() {
         let executor = TokioExecutor::dedicated(2);
@@ -769,6 +824,7 @@ mod tests {
 
     // R7: a piece of blocking work that waits for a second piece it started
     // finishes on any machine: there are always at least two places.
+    #[cfg(feature = "threads")]
     #[test]
     fn blocking_work_waiting_for_one_more_piece_finishes() {
         let executor = Arc::new(TokioExecutor::dedicated(2));

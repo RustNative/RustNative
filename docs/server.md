@@ -164,6 +164,20 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
 - **Health and metrics.** `/healthz`, `/readyz` (with `readiness` checks),
   and `/metrics` in Prometheus text. The `health` and `metrics` features
   control them.
+- **Traces and logs.** `rustnative_observe::server::middleware` makes each
+  request a span. Give its tracer `Telemetry::granted()`: the default waits
+  for a person's consent and writes nothing, to standard output either
+  (`docs/observability.md`).
+
+  ```rust
+  let tracer = Tracer::new("notes", &Telemetry::granted(), vec![Box::new(StdoutExporter)]);
+  let (before, after) = middleware(tracer, Caller::Untrusted);
+  let app = ServerApp::new().before(before).after(after);
+  ```
+
+  For a collector, use `OtlpExporter` on `TokioExecutor::shared()` with an
+  `HttpService` over your own client; hyper's and reqwest's sockets work
+  there. Its documentation has an example. Call `flush(limit)` on shutdown.
 - **Report** (`C40`). `ServerApp::report()` lists what was configured and
   why. The notes server prints it at start.
 

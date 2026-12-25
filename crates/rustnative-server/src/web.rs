@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bytes::Bytes;
 use http::{HeaderValue, StatusCode, header};
 use rustnative_core::Services;
+use rustnative_core::panic::catch;
 use rustnative_web::page::{self, PageContext, Shell, Strategy};
 use rustnative_web::{ClientModule, Page, RequestInfo};
 
@@ -436,13 +437,14 @@ pub(crate) async fn render_pending(
         *head.status_mut() = status;
         html_headers(&mut head, keep);
         let (response, chunks) = crate::body::streamed(head);
-        tokio::task::spawn_blocking(move || {
+        let render = move || {
             let rendered = page::render_streamed(page, &cx, shell.as_deref(), &mut |chunk| {
                 // A client that left stops the render (`L9-F8`).
                 chunks.send(chunk)
             });
             web.remember(&rendered.modules);
-        });
+        };
+        tokio::task::spawn_blocking(move || catch(false, render));
         return response;
     }
     let rendered = blocking(move || page::render(page, &cx)).await;
@@ -470,7 +472,11 @@ fn threaded() -> bool {
 /// Runs `work` off the runtime's threads when there are others, in place
 /// when there are not; `None` when it panicked on another thread.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    if threaded() { tokio::task::spawn_blocking(work).await.ok() } else { Some(work()) }
+    if threaded() {
+        tokio::task::spawn_blocking(move || catch(false, work)).await.ok()?.ok()
+    } else {
+        Some(work())
+    }
 }
 
 fn html_headers(response: &mut Response, keep: bool) {

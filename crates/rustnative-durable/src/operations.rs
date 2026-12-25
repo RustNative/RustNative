@@ -19,7 +19,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use futures_util::FutureExt;
+use crate::supervise::unwound;
+use rustnative_core::panic::catch_async;
 use rustnative_core::{HttpRequest, HttpService, Method};
 use rustnative_server::auth::Principal;
 use rustnative_server::handler::{Guarded, MethodRouter};
@@ -173,13 +174,15 @@ impl Operations {
         let future = work(reporter);
         let (finished, ending) = (Arc::clone(&state), Arc::clone(&ended));
         let task = tokio::spawn(async move {
-            let outcome = std::panic::AssertUnwindSafe(future).catch_unwind().await;
+            let outcome = catch_async(future).await;
             let mut state = finished.lock().unwrap_or_else(PoisonError::into_inner);
             if !state.is_finished() {
                 *state = match outcome {
                     Ok(Ok(result)) => RemoteState::Succeeded { result },
                     Ok(Err(error)) => RemoteState::Failed { error },
-                    Err(_) => RemoteState::Failed { error: "the operation panicked".into() },
+                    Err(payload) => {
+                        RemoteState::Failed { error: unwound(&*payload, "the operation panicked") }
+                    }
                 };
             }
             ending.store(now_ms(), Ordering::SeqCst);

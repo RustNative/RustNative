@@ -958,14 +958,16 @@ impl Scheduler {
     }
 }
 
-/// Drives `future` to completion on the shared runtime from a synchronous
-/// context. `pub(crate)` — used only by this crate's own tests to call into
-/// `async fn`-based service implementations from non-`async` `#[test]`
-/// functions. Zero hand-rolled `unsafe`: `tokio::runtime::Runtime` owns a
-/// sound, audited waker implementation internally.
+/// Drives `future` to completion on a runtime of its own from a synchronous
+/// context, with or without the `threads` feature. `pub(crate)` — used only
+/// by this crate's own tests to call into `async fn`-based service
+/// implementations from non-`async` `#[test]` functions. Zero hand-rolled
+/// `unsafe`: `tokio::runtime::Runtime` owns a sound, audited waker
+/// implementation internally.
 #[cfg(test)]
 pub(crate) fn block_on_for_test<F: Future>(future: F) -> F::Output {
-    TokioExecutor::shared().runtime().block_on(future)
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+    runtime.expect("a runtime for a test").block_on(future)
 }
 
 #[cfg(test)]
@@ -1131,6 +1133,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "threads")]
     #[test]
     fn task_scope_removes_completed_tasks_from_its_registry() {
         let scheduler = Scheduler::new();
@@ -1164,6 +1167,7 @@ mod tests {
     /// between constructing the application and starting the message loop
     /// grew wide enough for the task to land inside it, and the result was
     /// never collected.
+    #[cfg(feature = "threads")]
     #[test]
     fn a_waker_installed_after_a_task_already_completed_still_fires() {
         let scheduler = Scheduler::new();
@@ -1226,6 +1230,7 @@ mod tests {
     /// The assertion is about the *registry*, not about memory: a bounded
     /// registry is the property that makes the retention bounded, and it is
     /// the one that can be checked deterministically.
+    #[cfg(feature = "threads")]
     #[test]
     fn a_long_lived_scope_does_not_accumulate_handles_across_many_task_generations() {
         const GENERATIONS: usize = 40;
@@ -1284,6 +1289,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "threads")]
     #[test]
     fn dropping_a_task_scope_cancels_every_owned_task() {
         let scheduler = Scheduler::new();
@@ -1308,6 +1314,7 @@ mod tests {
     /// standards audit's P1.5 finding: spawn many short tasks and cancel
     /// roughly half of them essentially concurrently with their completion,
     /// then assert that not one cancelled task's result was ever delivered.
+    #[cfg(feature = "threads")]
     #[test]
     fn cancelled_tasks_never_deliver_a_result_even_under_concurrent_completion() {
         let scheduler = Scheduler::new();
@@ -1438,6 +1445,7 @@ mod tests {
     // not timed: the blocking work waits for a gate only the timer's task
     // opens, so if the work held the workers the timer could never fire and
     // nothing would finish; the watchdog turns that deadlock into a failure.
+    #[cfg(feature = "threads")]
     #[test]
     fn blocking_work_leaves_the_async_workers_to_timers() {
         type Gate = Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;

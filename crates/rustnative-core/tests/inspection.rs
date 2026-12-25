@@ -3,6 +3,7 @@
 //! explanations, tracing with render-or-skip reasons, history, recording
 //! and replay, the overlay, and the transport.
 
+#![cfg(feature = "markup")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

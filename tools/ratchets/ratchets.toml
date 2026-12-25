@@ -179,11 +179,11 @@ let_ignore = 0
 unsafe = 0
 allow = 0
 allow_bare = 0
-expect_attr = 3
+expect_attr = 1
 unwrap = 0
 expect = 0
 panic = 0
-let_ignore = 7
+let_ignore = 4
 
 [crates."rustnative-server"]
 unsafe = 12

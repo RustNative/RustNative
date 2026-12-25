@@ -51,7 +51,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use futures_util::FutureExt;
+use crate::supervise::unwound;
+use rustnative_core::panic::catch_async;
 use rustnative_server::db::{Db, DbError, add_missing_columns};
 use rustnative_server::jobs::{Jobs, heartbeat};
 use serde::Serialize;
@@ -316,11 +317,11 @@ impl WorkflowContext {
         if entry.is_some() {
             return Ok(());
         }
-        let undone = std::panic::AssertUnwindSafe(undo()).catch_unwind().await;
+        let undone = catch_async(undo()).await;
         let failure = match undone {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some(error),
-            Err(_) => Some("it panicked".to_owned()),
+            Err(payload) => Some(unwound(&*payload, "it panicked")),
         };
         if let Some(error) = failure {
             return Err(WorkflowError::Failed(format!("`{name}`: {error}")));
@@ -769,7 +770,7 @@ impl LocalEngine {
             })
             .map_err(DbError::from)
         };
-        let run = std::panic::AssertUnwindSafe(workflow(context, input)).catch_unwind();
+        let run = catch_async(workflow(context, input));
         let ended = heartbeat(run, self.lease, renew).await;
         let retry = as_i64(self.now().saturating_add(ms(Jobs::backoff(attempt))));
         // The lease could not be renewed in time: the run was stopped, and

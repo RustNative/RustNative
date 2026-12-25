@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use rustnative_core::panic::catch_async;
 use rustnative_core::wire::{WireKeys, WireNode};
 use rustnative_core::{Component, ComponentTree, Event, Node};
 use serde::{Deserialize, Serialize};
@@ -420,7 +421,7 @@ impl<A: LiveApp> LiveServer<A> {
                 let accept = derive_accept_key(key.as_bytes());
                 let upgrading = hyper::upgrade::on(&mut request);
                 let server = Arc::clone(&server);
-                tokio::spawn(async move {
+                tokio::spawn(catch_async(async move {
                     if let Ok(upgraded) = upgrading.await {
                         let io = hyper_util::rt::TokioIo::new(upgraded);
                         let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
@@ -431,7 +432,7 @@ impl<A: LiveApp> LiveServer<A> {
                         .await;
                         server.accept_from(socket, client).await;
                     }
-                });
+                }));
                 let mut response = refuse(101);
                 let headers = response.headers_mut();
                 headers.insert(http::header::CONNECTION, http::HeaderValue::from_static("upgrade"));
@@ -1121,7 +1122,7 @@ impl<A: LiveApp> LiveServer<A> {
 
         while let Ok((stream, peer)) = crate::listen::accept(&listener).await {
             let server = Arc::clone(&self);
-            tokio::spawn(async move {
+            tokio::spawn(catch_async(async move {
                 #[allow(
                     clippy::result_large_err,
                     reason = "the handshake callback's signature is tungstenite's"
@@ -1144,7 +1145,7 @@ impl<A: LiveApp> LiveServer<A> {
                 if let Ok(Ok(socket)) = tokio::time::timeout(HELLO_TIMEOUT, handshake).await {
                     server.accept_from(socket, Some(peer.ip())).await;
                 }
-            });
+            }));
         }
     }
 
@@ -1427,7 +1428,7 @@ impl LiveClient {
             changed: watch::channel(0).0,
             sequence: AtomicU64::new(0),
         });
-        tokio::spawn(Self::maintain(Arc::clone(&inner), url.to_owned(), receiver));
+        tokio::spawn(catch_async(Self::maintain(Arc::clone(&inner), url.to_owned(), receiver)));
         Self { inner }
     }
 

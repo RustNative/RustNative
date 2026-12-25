@@ -236,6 +236,19 @@
 //!   `family: "\"A, B\"".into()` instead of `family: "A, B".into()`, or
 //!   build it with `rustnative_style::family::FontFamily::Named("A, B".into()).css()`.
 //!
+//! # Migration notes (2026-12, `U48`)
+//!
+//! - **`TokioExecutor` runs Tokio's I/O driver** as well as its timer when
+//!   anything in the program turns on Tokio's `net` feature. A task on it
+//!   can then use Tokio's sockets, which panicked there before. Without
+//!   `net` nothing changes.
+//! - **Dropping the last clone of a `TokioExecutor`** no longer waits, and no
+//!   longer panics in async code. When the drop returns, synchronous work
+//!   that has started and async tasks may still be running, and hold what
+//!   they hold (a file, a database). Work that must be over first signals
+//!   its own end, through a channel for example:
+//!   `ExecutorHandle::is_finished` after the drop does not prove it.
+//!
 //! # Documentation coverage
 //!
 //! Every public item — including individual struct fields and enum

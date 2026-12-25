@@ -1078,10 +1078,10 @@ held. Copy what is needed, release the guard, then call. A temporary in an
 `if let Some(f) = mutex.lock().clone() { f() }` calls `f` *under* the lock.
 Bind the value with `let` first.
 - *Why:* the core scheduler invokes the host's waker in exactly that form
-  (`scheduler/mod.rs` and `supervise.rs`), and the tracer calls the
+  (`scheduler/mod.rs` and `supervise.rs`), and the tracer called the
   exporter from `Drop` while holding the span record's lock
-  (`rustnative-observe/src/trace.rs`) (F-30). A waker or exporter that
-  takes the same lock deadlocks.
+  (`rustnative-observe/src/trace.rs`, fixed in U48) (F-30). A waker or
+  exporter that takes the same lock deadlocks.
 - *Enforcement:* E2, `clippy::significant_drop_in_scrutinee` at deny
   (6 sites) **[Owed]**.
 
@@ -1979,7 +1979,7 @@ and the inspection start-up.
 
 **OBS-2 — Spans and metrics follow the conventions.** Names and attributes
 follow `rustnative_observe::conventions` (OpenTelemetry semantic
-conventions). Spans carry paths, not query strings.
+conventions). Spans carry routes, not paths, URLs, or query strings.
 - *Enforcement:* E3, `rustnative-observe/tests/observe.rs` **[Partial]**.
 
 **OBS-3 — Every backend answers the inspection protocol.** The tree, the

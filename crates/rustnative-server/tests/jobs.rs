@@ -10,10 +10,17 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use rustnative_core::panic::is_cancelling;
+use rustnative_core::{
+    Background, Component, ComponentContext, ComponentTree, Event, HostExecutor, HostWake,
+    ManualClock, Node, Offloaded, Resumed, Scheduler, Services, Theme,
+};
 use rustnative_server::db::Db;
 use rustnative_server::jobs::{Job, JobContext, Jobs, Schedule};
 use serde::{Deserialize, Serialize};
@@ -99,6 +106,104 @@ async fn a_panicking_job_does_not_stop_the_worker() {
     let panicked = jobs.inspect().unwrap().into_iter().find(|job| job.kind == "panics").unwrap();
     assert_eq!((panicked.status.as_str(), panicked.attempts), ("queued", 1), "retried later");
     assert!(panicked.last_error.unwrap().contains("panicked"));
+}
+
+/// Hands out its tree's background work.
+struct Lender(Rc<RefCell<Option<Background>>>);
+
+impl Component for Lender {
+    type Props = ();
+    type Message = ();
+
+    fn new((): ()) -> Self {
+        Self(Rc::default())
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("root", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        *self.0.borrow_mut() = Some(context.background());
+        self.view()
+    }
+}
+
+/// Work given to an executor that has been shut down.
+fn dropped_work() -> Offloaded<u8> {
+    let host = Arc::new(HostExecutor::new(Arc::new(ManualClock::new())));
+    let wake = HostWake::new(|| {}, || Resumed::Queued);
+    let lent = Rc::default();
+    let _tree = ComponentTree::with_scheduler(
+        Lender(Rc::clone(&lent)),
+        Services::default(),
+        Theme::default(),
+        Scheduler::with_host(host.clone(), wake),
+    );
+    let background = lent.borrow_mut().take().unwrap();
+    host.shutdown();
+    background.compute(|| 1)
+}
+
+/// Its first attempt awaits work that was dropped.
+#[derive(Serialize, Deserialize)]
+struct Offloads;
+
+#[async_trait::async_trait]
+impl Job for Offloads {
+    const KIND: &'static str = "offloads";
+    async fn run(&self, context: &JobContext) -> Result<(), String> {
+        if context.attempt == 1 {
+            dropped_work().await;
+        }
+        Ok(())
+    }
+}
+
+// U48, with U35's T7: dropped offloaded work cancels the job. As after a lost
+// lease, nothing is recorded, and it runs again when its lease expires.
+#[tokio::test]
+async fn a_job_whose_offloaded_work_was_dropped_runs_again_and_did_not_panic() {
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("jobs-cancelled", 2).unwrap();
+    let jobs = Jobs::new(db).unwrap().with_clock(clock.clone()).register::<Offloads>();
+    jobs.enqueue(&Offloads, None).unwrap();
+    jobs.work_until_idle().await.unwrap();
+    let job = jobs.inspect().unwrap().remove(0);
+    assert_eq!((&*job.status, job.attempts, job.last_error), ("running", 1, None));
+    clock.fetch_add(61, Ordering::SeqCst);
+    jobs.work_until_idle().await.unwrap();
+    let job = jobs.inspect().unwrap().remove(0);
+    assert_eq!((&*job.status, job.attempts, job.last_error), ("done", 2, None));
+}
+
+/// Notes what a destructor reads while its thread unwinds.
+struct Look<'a>(&'a Mutex<Option<bool>>);
+
+impl Drop for Look<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = Some(is_cancelling());
+    }
+}
+
+// U48: the queue ends the cancellation, so the next panic on the worker's
+// thread is one, caught by whomever.
+#[tokio::test]
+async fn a_panic_after_a_cancelled_job_is_still_a_panic() {
+    let db = Db::memory("jobs-cancelled-then-panic", 2).unwrap();
+    let jobs = Jobs::new(db).unwrap().register::<Offloads>();
+    jobs.enqueue(&Offloads, None).unwrap();
+    jobs.work_until_idle().await.unwrap();
+    let seen = Mutex::new(None);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _look = Look(&seen);
+        panic!("a mistake");
+    }))
+    .unwrap_err();
+    assert_eq!(*seen.lock().unwrap(), Some(false), "the panic read as a cancellation");
 }
 
 /// 2026-11-01 00:00:00 UTC, a Sunday.

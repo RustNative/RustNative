@@ -43,7 +43,6 @@
 //! would stall every timer and request sharing that worker (L3-F23).
 
 use std::future::Future;
-use std::panic::resume_unwind;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -53,7 +52,7 @@ use std::time::Duration;
 
 use super::lock::{Lock, call_out};
 use super::{ExecutorHandle, LocalExecutor, Scheduler, TaskHandle, TaskId, TaskScope};
-use crate::panic::WorkDropped;
+use crate::panic::{WorkDropped, resume};
 
 /// How many items of one [`TaskScope::collect`] may wait undelivered before
 /// the stream is no longer pulled (L3-F24).
@@ -262,7 +261,7 @@ impl TaskScope {
                         // cancellation, never restarted: it goes on to the
                         // task's own catch, which settles it quietly.
                         if policy == SupervisionPolicy::Escalate || payload.is::<WorkDropped>() {
-                            resume_unwind(payload);
+                            resume(payload);
                         }
                         match policy.restart_delay(attempt) {
                             Some(delay) => scheduler.sleep(delay).await,
@@ -490,7 +489,7 @@ impl<T> Future for Offloaded<T> {
             Some(Ok(value)) => return Poll::Ready(value),
             Some(Err(payload)) => {
                 drop(slot);
-                resume_unwind(payload);
+                resume(payload);
             }
             None => {}
         }
@@ -525,8 +524,11 @@ impl<F: Future<Output = ()>> Future for EndOnDropped<F> {
         let future = self.0.as_mut();
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || future.poll(cx))) {
             Ok(poll) => poll,
-            Err(payload) if payload.is::<WorkDropped>() => Poll::Ready(()),
-            Err(payload) => resume_unwind(payload),
+            Err(payload) if payload.is::<WorkDropped>() => {
+                crate::panic::cancelled();
+                Poll::Ready(())
+            }
+            Err(payload) => resume(payload),
         }
     }
 }

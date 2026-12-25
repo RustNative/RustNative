@@ -76,7 +76,10 @@ fuzz_target!(|data: &[u8]| {
         }
         _ => {
             if let Some(context) = SpanContext::from_traceparent(&text) {
-                assert_eq!(SpanContext::from_traceparent(&context.traceparent()), Some(context));
+                // What is sent on is what was read: the same ids and flag.
+                let sent = context.traceparent();
+                assert!(text.trim().get(2..).is_some_and(|rest| rest.starts_with(&sent[2..53])));
+                assert_eq!(SpanContext::from_traceparent(&sent), Some(context));
             }
         }
     }

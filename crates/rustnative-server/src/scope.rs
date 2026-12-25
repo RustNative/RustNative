@@ -6,6 +6,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use rustnative_core::panic::catch_async;
 use tokio::task::AbortHandle;
 
 /// A request's task scope; cloning shares it.
@@ -21,7 +22,7 @@ impl RequestScope {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let handle = tokio::spawn(work).abort_handle();
+        let handle = tokio::spawn(catch_async(work)).abort_handle();
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner).push(handle);
     }
 

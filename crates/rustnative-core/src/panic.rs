@@ -38,7 +38,7 @@
 
 use std::cell::Cell;
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use crate::identity::WindowId;
 
@@ -51,6 +51,9 @@ thread_local! {
     /// The innermost host callback this thread is running ([`guarded`]),
     /// and whether it contains a panic.
     static ENTRY: Cell<Option<(&'static str, bool)>> = const { Cell::new(None) };
+    /// Whether the unwind on this thread is a [`WorkDropped`]'s
+    /// ([`is_cancelling`]).
+    static CANCELLING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Runs `f`, catching a panic it raises.
@@ -74,6 +77,24 @@ pub fn catch<R>(contains: bool, f: impl FnOnce() -> R) -> std::thread::Result<R>
     catch_as(contains, false, f)
 }
 
+/// [`catch`] around each poll of `work`: for whoever runs a future and
+/// carries on after its panic (a job queue, a server's request). It leaves
+/// [`is_contained`] as it is, so a panic is reported as it would be under a
+/// catch of the runtime's.
+///
+/// # Errors
+///
+/// The panic's payload, when `work` panicked; [`is_cancellation`] tells
+/// dropped offloaded work from a panic.
+pub async fn catch_async<F: Future>(work: F) -> std::thread::Result<F::Output> {
+    let mut work = std::pin::pin!(work);
+    std::future::poll_fn(|context| match catch(false, || work.as_mut().poll(context)) {
+        Ok(poll) => poll.map(Ok),
+        Err(payload) => std::task::Poll::Ready(Err(payload)),
+    })
+    .await
+}
+
 /// [`catch`], with this catch's own report mode: a catch nested in a task's
 /// poll (a boundary, a host callback) owns the report of a panic it
 /// catches, so it is never left waiting for a delivery that will not come.
@@ -82,7 +103,10 @@ fn catch_as<R>(contains: bool, deferred: bool, f: impl FnOnce() -> R) -> std::th
     if contains {
         CONTAINING.with(|depth| depth.set(depth.get() + 1));
     }
+    let cancelling = CANCELLING.with(|cancelling| cancelling.replace(false));
     let outcome = catch_unwind(AssertUnwindSafe(f));
+    // Still so only if this ran in a destructor of that same unwind.
+    CANCELLING.with(|current| current.set(cancelling && std::thread::panicking()));
     if contains {
         CONTAINING.with(|depth| depth.set(depth.get() - 1));
     }
@@ -173,6 +197,38 @@ pub(crate) struct WorkDropped;
 impl WorkDropped {
     pub(crate) const MESSAGE: &'static str =
         "offloaded work was dropped before it ran to completion";
+}
+
+/// Unwinds with a `payload` that was caught, saying whether it is a
+/// cancellation ([`is_cancelling`]).
+pub(crate) fn resume(payload: Box<dyn std::any::Any + Send>) -> ! {
+    CANCELLING.with(|cancelling| cancelling.set(payload.is::<WorkDropped>()));
+    resume_unwind(payload)
+}
+
+/// The cancellation this thread unwound with was caught, by something other
+/// than [`catch`].
+pub(crate) fn cancelled() {
+    CANCELLING.with(|cancelling| cancelling.set(false));
+}
+
+/// Whether this thread unwinds because offloaded work was dropped before it
+/// ran to completion ([`Offloaded`](crate::scheduler::Offloaded)): a
+/// cancellation, which a destructor that reports panics leaves out.
+///
+/// It is reliable where [`catch`] or [`catch_async`] ends the unwind. After
+/// anything else took one (`std::panic::catch_unwind`, a bare Tokio task), a
+/// panic outside every [`catch`] on that thread reads as a cancellation too.
+#[must_use]
+pub fn is_cancelling() -> bool {
+    std::thread::panicking() && CANCELLING.with(Cell::get)
+}
+
+/// Whether a caught `payload` is [`is_cancelling`]'s cancellation, not a
+/// panic.
+#[must_use]
+pub fn is_cancellation(payload: &(dyn std::any::Any + Send)) -> bool {
+    payload.is::<WorkDropped>()
 }
 
 /// The host callback a panic raised on this thread now escapes from, when
@@ -336,6 +392,31 @@ mod tests {
     #[test]
     fn close_window_terminates_when_the_primary_window_panics() {
         assert_eq!(PanicPolicy::CloseWindow.resolve(&report(), true), PanicAction::Terminate);
+    }
+
+    // U48: a destructor can tell dropped offloaded work from a panic.
+    #[test]
+    fn an_unwind_reads_as_a_cancellation_only_while_it_is_one() {
+        struct Look<'a>(&'a Cell<Option<bool>>);
+        impl Drop for Look<'_> {
+            fn drop(&mut self) {
+                // Nor does a catch in a destructor change what it reads.
+                assert!(catch(true, is_cancelling).is_ok());
+                self.0.set(Some(is_cancelling()));
+            }
+        }
+        let read = |unwind: fn()| {
+            let seen = Cell::new(None);
+            let caught = catch(true, || {
+                let _look = Look(&seen);
+                unwind();
+            });
+            assert!(caught.is_err());
+            seen.get()
+        };
+        assert_eq!(read(|| resume(Box::new(WorkDropped))), Some(true));
+        assert_eq!(read(|| panic!("a mistake")), Some(false), "a panic after a cancellation");
+        assert!(!is_cancelling());
     }
 
     // U07 re-review 2, finding 2 (N2): a host callback's own decision

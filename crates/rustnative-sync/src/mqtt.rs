@@ -60,6 +60,7 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use rustnative_core::panic::catch_async;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
@@ -804,7 +805,7 @@ impl MqttServer {
         loop {
             let (stream, _) = crate::listen::accept(&listener).await?;
             let server = self.clone();
-            tokio::spawn(async move { server.serve_stream(stream).await });
+            tokio::spawn(catch_async(async move { server.serve_stream(stream).await }));
         }
     }
 
@@ -875,7 +876,7 @@ impl MqttServer {
         // `select!` would lose the bytes it had consumed.
         let (packets_in, mut packets) = mpsc::channel(1);
         let max_packet_size = self.limits.max_packet_size;
-        let reading = tokio::spawn(async move {
+        let reading = tokio::spawn(catch_async(async move {
             while let Ok(Ok(packet)) =
                 tokio::time::timeout(idle, Packet::read_limited(&mut reader, max_packet_size)).await
             {
@@ -883,7 +884,7 @@ impl MqttServer {
                     break;
                 }
             }
-        });
+        }));
         let mut next_id: u16 = 0;
         // Unacknowledged deliveries by packet id, with their send order.
         let mut inflight: BTreeMap<u16, (u64, BusMessage)> = BTreeMap::new();
@@ -1061,8 +1062,8 @@ pub struct MqttClient {
     /// 1 024 messages; when full, the client stops reading).
     pub incoming: mpsc::Receiver<BusMessage>,
     ids: Arc<PacketIds>,
-    reader: tokio::task::JoinHandle<()>,
-    pinger: tokio::task::JoinHandle<()>,
+    reader: tokio::task::JoinHandle<std::thread::Result<()>>,
+    pinger: tokio::task::JoinHandle<std::thread::Result<()>>,
 }
 
 impl MqttClient {
@@ -1113,7 +1114,7 @@ impl MqttClient {
         let (deliver, incoming) = mpsc::channel(CLIENT_INCOMING);
         let responder = Arc::clone(&writer);
         let acknowledged = Arc::clone(&ids);
-        let reader = tokio::spawn(async move {
+        let reader = tokio::spawn(catch_async(async move {
             let mut seen_exactly_once = BTreeSet::new();
             while let Ok(packet) = Packet::read(&mut reader).await {
                 let reply = match packet {
@@ -1174,9 +1175,9 @@ impl MqttClient {
                     }
                 }
             }
-        });
+        }));
         let pinging = Arc::clone(&writer);
-        let pinger = tokio::spawn(async move {
+        let pinger = tokio::spawn(catch_async(async move {
             let every = Duration::from_secs(u64::from(CLIENT_KEEP_ALIVE / 2));
             loop {
                 tokio::time::sleep(every).await;
@@ -1185,7 +1186,7 @@ impl MqttClient {
                     break;
                 }
             }
-        });
+        }));
         Ok(Self { writer, incoming, ids, reader, pinger })
     }
 

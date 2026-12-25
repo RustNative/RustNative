@@ -4,8 +4,8 @@
 
 use std::future::Future;
 
-use futures_util::FutureExt;
 use rustnative_core::SupervisionPolicy;
+use rustnative_core::panic::{catch_async, is_cancellation, panic_message};
 
 /// What happened to a supervised worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,12 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "a panic".to_owned())
 }
 
+/// Why work that unwound with `payload` failed: `panicked`, or, when it was
+/// cancelled because its offloaded work was dropped, that.
+pub(crate) fn unwound(payload: &(dyn std::any::Any + Send), panicked: &str) -> String {
+    if is_cancellation(payload) { panic_message(payload) } else { panicked.to_owned() }
+}
+
 /// Runs the worker that `make()` returns, under `policy`. A failure (an
 /// `Err` or a panic) restarts it after the policy's delay, until the policy
 /// gives up. Returns the worker's history.
@@ -41,13 +47,13 @@ where
     loop {
         attempt += 1;
         history.push(WorkerEvent::Started(attempt));
-        let error = match std::panic::AssertUnwindSafe(make()).catch_unwind().await {
+        let error = match catch_async(make()).await {
             Ok(Ok(())) => {
                 history.push(WorkerEvent::Finished);
                 break;
             }
             Ok(Err(error)) => error,
-            Err(panic) => panic_text(&*panic),
+            Err(panic) => unwound(&*panic, &panic_text(&*panic)),
         };
         history.push(WorkerEvent::Failed(error));
         if let Some(delay) = policy.restart_delay(attempt) {

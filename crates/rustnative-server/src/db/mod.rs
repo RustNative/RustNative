@@ -15,6 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 pub use rusqlite;
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OpenFlags, ToSql};
+use rustnative_core::panic::{catch, is_cancellation, panic_message};
 
 use crate::scope::RequestScope;
 
@@ -189,9 +190,16 @@ impl Db {
         F: FnOnce(&mut Connection) -> Result<T, DbError> + Send + 'static,
     {
         let db = self.clone();
-        tokio::task::spawn_blocking(move || work(&mut db.get()))
-            .await
-            .map_err(|error| DbError::Task(error.to_string()))?
+        tokio::task::spawn_blocking(move || match catch(false, || work(&mut db.get())) {
+            Ok(result) => result,
+            Err(payload) if is_cancellation(&*payload) => {
+                Err(DbError::Task(panic_message(&*payload)))
+            }
+            // The task's own failure, as it was raised.
+            Err(payload) => std::panic::resume_unwind(payload),
+        })
+        .await
+        .map_err(|error| DbError::Task(error.to_string()))?
     }
 
     /// Runs `work` in a transaction tied to `scope`: committed if `work`

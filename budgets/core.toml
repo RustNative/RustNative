@@ -22,3 +22,9 @@ update_ratio_1e4_1e3 = { max = 1.5, tolerance = 0.0 }
 # `expanding_ten_times_the_elements_is_at_most_the_budgeted_ratio_more_work`;
 # linear work is 10.
 markup_expand_ratio_2000_200 = { max = 12, tolerance = 0.0 }
+# A server request with the tracing middleware installed and tracing off (no
+# consent), over the same request without the middleware, counted in
+# allocations (plan Task 8.6, L9d.4) by `rustnative-observe`'s
+# `tracing_that_is_off_costs_a_request_nothing_measurable`. The same ratio in
+# instructions is owed to a CI job with `callgrind`, as `diff_1e4_instructions` is.
+tracing_off_request_ratio = { max = 1.01, tolerance = 0.0 }

@@ -904,9 +904,10 @@ the parts it owes:
     and histograms, and output in the Prometheus text format.
   - Exporters write to stdout, a file, OTLP/HTTP (batched), or memory.
   - `TracedHttp` sends `traceparent`, and the server middleware continues
-    that trace, so one trace spans the client and the server.
-  - The OTLP exporter holds and sends nothing until the person consents
-    (`Telemetry` is off by default, and the choice persists).
+    the trace of a trusted caller, so one trace spans the client and the
+    server.
+  - No exporter is called until the person consents (`Telemetry` is off by
+    default, and the choice persists).
 - **Crash capture on Windows** (`rustnative_windows::crash`).
   - Handles panics and unhandled exceptions.
   - Writes a minidump (`MiniDumpWriteDump`) and a JSON report.

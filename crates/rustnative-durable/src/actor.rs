@@ -24,7 +24,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "local")]
-use futures_util::FutureExt;
+use crate::supervise::unwound;
+#[cfg(feature = "local")]
+use rustnative_core::panic::catch_async;
 #[cfg(feature = "local")]
 use rustnative_server::db::{Db, DbError, add_missing_columns};
 use serde::Serialize;
@@ -390,7 +392,7 @@ impl<A: Actor> LocalActorSystem<A> {
             alarms: Arc::clone(&self.backend),
             idle: self.idle,
         };
-        tokio::spawn(task.run());
+        tokio::spawn(catch_async(task.run()));
         Ok(sender)
     }
 
@@ -535,9 +537,7 @@ impl<A: Actor> ActorTask<A> {
         let Some(instance) = actor.as_mut() else { return };
         match input {
             Input::Message((message, reply)) => {
-                let handled = std::panic::AssertUnwindSafe(instance.handle(message, &self.context))
-                    .catch_unwind()
-                    .await;
+                let handled = catch_async(instance.handle(message, &self.context)).await;
                 if handled.is_err() {
                     // Its in-memory state may be half changed: start again
                     // from storage.
@@ -547,12 +547,11 @@ impl<A: Actor> ActorTask<A> {
                     clippy::let_underscore_must_use,
                     reason = "the receiver may have hung up, and then no one is waiting for the answer"
                 )]
-                let _ = reply.send(handled.map_err(|_| "the actor panicked".to_owned()));
+                let _ =
+                    reply.send(handled.map_err(|payload| unwound(&*payload, "the actor panicked")));
             }
             Input::Alarm(at) => {
-                let handled = std::panic::AssertUnwindSafe(instance.alarm(&self.context))
-                    .catch_unwind()
-                    .await;
+                let handled = catch_async(instance.alarm(&self.context)).await;
                 if handled.is_ok() {
                     self.alarms.finish_alarm(&self.context.id, at);
                 } else {

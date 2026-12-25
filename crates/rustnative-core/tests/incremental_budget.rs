@@ -13,6 +13,7 @@
 //! a root environment change that no style reads, a resize that crosses
 //! no breakpoint, and a provider changing a style key for its subtree.
 
+#![cfg(feature = "markup")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

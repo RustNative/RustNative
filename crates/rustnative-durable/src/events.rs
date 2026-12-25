@@ -20,7 +20,8 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use futures_util::FutureExt;
+use crate::supervise::unwound;
+use rustnative_core::panic::catch_async;
 use rustnative_server::RequestScope;
 use rustnative_server::db::{Db, DbError, add_missing_columns};
 use rustnative_server::jobs::heartbeat_until;
@@ -310,8 +311,7 @@ impl EventRunner {
             })
             .map_err(DbError::from)
         };
-        let handled =
-            std::panic::AssertUnwindSafe(self.handler.handle(batch, &scope)).catch_unwind();
+        let handled = catch_async(self.handler.handle(batch, &scope));
         let result = heartbeat_until(handled, self.lease, held_until, renew).await;
         scope.cancel();
         // The lease could not be renewed in time: the handler was stopped,
@@ -322,9 +322,9 @@ impl EventRunner {
         };
         let failed = match result {
             Ok(result) => result.failed,
-            Err(_) => batch
+            Err(payload) => batch
                 .iter()
-                .map(|event| (event.id.clone(), "the handler panicked".to_owned()))
+                .map(|event| (event.id.clone(), unwound(&*payload, "the handler panicked")))
                 .collect(),
         };
         let now = now_ms();

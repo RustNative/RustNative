@@ -54,6 +54,7 @@ impl Personal {
 pub struct RequestContext {
     pub(crate) method: Method,
     pub(crate) path: String,
+    pub(crate) route: Arc<str>,
     pub(crate) query: String,
     pub(crate) headers: HeaderMap,
     pub(crate) body: Bytes,
@@ -78,6 +79,14 @@ impl RequestContext {
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// The pattern of the route that answers (`/notes/:id`): what a log or a
+    /// trace names the request by, since a path holds its parameters. Below
+    /// any mount prefix, as [`Self::path`] is.
+    #[must_use]
+    pub fn route(&self) -> &str {
+        &self.route
     }
 
     /// The headers. Reading them all makes the response personal (it is

@@ -31,4 +31,4 @@ server = ["dep:rustnative-server"]
 # The tests trace a server, so they need the `server` feature on.
 rustnative-observe = { path = ".", features = ["server"] }
 rustnative-server.workspace = true
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util"] }

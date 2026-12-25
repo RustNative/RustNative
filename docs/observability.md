@@ -13,24 +13,93 @@
 conventions (`rustnative_observe::conventions`).
 
 ```rust
-let tracer = Tracer::new("notes", vec![Box::new(StdoutExporter)]);
+let tracer = Tracer::new("notes", &telemetry, vec![Box::new(StdoutExporter)]).allowing(&["rows"]);
 let span = tracer.span("open notes", None).attribute(conventions::COMPONENT, "NoteList");
-tracer.log(Level::Info, "loaded", &[("rows", 12.into())], Some(span.context()));
+tracer.log(Level::Info, "loaded", &[("rows", 12.into())], span.context());
 ```
+
+`telemetry` is the person's choice (see [Consent](#consent)). A server
+traces its own work and passes `Telemetry::granted()`; with the default,
+it writes nothing, not even to standard output.
+
+- **What a record may say.** Span names, log messages, and failures are
+  `&'static str`. Values go in attributes, and an attribute is exported only
+  if its key is in `conventions::EXPORTED` or named with `allowing`; any
+  other is left out. `Tracer::left_out()` counts those, and the first time
+  a key is left out a warning names the key, not the value, under
+  `rustnative.telemetry.left_out`. Name only keys whose values are never
+  text a person typed or saw. Text past 1024 bytes is cut off, for every
+  exporter.
 
 - **One trace across the boundary.** `TracedHttp` wraps any
   `HttpService`. It traces each request as a client span and sends its
-  context as `traceparent`. On the server,
-  `rustnative_observe::server::middleware(tracer)` makes each request a
-  server span that continues that trace. A handler takes `RequestSpan` to
-  start child spans.
+  context as `traceparent`. `http.within(span.context().cloned())` is the
+  same service for requests made as children of that span, and
+  `http.route("/notes/:id")` names their spans by route; without it a span
+  is named by its method alone. On the server,
+  `rustnative_observe::server::middleware(tracer, Caller::Trusted)` makes
+  each request that reaches a route a server span that continues that
+  trace, named by the route. With `Caller::Untrusted` each request starts
+  its own trace: use it where anyone may call and the traces must not be
+  joined by a stranger's header. A handler takes `RequestSpan` to start
+  child spans.
+  - The route leaves out `ServerApp::prefix`: give each mounted application
+    a service name of its own.
+  - A span the tracer records is always marked as sampled, also under a
+    caller's that is not.
+  - A span whose request got no answer is a failure and says so: a panic, a
+    timeout, a cancelled request, or a refusal by a later middleware, a
+    gate or the CSRF check. So a signed-out visitor at a gated page counts
+    as an error for now. An answer with an error status from a server is a
+    failure on the server's span, not on the client's.
 - **Exporters.**
   - `StdoutExporter` and `FileExporter` write one JSON object per line.
-  - `OtlpExporter` sends batches to an OpenTelemetry collector over
-    OTLP/HTTP.
+    `FileExporter::open(path, max_bytes)` replaces a full file and keeps the
+    one before as `<path>.1`; `lost()` counts what it could not write. Only
+    a regular file is replaced: a link or `/dev/stdout` grows without a
+    limit. The new file has the old one's permissions. Give each file one
+    exporter.
+  - `OtlpExporter` sends spans and logs to an OpenTelemetry collector over
+    OTLP/HTTP from one task on the executor it is given
+    (`TokioExecutor::shared()` in an application or a server): a full batch
+    at once, and the next one after it while the collector answers; the
+    rest within five seconds.
+    - It holds, of each signal, at most four batches and at most 4 MiB. A
+      request carries one batch or about 1 MiB. A record that finds no
+      room is lost.
+    - When the collector is away or answers 429, 502, 503 or 504, the batch
+      is tried again after a wait that doubles from five seconds to five
+      minutes, shortened at random. `Retry-After` in seconds is kept to, up
+      to five minutes. A batch that has failed for half an hour, and
+      sixteen times, is given up: after 30 to 75 minutes by the waits,
+      however often `flush` cuts one short. Records that came after it are
+      not lost with it. Another answer refuses a batch at once.
+    - One task sends both signals for every service: a request for spans
+      that hangs holds up the logs, and a busy service can fill a queue for
+      the others.
+    - `flush(limit).await` on shutdown sends what is held and returns when
+      the collector has answered for all of it, or after `limit`. It says
+      how many records were accepted, refused, lost, and still held, and
+      why. It waits out a `Retry-After`, but no other wait after a failure.
+      When the executor has stopped the exporter's task, it says that
+      instead of waiting.
+    - A request that arrived but was not answered is sent again, so the
+      collector may see a batch, or a report of losses, twice.
   - `MemoryExporter` is for tests.
+- **Lost records are told of.** When `FileExporter` or `OtlpExporter` lost
+  records, what it next exports carries a warning with how many, under
+  `rustnative.telemetry.lost`. `OtlpExporter` sends it to `/v1/logs`, one
+  for each service, within five seconds of the loss if the collector
+  answers; if it refuses, the report goes with the next logs.
 - **Metrics.** `Metrics` holds counters and histograms, rendered in the
-  Prometheus text format.
+  Prometheus text format: `metrics.counter("jobs_total", &[("kind",
+  "mail")])?`. Names and labels are `&'static str`, as what a record says
+  is. A name Prometheus does not allow, or one used for two kinds of
+  metric, is an error. A metric has at most 1000 sets of labels; the sets
+  past that count together under `otel_metric_overflow="true"`. A histogram
+  leaves out a value that is not finite.
+- **Off costs nothing measurable.** Without consent a span allocates
+  nothing (`budgets/core.toml`, `tracing_off_request_ratio`).
 
 ## Consent
 
@@ -39,9 +108,11 @@ Nothing leaves the machine unless the person agrees
 
 - **Off by default.** `Telemetry` starts off, and the application keeps
   the person's choice with `to_state` and `from_state`.
-- **Enforced by the exporter.** `OtlpExporter` neither batches nor sends
-  anything until consent is given, so a span recorded before the person
-  agreed is never sent.
+- **Enforced by the tracer.** A `Tracer` calls no exporter without
+  consent, and a span that began before the person agreed is never
+  exported. `OtlpExporter` checks again before it holds or sends.
+- **Withdrawing it is final.** What was held is dropped, also when the
+  person agrees again before the next send.
 
 ## Crash reports
 

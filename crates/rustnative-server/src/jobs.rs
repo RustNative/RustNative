@@ -15,7 +15,9 @@
 //! worker runs the job again. The attempt is counted at the claim, before
 //! the job runs, and a job that panics is a failed attempt: a job that
 //! keeps killing its worker is dead after its last attempt, and the jobs
-//! behind it still run.
+//! behind it still run. A job whose offloaded work was dropped (its executor
+//! was shut down) is cancelled, not panicked: like one whose worker
+//! stopped, it runs again when its lease expires.
 //!
 //! **Retention.** A `done` job's row is deleted a week after it finished
 //! ([`Jobs::retain`]); its idempotency key can then be used again. `dead`
@@ -60,6 +62,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rustnative_core::panic::{catch, catch_async, is_cancellation};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -454,7 +457,7 @@ pub async fn heartbeat_until<T>(
                 in_flight = true;
                 let (renew, results) = (Arc::clone(&renew), results.clone());
                 let (started, deadline) = (tokio::time::Instant::now(), held_until - margin);
-                tokio::task::spawn_blocking(move || {
+                let renewal = move || {
                     let mut logged = false;
                     let answer = loop {
                         match renew() {
@@ -476,7 +479,8 @@ pub async fn heartbeat_until<T>(
                     }
                     #[expect(clippy::let_underscore_must_use, reason = "the error was printed above; the receiver may already be gone at shutdown")]
                     let _ = results.send((started, answer));
-                });
+                };
+                tokio::task::spawn_blocking(move || catch(false, renewal));
             }
             Some((started, answer)) = renewed.recv() => {
                 in_flight = false;
@@ -498,21 +502,6 @@ fn is_busy(error: &DbError) -> bool {
         DbError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
             if matches!(failure.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
     )
-}
-
-/// `work`, with a panic caught as `Err`: one job that panics is a failed
-/// attempt, not the end of its worker.
-async fn catch_panic<T>(work: impl Future<Output = T>) -> Result<T, ()> {
-    let mut work = std::pin::pin!(work);
-    std::future::poll_fn(|context| {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.as_mut().poll(context)))
-        {
-            Ok(std::task::Poll::Ready(output)) => std::task::Poll::Ready(Ok(output)),
-            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
-            Err(_) => std::task::Poll::Ready(Err(())),
-        }
-    })
-    .await
 }
 
 /// The claim query: the first due job. A running job's `run_at` is its
@@ -795,7 +784,7 @@ impl Jobs {
             match self.runners.get(kind.as_str()) {
                 Some((runner, _)) => {
                     let run =
-                        catch_panic(runner(payload, JobContext { db: self.db.clone(), attempt }));
+                        catch_async(runner(payload, JobContext { db: self.db.clone(), attempt }));
                     let (db, clock, token) = (self.db.clone(), self.clock.clone(), lease.clone());
                     let renew = move || {
                         let now = clock
@@ -818,7 +807,16 @@ impl Jobs {
                         );
                         return Ok(true);
                     };
-                    result.unwrap_or_else(|()| Err("the job panicked".to_owned()))
+                    match result {
+                        Ok(result) => result,
+                        Err(payload) if is_cancellation(&*payload) => {
+                            eprintln!(
+                                "rustnative-server: jobs: job {id}: its offloaded work was dropped; it runs again when its lease expires"
+                            );
+                            return Ok(true);
+                        }
+                        Err(_) => Err("the job panicked".to_owned()),
+                    }
                 }
                 None => Err(format!("no job kind {kind:?} is registered")),
             }
