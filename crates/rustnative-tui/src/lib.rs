@@ -33,7 +33,7 @@
 //!   terminal is given back first either way; handle or log the error
 //!   (`session.finish()?`, or `if let Err(error) = session.finish() { .. }`).
 //! - [`TuiError`] has a new variant, [`TuiError::State`], which
-//!   [`TuiPlatform::run`] returns when the run otherwise succeeded, and is
+//!   [`TuiPlatform::run`](rustnative_core::Platform::run) returns when the run otherwise succeeded, and is
 //!   `#[non_exhaustive]`: an exhaustive `match` on it needs a `_ =>` arm.
 #![deny(missing_docs)]
 

@@ -14,10 +14,9 @@ use windows::Win32::Foundation::E_FAIL;
 use windows::core::{Error, HRESULT, Result};
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GA_PARENT, GetAncestor, IsWindowVisible};
+use windows_sys::Win32::UI::WindowsAndMessaging::GA_PARENT;
 
-use super::super::context::with_runtime;
+use super::super::context::{ancestor, window_state, with_runtime};
 use super::super::runtime::Runtime;
 
 /// `UIA_E_ELEMENTNOTAVAILABLE` (`0x80040201`), as the signed value an
@@ -157,20 +156,15 @@ impl Target {
 /// Whether `hwnd` and every window above it are enabled, and whether it is
 /// shown (`IsWindowVisible` already looks at its ancestors).
 fn reachable(hwnd: HWND) -> (bool, bool) {
-    // SAFETY: `IsWindowVisible`, `IsWindowEnabled` and `GetAncestor` take
-    // any window handle, a destroyed or null one included (answering false
-    // or null), and no pointer arguments.
-    unsafe {
-        let visible = IsWindowVisible(hwnd) != 0;
-        let mut current = hwnd;
-        while !current.is_null() {
-            if IsWindowEnabled(current) == 0 {
-                return (false, visible);
-            }
-            current = GetAncestor(current, GA_PARENT);
+    let (_, visible) = window_state(hwnd);
+    let mut current = hwnd;
+    while !current.is_null() {
+        if !window_state(current).0 {
+            return (false, visible);
         }
-        (true, visible)
+        current = ancestor(current, GA_PARENT);
     }
+    (true, visible)
 }
 
 /// An `Err` meaning "this operation is not available on this element".

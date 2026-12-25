@@ -14,8 +14,8 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Controls::TCM_GETITEMRECT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_TAB};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsWindowVisible, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos,
-    WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_TIMER,
+    GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_ENDSESSION,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_TIMER,
 };
 
 use super::harness::NativeHarness;
@@ -93,8 +93,7 @@ fn application(log: &Log, store: &MemoryStateStore) -> Application {
 }
 
 fn visible(hwnd: HWND) -> bool {
-    // SAFETY: `IsWindowVisible` accepts any handle value.
-    unsafe { IsWindowVisible(hwnd) != 0 }
+    super::context::window_state(hwnd).1
 }
 
 fn rect(hwnd: HWND) -> RECT {

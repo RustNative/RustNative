@@ -20,9 +20,7 @@ use rustnative_core::{
     Application, Component, ComponentContext, Event, LayoutStyle, MenuBar, MenuItem, Node,
     PanicPolicy, Size, SizeMode, Window, WindowId,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, IsWindowEnabled, SetFocus, VK_TAB,
-};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 
 use super::harness::NativeHarness;
 
@@ -608,16 +606,13 @@ fn native_modal_window_lifecycle() {
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
 
     let owner_hwnd = harness.hwnd(WindowId::PRIMARY);
-    // SAFETY: `owner_hwnd` is a live top-level HWND from this backend's own
-    // registry; `IsWindowEnabled` takes no pointer arguments.
-    let enabled_while_modal = unsafe { IsWindowEnabled(owner_hwnd) } != 0;
+    let enabled_while_modal = super::context::window_state(owner_hwnd).0;
     assert!(!enabled_while_modal, "an owner must be disabled while its modal child is open");
 
     harness.request_close(modal);
     harness.pump();
 
-    // SAFETY: as above; the owner was not destroyed by the child's close.
-    let enabled_after = unsafe { IsWindowEnabled(owner_hwnd) } != 0;
+    let enabled_after = super::context::window_state(owner_hwnd).0;
     assert!(enabled_after, "closing a modal child must re-enable its owner");
     assert!(NativeHarness::window_exists(owner_hwnd));
 }

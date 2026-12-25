@@ -86,7 +86,10 @@ use std::marker::PhantomData;
 use std::ptr::NonNull;
 
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GA_PARENT, GA_ROOT, GetAncestor};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GA_PARENT, GA_ROOT, GET_ANCESTOR_FLAGS, GetAncestor, IsWindowVisible,
+};
 
 use super::runtime::Runtime;
 use super::user_data::RuntimeSlot;
@@ -498,14 +501,28 @@ pub(crate) fn root_window(hwnd: HWND) -> HWND {
         if is_framework_root(current) {
             return current;
         }
-        // SAFETY: `GetAncestor` accepts any window handle and returns null
-        // past the top; it takes no pointer arguments.
-        current = unsafe { GetAncestor(current, GA_PARENT) };
+        current = ancestor(current, GA_PARENT);
     }
+    ancestor(hwnd, GA_ROOT)
+}
+
+/// `hwnd`'s ancestor of kind `flags` (`GA_PARENT`, `GA_ROOT`, …), or null
+/// when there is none.
+pub(crate) fn ancestor(hwnd: HWND, flags: GET_ANCESTOR_FLAGS) -> HWND {
     // SAFETY: `GetAncestor` accepts any window handle, including a null or
     // already-destroyed one, and returns null when there is no such
     // ancestor; it takes no pointer arguments.
-    unsafe { GetAncestor(hwnd, GA_ROOT) }
+    unsafe { GetAncestor(hwnd, flags) }
+}
+
+/// Whether `hwnd` itself is enabled, and whether it is shown (its own
+/// `WS_VISIBLE` and every ancestor's); both false for a null or destroyed
+/// handle.
+pub(crate) fn window_state(hwnd: HWND) -> (bool, bool) {
+    // SAFETY: `IsWindowEnabled` and `IsWindowVisible` accept any window
+    // handle, including a null or already-destroyed one (answering false),
+    // and take no pointer arguments.
+    unsafe { (IsWindowEnabled(hwnd) != 0, IsWindowVisible(hwnd) != 0) }
 }
 
 /// Whether `hwnd` is of this backend's root window class.

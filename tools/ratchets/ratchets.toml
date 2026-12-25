@@ -296,7 +296,7 @@ panic = 1
 let_ignore = 16
 
 [crates."rustnative-windows"]
-unsafe = 547  # U38 re-review 1 (R3): one block reads IsWindowEnabled/IsWindowVisible for every UI Automation action
+unsafe = 546
 allow = 32
 allow_bare = 0
 expect_attr = 47
