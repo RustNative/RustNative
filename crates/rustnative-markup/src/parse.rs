@@ -8,7 +8,7 @@
 
 use std::str::FromStr;
 
-use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::parse::{ParseStream, Parser};
 use syn::{Expr, Ident, Lit, Pat, Path, Token, braced};
@@ -725,35 +725,73 @@ fn parse_whole_expr(input: ParseStream<'_>, mode: Mode) -> syn::Result<Expr> {
 
 /// Where the first `,` of `tokens` stands outside any group, `<…>`, or
 /// closure parameter list (`|a, b|`, `move |a, b|`), if one does.
+///
+/// It must never refuse what rustc accepts, so in doubt it answers `None`
+/// and the lowering's braces keep the value whole for rustc to judge (U32
+/// re-review 2 follow-up: a list opened right after another closed,
+/// `|x| |a, b| a + b`, was taken for a binary `||`). A `|` is a binary
+/// operator only after something that ends a value (a name that is no
+/// keyword, a literal, a group, `?`), or as the second half of such a
+/// `||`; any other `|` opens a parameter list, which only loses a refusal
+/// if wrong.
 fn second_value(tokens: &TokenStream) -> Option<Span> {
+    /// Words after which an expression (and so a closure) may start.
+    const BEFORE_EXPRESSION: [&str; 17] = [
+        "async", "become", "box", "break", "do", "else", "gen", "if", "in", "let", "match", "move",
+        "mut", "return", "static", "try", "yield",
+    ];
+    #[derive(PartialEq)]
+    enum Last {
+        // The start, an operator, a keyword, a closed parameter list.
+        Other,
+        // A complete operand: a `|` after it is binary.
+        Value,
+        // The first half of a binary `||`.
+        Bar,
+    }
     let (mut angles, mut params, mut after_arrow) = (0_usize, false, false);
-    let mut previous: Option<TokenTree> = None;
+    let (mut last, mut after_quote) = (Last::Other, false);
     for token in tokens.clone() {
-        if let TokenTree::Punct(punct) = &token {
-            match punct.as_char() {
+        let next = match &token {
+            TokenTree::Punct(punct) => match punct.as_char() {
                 ',' if angles == 0 && !params => return Some(punct.span()),
-                '<' => angles += 1,
-                '>' if !after_arrow => angles = angles.saturating_sub(1),
-                // A closure's parameters open at its first `|`: at the
-                // start, or after `move`, an operator, or a `,`.
-                '|' if params => params = false,
-                '|' if match &previous {
-                    None => true,
-                    Some(TokenTree::Ident(ident)) => ident == "move" || ident == "async",
-                    Some(TokenTree::Punct(before)) => before.as_char() != '|',
-                    Some(_) => false,
-                } =>
-                {
-                    params = true;
+                '<' => {
+                    angles += 1;
+                    Last::Other
                 }
-                _ => {}
+                '>' if !after_arrow => {
+                    angles = angles.saturating_sub(1);
+                    Last::Other
+                }
+                '|' if params => {
+                    params = false;
+                    Last::Other
+                }
+                '|' if last == Last::Value && punct.spacing() == Spacing::Joint => Last::Bar,
+                '|' if last == Last::Value || last == Last::Bar => Last::Other,
+                '|' => {
+                    params = true;
+                    Last::Other
+                }
+                '?' => Last::Value,
+                _ => Last::Other,
+            },
+            // A label (`'a`) may come before a closure: `break 'a |x| x`.
+            TokenTree::Ident(ident)
+                if after_quote || BEFORE_EXPRESSION.iter().any(|word| ident == word) =>
+            {
+                Last::Other
             }
-            after_arrow = matches!(punct.as_char(), '-' | '=')
-                && punct.spacing() == proc_macro2::Spacing::Joint;
-        } else {
-            after_arrow = false;
-        }
-        previous = Some(token);
+            TokenTree::Ident(_) | TokenTree::Literal(_) | TokenTree::Group(_) => Last::Value,
+        };
+        (after_arrow, after_quote) = match &token {
+            TokenTree::Punct(punct) => (
+                matches!(punct.as_char(), '-' | '=') && punct.spacing() == Spacing::Joint,
+                punct.as_char() == '\'',
+            ),
+            _ => (false, false),
+        };
+        last = next;
     }
     None
 }
@@ -1253,6 +1291,49 @@ pub(crate) mod tests {
         let plain =
             lower(&parse_markup("<Label key=\"l\" text={x} />".parse().unwrap()).unwrap()).unwrap();
         assert!(!plain.to_string().contains("{ x }"), "no braces where none are needed: {plain}");
+    }
+
+    // U32 re-review 2 follow-up: the `,` refusal never refuses a closure
+    // rustc accepts, wherever one may start, and still refuses a second
+    // value after one.
+    #[test]
+    fn closures_with_commas_of_their_own_are_one_value() {
+        for value in [
+            "|x| |a, b| a + b",
+            "|| |a, b| a + b",
+            "move |a, b| a + b",
+            "move || |a, b| a",
+            "async move |a, b| a",
+            "async |a, b| a",
+            "static |a, b| a",
+            "|a: Vec<u8>, b: HashMap<u8, u8>| a",
+            "|a: &dyn Fn(u8) -> u8, b| a(b)",
+            "|(Ok(a) | Err(a)): Result<u8, u8>, b: u8| a + b",
+            "|a: u8, b: u8| a < b",
+            "x < y && f(|a, b| a)",
+            "x || |a, b| a",
+            "x | |a, b| a",
+            "x? || |a, b| a",
+            "return |a, b| a",
+            "break |a, b| a",
+            "break 'outer |a, b| a",
+            "yield |a, b| a",
+            "x as u8 == 1 || |a, b| a",
+            "1 + |a, b| a",
+            "!|a, b| a",
+            "-|a, b| a",
+            "*|a, b| a",
+            "&|a, b| a",
+            "&mut |a, b| a",
+            "f::<A, B>()",
+        ] {
+            let tokens: TokenStream = value.parse().expect("tokenizes");
+            assert!(second_value(&tokens).is_none(), "`{value}` refused");
+        }
+        for value in ["|x| x, y", "|| x, y", "move |a, b| a, c", "x || y, z", "f(a), b"] {
+            let tokens: TokenStream = value.parse().expect("tokenizes");
+            assert!(second_value(&tokens).is_some(), "`{value}` not refused");
+        }
     }
 
     // U32 re-review 2, R4: the context ends at its first `,` outside
