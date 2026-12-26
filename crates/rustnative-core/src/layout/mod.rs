@@ -8,18 +8,18 @@
 //! any platform — a platform backend consumes [`engine::LayoutResult`] and
 //! applies it to native objects, but this module never reaches back toward
 //! the platform.
+//!
+//! The values it reads and writes ([`Rect`], [`Constraints`],
+//! [`LayoutStyle`], ...) are defined apart from the engine, above the node
+//! tree that carries them, and re-exported here at their public paths.
 
-mod constraints;
 mod engine;
-mod geometry;
-mod grid;
 mod measure;
-mod scroll;
 
-pub use constraints::{ColumnStyle, Constraints, LayoutStyle, RowStyle};
+pub use crate::geometry::{
+    Alignment, ColumnStyle, Constraints, ContentSize, EdgeInsets, GridPlacement, GridStyle,
+    LayoutDirection, LayoutStyle, Overflow, Point, Rect, RowStyle, ScrollOffset, Size, SizeMode,
+    Track,
+};
 pub use engine::{LayoutCache, LayoutEngine, LayoutInvalidation, LayoutResult, MeasuredItem};
-pub use geometry::{Alignment, EdgeInsets, LayoutDirection, Overflow, Point, Rect, Size, SizeMode};
-pub use grid::{GridPlacement, GridStyle, Track};
 pub use measure::{DefaultIntrinsicMeasurer, IntrinsicMeasurer};
-pub(crate) use scroll::MAX_LENGTH;
-pub use scroll::{ContentSize, ScrollOffset};

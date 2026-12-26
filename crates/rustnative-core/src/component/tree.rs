@@ -1110,7 +1110,7 @@ impl ComponentTree {
         stored.and_then(Stored::get::<T>).unwrap_or_else(|| key.default_value())
     }
 
-    fn style_env(&self, owner: Option<ComponentId>) -> crate::style::ResolveEnv {
+    fn style_env(&self, owner: Option<ComponentId>) -> crate::node::ResolveEnv {
         use crate::environment::keys;
         use rustnative_style::{Direction, Pointer, Scheme};
         let condition = rustnative_style::ConditionEnv {
@@ -1131,7 +1131,7 @@ impl ComponentTree {
             },
         };
         let scale = f64::from(self.env_at(owner, &keys::TEXT_SCALE).get());
-        crate::style::ResolveEnv { condition, rem_px: 16.0 * scale }
+        crate::node::ResolveEnv { condition, rem_px: 16.0 * scale }
     }
 
     /// Copies every value of `environment` into this window's root
@@ -2671,7 +2671,7 @@ fn walk_own(node: &Node, child_roots: &HashSet<NodeId>) -> (bool, HashSet<NodeId
 fn resolve_own(
     node: &mut Node,
     theme: &Theme,
-    env: &crate::style::ResolveEnv,
+    env: &crate::node::ResolveEnv,
     below: &mut HashMap<NodeId, (Node, (bool, Option<usize>))>,
 ) {
     if let Some((resolved, own)) = below.remove(&node.id()) {
@@ -2679,7 +2679,7 @@ fn resolve_own(
         *node = keep_placement(node, resolved, own);
         return;
     }
-    crate::style::resolve_node(node, theme, env);
+    crate::node::resolve_node(node, theme, env);
     if node.child_nodes().is_empty() {
         return;
     }

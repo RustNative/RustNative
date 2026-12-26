@@ -1,7 +1,7 @@
 //! An immutable, indexed snapshot of one rendered [`crate::Node`] tree.
 //!
 //! [`TreeSnapshot`] is what [`super::diff::TreeDiff`] compares two of, and
-//! what [`crate::layout::LayoutEngine`] and a platform backend read
+//! what [`crate::geometry::LayoutEngine`] and a platform backend read
 //! structure from. It pre-computes a children index and a depth index at
 //! construction time specifically so that later operations —
 //! `children_of`, `ordered_nodes`, depth lookups during diffing — are O(1)/
@@ -11,17 +11,17 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::event::AccessibilityInfo;
+use crate::extents::{Axis, VirtualListStyle};
+use crate::geometry::{ColumnStyle, ContentSize, LayoutStyle, Overflow, RowStyle};
 use crate::graphics::DrawList;
 use crate::identity::NodeId;
 use crate::input::{InputInterest, Scalar};
-use crate::layout::{ColumnStyle, ContentSize, LayoutStyle, Overflow, RowStyle};
 use crate::node::NodeTransition;
 use crate::node::{Children, Node, NodeKind, Tabs, TreeError};
+use crate::semantics::AccessibilityInfo;
 #[cfg(test)]
 use crate::style::VisualStyle;
 use crate::style::{ControlState, ResolvedStyle, StyleOverride, Theme};
-use crate::virtualization::{Axis, VirtualListStyle};
 
 /// A resolved, backend-facing view of one node.
 ///
@@ -105,7 +105,7 @@ pub struct TreeNode {
     /// This node's control, if it is one (see [`crate::Node::control`]).
     pub control: Option<crate::control::Control>,
     /// This node's grid tracks, if it is a grid (see [`crate::Node::grid`]).
-    pub grid: Option<crate::layout::GridStyle>,
+    pub grid: Option<crate::geometry::GridStyle>,
     /// Whether this node is hidden (see [`crate::Node::hidden`]). Only the
     /// node's own flag: a node inside a hidden container is hidden too,
     /// which [`TreeSnapshot::is_effectively_hidden`] answers.
@@ -646,7 +646,7 @@ pub(super) fn map_node(
     horizontal: &dyn Fn(i32) -> i32,
     vertical: &dyn Fn(i32) -> i32,
 ) {
-    use crate::layout::{Constraints, EdgeInsets, SizeMode, Track};
+    use crate::geometry::{Constraints, EdgeInsets, SizeMode, Track};
     let insets = |insets: EdgeInsets| EdgeInsets {
         top: vertical(insets.top),
         end: horizontal(insets.end),

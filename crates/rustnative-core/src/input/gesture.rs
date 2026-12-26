@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use super::Scalar;
 use super::pointer::PointerEvent;
-use crate::layout::Point;
+use crate::geometry::Point;
 
 /// Where a continuous gesture is in its lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

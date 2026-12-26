@@ -1,6 +1,6 @@
 //! Per-node layout parameters: size constraints and container styling.
 
-use super::geometry::{Alignment, EdgeInsets, Overflow, SizeMode};
+use super::{Alignment, EdgeInsets, Overflow, SizeMode};
 
 /// Min/max size bounds for a node's layout.
 ///
@@ -10,7 +10,7 @@ use super::geometry::{Alignment, EdgeInsets, Overflow, SizeMode};
 /// than being silently re-clamped at every place a value is measured against
 /// it. This is the model this crate follows wherever a type's fields carry a
 /// real invariant — contrast with the plain data carriers in
-/// `crate::layout::geometry`, which have none.
+/// `rustnative_types::geometry`, which have none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(from = "ConstraintsRepr")]
 pub struct Constraints {

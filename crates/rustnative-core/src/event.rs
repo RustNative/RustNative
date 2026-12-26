@@ -1,17 +1,17 @@
 //! Semantic input events delivered from a platform backend to a component.
 
-use crate::accessibility::AccessibleAction;
-pub use crate::accessibility::{AccessibilityInfo, AccessibilityRole};
-use crate::animation::AnimatedProperty;
+use crate::extents::VirtualRange;
+use crate::geometry::{Point, Size};
 use crate::graphics::SurfaceId;
 use crate::identity::{NodeId, WindowId};
 use crate::input::{
     ClipboardAction, Composition, DragData, GamepadInput, Gesture, PointerEvent, Scalar, WheelDelta,
 };
-use crate::layout::{Point, Size};
-use crate::lifecycle::Lifecycle;
-use crate::virtualization::VirtualRange;
-use crate::window::WindowPresentation;
+pub use crate::input::{KeyCode, KeyModifiers};
+use crate::lifecycle::{Lifecycle, WindowPresentation};
+use crate::motion::AnimatedProperty;
+use crate::semantics::AccessibleAction;
+pub use crate::semantics::{AccessibilityInfo, AccessibilityRole};
 
 /// The name of every [`Event`] variant, in declaration order — what
 /// `rustnative describe` lists (its tests check this against the enum).
@@ -611,76 +611,6 @@ pub struct SharedItem {
     pub uri: String,
     /// Its MIME type, as the sender declared it.
     pub mime_type: String,
-}
-
-/// A platform-independent keyboard key. Backends translate their native
-/// virtual-key constants into this set rather than exposing them directly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[non_exhaustive]
-pub enum KeyCode {
-    /// The Enter/Return key.
-    Enter,
-    /// The Space bar.
-    Space,
-    /// The Tab key.
-    Tab,
-    /// The Escape key.
-    Escape,
-    /// The Backspace key.
-    Backspace,
-    /// The left arrow key.
-    ArrowLeft,
-    /// The right arrow key.
-    ArrowRight,
-    /// The up arrow key.
-    ArrowUp,
-    /// The down arrow key.
-    ArrowDown,
-    /// The Delete (forward delete) key.
-    Delete,
-    /// The Insert key.
-    Insert,
-    /// The Home key.
-    Home,
-    /// The End key.
-    End,
-    /// The Page Up key.
-    PageUp,
-    /// The Page Down key.
-    PageDown,
-    /// A function key, `F1` through `F24`, carrying its number.
-    Function(u8),
-    /// A printable character key, carrying the character it produces
-    /// without modifiers. While Ctrl, Alt, or the system key is held on a
-    /// layout that writes another script (Cyrillic, Arabic), it is the
-    /// Latin letter of that key instead, so shortcuts work on every layout
-    /// ([`crate::Shortcut::matches`]). Not on GTK, nor in a terminal that
-    /// does not speak the kitty keyboard protocol: those report the
-    /// layout's own letter.
-    Character(char),
-    /// A key this crate does not yet name explicitly, carrying the
-    /// backend's native virtual-key code for diagnostics/escape-hatch use.
-    Unknown(u32),
-}
-
-/// Which modifier keys were held down when a [`KeyCode`] was produced.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
-)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "four independent physical keys, each held or not; not a state machine in disguise"
-)]
-pub struct KeyModifiers {
-    /// Whether either Shift key was held down.
-    pub shift: bool,
-    /// Whether either Ctrl key was held down.
-    pub ctrl: bool,
-    /// Whether either Alt key was held down.
-    pub alt: bool,
-    /// Whether the platform's "meta" key (Windows key, Command, Super) was
-    /// held down.
-    pub meta: bool,
 }
 
 #[cfg(test)]

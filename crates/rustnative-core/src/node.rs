@@ -8,20 +8,24 @@
 
 use std::collections::HashMap;
 
-use crate::animation::{AnimatedProperty, Transition};
 use crate::command::CommandId;
 use crate::control::{CalendarDate, Control};
-use crate::event::AccessibilityInfo;
+use crate::extents::{Axis, VirtualListStyle};
+use crate::geometry::{ColumnStyle, EdgeInsets, LayoutStyle, Overflow, RowStyle, SizeMode};
 use crate::graphics::{DrawList, ImageData};
 use crate::identity::NodeId;
 use crate::input::Scalar;
 use crate::input::{Cursor, InputInterest};
-use crate::layout::{ColumnStyle, EdgeInsets, LayoutStyle, Overflow, RowStyle, SizeMode};
+use crate::motion::{AnimatedProperty, Transition};
+use crate::semantics::AccessibilityInfo;
 use crate::style::{ControlState, DeclarationSet, StateStyles, VisualStyle};
-use crate::virtualization::{Axis, VirtualListStyle};
 
 mod children;
+mod resolve;
 pub use children::{Children, ChildrenIter};
+pub(crate) use resolve::{ResolveEnv, resolve_node};
+
+pub use crate::kind::NodeKind;
 
 /// The same field of whichever node kind `$node` is.
 macro_rules! node_field {
@@ -429,7 +433,7 @@ impl Node {
 
     /// Creates a grid: children placed in `grid`'s rows and columns, each
     /// where its [`LayoutStyle::grid`] says, or in the next free cell (see
-    /// [`crate::layout::GridStyle`]).
+    /// [`crate::geometry::GridStyle`]).
     ///
     /// ```
     /// use rustnative_core::{GridPlacement, GridStyle, LayoutStyle, Node, Track};
@@ -458,7 +462,7 @@ impl Node {
     /// ```
     pub fn grid(
         key: impl AsRef<str>,
-        grid: crate::layout::GridStyle,
+        grid: crate::geometry::GridStyle,
         layout: LayoutStyle,
         children: impl IntoIterator<Item = Self>,
     ) -> Self {
@@ -474,7 +478,7 @@ impl Node {
 
     /// Returns this node's grid tracks, if it is a grid.
     #[must_use]
-    pub fn grid_style(&self) -> Option<&crate::layout::GridStyle> {
+    pub fn grid_style(&self) -> Option<&crate::geometry::GridStyle> {
         match self {
             Self::Column(column) => column.grid(),
             _ => None,
@@ -1209,7 +1213,7 @@ impl Node {
     ///
     /// The motion is the node's [`AnimatedProperty::Position`] transition if
     /// it declares one, otherwise a short ease; with reduced motion it is
-    /// instant. See [`crate::animation::matched_geometry`].
+    /// instant. See [`crate::motion::matched_geometry`].
     ///
     /// ```
     /// use rustnative_core::Node;
@@ -1419,7 +1423,7 @@ impl Node {
     /// it out about a third, leaving room for a backend's own frames
     /// (`docs/performance/core-costs.md`, `tests/depth.rs`). Real screens
     /// are tens of levels deep.
-    pub const MAX_DEPTH: usize = crate::accessibility::MAX_LEVELS;
+    pub const MAX_DEPTH: usize = crate::semantics::MAX_LEVELS;
 
     /// How many levels deep this tree is: 1 for a node with no children.
     /// Counted without recursion, so any depth can be asked.
@@ -1638,7 +1642,7 @@ impl Node {
     /// and overflow; does nothing for a leaf.
     pub(crate) fn with_container_fields(
         &mut self,
-        apply: impl FnOnce(&mut EdgeInsets, &mut i32, &mut crate::layout::Alignment, &mut Overflow),
+        apply: impl FnOnce(&mut EdgeInsets, &mut i32, &mut crate::geometry::Alignment, &mut Overflow),
     ) {
         match self {
             Self::Column(node) => {
@@ -1714,29 +1718,6 @@ pub struct NodeTransition {
     pub transition: Transition,
 }
 
-/// A UI node's realization kind, independent of any single node instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NodeKind {
-    /// See [`Node::Label`].
-    Label,
-    /// See [`Node::Button`].
-    Button,
-    /// See [`Node::TextInput`].
-    TextInput,
-    /// See [`Node::Canvas`].
-    Canvas,
-    /// See [`Node::Surface`].
-    Surface,
-    /// See [`Node::TabBar`].
-    TabBar,
-    /// See [`Node::Control`].
-    Control,
-    /// See [`Node::Column`].
-    Column,
-    /// See [`Node::Row`].
-    Row,
-}
-
 /// Encodes the small amount of state genuinely shared by every leaf/
 /// container node payload (`id`, `layout`, `accessibility`, `visual_style`,
 /// `disabled`) without introducing a base "class" via a trait object, which
@@ -1799,8 +1780,10 @@ macro_rules! leaf_node {
                     // so an application that wants a decorative button
                     // outside the tab order, or a label with an overridden
                     // announced name, says so explicitly.
-                    accessibility: AccessibilityInfo::new(crate::event::AccessibilityRole::$role)
-                        .focusable($focusable),
+                    accessibility: AccessibilityInfo::new(
+                        crate::semantics::AccessibilityRole::$role,
+                    )
+                    .focusable($focusable),
                     visual_style: VisualStyle::default(),
                     disabled: false,
                     input: InputInterest::new(),
@@ -1995,7 +1978,7 @@ impl TextInput {
 
 /// A macro-free way to keep [`Column`] and [`Row`] — the two container node
 /// payloads — from drifting apart while still being distinct types (see the
-/// same reasoning on `crate::layout::ColumnStyle`/`RowStyle`).
+/// same reasoning on `crate::geometry::ColumnStyle`/`RowStyle`).
 macro_rules! container_node {
     ($name:ident, $style:ty) => {
         /// A container UI node (see [`Node`]).
@@ -2020,7 +2003,7 @@ macro_rules! container_node {
             transitions: Vec<NodeTransition>,
             item_index: Option<usize>,
             virtualization: Option<VirtualListStyle>,
-            grid: Option<crate::layout::GridStyle>,
+            grid: Option<crate::geometry::GridStyle>,
             hidden: bool,
             command: Option<CommandId>,
             cursor: Option<Cursor>,
@@ -2036,7 +2019,9 @@ macro_rules! container_node {
                     children: Children::from(children),
                     style,
                     layout,
-                    accessibility: AccessibilityInfo::new(crate::event::AccessibilityRole::Group),
+                    accessibility: AccessibilityInfo::new(
+                        crate::semantics::AccessibilityRole::Group,
+                    ),
                     visual_style: VisualStyle::default(),
                     disabled: false,
                     input: InputInterest::new(),
@@ -2067,7 +2052,7 @@ macro_rules! container_node {
 
             /// Returns this container's grid tracks, if it is a grid (see
             /// [`Node::grid`]).
-            pub fn grid(&self) -> Option<&crate::layout::GridStyle> {
+            pub fn grid(&self) -> Option<&crate::geometry::GridStyle> {
                 self.grid.as_ref()
             }
 
@@ -2190,12 +2175,12 @@ impl std::error::Error for TreeError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::SizeMode;
+    use crate::geometry::SizeMode;
 
     #[test]
     fn button_defaults_to_focusable_accessible_control() {
         let button = Node::button("go", "Go");
-        assert_eq!(button.accessibility().role(), crate::event::AccessibilityRole::Button);
+        assert_eq!(button.accessibility().role(), crate::semantics::AccessibilityRole::Button);
         assert!(
             button.accessibility().is_focusable(),
             "a button is a keyboard stop unless an application says otherwise"
@@ -2204,7 +2189,7 @@ mod tests {
 
     #[test]
     fn every_node_kind_defaults_to_the_role_that_describes_it() {
-        use crate::event::AccessibilityRole;
+        use crate::semantics::AccessibilityRole;
         assert_eq!(Node::label("l", "x").accessibility().role(), AccessibilityRole::Label);
         assert_eq!(Node::button("b", "x").accessibility().role(), AccessibilityRole::Button);
         assert_eq!(Node::text_input("t", "x").accessibility().role(), AccessibilityRole::TextInput);
@@ -2229,7 +2214,7 @@ mod tests {
     #[test]
     fn with_accessibility_still_fully_replaces_the_default() {
         let decorative = Node::button("b", "x").with_accessibility(
-            AccessibilityInfo::new(crate::event::AccessibilityRole::None).focusable(false),
+            AccessibilityInfo::new(crate::semantics::AccessibilityRole::None).focusable(false),
         );
         assert!(
             !decorative.accessibility().is_focusable(),

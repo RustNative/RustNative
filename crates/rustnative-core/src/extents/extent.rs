@@ -54,7 +54,7 @@
 )]
 
 use super::ItemExtent;
-use crate::layout::MAX_LENGTH;
+use crate::geometry::MAX_LENGTH;
 
 /// Where every item in one virtual list starts.
 ///

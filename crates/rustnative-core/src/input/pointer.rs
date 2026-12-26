@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
+use super::KeyModifiers;
 use super::Scalar;
-use crate::event::KeyModifiers;
-use crate::layout::Point;
+use crate::geometry::Point;
 
 /// The physical device a pointer event came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

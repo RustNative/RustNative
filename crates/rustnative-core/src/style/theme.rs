@@ -8,8 +8,8 @@
 //! every node before a snapshot ever reaches a backend.
 
 use super::phase::{ResolvedStyle, StyleOverride};
-use crate::layout::EdgeInsets;
-use crate::node::NodeKind;
+use crate::geometry::EdgeInsets;
+use crate::kind::NodeKind;
 
 pub use rustnative_style::{ShadowLayer, StyleValue, TokenTable};
 pub use rustnative_types::Color;

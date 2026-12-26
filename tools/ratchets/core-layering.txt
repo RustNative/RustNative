@@ -2,25 +2,6 @@
 # per line: tests/architecture.rs fails on an edge not listed here and on a
 # listed edge that no longer occurs, so this list only shrinks.
 
-# The node/layout/style/event cycle (owed to U36).
-accessibility -> reconcile
-animation -> reconcile
-command -> event
-control -> event
-event -> virtualization
-event -> window
-graphics -> style
-input -> event
-input -> layout
-layout -> control
-layout -> node
-layout -> reconcile
-layout -> style
-layout -> virtualization
-node -> virtualization
-reconcile -> virtualization
-style -> node
-
 # The services/application/inspection cycle (owed to U37).
 application -> component
 application -> inspect

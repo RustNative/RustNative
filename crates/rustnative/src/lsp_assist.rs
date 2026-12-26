@@ -516,7 +516,7 @@ mod tests {
         let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lsp_assist.rs");
         let location = builder_method_location("LayoutStyle::width", &here).unwrap();
         let uri = location["uri"].as_str().unwrap();
-        assert!(uri.ends_with("rustnative-core/src/layout/constraints.rs"), "{uri}");
+        assert!(uri.ends_with("rustnative-core/src/geometry/constraints.rs"), "{uri}");
         let line = usize::try_from(location["range"]["start"]["line"].as_u64().unwrap()).unwrap();
         // `file:///C:/…` on Windows, `file:///home/…` elsewhere.
         let path = uri.trim_start_matches("file://");

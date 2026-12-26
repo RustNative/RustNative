@@ -746,7 +746,7 @@ fn layering_violations(root: &Path) -> Vec<String> {
 }
 
 /// The references down the module map that stand today, one `from -> to`
-/// per line: cycles owed to U36 and U37 (OWED.md, Task 1.11).
+/// per line: a cycle owed to U37 (OWED.md, Task 1.11).
 const LAYERING_RATCHET: &str = "tools/ratchets/core-layering.txt";
 
 /// The layering as a ratchet: a module the map does not list, an edge down

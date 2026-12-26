@@ -21,7 +21,7 @@
 //! This module works in `i32` internally (negative intermediate values —
 //! e.g. "how much space is left after subtracting margins" before it's
 //! floored at zero — are a normal, meaningful part of the arithmetic) but
-//! exchanges `u32` at its [`crate::layout::geometry::Size`] boundary. Every
+//! exchanges `u32` at its [`crate::layout::Size`] boundary. Every
 //! `as u32`/`as i32` cast in this file is preceded by an explicit
 //! `.max(0)`/`.min(i32::MAX as _)` that establishes the value is in range
 //! for the target type — an invariant this module's own tests
@@ -41,14 +41,15 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use super::constraints::{Constraints, ResolvedContainerStyle};
-use super::geometry::{Alignment, EdgeInsets, Overflow, Rect, Size, SizeMode};
 use super::measure::{DefaultIntrinsicMeasurer, IntrinsicMeasurer};
-use super::scroll::{ContentSize, HOST_LENGTH, ScrollOffset, origin_near, place_from};
+use crate::extents::{Axis, ExtentCache, ItemExtent, VirtualListStyle};
+use crate::geometry::{
+    Alignment, Constraints, ContentSize, EdgeInsets, HOST_LENGTH, Overflow, Rect,
+    ResolvedContainerStyle, ScrollOffset, Size, SizeMode, origin_near, place_from,
+};
 use crate::identity::NodeId;
 use crate::node::NodeKind;
 use crate::reconcile::{TreeDiff, TreeNode, TreeOp, TreeSnapshot, only_text_can_move, tally};
-use crate::virtualization::{Axis, ExtentCache, ItemExtent, VirtualListStyle};
 
 /// Whether the most recent tree diff requires a full relayout.
 ///
@@ -888,7 +889,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         children: &[&TreeNode],
     ) -> (Vec<super::GridPlacement>, usize) {
         let columns = grid.columns.len().max(1);
-        let placements = super::grid::place(
+        let placements = crate::geometry::place(
             columns,
             &children.iter().map(|child| child.layout.grid).collect::<Vec<_>>(),
         );
@@ -923,7 +924,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             }
         }
         let widths =
-            super::grid::size_tracks(&grid.columns, columns, &natural_widths, grid.gap, width);
+            crate::geometry::size_tracks(&grid.columns, columns, &natural_widths, grid.gap, width);
         let mut natural_heights = vec![0; rows];
         for (child, placement) in children.iter().zip(placements) {
             if placement.row_span == 1 {
@@ -940,7 +941,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             }
         }
         let heights =
-            super::grid::size_tracks(&grid.rows, rows, &natural_heights, grid.gap, height);
+            crate::geometry::size_tracks(&grid.rows, rows, &natural_heights, grid.gap, height);
         (widths, heights)
     }
 

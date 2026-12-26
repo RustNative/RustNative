@@ -5,11 +5,11 @@
 //! So a position in a container's *content* is another type than a position
 //! among its *children*: [`ScrollOffset`] and [`ContentSize`] are wide, a
 //! virtual list's children are placed from an origin near the ones realized
-//! ([`LayoutResult::origin`](super::LayoutResult::origin)), and the only way
+//! ([`LayoutResult::origin`](crate::LayoutResult::origin)), and the only way
 //! from an offset to a coordinate is [`ScrollOffset::shift`], which asks for
 //! that origin. An offset subtracted from a rectangle does not compile.
 
-use super::geometry::{Point, Size};
+use super::{Point, Size};
 
 /// How finely a virtual list's origin moves, in logical pixels.
 ///
@@ -20,9 +20,9 @@ use super::geometry::{Point, Size};
 const ORIGIN_STEP: u64 = 1 << 20;
 
 /// How much of a virtual list's content a host's own scrolling view is given
-/// at a time ([`LayoutResult::host_size`](super::LayoutResult::host_size)):
+/// at a time ([`LayoutResult::host_size`](crate::LayoutResult::host_size)):
 /// at least one step past the realized items each way.
-pub(super) const HOST_LENGTH: u64 = 4 * ORIGIN_STEP;
+pub(crate) const HOST_LENGTH: u64 = 4 * ORIGIN_STEP;
 
 /// The length past which offsets stop growing: the integers up to it are
 /// exact in the `f64` of a JavaScript number and of a GTK adjustment.
@@ -31,7 +31,7 @@ pub(crate) const MAX_LENGTH: u64 = 1 << 53;
 /// Where children around `offset` are placed from: a whole number of steps,
 /// at least one step before them, and zero in the first two steps, where
 /// nothing has to move.
-pub(super) const fn origin_near(offset: u64) -> u64 {
+pub(crate) const fn origin_near(offset: u64) -> u64 {
     (offset / ORIGIN_STEP * ORIGIN_STEP).saturating_sub(ORIGIN_STEP)
 }
 
@@ -42,7 +42,7 @@ const FAR: i32 = 1 << 29;
 
 /// Where a virtual list whose children count from `origin` places the item
 /// at `offset`.
-pub(super) fn place_from(origin: u64, offset: u64) -> i32 {
+pub(crate) fn place_from(origin: u64, offset: u64) -> i32 {
     difference(origin, offset, -FAR)
 }
 
@@ -91,7 +91,7 @@ impl ScrollOffset {
     }
 
     /// This offset, no further than a container's
-    /// [scroll range](super::LayoutResult::scroll_ranges).
+    /// [scroll range](crate::LayoutResult::scroll_ranges).
     #[must_use]
     pub fn within(self, range: ContentSize) -> Self {
         Self::new(self.x.min(range.width), self.y.min(range.height))

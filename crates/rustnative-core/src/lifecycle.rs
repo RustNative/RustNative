@@ -53,3 +53,18 @@ impl WindowLifecycle {
         matches!(self, Self::Backgrounded | Self::Disconnected)
     }
 }
+
+/// How a window is currently presented on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WindowPresentation {
+    /// Displayed at its normal size and position.
+    #[default]
+    Normal,
+    /// Reduced to a taskbar/dock entry, not currently visible.
+    Minimized,
+    /// Expanded to fill the screen (with system chrome, e.g. the taskbar,
+    /// still visible).
+    Maximized,
+    /// Expanded to fill the screen with no system chrome visible.
+    Fullscreen,
+}

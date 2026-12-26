@@ -334,7 +334,7 @@ pub(super) fn classify(previous: &TreeNode, next: &TreeNode) -> Change {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::LayoutStyle;
+    use crate::geometry::LayoutStyle;
     use crate::node::Node;
     use crate::style::{Color, VisualStyle};
 
@@ -485,7 +485,7 @@ mod tests {
         let next = TreeSnapshot::from_node(&Node::label_with_layout(
             "a",
             "x",
-            LayoutStyle::new().width(crate::layout::SizeMode::Fixed(20)),
+            LayoutStyle::new().width(crate::geometry::SizeMode::Fixed(20)),
         ))
         .unwrap();
         assert!(TreeDiff::between(&previous, &next).invalidates_layout());

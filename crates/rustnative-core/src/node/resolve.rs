@@ -13,9 +13,9 @@
 use rustnative_style::family::{self, FontFamily};
 use rustnative_style::{ConditionEnv, Keyword, State, StyleProperty, StyleValue};
 
+use super::Node;
+use crate::geometry::{Alignment, Constraints, EdgeInsets, Overflow, SizeMode};
 use crate::input::Scalar;
-use crate::layout::{Alignment, Constraints, EdgeInsets, Overflow, SizeMode};
-use crate::node::Node;
 use crate::style::{ControlState, Theme, Typography, VisualStyle};
 
 /// What a node's declarations are resolved against.

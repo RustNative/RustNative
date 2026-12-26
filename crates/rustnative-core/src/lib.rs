@@ -109,20 +109,25 @@
 //! | [`identity`] | [`NodeId`]/[`ComponentId`]/[`WindowId`] allocation and the collision-free key interner |
 //! | [`perf`] | The startup phases and costs the budgets measure |
 //! | [`capability`] | What a host advertises it supports |
-//! | [`lifecycle`] | Suspend, resume, and terminate, as the platform reports them |
-//! | [`input`] | Pointer/wheel/gesture/IME/clipboard/drag/gamepad payloads, [`GestureRecognizer`], [`GamepadPoller`] |
+//! | [`lifecycle`] | Suspend, resume, and terminate, and how a window is presented, as the platform reports them |
+//! | `geometry` | Points, sizes, scroll offsets, and the constraints a node declares; public in [`layout`] |
+//! | [`input`] | Keys and pointer/wheel/gesture/IME/clipboard/drag/gamepad payloads, [`GestureRecognizer`], [`GamepadPoller`] |
+//! | `kind` | [`NodeKind`]; public in [`node`] |
+//! | [`style`] | [`Theme`] and per-node [`VisualStyle`] resolution |
 //! | [`graphics`] | Canvas draw lists and native surfaces: the custom-rendering escape hatch |
-//! | [`layout`] | Geometry, per-node constraints, intrinsic measurement, and the layout engine |
 //! | [`command`] | Actions with identity, bound by menus, buttons, and shortcuts |
 //! | [`menu`] | Native menu definitions |
-//! | [`style`] | [`Theme`] and per-node [`VisualStyle`] resolution |
-//! | [`accessibility`] | The portable accessibility model and its [`AccessibilityTree`] projection |
-//! | [`animation`] | Easing, springs, and the [`Timeline`] a backend drives frames from |
+//! | `semantics` | What a node says it is to assistive technology; public in [`accessibility`] |
+//! | `motion` | What an animation moves and how: values, easing, transitions; public in [`animation`] |
 //! | [`control`] | The native controls beyond text, buttons, and tabs |
-//! | [`event`] | [`Event`], keyboard/accessibility types |
+//! | `extents` | Where a virtual list's items are and which a viewport needs; public in [`virtualization`] |
+//! | [`event`] | [`Event`] and what it carries |
 //! | [`window`] | Window-domain state |
 //! | [`node`] | The declarative [`Node`] tree a component's `view`/`render` returns |
 //! | [`reconcile`] | Snapshotting a [`Node`] tree and diffing two snapshots |
+//! | [`layout`] | Intrinsic measurement and the layout engine |
+//! | [`accessibility`] | The portable accessibility model and its [`AccessibilityTree`] projection |
+//! | [`animation`] | The [`Timeline`] a backend drives frames from, and matched geometry |
 //! | [`virtualization`] | Realizing only the visible window of a very long list |
 //! | [`affinity`] | Thread affinity |
 //! | [`api_schema`] | JSON Schemas derived from types, for the server's contracts |
@@ -162,11 +167,13 @@
 //!
 //! The table is in dependency order: a module refers only to modules above
 //! it (`crates/rustnative-conformance/tests/architecture.rs` checks this,
-//! and that every module is listed). Where today's code refers *down* the
-//! table, the modules form a cycle — the node/layout/style/event group,
-//! and the services, the contracts that name them, the application, the
-//! component tree, and inspection — and each such reference is a layering
-//! bug recorded in `docs/superpowers/plans/layer-solidity/OWED.md` (Task
+//! and that every module is listed). What a node carries is defined above
+//! [`node`], and what reads a whole tree is below [`reconcile`]: a module
+//! that has both halves keeps its name for the lower one and re-exports the
+//! upper, a private module. Where today's code refers *down* the table, the
+//! modules form a cycle — the services, the contracts that name them, the
+//! application, the component tree, and inspection — and each such reference
+//! is a layering bug recorded in `docs/superpowers/plans/layer-solidity/OWED.md` (Task
 //! 1.11) rather than an allowed exception. The test holds them to the list
 //! in `tools/ratchets/core-layering.txt`: a new one fails it, and so does a
 //! listed one that is gone, so the list only shrinks. (The structure
@@ -633,7 +640,9 @@ pub mod dev;
 mod env;
 pub mod environment;
 pub mod event;
+mod extents;
 pub mod fs;
+mod geometry;
 pub mod grant;
 pub mod graphics;
 pub mod handle;
@@ -643,6 +652,7 @@ pub mod identity;
 pub mod industrial;
 pub mod input;
 pub mod inspect;
+mod kind;
 pub mod layout;
 pub mod lifecycle;
 #[cfg(feature = "listen")]
@@ -650,6 +660,7 @@ pub mod listen;
 pub mod localization;
 pub mod log;
 pub mod menu;
+mod motion;
 pub mod navigation;
 pub mod node;
 pub mod package;
@@ -663,6 +674,7 @@ pub mod product;
 pub mod reconcile;
 pub mod scheduler;
 pub mod secret;
+mod semantics;
 pub mod server_fn;
 pub mod services;
 pub mod state;
@@ -674,16 +686,11 @@ pub mod virtualization;
 pub mod window;
 pub mod wire;
 
-pub use accessibility::{
-    AccessibilityTree, AccessibleAction, AccessibleActionKind, AccessibleNode, AccessibleValue,
-    CheckedState, LiveRegion, Relation, RelationTarget, VirtualElement,
-};
+pub use accessibility::{AccessibilityTree, AccessibleNode, Relation};
 pub use affinity::{ThreadAffinity, UiThread};
 pub use animation::{
-    AnimatedOverrides, AnimatedProperty, AnimatedValue, Animation, AnimationId, AnimationOwner,
-    Easing, Fill, Finished, Frame, FrameClock, ManualFrameClock, MatchedGeometry, MotionPreference,
-    NodeOverrides, ReducedMotion, Repeat, TickOutput, Timeline, Transition, matched_geometry,
-    matched_geometry_of,
+    AnimatedOverrides, Finished, Frame, FrameClock, ManualFrameClock, MatchedGeometry,
+    NodeOverrides, TickOutput, Timeline, matched_geometry, matched_geometry_of,
 };
 pub use application::Application;
 pub use capability::{Capability, PlatformCapabilities, SurfaceKind};
@@ -699,9 +706,12 @@ pub use environment::{
     Breakpoint, ColorScheme, Contrast, EnvKey, EnvValue, Environment, Locale, PointerPrecision,
     Posture, Preference, PreferenceKey, SizeClass, SizeClasses, WindowMode, keys,
 };
-pub use event::{
-    AccessibilityInfo, AccessibilityRole, BackEdge, BackPhase, Event, KeyCode, KeyModifiers,
-    SharedContent, SharedItem,
+pub use event::{BackEdge, BackPhase, Event, SharedContent, SharedItem};
+pub use extents::{Axis, ExtentCache, ItemExtent, ScrollAnchor, VirtualListStyle, VirtualRange};
+pub use geometry::{
+    Alignment, ColumnStyle, Constraints, ContentSize, EdgeInsets, GridPlacement, GridStyle,
+    LayoutDirection, LayoutStyle, Overflow, Point, Rect, RowStyle, ScrollOffset, Size, SizeMode,
+    Track,
 };
 pub use grant::{Grant, GrantSet, Granted, ScopedServices};
 pub use graphics::{
@@ -714,24 +724,28 @@ pub use identity::{ComponentId, NodeId, WindowId};
 pub use input::{
     ClipboardAction, Composition, Cursor, DragData, DropEffect, GamepadAxis, GamepadButton,
     GamepadInput, GamepadPoller, GamepadSource, GamepadState, Gesture, GestureConfig,
-    GestureConflict, GesturePhase, GesturePolicy, GestureRecognizer, InputInterest, PointerButton,
-    PointerButtons, PointerEvent, PointerKind, PointerPhase, Scalar, WheelDelta, Winner, arbitrate,
+    GestureConflict, GesturePhase, GesturePolicy, GestureRecognizer, InputInterest, KeyCode,
+    KeyModifiers, PointerButton, PointerButtons, PointerEvent, PointerKind, PointerPhase, Scalar,
+    WheelDelta, Winner, arbitrate,
 };
+pub use kind::NodeKind;
 pub use layout::{
-    Alignment, ColumnStyle, Constraints, ContentSize, DefaultIntrinsicMeasurer, EdgeInsets,
-    GridPlacement, GridStyle, IntrinsicMeasurer, LayoutCache, LayoutDirection, LayoutEngine,
-    LayoutInvalidation, LayoutResult, LayoutStyle, MeasuredItem, Overflow, Point, Rect, RowStyle,
-    ScrollOffset, Size, SizeMode, Track,
+    DefaultIntrinsicMeasurer, IntrinsicMeasurer, LayoutCache, LayoutEngine, LayoutInvalidation,
+    LayoutResult, MeasuredItem,
 };
-pub use lifecycle::{Lifecycle, WindowLifecycle};
+pub use lifecycle::{Lifecycle, WindowLifecycle, WindowPresentation};
 pub use menu::{MenuBar, MenuItem};
+pub use motion::{
+    AnimatedProperty, AnimatedValue, Animation, AnimationId, AnimationOwner, Easing, Fill,
+    MotionPreference, ReducedMotion, Repeat, Transition,
+};
 pub use navigation::{
     EntryId, NavigationCommand, NavigationEntry, NavigationStack, Navigator, Route, RouteError,
     RouteParams, Router,
 };
 pub use node::{
     Button, Canvas, Children, ChildrenIter, Column, ControlNode, IntoChildren, Label, Node,
-    NodeKind, NodeTransition, Row, Surface, SurfaceContent, TabBar, Tabs, TextInput, TreeError,
+    NodeTransition, Row, Surface, SurfaceContent, TabBar, Tabs, TextInput, TreeError,
 };
 pub use panic::{PanicAction, PanicPolicy, PanicReport};
 pub use permission::{FixedPermissions, Permission, PermissionService, PermissionState};
@@ -744,6 +758,10 @@ pub use scheduler::{
     Background, Executor, ExecutorHandle, HostExecutor, HostWake, LocalBoxedTask, LocalExecutor,
     LocalPool, ManualExecutor, Offloaded, Priority, Resumed, Scheduler, SleepFuture, Supervised,
     SupervisionPolicy, SuspendRule, TaskFailure, TaskHandle, TaskId, TaskScope,
+};
+pub use semantics::{
+    AccessibilityInfo, AccessibilityRole, AccessibleAction, AccessibleActionKind, AccessibleValue,
+    CheckedState, LiveRegion, RelationTarget, VirtualElement,
 };
 pub use services::{
     CertificatePins, ClipboardService, FileDialogKind, FileDialogRequest, FileDialogService,
@@ -758,7 +776,5 @@ pub use style::{
 };
 pub use teardown::{Restoration, TeardownPolicy};
 pub use text_profile::{Script, TextProfile, UnsupportedText};
-pub use virtualization::{
-    Axis, ExtentCache, ItemExtent, ScrollAnchor, VirtualListStyle, VirtualLists, VirtualRange,
-};
-pub use window::{Window, WindowPresentation, WindowState};
+pub use virtualization::VirtualLists;
+pub use window::{Window, WindowState};

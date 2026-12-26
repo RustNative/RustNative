@@ -6,8 +6,8 @@
 //! at: [`between`] reports it as `None` and the caller drops the frame.
 
 use super::AnimatedValue;
+use crate::geometry::{Point, Size};
 use crate::input::Scalar;
-use crate::layout::{Point, Size};
 use crate::style::Color;
 
 pub(super) fn between(

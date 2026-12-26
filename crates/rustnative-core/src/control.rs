@@ -23,9 +23,8 @@
 //! | `MultilineText` | [`crate::Event::TextChanged`] | text input |
 //! | `Separator`, `Image` | — | separator / image |
 
-use crate::accessibility::{AccessibilityInfo, CheckedState};
-use crate::event::AccessibilityRole;
 use crate::graphics::ImageData;
+use crate::semantics::{AccessibilityInfo, AccessibilityRole, CheckedState};
 
 /// A day in the proleptic Gregorian calendar, in the years 1 to 9999. Every
 /// value is a day that exists: [`Self::new`] and reading one from serialized

@@ -6,24 +6,10 @@
 //! this module deliberately does not own.
 
 use crate::event::Event;
+use crate::geometry::{Point, Size};
 use crate::identity::WindowId;
-use crate::layout::{Point, Size};
+pub use crate::lifecycle::WindowPresentation;
 use crate::menu::MenuBar;
-
-/// How a window is currently presented on screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum WindowPresentation {
-    /// Displayed at its normal size and position.
-    #[default]
-    Normal,
-    /// Reduced to a taskbar/dock entry, not currently visible.
-    Minimized,
-    /// Expanded to fill the screen (with system chrome, e.g. the taskbar,
-    /// still visible).
-    Maximized,
-    /// Expanded to fill the screen with no system chrome visible.
-    Fullscreen,
-}
 
 /// A window's live state, kept authoritative by
 /// [`crate::application::Application`] as platform events arrive — see

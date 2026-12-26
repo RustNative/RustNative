@@ -30,8 +30,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::event::{KeyCode, KeyModifiers};
 use crate::identity::ComponentId;
+use crate::input::{KeyCode, KeyModifiers};
 
 /// The command names this process accepts off a wire, each kept once for
 /// the life of the process: the commands its components have declared and

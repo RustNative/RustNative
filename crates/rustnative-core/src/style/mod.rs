@@ -8,9 +8,10 @@
 //! - [`decl`]: the second spelling of the same model (`PLAN.md` 2.14) — the
 //!   declaration vocabulary and the utility classes above it, which
 //!   `classes!`/`styles!` lower at compile time into a [`DeclarationSet`].
-//! - `resolve`: folds a node's declarations into its typed properties
-//!   against the theme's tokens and the environment, after every render and
-//!   on every change to either.
+//!
+//! `node::resolve` folds a node's declarations into its typed properties
+//! against the theme's tokens and the environment, after every render and
+//! on every change to either.
 //!
 //! The two spellings are equal by construction: a declaration names exactly
 //! one typed property, so `classes!("p-4 bg-blue-500")` and a builder chain
@@ -18,12 +19,10 @@
 
 mod host;
 mod phase;
-mod resolve;
 mod theme;
 
 pub use host::{HostPalette, HostRole};
 pub use phase::{ResolvedStyle, StyleOverride};
-pub(crate) use resolve::{ResolveEnv, resolve_node};
 pub use theme::{
     Color, ComponentStyle, ControlState, ShadowLayer, StateStyles, StyleValue, Theme, TokenTable,
     Typography, VisualStyle,

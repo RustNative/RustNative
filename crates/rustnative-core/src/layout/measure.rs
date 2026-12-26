@@ -13,7 +13,7 @@
     reason = "every cast is preceded by a `.min`/`.max` establishing its range, as the module docs say"
 )]
 
-use super::geometry::Size;
+use crate::geometry::Size;
 use crate::node::NodeKind;
 
 /// Supplies platform-specific intrinsic measurements for leaf nodes (how
