@@ -19,6 +19,26 @@
 //!   `quarantine/`, and its load fails once, saying so: the failure is
 //!   reported, and the bytes are kept for whoever wants to recover them.
 //!
+//! # Several writers
+//!
+//! Whoever writes (a save, a removal, an update, moving a damaged file away)
+//! holds `store.lock`, an empty file in the store's directory, so the threads
+//! and the processes that share a directory write one after the other, and
+//! [`StateStore::update`] is one step for all of them. Reads do not wait.
+//!
+//! - The lock is the operating system's: on Windows the file held open with
+//!   no sharing, on Unix `flock`. It ends with the process, however that
+//!   ends. The file itself stays; deleting it while a writer holds it would
+//!   let a second one in.
+//! - A writer waits for it for at most two seconds, then fails, and nothing
+//!   was written. A write takes milliseconds, so this happens when a process
+//!   is stopped in the middle of one.
+//! - **On a file system without locks** (some network and user-space ones
+//!   refuse `flock`) `update` is an error, and saves and removals go on
+//!   without the lock, as there is no update they could come between. One
+//!   that grants a lock it does not share with other machines cannot be told
+//!   from one that does: do not share such a directory between machines.
+//!
 //! # Versions
 //!
 //! Version 1 (`RNS1`) is [`MAGIC`], the FNV-1a of the rest, then the key's
@@ -28,15 +48,25 @@
 //! `tests/fixtures/state/`.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use crate::{ServiceError, StateStore};
+use parking_lot::Mutex;
+
+use crate::persistence::{WRITER_WAIT, Writing, busy};
+use crate::{ServiceError, StateChange, StateStore};
 
 const EXTENSION: &str = "state";
 const PREVIOUS: &str = "prev";
 const TEMPORARY: &str = crate::fs::TEMPORARY_EXTENSION;
 const QUARANTINE: &str = "quarantine";
+/// The file whoever writes holds locked.
+// ponytail: one for the directory; one a key if writers ever wait on it.
+const LOCK: &str = "store.lock";
+/// How often a writer asks again for a lock another process holds.
+const ASK_AGAIN: Duration = Duration::from_millis(2);
 /// The marker starting a version 1 file. No version 0 file starts with it:
 /// there, the first four bytes are the key's length, and a key is never
 /// 827 MB long.
@@ -50,6 +80,9 @@ const ABANDONED: Duration = Duration::from_secs(60 * 60);
 #[derive(Debug, Clone)]
 pub struct FileStateStore {
     directory: PathBuf,
+    /// The writers of this process that share this store wait here, in turn,
+    /// rather than ask for the file over and over.
+    writer: Arc<Mutex<()>>,
 }
 
 impl FileStateStore {
@@ -82,7 +115,7 @@ impl FileStateStore {
                 let _ = fs::remove_file(path);
             }
         }
-        Ok(Self { directory })
+        Ok(Self { directory, writer: Arc::default() })
     }
 
     /// The directory this store writes to.
@@ -93,6 +126,32 @@ impl FileStateStore {
 
     fn path_for(&self, key: &str, extension: &str) -> PathBuf {
         self.directory.join(format!("{:016x}.{extension}", fnv1a(key.as_bytes())))
+    }
+
+    /// Runs `write` while no one else, in any process, writes to this
+    /// directory. Where the file system has no locks it fails if the write
+    /// `needs_lock`, and runs without one otherwise.
+    fn writing<T>(
+        &self,
+        needs_lock: bool,
+        write: impl FnOnce() -> Result<T, ServiceError>,
+    ) -> Result<T, ServiceError> {
+        let _writing = Writing::enter()?;
+        let deadline = Instant::now() + WRITER_WAIT;
+        let _turn = self.writer.try_lock_until(deadline).ok_or_else(busy)?;
+        let path = self.directory.join(LOCK);
+        let _locked = loop {
+            match crate::fs::try_lock(&path) {
+                Ok(Some(file)) => break Some(file),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(ASK_AGAIN),
+                Ok(None) => return Err(busy()),
+                Err(error) if error.kind() == io::ErrorKind::Unsupported && !needs_lock => {
+                    break None;
+                }
+                Err(error) => return Err(io_error("lock the state directory", &error)),
+            }
+        };
+        write()
     }
 
     /// What the file at `path` holds for `key`.
@@ -122,21 +181,9 @@ impl FileStateStore {
             .map_err(|error| io_error("move a state file to quarantine", &error))?;
         Ok(Some(target))
     }
-}
 
-/// What one state file holds for a key.
-enum Read {
-    Value(Vec<u8>),
-    /// No file at all.
-    Absent,
-    /// Another key's file: a hash collision.
-    Other,
-    /// Torn, bit-flipped, or not a state file.
-    Damaged,
-}
-
-impl StateStore for FileStateStore {
-    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+    /// The value of `key`, moving damaged files away: for a writer.
+    fn recover(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
         let current = self.path_for(key, EXTENSION);
         let previous = self.path_for(key, PREVIOUS);
         let damaged = match Self::read(&current, key)? {
@@ -172,7 +219,7 @@ impl StateStore for FileStateStore {
         }
     }
 
-    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+    fn write(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
         let target = self.path_for(key, EXTENSION);
         let previous = self.path_for(key, PREVIOUS);
         match crate::fs::retry_sharing(|| fs::rename(&target, &previous)) {
@@ -187,7 +234,7 @@ impl StateStore for FileStateStore {
             .map_err(|error| io_error("write a state file", &error))
     }
 
-    fn remove(&self, key: &str) -> Result<(), ServiceError> {
+    fn delete(&self, key: &str) -> Result<(), ServiceError> {
         // The previous value first: a crash between the two leaves the
         // current one, never an older one in its place.
         for extension in [PREVIOUS, EXTENSION] {
@@ -201,10 +248,64 @@ impl StateStore for FileStateStore {
         Ok(())
     }
 
-    fn quarantine(&self, key: &str) -> Result<(), ServiceError> {
+    fn put_aside(&self, key: &str) -> Result<(), ServiceError> {
         self.set_aside(&self.path_for(key, PREVIOUS))?;
         self.set_aside(&self.path_for(key, EXTENSION))?;
         Ok(())
+    }
+}
+
+/// What one state file holds for a key.
+enum Read {
+    Value(Vec<u8>),
+    /// No file at all.
+    Absent,
+    /// Another key's file: a hash collision.
+    Other,
+    /// Torn, bit-flipped, or not a state file.
+    Damaged,
+}
+
+impl StateStore for FileStateStore {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        match Self::read(&self.path_for(key, EXTENSION), key)? {
+            Read::Value(value) => return Ok(Some(value)),
+            Read::Other => return Ok(None),
+            Read::Absent => match Self::read(&self.path_for(key, PREVIOUS), key)? {
+                Read::Value(value) => return Ok(Some(value)),
+                Read::Absent | Read::Other => return Ok(None),
+                Read::Damaged => {}
+            },
+            Read::Damaged => {}
+        }
+        // Read again as a writer, so that what is moved away is the damaged
+        // file and not a whole one written since.
+        self.writing(false, || self.recover(key))
+    }
+
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        self.writing(false, || self.write(key, value))
+    }
+
+    fn remove(&self, key: &str) -> Result<(), ServiceError> {
+        self.writing(false, || self.delete(key))
+    }
+
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        self.writing(true, || match change(self.recover(key)?.as_deref()) {
+            StateChange::Keep => Ok(()),
+            StateChange::Save(value) => self.write(key, &value),
+            StateChange::Remove => self.delete(key),
+            StateChange::SetAside => self.put_aside(key),
+        })
+    }
+
+    fn quarantine(&self, key: &str) -> Result<(), ServiceError> {
+        self.writing(false, || self.put_aside(key))
     }
 }
 
@@ -374,6 +475,13 @@ mod tests {
         assert_eq!(store.load("key").unwrap().as_deref(), Some(&b"first"[..]));
     }
 
+    /// Runs `write` until it has had its turn: which of several writers gets
+    /// the store next is not said, so one can wait longer than a store does.
+    fn in_turn(write: impl Fn() -> Result<(), ServiceError>) {
+        let mut outcomes = (0..100).map(|_| write());
+        outcomes.find(|outcome| *outcome != Err(busy())).expect("it had its turn").unwrap();
+    }
+
     // L3-RP5
     #[test]
     fn concurrent_saves_of_one_key_never_fail_or_leave_it_unreadable() {
@@ -385,7 +493,7 @@ mod tests {
                 let store = store.clone();
                 std::thread::spawn(move || {
                     for round in 0..150 {
-                        store.save("key", format!("{writer}-{round}").as_bytes()).unwrap();
+                        in_turn(|| store.save("key", format!("{writer}-{round}").as_bytes()));
                     }
                 })
             })
@@ -420,6 +528,105 @@ mod tests {
         fs::write(&writing, b"being written").unwrap();
         let _second = FileStateStore::in_directory(&directory).unwrap();
         assert!(writing.exists(), "a fresh temporary file belongs to a live write");
+    }
+
+    /// The number stored under `count`, one higher.
+    fn count_up(store: &dyn StateStore) -> Result<(), ServiceError> {
+        store.update("count", &mut |stored| {
+            let count = stored.map_or(0, |stored| String::from_utf8_lossy(stored).parse().unwrap());
+            StateChange::Save((count + 1_u32).to_string().into_bytes())
+        })
+    }
+
+    /// This test binary again, running only the test `name`, as another
+    /// process on `directory`.
+    fn child(name: &str, directory: &Path) -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("services::file_state::tests::{name}"), "--nocapture"])
+            .env("RUSTNATIVE_STATE_CHILD", directory)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Adds 200 to the count, as one of several processes.
+    #[test]
+    fn counting_child() {
+        let Some(directory) = std::env::var_os("RUSTNATIVE_STATE_CHILD") else { return };
+        let store = FileStateStore::in_directory(PathBuf::from(directory)).unwrap();
+        for _ in 0..200 {
+            in_turn(|| count_up(&store));
+        }
+    }
+
+    // U46 (H2): a load and a save lost what another process saved between.
+    #[test]
+    fn updates_from_threads_and_processes_lose_nothing() {
+        let directory = scratch("updates");
+        let store = FileStateStore::in_directory(&directory).unwrap();
+        let mut children = [(); 2].map(|()| child("counting_child", &directory));
+        // Two stores on the one directory, and two threads on each.
+        let other = FileStateStore::in_directory(&directory).unwrap();
+        let threads = [store.clone(), store.clone(), other.clone(), other].map(|store| {
+            std::thread::spawn(move || {
+                for _ in 0..100 {
+                    in_turn(|| count_up(&store));
+                }
+            })
+        });
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        for child in &mut children {
+            assert!(child.wait().unwrap().success());
+        }
+        assert_eq!(store.load("count").unwrap().as_deref(), Some(&b"800"[..]));
+    }
+
+    /// Stops in the middle of an update, with the store locked.
+    #[test]
+    fn stopped_child() {
+        let Some(directory) = std::env::var_os("RUSTNATIVE_STATE_CHILD") else { return };
+        let directory = PathBuf::from(directory);
+        let store = FileStateStore::in_directory(&directory).unwrap();
+        store
+            .update("key", &mut |_| {
+                fs::write(directory.join("locked"), b"").unwrap();
+                std::thread::sleep(Duration::from_secs(120));
+                StateChange::Save(b"never".to_vec())
+            })
+            .unwrap();
+    }
+
+    // U46 (H2): the wait is bounded, and a process that dies with the lock
+    // does not keep it.
+    #[test]
+    fn a_process_killed_while_it_holds_the_lock_gives_it_up() {
+        let directory = scratch("killed-with-lock");
+        let store = FileStateStore::in_directory(&directory).unwrap();
+        store.save("key", b"before").unwrap();
+        let mut child = child("stopped_child", &directory);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !directory.join("locked").exists() {
+            assert!(Instant::now() < deadline, "the child never started");
+            std::thread::sleep(ASK_AGAIN);
+        }
+        let asked = Instant::now();
+        let error = store.update("key", &mut |_| panic!("not called without the lock"));
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("another writer"), "{error}");
+        assert!(asked.elapsed() >= WRITER_WAIT, "it waited its turn");
+        assert!(store.save("key", b"no").is_err(), "nor does a save come between");
+        assert_eq!(store.load("key").unwrap().as_deref(), Some(&b"before"[..]), "reads go on");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        store
+            .update("key", &mut |stored| {
+                assert_eq!(stored, Some(&b"before"[..]), "the child changed nothing");
+                StateChange::Save(b"after".to_vec())
+            })
+            .unwrap();
+        assert_eq!(store.load("key").unwrap().as_deref(), Some(&b"after"[..]));
     }
 
     /// The child side of the kill test: saves ever-longer values until it

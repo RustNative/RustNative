@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rustnative_core::SupervisionPolicy;
+use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError, SupervisionPolicy};
 use rustnative_durable::operations::{RemoteState, cancel, follow};
 use rustnative_durable::{
     Actor, ActorContext, BatchResult, EventEnvelope, EventHandler, EventRunner, LocalActorSystem,
@@ -361,6 +361,24 @@ async fn a_client_follows_and_cancels_a_server_operation() {
     cancel(&http, base, &endless, &ada).await.unwrap();
     let last = follow(&http, base, &endless, &ada, Duration::from_millis(5), |_| {}).await.unwrap();
     assert_eq!(last, RemoteState::Cancelled);
+}
+
+/// A server that answers every request with a value of the wrong type.
+struct Odd;
+
+#[async_trait::async_trait]
+impl HttpService for Odd {
+    async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        Ok(HttpResponse::new(200, vec![], br#""typed""#.to_vec()))
+    }
+}
+
+// U46, after U36 N2: the error quoted the answer.
+#[tokio::test]
+async fn an_operation_answer_that_does_not_decode_is_not_quoted() {
+    let read = follow(&Odd, "https://app.example.com", "id", &[], Duration::ZERO, |_| {}).await;
+    let error = read.unwrap_err();
+    assert!(error.contains("Data error at line 1") && !error.contains("typed"), "{error}");
 }
 
 // L9-F29, Task 0.18: an operation's id is unguessable, and only its owner

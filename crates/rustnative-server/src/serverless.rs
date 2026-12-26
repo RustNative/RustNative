@@ -908,7 +908,7 @@ pub mod outbound {
         if read < 0 {
             return Err("the host lost the response".into());
         }
-        serde_json::from_slice(&buffer).map_err(|error| error.to_string())
+        serde_json::from_slice(&buffer).map_err(|error| rustnative_core::log::json_error(&error))
     }
 
     #[cfg(not(target_os = "wasi"))]

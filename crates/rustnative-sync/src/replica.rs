@@ -687,7 +687,7 @@ impl<T: Record> SyncedCollection<T> {
     /// `snapshot` is not one; the local copy is left as it was.
     pub fn restore(&mut self, snapshot: Value) -> Result<(), SyncError> {
         self.local = serde_json::from_value(snapshot)
-            .map_err(|error| SyncError::Decode(error.to_string()))?;
+            .map_err(|error| SyncError::Decode(rustnative_core::log::json_error(&error)))?;
         Ok(())
     }
 

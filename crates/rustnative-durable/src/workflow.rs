@@ -233,8 +233,12 @@ impl WorkflowContext {
     }
 
     fn decode<T: DeserializeOwned>(result: &str) -> Result<T, WorkflowError> {
-        serde_json::from_str(result)
-            .map_err(|error| WorkflowError::Failed(format!("a recorded result: {error}")))
+        serde_json::from_str(result).map_err(|error| {
+            WorkflowError::Failed(format!(
+                "a recorded result: {}",
+                rustnative_core::log::json_error(&error)
+            ))
+        })
     }
 
     fn encode<T: Serialize>(value: &T) -> Result<String, WorkflowError> {
@@ -658,7 +662,10 @@ impl LocalEngine {
                         .run(&mut context, input)
                         .await
                         .and_then(|output| WorkflowContext::encode(&output)),
-                    Err(error) => Err(WorkflowError::Failed(format!("input: {error}"))),
+                    Err(error) => Err(WorkflowError::Failed(format!(
+                        "input: {}",
+                        rustnative_core::log::json_error(&error)
+                    ))),
                 };
                 (context, result)
             })
@@ -777,9 +784,9 @@ impl LocalEngine {
         // whoever holds the execution now decides it (the retry below is
         // compare-and-set on this runner's lease).
         let Ok(ended) = ended else {
-            eprintln!(
+            rustnative_core::log::error(&format!(
                 "rustnative-durable: workflows: {id}: the lease ran out before it could be renewed; stopped its run"
-            );
+            ));
             self.settle(RETRY, rusqlite::params![id, lease, retry])?;
             return Ok(());
         };
@@ -990,7 +997,7 @@ impl WorkflowEngine for LocalEngine {
         let runnable = match runnable {
             Ok(runnable) => runnable,
             Err(error) => {
-                eprintln!("rustnative-durable: workflows: {error}");
+                rustnative_core::log::error(&format!("rustnative-durable: workflows: {error}"));
                 return;
             }
         };
@@ -998,11 +1005,11 @@ impl WorkflowEngine for LocalEngine {
             // A database error interrupts this execution's run; its lease
             // expires and a later tick runs it again.
             if let Err(error) = self.run_one(id, kind, input).await {
-                eprintln!("rustnative-durable: workflows: {error}");
+                rustnative_core::log::error(&format!("rustnative-durable: workflows: {error}"));
             }
         }
         if let Err(error) = self.prune() {
-            eprintln!("rustnative-durable: workflows: {error}");
+            rustnative_core::log::error(&format!("rustnative-durable: workflows: {error}"));
         }
     }
 }

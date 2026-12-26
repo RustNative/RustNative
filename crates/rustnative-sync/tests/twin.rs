@@ -38,6 +38,10 @@ fn a_report_ahead_of_the_desire_is_refused() {
 fn an_unreadable_payload_is_a_typed_error() {
     let error = decode::<Thermostat>(b"not json").unwrap_err();
     assert!(matches!(error, DeviceError::Decode(_)), "{error:?}");
+    // U46, after U36 N2: it quoted the payload.
+    let payload = br#"{"value":{"target":"typed"},"version":1,"stamp":null}"#;
+    let error = decode::<Thermostat>(payload).unwrap_err().to_string();
+    assert!(error.contains("Data error at line 1") && !error.contains("typed"), "{error}");
 }
 
 // Task L9b.5: version 1 of the desired/reported payload, frozen.

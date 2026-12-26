@@ -243,5 +243,6 @@ pub fn encode<T: Serialize>(state: &Versioned<T>) -> Result<Vec<u8>, DeviceError
 ///
 /// The payload is not one.
 pub fn decode<T: DeserializeOwned>(payload: &[u8]) -> Result<Versioned<T>, DeviceError> {
-    serde_json::from_slice(payload).map_err(|error| DeviceError::Decode(error.to_string()))
+    serde_json::from_slice(payload)
+        .map_err(|error| DeviceError::Decode(rustnative_core::log::json_error(&error)))
 }

@@ -167,6 +167,33 @@ fn a_polite_termination_flushes_everything() {
 }
 
 #[test]
+fn every_restart_is_another_process_and_a_launch_is_not() {
+    // U46: what a killed application held in a `static` (`rustnative_data`'s
+    // offline queue does) was still held after its restart.
+    use rustnative_core::persistence::process_number;
+    let first = process_number();
+    let (app, _beside_it) = (launch(), launch());
+    assert_eq!(process_number(), first, "side by side in one process");
+
+    let app = app.kill_and_restore();
+    let killed = process_number();
+    let app = app.terminate_and_relaunch();
+    let terminated = process_number();
+    let _app = app.relaunch_with_deep_link("notes://app/items/9");
+    let linked = process_number();
+    assert!(first < killed && killed < terminated && terminated < linked);
+
+    let another = std::thread::spawn(|| {
+        let before = process_number();
+        rustnative_core::persistence::begin_another_process();
+        (before, process_number())
+    });
+    let (before, after) = another.join().expect("the thread");
+    assert_eq!(before, 0, "a thread that restarted nothing is in the real one");
+    assert!(after > linked, "no two threads play the same one");
+}
+
+#[test]
 fn a_deep_link_arriving_during_restoration_lands_on_the_restored_stack() {
     let mut app = launch();
     app.open_url("notes://app/items/7");

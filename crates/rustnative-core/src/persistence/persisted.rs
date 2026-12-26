@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::store::StateStore;
+use super::store::{StateChange, StateStore, busy};
 use crate::services::ServiceError;
 
 /// One window's buffered view of the state store: what has been read (so a
@@ -40,8 +40,8 @@ pub(crate) struct StateCache {
     /// absent under the new root is read once from the old one (L3-F10).
     legacy: Option<(String, String)>,
     /// New key → the old key its value was read from, removed once the
-    /// value is saved under the new one.
-    migrated: BTreeMap<String, String>,
+    /// value is saved under the new one, and the value read.
+    migrated: BTreeMap<String, (String, Vec<u8>)>,
     /// Why this window's values are not persisted although the application
     /// has a store: reported the first time one is used.
     unpersisted: Option<String>,
@@ -119,7 +119,7 @@ impl StateCache {
         let old_key = format!("{old}{rest}");
         let Some(value) = store.load(&old_key)? else { return Ok(None) };
         self.dirty.insert(key.to_owned());
-        self.migrated.insert(key.to_owned(), old_key);
+        self.migrated.insert(key.to_owned(), (old_key, value.clone()));
         Ok(Some(value))
     }
 
@@ -180,11 +180,25 @@ impl StateCache {
             // Bytes this run wrote and has not stored: nothing to keep.
             return;
         }
+        let mut replaced = false;
         let outcome = self.store.as_ref().map_or(Ok(()), |store| {
             // A migrated value is still only under its old key.
-            store.quarantine(self.migrated.get(key).map_or(key, String::as_str))
+            let stored_under = self.migrated.get(key).map_or(key, |(old_key, _)| old_key);
+            let read = self.values.get(key).and_then(Option::as_deref);
+            store.update(stored_under, &mut |stored| {
+                // Another process may have stored one that can be read since.
+                replaced = stored.is_some() && stored != read;
+                if replaced { StateChange::Keep } else { StateChange::SetAside }
+            })
         });
         let report = match outcome {
+            Ok(()) if replaced => {
+                // Read again at the next render.
+                self.values.remove(key);
+                self.dirty.remove(key);
+                self.migrated.remove(key);
+                return;
+            }
             Ok(()) => {
                 self.values.insert(key.to_owned(), None);
                 self.dirty.remove(key);
@@ -218,7 +232,9 @@ impl StateCache {
     ///
     /// A key whose write fails stays buffered, so the next flush tries it
     /// again; the first error is reported after every other key has been
-    /// attempted, so one bad key does not hold back the rest. Every load
+    /// attempted, so one bad key does not hold back the rest. When another
+    /// writer has the store, the rest stay buffered too: this runs on the UI
+    /// thread, and each key would wait for that writer again. Every load
     /// that failed, write refused, value set aside, or window that does not
     /// persist since the last flush is reported first, all in one error.
     pub(crate) fn flush(&mut self) -> Result<(), ServiceError> {
@@ -232,23 +248,37 @@ impl StateCache {
             self.dirty.clear();
             return first_error.map_or(Ok(()), Err);
         };
-        for key in std::mem::take(&mut self.dirty) {
-            let outcome = match self.values.get(&key) {
-                Some(Some(value)) => store.save(&key, value),
-                Some(None) | None => store.remove(&key),
-            };
+        let mut keys = std::mem::take(&mut self.dirty).into_iter();
+        while let Some(key) = keys.next() {
             // The migration record is kept until the old key is gone, so a
             // failed removal is tried again with the next flush.
-            let old_key = self.migrated.get(&key).cloned();
-            let outcome = outcome.and_then(|()| match old_key {
-                Some(old_key) => store.remove(&old_key).map(|()| {
+            let migrated = self.migrated.get(&key).cloned();
+            let outcome = match (self.values.get(&key), &migrated) {
+                // Only moved here, not changed: what another process has
+                // stored here since is newer.
+                (Some(Some(value)), Some((_, read))) if value == read => {
+                    store.update(&key, &mut |stored| match stored {
+                        Some(_) => StateChange::Keep,
+                        None => StateChange::Save(value.clone()),
+                    })
+                }
+                (Some(Some(value)), _) => store.save(&key, value),
+                (Some(None) | None, _) => store.remove(&key),
+            };
+            let outcome = outcome.and_then(|()| match migrated {
+                Some((old_key, _)) => store.remove(&old_key).map(|()| {
                     self.migrated.remove(&key);
                 }),
                 None => Ok(()),
             });
             if let Err(error) = outcome {
                 self.dirty.insert(key);
+                let held = error == busy();
                 first_error.get_or_insert(error);
+                if held {
+                    self.dirty.extend(keys);
+                    break;
+                }
             }
         }
         first_error.map_or(Ok(()), Err)
@@ -373,7 +403,8 @@ impl<T: Serialize + DeserializeOwned + Clone> Persisted<T> {
                 value
             }
             Err(error) => {
-                cache.set_aside(&self.key, &format!("no longer deserializes ({error})"));
+                let why = crate::log::json_error(&error);
+                cache.set_aside(&self.key, &format!("no longer deserializes ({why})"));
                 self.default.clone()
             }
         }
@@ -444,6 +475,9 @@ mod tests {
         );
         let reported = value.cache.borrow_mut().flush().unwrap_err();
         assert!(reported.to_string().contains("a/name"), "{reported}");
+        // U46, after U36 N2: hosts log this, and it quoted the value.
+        assert!(reported.to_string().contains("Data error at line 1"), "{reported}");
+        assert!(!reported.to_string().contains("not a number"), "{reported}");
         value.set(&8);
         value.cache.borrow_mut().flush().unwrap();
         assert_eq!(store.load("a/name").unwrap().as_deref(), Some(&b"8"[..]));
@@ -493,6 +527,23 @@ mod tests {
         fn remove(&self, key: &str) -> Result<(), ServiceError> {
             self.inner.remove(key)
         }
+        fn update(
+            &self,
+            key: &str,
+            change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+        ) -> Result<(), ServiceError> {
+            let mut refused = Ok(());
+            self.inner.update(key, &mut |stored| match change(stored) {
+                StateChange::Save(_)
+                    if !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) =>
+                {
+                    refused = Err(ServiceError::new("disk full"));
+                    StateChange::Keep
+                }
+                other => other,
+            })?;
+            refused
+        }
     }
 
     #[test]
@@ -505,6 +556,66 @@ mod tests {
         assert!(cache.borrow().is_dirty(), "not lost");
         cache.borrow_mut().flush().unwrap();
         assert_eq!(inner.load("k").unwrap().as_deref(), Some(&b"9"[..]));
+    }
+
+    /// A store that another writer has until `free`.
+    struct Taken {
+        inner: MemoryStateStore,
+        free: std::sync::atomic::AtomicBool,
+        waits: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Taken {
+        fn turn(&self) -> Result<(), ServiceError> {
+            if self.free.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(());
+            }
+            self.waits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(busy())
+        }
+    }
+
+    impl StateStore for Taken {
+        fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+            self.inner.load(key)
+        }
+        fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+            self.turn()?;
+            self.inner.save(key, value)
+        }
+        fn remove(&self, key: &str) -> Result<(), ServiceError> {
+            self.turn()?;
+            self.inner.remove(key)
+        }
+        fn update(
+            &self,
+            key: &str,
+            change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+        ) -> Result<(), ServiceError> {
+            self.turn()?;
+            self.inner.update(key, change)
+        }
+    }
+
+    // U46 re-review 2 P5: every changed key waited for the other writer, two
+    // seconds each, on the UI thread.
+    #[test]
+    fn a_flush_waits_for_another_writer_once_not_once_a_key() {
+        let inner = MemoryStateStore::new();
+        let store = Taken { inner: inner.clone(), free: false.into(), waits: 0.into() };
+        let store = Arc::new(store);
+        let cache = Rc::new(RefCell::new(StateCache::new(Some(store.clone()))));
+        for key in ["a", "b", "c"] {
+            Persisted::new(key.to_owned(), 0u8, Rc::clone(&cache)).set(&9);
+        }
+        let error = cache.borrow_mut().flush().unwrap_err();
+        assert_eq!(error, busy());
+        assert_eq!(store.waits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        store.free.store(true, std::sync::atomic::Ordering::SeqCst);
+        cache.borrow_mut().flush().unwrap();
+        for key in ["a", "b", "c"] {
+            assert_eq!(inner.load(key).unwrap().as_deref(), Some(&b"9"[..]), "{key} is not lost");
+        }
     }
 
     /// A store whose first `load` fails, as a file an antivirus scanner
@@ -526,6 +637,16 @@ mod tests {
         }
         fn remove(&self, key: &str) -> Result<(), ServiceError> {
             self.inner.remove(key)
+        }
+        fn update(
+            &self,
+            key: &str,
+            change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+        ) -> Result<(), ServiceError> {
+            if !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return Err(ServiceError::new("the file is locked"));
+            }
+            self.inner.update(key, change)
         }
     }
 
@@ -559,6 +680,21 @@ mod tests {
         }
         fn remove(&self, key: &str) -> Result<(), ServiceError> {
             self.0.remove(key)
+        }
+        fn update(
+            &self,
+            key: &str,
+            change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+        ) -> Result<(), ServiceError> {
+            let mut refused = Ok(());
+            self.0.update(key, &mut |stored| match change(stored) {
+                StateChange::SetAside => {
+                    refused = Err(ServiceError::new("cannot set aside"));
+                    StateChange::Keep
+                }
+                other => other,
+            })?;
+            refused
         }
     }
 
@@ -639,6 +775,79 @@ mod tests {
             }
             self.inner.remove(key)
         }
+        fn update(
+            &self,
+            key: &str,
+            change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+        ) -> Result<(), ServiceError> {
+            self.inner.update(key, change)
+        }
+    }
+
+    /// A store another process saves to just after each load of it.
+    struct Overtaken {
+        inner: MemoryStateStore,
+        saves: std::sync::Mutex<Option<(&'static str, &'static [u8])>>,
+    }
+
+    impl StateStore for Overtaken {
+        fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+            let loaded = self.inner.load(key)?;
+            if loaded.is_some() {
+                if let Some((key, value)) = self.saves.lock().unwrap().take() {
+                    self.inner.save(key, value)?;
+                }
+            }
+            Ok(loaded)
+        }
+        fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+            self.inner.save(key, value)
+        }
+        fn remove(&self, key: &str) -> Result<(), ServiceError> {
+            self.inner.remove(key)
+        }
+        fn update(
+            &self,
+            key: &str,
+            change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+        ) -> Result<(), ServiceError> {
+            self.inner.update(key, change)
+        }
+        fn quarantine(&self, key: &str) -> Result<(), ServiceError> {
+            self.inner.quarantine(key)
+        }
+    }
+
+    #[test]
+    fn a_value_another_process_stored_meanwhile_is_not_set_aside() {
+        // U46 (H2, the same shape): what was set aside was whatever was
+        // stored by then, not the value that did not decode.
+        let inner = MemoryStateStore::new();
+        inner.save("n", b"\"not a number\"").unwrap();
+        let saves = std::sync::Mutex::new(Some(("n", &b"7"[..])));
+        let store = Arc::new(Overtaken { inner: inner.clone(), saves });
+        let cache = Rc::new(RefCell::new(StateCache::new(Some(store))));
+        let value = Persisted::new("n".to_owned(), 0u32, Rc::clone(&cache));
+        assert_eq!(value.get(), 0);
+        assert_eq!(inner.quarantined("n"), None);
+        assert_eq!(value.get(), 7, "read again");
+    }
+
+    #[test]
+    fn a_value_moved_to_its_new_key_does_not_replace_a_newer_one_there() {
+        // U46 (H2, the same shape): another process moved it first, and has
+        // changed it since.
+        let inner = MemoryStateStore::new();
+        inner.save("app::Root#n", b"5").unwrap();
+        let saves = std::sync::Mutex::new(Some(("main#n", &b"6"[..])));
+        let store = Arc::new(Overtaken { inner: inner.clone(), saves });
+        let cache = StateCache::new(Some(store))
+            .with_legacy_root("main".to_owned(), "app::Root".to_owned());
+        let cache = Rc::new(RefCell::new(cache));
+        assert_eq!(Persisted::new("main#n".to_owned(), 0u32, Rc::clone(&cache)).get(), 5);
+        cache.borrow_mut().flush().unwrap();
+        assert_eq!(inner.load("main#n").unwrap().as_deref(), Some(&b"6"[..]));
+        assert_eq!(inner.keys(), ["main#n"], "the old key is gone");
     }
 
     #[test]

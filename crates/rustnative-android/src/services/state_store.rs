@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rustnative_core::{ServiceError, StateStore};
+use rustnative_core::{ServiceError, StateChange, StateStore};
 
 /// A [`StateStore`] that keeps each key in its own crash-safe file.
 ///
@@ -67,6 +67,14 @@ impl StateStore for FileStateStore {
 
     fn remove(&self, key: &str) -> Result<(), ServiceError> {
         self.0.remove(key)
+    }
+
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        self.0.update(key, change)
     }
 
     fn quarantine(&self, key: &str) -> Result<(), ServiceError> {

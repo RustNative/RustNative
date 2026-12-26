@@ -107,6 +107,7 @@ impl Component for Gallery {
                 items: vec!["Apple".into(), "Banana".into(), "Cherry".into()],
                 sections: vec![(0, "A–B".into()), (2, "C".into())],
                 selected: s.fruit,
+                height: None,
             },
             ListView::new,
         );
@@ -120,6 +121,7 @@ impl Component for Gallery {
                     vec!["Alan".into(), "41".into()],
                 ],
                 sort: s.sort,
+                height: None,
             },
             DataTable::new,
         );
@@ -177,10 +179,9 @@ impl Component for Gallery {
             },
             Chart::new,
         );
-        Node::column(
-            "gallery",
-            [field, save, sizes, list, table, tree, dialog, toast, palette, chart],
-        )
+        let gallery = [field, save, sizes, list, table, tree, dialog, toast, palette, chart];
+        // The root is as high as the window; a column in it, as its content.
+        Node::column("page", [Node::column("gallery", gallery)])
     }
 }
 
@@ -245,6 +246,39 @@ fn a_radio_group_list_table_and_tree_behave() {
     assert!(app.find(&Query::key("node-main")).is_err(), "collapsed");
     app.click(&Query::key("node-src")).unwrap();
     assert!(app.find(&Query::key("node-main")).is_ok(), "expanded");
+}
+
+#[test]
+fn a_list_in_a_page_that_sizes_to_its_content_is_as_high_as_its_rows() {
+    // OWED U46: in such a page each list was 0 high, and a table's cells were
+    // 0 high inside their rows' padding.
+    let app = launch();
+    let rect = |key: &str| app.find(&Query::key(key)).expect(key).window_rect;
+    assert_eq!(rect("list").height, 5 * 28, "three items and two section headers");
+    assert_eq!(rect("rows").height, 3 * 26);
+    let (header, row, cell) = (rect("header-1"), rect("row-0"), rect("cell-0-1"));
+    assert!(cell.height > 0, "{cell:?}");
+    assert!(cell.y >= row.y && cell.y + cell.height <= row.y + row.height, "{cell:?} in {row:?}");
+    assert_eq!((cell.x, cell.width), (header.x, header.width), "under its header");
+}
+
+#[test]
+fn a_given_height_replaces_a_lists_own() {
+    let app = HeadlessApp::launch_with(
+        Window::new("Table", Size::new(600, 900)),
+        Services::default(),
+        with_roles(rustnative_core::Theme::default()),
+        || {
+            DataTable::new(DataTableProps {
+                columns: vec!["Name".into()],
+                rows: vec![vec!["Ada".into()], vec!["Grace".into()], vec!["Alan".into()]],
+                height: Some(50),
+                ..DataTableProps::default()
+            })
+        },
+    );
+    let height = app.find(&Query::key("rows")).unwrap().window_rect.height;
+    assert_eq!(height, 50, "less than the three rows' 78, and less than the window has");
 }
 
 #[test]
@@ -336,6 +370,7 @@ fn sections_lay_out_as_list_grid_and_carousel() {
             section("Photos", SectionLayout::Grid(3), 5),
             section("Albums", SectionLayout::Carousel, 4),
         ],
+        height: None,
     };
     let app = HeadlessApp::launch_with(
         Window::new("Sections", Size::new(600, 900)),
@@ -345,6 +380,7 @@ fn sections_lay_out_as_list_grid_and_carousel() {
     );
     let rect = |key: &str| app.find(&Query::key(key)).expect(key).window_rect;
     assert_eq!(text(&app, "s1-title"), "Photos");
+    assert_eq!(rect("sections").height, 900, "it fills the height its parent has");
     // A list stacks.
     assert!(rect("s0-1").y > rect("s0-0").y);
     // A grid of three fills a row, then wraps.

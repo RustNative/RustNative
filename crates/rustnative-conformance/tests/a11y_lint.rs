@@ -545,6 +545,7 @@ fn every_collection_can_be_announced_in_every_state() {
         items,
         sections: vec![(0, "A–B".into())],
         selected: Store::new("fruit", selected),
+        height: None,
     };
     states::<ListView>(
         "ListView",
@@ -564,6 +565,7 @@ fn every_collection_can_be_announced_in_every_state() {
                         section("Photos", SectionLayout::Grid(2)),
                         section("Albums", SectionLayout::Carousel),
                     ],
+                    height: None,
                 },
             ),
         ],
@@ -572,6 +574,7 @@ fn every_collection_can_be_announced_in_every_state() {
         columns: texts(["Name", "Age"]),
         rows,
         sort: Store::new("sort", sort),
+        height: None,
     };
     states::<DataTable>(
         "DataTable",

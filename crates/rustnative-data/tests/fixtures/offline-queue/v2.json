@@ -1,0 +1,1 @@
+{"version":2,"mutations":[{"kind":"add","payload":{"title":"eggs"},"invalidates":[["todos"]],"key":"k-1","owner":{"Principal":"alice"},"expires":4102444800000},{"kind":"add","payload":"milk","invalidates":[],"key":"k-2","owner":"SignedOut","expires":4102444800000}]}

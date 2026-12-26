@@ -129,14 +129,8 @@ fn shared_fallback(name: &str) -> PathBuf {
 }
 
 #[cfg(unix)]
-#[expect(
-    unsafe_code,
-    reason = "`geteuid` has no safe wrapper in std; the call is sound, as said below"
-)]
 fn effective_user_id() -> u32 {
-    // SAFETY: `geteuid` takes no arguments, touches no memory of ours, and
-    // cannot fail.
-    unsafe { libc::geteuid() }
+    rustix::process::geteuid().as_raw()
 }
 
 /// Creates `path` (and any missing parents) readable by its owner alone —
@@ -218,12 +212,14 @@ pub fn create_private_executable(path: &Path) -> io::Result<File> {
 fn create_new(path: &Path, mode: u32) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
     // `create_new` is `O_CREAT | O_EXCL`, which already refuses a link at
-    // the final component; `O_NOFOLLOW` says so explicitly.
+    // the final component; `O_NOFOLLOW` says so explicitly. (std adds
+    // `O_CLOEXEC` itself.)
+    let no_follow = i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits()).map_err(io::Error::other)?;
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(mode)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .custom_flags(no_follow)
         .open(path)
 }
 

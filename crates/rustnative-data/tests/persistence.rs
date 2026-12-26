@@ -15,7 +15,8 @@ use std::time::{Duration, Instant, SystemTime};
 use parking_lot::Mutex;
 use rustnative_core::{
     Component, ComponentContext, ComponentTree, Event, HttpRequest, HttpResponse, HttpService,
-    ManualExecutor, MemoryStateStore, Node, Scheduler, ServiceError, Services, StateStore, Theme,
+    ManualExecutor, MemoryStateStore, Node, Scheduler, ServiceError, Services, StateChange,
+    StateStore, Theme,
 };
 use rustnative_data::document::{DocumentController, DocumentError, ExternalChange, TextDocument};
 use rustnative_data::{
@@ -114,6 +115,32 @@ fn the_frozen_store_formats_still_load() {
     for key in ["v1", "v2"] {
         let loaded: Value = serde_json::from_slice(&store.load(key).unwrap().unwrap()).unwrap();
         assert_eq!(loaded, json!({ "count": 41, "unit": "items" }), "{key}");
+    }
+}
+
+#[test]
+fn a_value_stored_by_any_version_reaches_the_latest_schema() {
+    // L8.6: one fixture for each version of the schema; a new `step`
+    // without its fixture fails here.
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/versioned-store");
+    let latest = json!({ "items": [{ "count": 41, "unit": "items" }] });
+    for version in 1..=three_versions().latest() {
+        let raw = Arc::new(MemoryStateStore::new());
+        let stored = std::fs::read(fixtures.join(format!("v{version}.json"))).unwrap();
+        raw.save("state", &stored).unwrap();
+        let store = VersionedStore::new(raw.clone(), three_versions());
+        let loaded = store.load("state").unwrap().unwrap();
+        let value: Value = serde_json::from_slice(&loaded).unwrap();
+        assert_eq!(value, latest, "from version {version}");
+
+        // Saved again, it is the latest version's, and goes back down to
+        // what this version wrote.
+        store.save("state", &loaded).unwrap();
+        let newest = std::fs::read(fixtures.join("v3.json")).unwrap();
+        assert_eq!(raw.load("state").unwrap().unwrap(), newest);
+        let down = three_versions().migrate(value, 3, version).unwrap();
+        let stored: Value = serde_json::from_slice(&stored).unwrap();
+        assert_eq!(&down, stored.get("value").unwrap_or(&stored), "back to version {version}");
     }
 }
 
@@ -468,13 +495,27 @@ impl rustnative_data::Row for Note {
     }
 }
 
+/// A tree, and its background, for what needs one and runs nothing on it.
+fn background() -> (ComponentTree, rustnative_core::Background) {
+    let tree = ComponentTree::with_scheduler(
+        Host,
+        Services::default(),
+        Theme::default(),
+        scheduler(&ManualExecutor::new()),
+    );
+    let background = BACKGROUND.with(|slot| slot.borrow().clone().unwrap());
+    (tree, background)
+}
+
 #[test]
 fn a_stored_table_that_no_longer_decodes_is_set_aside_not_overwritten() {
     // L8-F7: the next save used to write the empty table over it.
     let raw = Arc::new(MemoryStateStore::new());
     raw.save("notes", br#"{"1":{"title":"old shape"}}"#).unwrap();
+    let (_tree, background) = background();
     let table =
-        rustnative_data::LocalTable::<Note>::persisted("notes", raw.clone(), "notes").unwrap();
+        rustnative_data::LocalTable::<Note>::persisted("notes", raw.clone(), "notes", &background)
+            .unwrap();
     assert!(table.is_empty());
     table.upsert(Note { id: 2 });
     assert_eq!(raw.quarantined("notes").unwrap(), br#"{"1":{"title":"old shape"}}"#);
@@ -532,6 +573,59 @@ impl StateStore for Locked {
     fn remove(&self, key: &str) -> Result<(), ServiceError> {
         self.0.remove(key)
     }
+    fn update(
+        &self,
+        _: &str,
+        _: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        Err(ServiceError::new("locked"))
+    }
+}
+
+#[test]
+fn two_tables_under_one_key_keep_each_others_rows() {
+    // U46 (H2, the same shape): each saved the table it remembered over the
+    // other's.
+    let store = Arc::new(MemoryStateStore::new());
+    let (_tree, background) = background();
+    let open = || {
+        rustnative_data::LocalTable::<Note>::persisted("notes", store.clone(), "notes", &background)
+            .unwrap()
+    };
+    let (one, two) = (open(), open());
+    one.upsert(Note { id: 1 });
+    one.upsert(Note { id: 2 });
+    one.flush().unwrap();
+    two.upsert(Note { id: 3 });
+    two.flush().unwrap();
+    one.remove("1");
+    one.flush().unwrap();
+    let rows = open();
+    let kept = ["1", "2", "3"].map(|id| rows.get(id).is_some());
+    assert_eq!(kept, [false, true, true]);
+}
+
+#[test]
+fn a_versioned_store_updates_in_one_step_and_never_over_a_newer_version() {
+    // U46 (H2): shown the migrated value, and stored with its version.
+    let inner = Arc::new(MemoryStateStore::new());
+    let store = VersionedStore::new(inner.clone(), two_versions());
+    inner.save("k", b"4").unwrap();
+    store
+        .update("k", &mut |stored| {
+            let mut value: Value = serde_json::from_slice(stored.unwrap()).unwrap();
+            assert_eq!(value, json!({ "count": 4, "unit": "items" }));
+            value["count"] = json!(5);
+            StateChange::Save(serde_json::to_vec(&value).unwrap())
+        })
+        .unwrap();
+    let raw: Value = serde_json::from_slice(&inner.load("k").unwrap().unwrap()).unwrap();
+    assert_eq!(raw, json!({ "$version": 2, "value": { "count": 5, "unit": "items" } }));
+    let newer = br#"{"$version":9,"value":{}}"#;
+    inner.save("k", newer).unwrap();
+    assert!(store.update("k", &mut |_| panic!("cannot be shown")).is_err());
+    assert!(store.save("k", b"{}").is_err());
+    assert_eq!(inner.load("k").unwrap().as_deref(), Some(&newer[..]));
 }
 
 #[test]
@@ -540,9 +634,14 @@ fn a_table_whose_store_cannot_be_read_is_never_made_to_be_saved_over() {
     // permanent.
     let store = Arc::new(Locked(MemoryStateStore::new()));
     store.0.save("notes", br#"{"1":{"id":1}}"#).unwrap();
-    assert!(
-        rustnative_data::LocalTable::<Note>::persisted("notes", store.clone(), "notes").is_err()
+    let (_tree, background) = background();
+    let table = rustnative_data::LocalTable::<Note>::persisted(
+        "notes",
+        store.clone(),
+        "notes",
+        &background,
     );
+    assert!(table.is_err());
     assert_eq!(store.0.load("notes").unwrap().unwrap(), br#"{"1":{"id":1}}"#);
 }
 

@@ -9,8 +9,32 @@
 //! loads the pages a virtualized list needs and has not got (it fills
 //! gaps), and writes them into the table. Offline, the list shows what the
 //! table holds; online, it fills in.
+//!
+//! # When a persisted table is saved (`L8-F16`)
+//!
+//! A save writes the whole table: what is stored, with the rows changed since
+//! the last save put in or taken out, in one step ([`StateStore::update`]).
+//! So two tables under one key, in two windows or two processes, keep each
+//! other's rows; of two changes to one row the last saved stays. A table does
+//! not show what another saved until it is opened again. If the stored table
+//! is gone, or no longer decodes, all of this one's rows are saved.
+//!
+//! The first change of a UI-thread turn is
+//! saved before the call that made it returns; the changes after it in the
+//! same turn are saved together when the turn ends, so a loop of
+//! [`LocalTable::upsert`] over `N` rows writes twice, not `N` times. A
+//! process killed before the turn ends loses those later changes;
+//! [`LocalTable::flush`] saves them at once.
+//!
+//! The turn ends when its remaining tasks have run: that can be after the
+//! next input and paint. When the component tree is dropped first, its tasks
+//! are dropped with it, which saves too.
+//!
+//! A save that fails (or panics) is reported on standard error and still
+//! owed: the next change or [`LocalTable::flush`], which returns the error,
+//! tries again.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -24,6 +48,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::query::{LocalFuture, QueryError};
+use crate::stored;
 
 /// A row of a [`LocalTable`].
 pub trait Row: Clone + PartialEq + Serialize + DeserializeOwned + 'static {
@@ -33,9 +58,97 @@ pub trait Row: Clone + PartialEq + Serialize + DeserializeOwned + 'static {
 
 /// A table of rows, in memory and optionally in the state store, whose
 /// queries are live; see the [module documentation](self).
+///
+/// A persisted table saves the first change of a UI-thread turn at once and
+/// the later ones together when the turn ends. A process killed before then
+/// loses those later ones; call [`Self::flush`] to save them now.
 pub struct LocalTable<T: Row> {
     rows: Store<BTreeMap<String, T>>,
-    persist: Option<(Arc<dyn StateStore>, String)>,
+    persist: Option<Rc<Persist<T>>>,
+}
+
+/// Where a table is kept, and whether a save is owed there.
+struct Persist<T: Row> {
+    rows: Store<BTreeMap<String, T>>,
+    store: Arc<dyn StateStore>,
+    key: String,
+    background: Background,
+    /// Whether the end of this turn is already awaited.
+    turn: Cell<bool>,
+    /// The rows changed or removed since they were last saved.
+    changed: RefCell<BTreeSet<String>>,
+}
+
+impl<T: Row> Persist<T> {
+    /// Saves a change to the rows `ids` now, or with the others at the end of
+    /// this turn.
+    fn changed(self: &Rc<Self>, ids: impl IntoIterator<Item = String>) {
+        self.changed.borrow_mut().extend(ids);
+        if !self.turn.replace(true) {
+            // Made before the first save, which may panic: the turn ends, and
+            // what is owed is tried again, all the same.
+            let end = EndOfTurn(Rc::clone(self));
+            self.try_flush();
+            self.background.spawn_local(async move { drop(end) });
+        }
+    }
+
+    fn flush(&self) -> Result<(), ServiceError> {
+        // Taken out only once saved: what was not is still owed.
+        let changed = self.changed.borrow().clone();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        // Never an empty stand-in for rows that did not serialize (L8-F7).
+        let bytes = |rows: &BTreeMap<String, T>| {
+            serde_json::to_vec(rows).map(Some).map_err(|error| ServiceError::new(error.to_string()))
+        };
+        stored::change(&*self.store, &self.key, decode::<T>, |stored| {
+            self.rows.read(|rows| {
+                let Some(mut stored) = stored else { return bytes(rows) };
+                for id in &changed {
+                    match rows.get(id) {
+                        Some(row) => stored.insert(id.clone(), row.clone()),
+                        None => stored.remove(id),
+                    };
+                }
+                bytes(&stored)
+            })
+        })?;
+        self.changed.borrow_mut().clear();
+        Ok(())
+    }
+
+    fn try_flush(&self) {
+        if let Err(error) = self.flush() {
+            rustnative_core::log::error(&format!(
+                "rustnative-data: could not save table {}: {error}",
+                self.key
+            ));
+        }
+    }
+}
+
+/// The rows of a stored table.
+fn decode<T: Row>(bytes: &[u8]) -> Result<BTreeMap<String, T>, String> {
+    serde_json::from_slice(bytes).map_err(|error| rustnative_core::log::json_error(&error))
+}
+
+/// Saves what is owed when dropped: when the turn's task runs, or when it is
+/// dropped unrun because its component is gone.
+struct EndOfTurn<T: Row>(Rc<Persist<T>>);
+
+impl<T: Row> Drop for EndOfTurn<T> {
+    fn drop(&mut self) {
+        self.0.turn.set(false);
+        // A panic while another unwinds would end the process.
+        if rustnative_core::panic::catch(true, || self.0.try_flush()).is_err() {
+            rustnative_core::log::error(&format!(
+                "rustnative-data: saving table {} panicked",
+                self.0.key
+            ));
+        }
+    }
 }
 
 impl<T: Row> Clone for LocalTable<T> {
@@ -63,7 +176,8 @@ impl<T: Row> LocalTable<T> {
         Self { rows: Store::new(name, BTreeMap::new()), persist: None }
     }
 
-    /// A table kept in `store` under `key`, loaded from it now.
+    /// A table kept in `store` under `key`, loaded from it now; `background`
+    /// says when a turn ends (see the [module documentation](self)).
     ///
     /// A stored table that no longer decodes (its row type changed shape)
     /// is set aside with [`StateStore::quarantine`] and the table starts
@@ -78,72 +192,80 @@ impl<T: Row> LocalTable<T> {
         name: &str,
         store: Arc<dyn StateStore>,
         key: impl Into<String>,
+        background: &Background,
     ) -> Result<Self, ServiceError> {
         let key = key.into();
         let rows = match store.load(&key)? {
             None => BTreeMap::new(),
-            Some(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(rows) => rows,
-                Err(error) => {
-                    store.quarantine(&key)?;
-                    // Where, not what: the error quotes the value, which may
-                    // be what a person typed.
-                    rustnative_core::log::error(&format!(
-                        "rustnative-data: table {key} no longer decodes, set aside: \
-                         {:?} error at line {}, column {}",
-                        error.classify(),
-                        error.line(),
-                        error.column()
-                    ));
-                    BTreeMap::new()
+            Some(bytes) => {
+                if let Ok(rows) = decode::<T>(&bytes) {
+                    rows
+                } else {
+                    // Read again as it is set aside: another process may have
+                    // stored one that decodes since.
+                    let mut rows = BTreeMap::new();
+                    stored::change(&*store, &key, decode::<T>, |stored| {
+                        rows = stored.unwrap_or_default();
+                        Ok(None)
+                    })?;
+                    rows
                 }
-            },
+            }
         };
-        Ok(Self { rows: Store::new(name, rows), persist: Some((store, key)) })
+        let rows = Store::new(name, rows);
+        let persist = Persist {
+            rows: rows.clone(),
+            store,
+            key,
+            background: background.clone(),
+            turn: Cell::new(false),
+            changed: RefCell::default(),
+        };
+        Ok(Self { rows, persist: Some(Rc::new(persist)) })
     }
 
-    fn save(&self) {
-        if let Some((store, key)) = &self.persist {
-            // Never an empty stand-in for rows that did not serialize (L8-F7).
-            let saved = self
-                .rows
-                .read(serde_json::to_vec)
-                .map_err(|error| ServiceError::new(error.to_string()))
-                .and_then(|bytes| store.save(key, &bytes));
-            if let Err(error) = saved {
-                rustnative_core::log::error(&format!(
-                    "rustnative-data: could not save table {key}: {error}"
-                ));
-            }
+    fn save(&self, ids: impl IntoIterator<Item = String>) {
+        if let Some(persist) = &self.persist {
+            persist.changed(ids);
         }
+    }
+
+    /// Saves the changes that are not saved yet now — before the process
+    /// exits, say.
+    ///
+    /// # Errors
+    ///
+    /// The store could not be written, or the rows did not serialize; the
+    /// changes are still owed.
+    pub fn flush(&self) -> Result<(), ServiceError> {
+        self.persist.as_ref().map_or(Ok(()), |persist| persist.flush())
     }
 
     /// Inserts `row`, or replaces the row with its id.
     pub fn upsert(&self, row: T) {
+        let id = row.id();
+        let changed = id.clone();
         self.rows.update(move |rows| {
-            rows.insert(row.id(), row);
+            rows.insert(id, row);
         });
-        self.save();
+        self.save([changed]);
     }
 
     /// Inserts or replaces every row of `new`, in one update.
     pub fn upsert_all(&self, new: impl IntoIterator<Item = T>) {
-        let new = new.into_iter().collect::<Vec<_>>();
-        self.rows.update(move |rows| {
-            for row in new {
-                rows.insert(row.id(), row);
-            }
-        });
-        self.save();
+        let new = new.into_iter().map(|row| (row.id(), row)).collect::<Vec<_>>();
+        let changed = new.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        self.rows.update(move |rows| rows.extend(new));
+        self.save(changed);
     }
 
     /// Removes the row with `id`.
     pub fn remove(&self, id: &str) {
-        let id = id.to_owned();
+        let removed = id.to_owned();
         self.rows.update(move |rows| {
-            rows.remove(&id);
+            rows.remove(&removed);
         });
-        self.save();
+        self.save([id.to_owned()]);
     }
 
     /// The row with `id`.
@@ -193,6 +315,8 @@ pub struct PagingSource<T: Row> {
     background: Background,
     loaded: Rc<RefCell<BTreeSet<usize>>>,
     loading: Rc<RefCell<BTreeSet<usize>>>,
+    /// How often [`Self::refresh`] was called.
+    refreshes: Rc<Cell<u64>>,
 }
 
 impl<T: Row> fmt::Debug for PagingSource<T> {
@@ -225,6 +349,7 @@ impl<T: Row + Send> PagingSource<T> {
             background: background.clone(),
             loaded: Rc::new(RefCell::new(BTreeSet::new())),
             loading: Rc::new(RefCell::new(BTreeSet::new())),
+            refreshes: Rc::default(),
         }
     }
 
@@ -244,8 +369,13 @@ impl<T: Row + Send> PagingSource<T> {
             let table = self.table.clone();
             let loaded = Rc::clone(&self.loaded);
             let loading = Rc::clone(&self.loading);
+            let refreshes = Rc::clone(&self.refreshes);
+            let asked = refreshes.get();
             self.background.spawn_local(async move {
                 let outcome = running.await;
+                if refreshes.get() != asked {
+                    return; // asked for before a refresh: it may be older
+                }
                 loading.borrow_mut().remove(&page);
                 match outcome {
                     Ok(rows) => {
@@ -267,8 +397,12 @@ impl<T: Row + Send> PagingSource<T> {
     }
 
     /// Forgets which pages are loaded, so the next [`Self::ensure`] fetches
-    /// them again (the rows stay in the table until replaced).
+    /// them again (the rows stay in the table until replaced). A page still
+    /// loading is forgotten too: what it brings may be older than the reason
+    /// to refresh, so it is dropped (`L8-F13`).
     pub fn refresh(&self) {
+        self.refreshes.set(self.refreshes.get() + 1);
+        self.loading.borrow_mut().clear();
         self.loaded.borrow_mut().clear();
     }
 }

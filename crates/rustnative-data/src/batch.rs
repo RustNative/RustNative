@@ -25,10 +25,53 @@ struct Inner<K, V> {
     batches: Cell<u64>,
 }
 
+/// One batch, from the first key asked for until every answer is in. Its
+/// task has it; when that is dropped with its tree, whoever still waits is
+/// told so, in whatever tree, and the loader is free again (U46 review N2).
+struct Batch<K, V> {
+    inner: Rc<Inner<K, V>>,
+    /// Taken out of `pending` when the batch goes out.
+    keys: Option<Vec<(K, Answer<V>)>>,
+}
+
+impl<K, V> Batch<K, V> {
+    /// Takes the keys asked for so far; the next one starts another batch.
+    fn close(&mut self) {
+        if self.keys.is_none() {
+            self.inner.scheduled.set(false);
+            self.keys = Some(std::mem::take(&mut *self.inner.pending.borrow_mut()));
+        }
+    }
+}
+
+impl<K, V> Drop for Batch<K, V> {
+    fn drop(&mut self) {
+        self.close();
+        for (_, answer) in self.keys.take().into_iter().flatten() {
+            let ended = "the component tree of this batch loader has ended";
+            deliver(&answer, Err(QueryError::fatal(ended)));
+        }
+    }
+}
+
+fn deliver<V>(answer: &Answer<V>, result: Result<V, QueryError>) {
+    let waker = {
+        let mut answer = answer.borrow_mut();
+        answer.0 = Some(result);
+        answer.1.take()
+    };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
 /// Collects the keys asked for while the UI thread is busy, and loads them
 /// in one request when it is next free — so a list whose every row asks for
 /// its own author makes one request for all the authors, and each row still
 /// receives only its own.
+///
+/// It works in the tree whose [`Background`] it is given. Once that tree has
+/// ended every key it is asked for is an error.
 ///
 /// Use it from a [`crate::Query::local`] fetch:
 ///
@@ -123,11 +166,12 @@ where
         let answer: Answer<V> = Rc::new(RefCell::new((None, None)));
         self.inner.pending.borrow_mut().push((key, Rc::clone(&answer)));
         if !self.inner.scheduled.replace(true) {
-            let inner = Rc::clone(&self.inner);
+            let mut batch = Batch { inner: Rc::clone(&self.inner), keys: None };
             self.inner.background.spawn_local(async move {
-                inner.scheduled.set(false);
-                let batch = std::mem::take(&mut *inner.pending.borrow_mut());
-                let mut keys = batch.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
+                batch.close();
+                let inner = Rc::clone(&batch.inner);
+                let asked = batch.keys.iter().flatten();
+                let mut keys = asked.map(|(key, _)| key.clone()).collect::<Vec<_>>();
                 let mut seen = std::collections::HashSet::new();
                 keys.retain(|key| seen.insert(key.clone()));
                 let mut loaded = HashMap::new();
@@ -142,20 +186,13 @@ where
                         ),
                     }
                 }
-                for (key, answer) in batch {
+                for (key, answer) in batch.keys.take().into_iter().flatten() {
                     let result = match loaded.get(&key).cloned() {
                         Some(Ok(value)) => Ok(value),
                         Some(Err(Some(error))) => Err(error),
                         _ => Err(QueryError::fatal("the batch did not include this key")),
                     };
-                    let waker = {
-                        let mut answer = answer.borrow_mut();
-                        answer.0 = Some(result);
-                        answer.1.take()
-                    };
-                    if let Some(waker) = waker {
-                        waker.wake();
-                    }
+                    deliver(&answer, result);
                 }
             });
         }

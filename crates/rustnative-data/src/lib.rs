@@ -36,6 +36,49 @@
 //!   autosave answer it when another program changed the file.
 //! - [`ImageLoader`]'s disk entries have a new format (they record their
 //!   URL). Entries written before it are fetched again and replaced.
+//!
+//! # Migration note (2026-12, L8-F12, F13, F16)
+//!
+//! - [`BearerAuth`] sends the token only to the origin of the client's base
+//!   URL, and with an `http` base (other than this machine) fails until
+//!   [`BearerAuth::allow_plain_http`] is called. An API on several origins
+//!   takes one [`HttpClient`] for each. A base URL without an origin (no
+//!   scheme, or a `user@`) makes its requests fail, saying so.
+//! - [`Endpoint::path`] returns a `Result` and percent-encodes each value: a
+//!   caller that encoded one itself stops doing so, and one that passed
+//!   several segments in one value declares a placeholder for each.
+//! - [`ResponseCache`] caches per request (URL and headers), keeps
+//!   [`ResponseCache::DEFAULT_CAPACITY`] responses and
+//!   [`ResponseCache::MAX_BYTES`], and nothing marked `no-store`;
+//!   [`Logging`] keeps [`Logging::KEPT`] entries, without queries.
+//! - A fetch's result no longer replaces data written since the fetch began,
+//!   and an invalidation during a fetch fetches again. A panic in a fetch is
+//!   a [`QueryError`] that is not retried. Fetching a
+//!   [`Query::infinite`] query again loads every page it had, not the first
+//!   alone.
+//! - [`LocalTable::persisted`] takes a `Background`, and saves the changes
+//!   after a turn's first together at the end of the turn
+//!   ([`LocalTable::flush`] saves them now, and returns a `Result`).
+//! - [`Valid::get`] returns a `Result`: a field the schema does not have, or
+//!   has with another type, was not checked and is an error ([`NoValue`]). So
+//!   is an optional number left empty, which used to read as `0`.
+//!   [`Schema::field`] panics on a name declared twice, and on a
+//!   [`Rule::Range`] for anything but a number.
+//! - **Every mutation, made online or not, is stored and may be sent again**,
+//!   so its handler must send its idempotency key. One that sends with
+//!   [`Endpoint::write`] or [`Endpoint::call`] does; any other sends
+//!   [`MutationRequest::key`]. Mutations are sent one at a time, in order; the
+//!   other changes are in [`mutation`].
+//! - The closure of [`Mutation::optimistic`] is a `Fn`: clone a captured value
+//!   instead of moving it into the data.
+//! - A [`QueryClient`] works in every component tree that uses it, and in the
+//!   others once one has ended. It used to keep to the first, and to do
+//!   nothing after that one's end.
+//! - [`QueryClient::set_owner`] with another owner than the one named before
+//!   empties the query cache and cancels what is in flight.
+//! - The offline queue is stored as `{"version":2,"mutations":[…]}`, with the
+//!   mutation being sent in it. A bare list is still read; an earlier
+//!   version of the application sets the new form aside unread.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -52,23 +95,25 @@ pub mod migrate;
 pub mod mutation;
 pub mod operation;
 pub mod query;
+mod stored;
 pub mod table;
 pub mod work;
 
 pub use batch::BatchLoader;
 pub use forms::{
-    Changeset, Field, FieldError, FieldErrors, FieldValue, Form, Kind, Rule, Schema, Submission,
-    SubmitError, Valid,
+    Changeset, Field, FieldError, FieldErrors, FieldValue, Form, Kind, NoValue, Rule, Schema,
+    Submission, SubmitError, Valid,
 };
 pub use history::History;
 pub use http::{
     BearerAuth, Endpoint, HttpClient, Interceptor, Logging, Next, ResponseCache, Retry,
 };
 pub use image::{ImageDecoder, ImageLoader, PortableDecoder, fitted};
-pub use machine::{MachineState, StateMachine, StateScope};
+pub use machine::{MachineProblem, MachineState, StateMachine, StateScope};
 pub use migrate::{MigrationError, Migrations, Planned, VersionedStore};
 pub use mutation::{
-    ConflictPolicy, Mutation, MutationError, MutationRequest, MutationStatus, Owner, QueuedMutation,
+    ConflictPolicy, HeldUp, Mutation, MutationError, MutationRequest, MutationStatus, Owner,
+    QueuedMutation,
 };
 pub use operation::{Operation, OperationState, Progress};
 pub use query::{

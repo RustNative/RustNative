@@ -675,6 +675,25 @@ async fn federation_uses_pkce_and_checks_the_state() {
     assert_eq!(parameter(url, "code_challenge"), Some(challenge));
 }
 
+// U46, after U36 N2: a token answer must never be quoted, and serde does.
+#[tokio::test]
+async fn a_token_answer_that_does_not_decode_is_not_quoted() {
+    let client = client();
+    for odd in [
+        serde_json::json!("secret"),
+        serde_json::json!({ "access_token": "secret", "token_type": 7 }),
+        serde_json::json!({ "access_token": "at", "token_type": "Bearer", "id_token": ["secret"] }),
+        serde_json::json!({ "access_token": "at", "token_type": "secret" }),
+    ] {
+        let (session, url) = started(&client);
+        let provider = Provider::new(200, odd);
+        let refused = client.finish(&provider, &session, &callback(parameter(&url, "state"))).await;
+        let error = refused.unwrap_err();
+        assert!(matches!(error, OAuthError::Response(_)), "{error:?}");
+        assert!(!format!("{error} {error:?}").contains("secret"), "{error}");
+    }
+}
+
 /// Makes a provider's answer of the good one.
 type Given = fn(serde_json::Value) -> serde_json::Value;
 

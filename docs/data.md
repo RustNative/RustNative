@@ -112,7 +112,9 @@ match client.use_query(context, Query::new(["todos"], fetch_todos).empty_when(Ve
 - **Exhaustive states** (`C29`). A failure with an earlier value keeps
   showing that value.
 - **Keys** are hierarchical paths. `invalidate("todos")` marks everything
-  under `todos/` stale and refetches what is observed.
+  under `todos/` stale and refetches what is observed. A fetch already in
+  flight may have read the server before the change, so when it settles its
+  result stays stale and is fetched again.
 - **Deduplication.** One request per key is in flight, however many
   components ask.
 - **Two lifetimes** (`C30`). `stale_time` is how long a result is fresh.
@@ -124,11 +126,22 @@ match client.use_query(context, Query::new(["todos"], fetch_todos).empty_when(Ve
   interval.
 - **Retries** use exponential backoff with seeded jitter, so the delays are
   deterministic under a `ManualExecutor`.
+- **Written data wins.** What `set_data` or an optimistic update wrote is
+  not replaced by the answer to a fetch that began before it. The query is
+  asked again, once an optimistic update is settled.
 - **Cancellation.** A fetch nobody observes any more is cancelled.
 - **Structural sharing.** An equal result keeps the cached value's
   identity, so no component re-renders.
-- **Pagination.** `Query::infinite` plus `fetch_next_page`.
-- **Prefetch.** `QueryClient::prefetch`.
+- **Pagination.** `Query::infinite` plus `fetch_next_page`. Revalidating it
+  loads again every page it had, one after another, and shows them once the
+  last has arrived.
+- **Windows.** A client belongs to no window: its work runs in the window
+  that used it last. When that window closes, the work goes on in another one
+  that uses the client. Without one it stops, and the next window to use the
+  client goes on with it.
+- **Prefetch.** `QueryClient::prefetch`. A result nothing observes is kept
+  for its `retain_time` from its arrival; data set under a key no query asks
+  for is kept for five minutes.
 - **Batching.** A `BatchLoader` gathers the keys that components ask for
   while the UI thread is busy, and loads them in one request. Each
   component receives only its own item.
@@ -138,25 +151,114 @@ match client.use_query(context, Query::new(["todos"], fetch_todos).empty_when(Ve
 ```rust
 client.mutate(
     Mutation::new("add", &task)
-        .optimistic::<Pages<Task, u32>>(["tasks"], move |pages| pages.items.push(task))
+        .optimistic::<Pages<Task, u32>>(["tasks"], move |pages| {
+            pages.items.push(task.clone()); // it can run again, on newer data
+        })
         .invalidates("tasks"),
 );
 ```
 
 - A mutation is data: a kind and a JSON payload. The code that sends each
   kind is registered once with `register_mutation`.
-- Optimistic updates apply at once. They are rolled back when the server
-  rejects the mutation.
-- **Offline**, or when sending finds the server unreachable, a mutation
-  joins the queue.
+- Optimistic updates apply at once. When the server rejects the mutation
+  each is rolled back, unless newer data has replaced it, and its query is
+  fetched again.
+- **One queue, in order.** Every mutation joins the queue, made online or
+  not. They are sent one at a time, in the order they were made.
   - `with_offline_queue` keeps the queue in the state store, so it survives
     a restart.
-  - It is sent in order on reconnect, and at the next start.
-  - An entry leaves the queue only once it is sent.
+  - A mutation that is not accepted yet stays the first, and nothing overtakes
+    it. It is sent again after a growing delay: five seconds at first, an hour
+    at most.
+  - That is so when the server was not reached, when it answered that it
+    cannot accept it now, when something the handler needed first failed (an
+    interceptor, say), and when it did not answer in time (two minutes;
+    `with_send_limit`).
+  - After `set_online(false)` nothing is sent until `set_online(true)`.
+  - `Cache::held_up` says which mutation holds the queue up, its last error,
+    and how often it was tried. It is `None` again, and the next mutation is
+    sent, as soon as that one leaves the queue, whatever took it out.
+    `discard(key)` takes one out of the queue and rolls it back. `queued_mutations` lists them, with the one being sent.
+  - An entry leaves the queue once the server accepts or rejects it, or when
+    it is a day old. One being sent when the process ends is sent again by
+    the next run.
+  - A handler that panics rejects its mutation, and the next one is sent.
+- **One key for each request.** So that a mutation sent twice runs once, its
+  handler's writes carry an idempotency key, the same on every attempt.
+  - `Endpoint::write` and `Endpoint::call` send it, to the client's own
+    origin. A handler that sends another way sends `MutationRequest::key` as
+    the `idempotency-key` header.
+  - `Endpoint::write` also says what the answer means for the mutation:
+
+    ```rust
+    client.register_mutation("add", move |request| {
+        let http = http.clone();
+        async move { ADD.write(&http, &[], Some(&request.payload)).await }
+    });
+    ```
+
+  - The server must honour the key. A Rust Native server does.
+- **When no one knows whether it ran.** A handler on the server can be cut
+  off, or fail after it has changed something. Sent again, the mutation is
+  then told only that it ran before (`x-rn-replayed`) and how that ended
+  (`x-rn-first-status`: a `5xx`, or `interrupted`).
+  - `Endpoint::write` answers `MutationError::OutcomeUnknown`. That is
+    neither success nor a conflict, and the mutation is not sent again: the
+    same key gets the same answer, and another key could run it twice.
+  - It leaves the queue and is rolled back. The queries it updated and those
+    it names in `invalidates` are fetched again, so the screen shows what the
+    server has.
+  - `MutationStatus::unknown` counts these, apart from `rejected`. Tell the
+    person to check before they do it again.
+  - A server that says it ran before and names no first status (an older one)
+    is read the same way.
+- **Signing in or out is not a mutation.** Call it directly, and show its
+  answer. The queue sends later, when the person may have gone on or left. And
+  the answer to a repeated request does not bring the first one's cookie
+  again, so a sign-in could count as accepted with no one signed in.
+- **Another person.** `set_owner` with another owner than the one named
+  before empties the query cache, cancels the fetches and mutations in
+  flight, and drops the previous owner's queue from memory and the store.
+  Local tables, a `ResponseCache`, and the `HttpClient` with the previous
+  token are the application's to replace. Replace them in the same event
+  handler as `set_owner`, in either order.
+- **Nothing of another person's shows.** What an earlier run left of someone
+  else's stays stored until it expires. It is neither listed nor counted.
+- **Several clients on one store** (one for each window, say) keep each
+  other's mutations, and each sends its own. A client takes over what a
+  closed one left.
+- **Two processes on one store** share its queue, and neither loses what the
+  other writes. The one that sends a mutation claims it in the store for 30
+  seconds, and renews that every ten. The other sends the mutation again,
+  under the same key, when that process ends or does not renew its claim in
+  time (it is suspended, or cannot write to the store), and when the system
+  clock is set by more than half a minute. A server that ignores the key can
+  then see that write twice.
+- **Two machines on one store** are not supported, even where the file system
+  shares its locks between them. A claim is judged by the system clock: when
+  one machine's clock is half a minute or more off the other's, both send
+  the same mutation. Give each machine a store of its own.
 - **Conflicts** follow the client's `ConflictPolicy`:
   - `ServerWins`: roll back.
   - `ClientWins`: send again with `force`.
-  - `Merge(fn)`: send the merged payload with `force`.
+  - `Merge(fn)`: send the merged payload with `force`. The server's version
+    is `None` when its answer had none in it (a version that is `null` is
+    `Some`). What is sent then overwrites a version the function has not seen,
+    so a merge that cannot be done safely refuses: it returns `None`, and the
+    mutation is rejected and rolled back.
+
+    ```rust
+    ConflictPolicy::Merge(|mine, theirs| {
+        let mut merged = theirs?.clone(); // no version: refuse
+        merged["title"] = mine["title"].clone();
+        Some(merged)
+    })
+    ```
+
+    The function must be deterministic: a run that is repeated must merge the
+    same way.
+  - The forced request is another request, so it has its own key, made from
+    the first one's.
 
 ## Forms
 
@@ -172,11 +274,22 @@ let schema = Schema::new()
 - A `Changeset` holds raw input as typed. It is bound two ways: `set` from
   the field's change event, and `raw` for the text shown.
 - It tracks what is dirty.
-- `validate` returns typed output (`Valid::get(AGE)` is an `i64`) or
-  per-field errors. Each error has a stable code for translation.
+- `validate` returns typed output (`Valid::get(AGE)` is a
+  `Result<i64, NoValue>`) or per-field errors. Each error has a stable code
+  for translation. A field the schema does not have, or has with another
+  type, was not checked, so `get` is an error; so is a number that is not
+  required and was left empty.
 - The server checks raw input with the same `Schema::check`. The errors and
   messages are the same.
-- A storage constraint violation maps back to its field.
+- What each rule means is one file, `src/forms/rules.rs`, written in the
+  client subset. A test translates it to JavaScript and holds the browser's
+  answers to the server's (`tests/forms_client.rs`). They differ in one
+  case: a whole number past ±(2^53 - 1), which JavaScript cannot hold
+  exactly. The server and native clients read it. The translated rule panics
+  and stops the island instead of rounding it.
+- A storage constraint violation maps back to its field. One the schema does
+  not map fails the submission without showing its database name, which is
+  written to standard error.
 - `Form` adds the submission lifecycle: `Idle`, `Submitting`, `Succeeded`,
   and `Failed`.
 
@@ -216,18 +329,44 @@ A `LocalTable<T>` is kept in memory, and in the state store if asked.
 - The **repository pattern** (`C31`): the network writes to the table, and
   the UI reads from it.
 - A `PagingSource` loads the pages a list's visible range needs and does
-  not have. It fills gaps and never refetches what it holds.
+  not have. It fills gaps and never refetches what it holds, until
+  `refresh()` forgets every page, those still loading included.
+- `LocalTable::persisted` takes the component's `Background`. A save writes
+  the whole table, so the first change of a UI-thread turn is saved at once
+  and the later ones together when the turn ends. A process killed before
+  the turn ends loses those later ones; `flush()` saves them now. A save that
+  fails is still owed, and `flush()` returns its error.
 
 ## HTTP
 
 `HttpClient` wraps any `HttpService` with interceptors:
 
-- `BearerAuth` refreshes the token once on a 401;
-- `Retry` retries idempotent requests on a transport error or a 5xx;
-- `Logging` records each request;
+- `BearerAuth` adds the access token, and refreshes it once on a 401.
+  - The token goes only to the origin of the client's base URL. A request to
+    any other (a "next page" link in an answer, say) carries none.
+  - Over plain `http` to another machine a request fails instead, unless
+    `allow_plain_http()` was called.
+  - Requests answered 401 together share one refresh. `refresh` must not send
+    through the same client: a 401 to that request is an error.
+  - A base URL without an origin (no scheme, or a `user@`) makes every
+    request fail, rather than go out without the token.
+  - The token is one person's. On signing in as another, make a new
+    `BearerAuth` and `HttpClient`.
+- `Retry` retries idempotent requests on a transport error or a 5xx.
+- `Logging` records the latest 1000 requests, without their queries.
 - `ResponseCache` revalidates with the `ETag` and answers a 304 from cache.
+  - It caches per URL and headers, so one account never uses or revalidates
+    another's response. It runs last, wherever it was added.
+  - It keeps 256 responses (`with_capacity`) and 32 MiB, and nothing marked
+    `no-store`. It does not see cookies the host adds: call `clear()` when a
+    person signs in or out.
 
-`Endpoint::get("todos/{id}")` declares a typed call.
+An interceptor of your own that adds a credential asks
+`next.to_own_origin(request.url())` first.
+
+`Endpoint::get("todos/{id}")` declares a typed call. Each value is
+percent-encoded, so it stays one path segment; a missing value, an empty
+segment, and `.` or `..` are errors.
 
 On Windows, `WinHttp` is the host service, and it enforces
 `CertificatePins`. For a pinned host:
@@ -242,11 +381,15 @@ Plain HTTP and redirects are refused for a pinned host.
 
 - `Operation<P, R>` covers a long-running operation (`C87`). It has a goal,
   progress reports, cancellation, a result, and a store for components to
-  select. Starting a new goal pre-empts the running one.
+  select. Starting a new goal pre-empts the running one, whose progress
+  reports then go nowhere.
 - `StateMachine<S>` is a state machine on an enum (`C10`).
   - Entering a state can start work in its `StateScope`, and leaving the
     state cancels that work.
   - `to_mermaid()` draws the machine.
+  - `StateMachine::check(&first)` lists the states no path reaches and the
+    transitions never taken; assert that it is empty in a test. A debug build
+    also writes them to standard error when the machine is made.
 - `BackgroundWork` runs a job once its `Constraints` hold: the network,
   external power, or a deadline, whichever comes first.
   - On Windows, `WindowsConditions` answers with `GetSystemPowerStatus`

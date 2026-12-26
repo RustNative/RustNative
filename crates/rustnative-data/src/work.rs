@@ -80,7 +80,9 @@ struct Waiting {
 }
 
 /// Jobs waiting for their constraints; see the [module
-/// documentation](self).
+/// documentation](self). They run in the tree of the [`Background`] it is
+/// given: when that ends, its checks end too, and what still waits never
+/// runs.
 pub struct BackgroundWork {
     background: Background,
     conditions: Arc<dyn Conditions>,

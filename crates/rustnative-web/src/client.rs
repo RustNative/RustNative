@@ -614,7 +614,7 @@ fn decode<T: DeserializeOwned>(response: &HttpResponse) -> Result<T, ServerFnErr
         return Err(ServerFnError::Server { status: response.status(), message });
     }
     serde_json::from_slice(response.body_bytes())
-        .map_err(|error| ServerFnError::Decode(error.to_string()))
+        .map_err(|error| ServerFnError::Decode(rustnative_core::log::json_error(&error)))
 }
 
 fn method_name(method: &Method) -> &'static str {
@@ -1912,6 +1912,14 @@ mod tests {
             state_json(&State { id: MAX_SAFE_INTEGER + 1 }),
             Err(StateError::Unsafe(_))
         ));
+    }
+
+    // U46, after U36 N2: the error quoted the answer.
+    #[test]
+    fn an_answer_that_does_not_decode_is_not_quoted() {
+        let answer = HttpResponse::new(200, Vec::new(), br#""typed""#.to_vec());
+        let error = decode::<u32>(&answer).unwrap_err().to_string();
+        assert!(error.contains("Data error at line 1") && !error.contains("typed"), "{error}");
     }
 }
 

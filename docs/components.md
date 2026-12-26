@@ -219,6 +219,14 @@ renders every script (`TextProfile::full()`).
 
 ## Migration notes
 
+- `ListView`, `SectionedView`, and `DataTable` fill the height their parent
+  has to give. In a parent that sizes to its content, where they used to be
+  0 high, they are as high as their items, up to ten rows or three sections.
+  They are never lower than that: in a lower parent, set the height, or the
+  end of the list is cut off.
+  Their props have a new field, `height`: `Some(height)` replaces both.
+  A `DataTable`'s rows have no padding above and below their cells, which it
+  used to squeeze to 0 high.
 - `Toast`'s `Component::Message` is now `u64` (it was the message text). A
   timer belongs to the store write that started it, so an older timer no
   longer closes a newer toast that has the same text (L8-F18).

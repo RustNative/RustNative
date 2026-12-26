@@ -119,6 +119,8 @@ async fn an_undecodable_value_is_an_error_not_an_empty_state() {
         .unwrap();
     let error = system.ask("a", 1).await.unwrap_err();
     assert!(error.contains("count"), "{error}");
+    // U46, after U36 N2: it quoted the stored value.
+    assert!(!error.contains("many"), "{error}");
     assert_eq!(stored(&db, "a").as_deref(), Some("\"many\""), "the real state is untouched");
 }
 

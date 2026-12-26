@@ -157,6 +157,31 @@ async fn a_workflow_waiting_for_a_signal_is_not_replayed_each_tick() {
     assert_eq!(engine.status("a").unwrap(), Some(Status::Completed("true".into())));
 }
 
+// U46, after U36 N2: the failure, which is stored and shown, quoted what the
+// signal and the input held.
+#[tokio::test]
+async fn a_signal_that_does_not_decode_is_not_quoted_in_the_failure() {
+    let db = Db::memory("workflow-odd-signal", 2).unwrap();
+    let engine = LocalEngine::new(db).unwrap().register(Approve(Counters::default()));
+    engine.start::<Approve>("a", &()).unwrap();
+    engine.signal("a", "approve", &"typed").unwrap();
+    engine.run_until_idle().await;
+    let status = engine.status("a").unwrap();
+    assert!(matches!(&status, Some(Status::Failed(why)) if why.contains("Data error at line 1")));
+    assert!(!format!("{status:?}").contains("typed"), "{status:?}");
+}
+
+#[tokio::test]
+async fn an_input_that_does_not_decode_is_not_quoted_in_the_failure() {
+    let db = Db::memory("workflow-odd-input", 2).unwrap();
+    let engine = LocalEngine::new(db).unwrap().register(Approve(Counters::default()));
+    engine.start_raw(Approve::KIND, "a", r#""typed""#).unwrap();
+    engine.run_until_idle().await;
+    let status = engine.status("a").unwrap();
+    assert!(matches!(&status, Some(Status::Failed(why)) if why.contains("Data error at line 1")));
+    assert!(!format!("{status:?}").contains("typed"), "{status:?}");
+}
+
 /// Charges, then fails to ship; the refund fails once before it works.
 struct Saga(Counters);
 

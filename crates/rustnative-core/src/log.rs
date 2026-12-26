@@ -97,6 +97,29 @@ pub(crate) fn scrubbed(text: &str) -> String {
         .collect()
 }
 
+/// Why some JSON did not decode, without what the JSON holds: serde quotes the
+/// value that it could not read, which may be what a person typed. Says the
+/// kind of error, where it is (for what was decoded from text), and, of
+/// serde's own words, only the name of a missing or repeated field: that name
+/// is the type's. (Unless a type's own `Deserialize` puts a value into that
+/// same sentence.)
+#[doc(hidden)]
+#[must_use]
+pub fn json_error(error: &serde_json::Error) -> String {
+    let (class, line, column) = (error.classify(), error.line(), error.column());
+    let said = error.to_string();
+    let said = said.strip_suffix(&format!(" at line {line} column {column}")).unwrap_or(&said);
+    let place = if line > 0 { format!(" at line {line}, column {column}") } else { String::new() };
+    let field = ["missing field `", "duplicate field `"]
+        .iter()
+        .find_map(|start| said.strip_prefix(start)?.strip_suffix('`'));
+    if field.is_some_and(|name| !name.contains('`')) {
+        format!("{class:?} error{place}: {said}")
+    } else {
+        format!("{class:?} error{place}")
+    }
+}
+
 /// Writes one line to standard error. A closed one (the reader of a pipe
 /// went away) loses the line and nothing else: `eprintln!` panics there.
 pub fn standard_error(line: &str) {
@@ -125,5 +148,58 @@ mod tests {
         let unnamed = ["/", "/root"].map(PathBuf::from);
         assert_eq!(private("in /root/a", unnamed), "in /root/a");
         assert_eq!(private("in /root/a", []), "in /root/a");
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(try_from = "String")]
+    struct Checked;
+
+    impl TryFrom<String> for Checked {
+        type Error = String;
+        fn try_from(value: String) -> Result<Self, String> {
+            Err(format!("{value} is not allowed"))
+        }
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    enum Kind {
+        Known,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Row {
+        count: u32,
+        kind: Option<Kind>,
+        checked: Option<Checked>,
+    }
+
+    // U46, after U36 N2: a decode error quoted what was decoded.
+    #[test]
+    fn a_json_error_says_where_and_never_what() {
+        let row = serde_json::from_str::<Row>(r#"{"count":1,"kind":"Known"}"#).unwrap();
+        assert!(matches!(row, Row { count: 1, kind: Some(Kind::Known), checked: None }));
+        for (json, expected) in [
+            // A wrong type, an unknown variant, a message of the type's own,
+            // and a field nobody knows: each would quote the value.
+            (r#"{"count":"typed"}"#, "Data error at line 1, column 16"),
+            (r#"{"count":1,"kind":"typed"}"#, "Data error at line 1, column "),
+            (r#"{"count":1,"checked":"typed"}"#, "Data error at line 1, column "),
+            (r#"{"typed":1}"#, "Data error at line 1, column "),
+            (r#"{"kind":null}"#, "Data error at line 1, column 13: missing field `count`"),
+            (
+                "{\"count\":1,\n\"count\":2}",
+                "Data error at line 2, column 7: duplicate field `count`",
+            ),
+            (r#"{"count":1,"checked":"typ"#, "Eof error at line 1, column "),
+            ("typed", "Syntax error at line 1, column "),
+        ] {
+            let said = json_error(&serde_json::from_str::<Row>(json).unwrap_err());
+            assert!(said.starts_with(expected) && !said.contains("typ"), "{json}: {said}");
+            assert_eq!(said.contains(": "), expected.contains(": "), "{json}: {said}");
+        }
+        let value = serde_json::json!({ "count": "typed" });
+        let error = serde_json::from_value::<Row>(value).unwrap_err();
+        assert_eq!(json_error(&error), "Data error", "decoded from a value: no place");
     }
 }

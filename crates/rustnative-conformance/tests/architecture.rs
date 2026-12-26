@@ -455,10 +455,10 @@ fn core_dependency_violations(meta: &Value) -> Vec<String> {
         if CORE_FORBIDDEN.contains(&name.as_str()) {
             bad.push(format!("2.4: rustnative-core must not depend on {name}"));
         }
-        // `secret`'s owner check and `O_NOFOLLOW` (OWED, Task 1.11): Unix
-        // only, and only there.
-        if name == "libc" && target.as_deref() != Some("cfg(unix)") {
-            bad.push(format!("2.4: rustnative-core depends on libc beyond Unix ({target:?})"));
+        // `secret`'s owner check and `O_NOFOLLOW`, and the state store's
+        // lock (OWED, Task 1.11), through `rustix`: Unix only.
+        if ["libc", "rustix"].contains(&name.as_str()) && target.as_deref() != Some("cfg(unix)") {
+            bad.push(format!("2.4: rustnative-core depends on {name} beyond Unix ({target:?})"));
         }
     }
     bad

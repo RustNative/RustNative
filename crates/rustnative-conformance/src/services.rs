@@ -16,7 +16,8 @@ use rustnative_core::services::{
     DocumentService, ServiceError, ShareRequest, WorkConstraints, WorkScheduler,
 };
 use rustnative_core::{
-    HttpRequest, HttpResponse, HttpService, NodeId, Redirects, Services, StateStore, WindowId,
+    HttpRequest, HttpResponse, HttpService, NodeId, Redirects, Services, StateChange, StateStore,
+    WindowId,
 };
 
 /// What a host offers the suites.
@@ -175,7 +176,11 @@ pub fn secure_storage<H: ServiceHost>(host: &H) -> Outcome {
     Outcome::Passed
 }
 
-/// Persisted state: as storage, through [`StateStore`].
+/// Persisted state: as storage, through [`StateStore`]. An
+/// [`StateStore::update`] is one step: it is shown what is stored and does
+/// what it is told, updates made at once from several threads lose nothing,
+/// and a change that writes to the store itself gets an error, not a
+/// deadlock.
 ///
 /// # Panics
 ///
@@ -184,7 +189,69 @@ pub fn state_store<H: ServiceHost>(host: &H) -> Outcome {
     let services = host.services();
     let Some(store) = services.state_store() else { return Outcome::Unsupported };
     state_store_round_trip(store.as_ref());
+    state_store_updates(store);
     Outcome::Passed
+}
+
+fn state_store_updates(store: &Arc<dyn StateStore>) {
+    let key = "rustnative.conformance.update";
+    ok(store.remove(key), "remove");
+    // Each step: what is found, and what is done with it.
+    let steps = [
+        (None, StateChange::Save(b"1".to_vec())),
+        (Some(&b"1"[..]), StateChange::Keep),
+        (Some(&b"1"[..]), StateChange::Remove),
+        (None, StateChange::Keep),
+        (None, StateChange::Save(b"0".to_vec())),
+    ];
+    for (expected, change) in steps {
+        let mut calls = 0;
+        let outcome = store.update(key, &mut |stored| {
+            calls += 1;
+            assert_eq!(stored, expected, "an update is shown what is stored");
+            change.clone()
+        });
+        ok(outcome, "update");
+        assert_eq!(calls, 1, "the change is asked for once");
+    }
+
+    // Two threads that load and save lose one of two counts now and then;
+    // giving way between the two makes it certain.
+    let writers = [(); 4].map(|()| {
+        let store = Arc::clone(store);
+        std::thread::spawn(move || {
+            for _ in 0..25 {
+                let outcome = store.update(key, &mut |stored| {
+                    let text = stored.map(String::from_utf8_lossy).unwrap_or_default();
+                    let count = text.parse::<u32>().unwrap_or_default();
+                    std::thread::yield_now();
+                    StateChange::Save((count + 1).to_string().into_bytes())
+                });
+                ok(outcome, "update");
+            }
+        })
+    });
+    for writer in writers {
+        assert!(writer.join().is_ok(), "a writer failed");
+    }
+    assert_eq!(ok(store.load(key), "load"), Some(b"100".to_vec()), "no update is lost");
+
+    // On a thread of its own: a store that waits for itself never returns.
+    let (done, answer) = std::sync::mpsc::channel();
+    let inside = Arc::clone(store);
+    std::thread::spawn(move || {
+        let mut inner = Ok(());
+        let outer = inside.update(key, &mut |_| {
+            inner = inside.save(key, b"from inside");
+            StateChange::Keep
+        });
+        // Nobody listens any more once the wait below has failed.
+        done.send((inner.is_err(), outer.is_ok())).ok();
+    });
+    let answer = answer.recv_timeout(std::time::Duration::from_secs(30));
+    assert_eq!(answer, Ok((true, true)), "a write from inside a change is an error");
+    assert_eq!(ok(store.load(key), "load"), Some(b"100".to_vec()), "and writes nothing");
+    ok(store.remove(key), "remove");
 }
 
 fn state_store_round_trip(store: &dyn StateStore) {

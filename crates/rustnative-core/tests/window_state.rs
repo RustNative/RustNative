@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use rustnative_core::services::ServiceError;
 use rustnative_core::{
     Application, Capability, Component, ComponentContext, Event, Lifecycle, MemoryStateStore,
-    MotionPreference, Node, Persisted, PlatformCapabilities, Services, Size, StateStore, Window,
-    WindowId, keys,
+    MotionPreference, Node, Persisted, PlatformCapabilities, Services, Size, StateChange,
+    StateStore, Window, WindowId, keys,
 };
 
 /// Writes a persisted value on every click, and records lifecycle events.
@@ -89,6 +89,16 @@ impl StateStore for Flaky {
     }
     fn remove(&self, _key: &str) -> Result<(), ServiceError> {
         Ok(())
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        match change(None) {
+            StateChange::Save(value) => self.save(key, &value),
+            _ => Ok(()),
+        }
     }
 }
 

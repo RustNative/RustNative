@@ -42,6 +42,36 @@
 //!   the default never replaces the real one, and the load is retried.
 //! - Both are reported as the error of the next flush, which backends log.
 //!
+//! # Several writers
+//!
+//! Windows of one process, and processes of one application, can share a
+//! store. [`StateStore::update`] changes a stored value in one step for all of
+//! them. A [`Persisted`] value is the state of one component and is replaced
+//! whole: of two processes that show the same component, the last to write
+//! wins, so what both add to (a queue, a table) belongs in
+//! `rustnative_data`'s `QueryClient` and `LocalTable`, which add through
+//! `update`. A value is set aside, and one from an earlier version moved, only
+//! if what is stored is still what was read.
+//!
+//! # Migration note (`StateStore::update`, 2026-12, U46)
+//!
+//! **Breaking**: [`StateStore::update`] is a required method, so a store of
+//! your own does not build until it has one.
+//!
+//! - A store that wraps another calls the other's `update` (changing the
+//!   bytes on the way in and out if it encodes them).
+//! - A store of its own does the load, the `change`, and the write under the
+//!   lock its `save` and `remove` take, which other processes must see if they
+//!   share it: a database transaction, or a file lock as
+//!   [`crate::services::FileStateStore`] takes.
+//! - A store that has no such lock returns an error. Offline mutations are
+//!   then kept in memory and reported unsaved
+//!   (`rustnative_data::MutationStatus::unsaved`), and tables are not saved.
+//!   Do not load and then save: that is the lost write the method is for.
+//!
+//! Code that loads a value, changes it, and saves it should call `update`.
+//! Writing to a store from `change` is an error.
+//!
 //! # Migration note (key paths)
 //!
 //! Key paths used to start with the root component's
@@ -54,8 +84,12 @@
 //! new version. A secondary window persists only when given a key.
 
 mod persisted;
+mod process;
 mod store;
 
 pub use persisted::Persisted;
 pub(crate) use persisted::StateCache;
-pub use store::{MemoryStateStore, StateStore};
+#[doc(hidden)]
+pub use process::{begin_another_process, process_number};
+pub use store::{MemoryStateStore, StateChange, StateStore};
+pub(crate) use store::{WRITER_WAIT, Writing, busy};

@@ -104,8 +104,12 @@ impl Storage {
         self.backend
             .get(&self.actor, key)?
             .map(|text| {
-                serde_json::from_str(&text)
-                    .map_err(|error| StorageError(format!("the value at {key:?}: {error}")))
+                serde_json::from_str(&text).map_err(|error| {
+                    StorageError(format!(
+                        "the value at {key:?}: {}",
+                        rustnative_core::log::json_error(&error)
+                    ))
+                })
             })
             .transpose()
     }
@@ -164,9 +168,9 @@ impl SqliteBackend {
             "DELETE FROM _actor_alarms WHERE actor = ?1 AND at = ?2",
             rusqlite::params![actor, at],
         ) {
-            eprintln!(
+            rustnative_core::log::error(&format!(
                 "rustnative-durable: actors: the handled alarm of {actor} at {at} was not cleared ({error}); it fires again"
-            );
+            ));
         }
     }
 
@@ -178,9 +182,9 @@ impl SqliteBackend {
             "UPDATE _actor_alarms SET lease_until = 0 WHERE actor = ?1 AND at = ?2",
             rusqlite::params![actor, at],
         ) {
-            eprintln!(
+            rustnative_core::log::error(&format!(
                 "rustnative-durable: actors: the alarm of {actor} at {at} was not released ({error}); it fires again when its lease runs out"
-            );
+            ));
         }
     }
 }

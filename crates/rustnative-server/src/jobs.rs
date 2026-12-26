@@ -616,7 +616,8 @@ impl Jobs {
     pub fn register<J: Job>(mut self) -> Self {
         let runner: Runner = Arc::new(|payload, context| {
             Box::pin(async move {
-                let job: J = serde_json::from_str(&payload).map_err(|error| error.to_string())?;
+                let job: J = serde_json::from_str(&payload)
+                    .map_err(|error| rustnative_core::log::json_error(&error))?;
                 job.run(&context).await
             })
         });

@@ -284,7 +284,8 @@ async fn state_of(
     if response.status() != 200 {
         return Err(format!("the server answered {} for operation {id}", response.status()));
     }
-    serde_json::from_slice(response.body_bytes()).map_err(|error| error.to_string())
+    serde_json::from_slice(response.body_bytes())
+        .map_err(|error| rustnative_core::log::json_error(&error))
 }
 
 /// Follows operation `id` on the server at `base` until it is over. Calls

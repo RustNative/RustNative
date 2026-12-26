@@ -36,7 +36,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use rustnative_core::{ServiceError, StateStore};
+use rustnative_core::{ServiceError, StateChange, StateStore};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -204,6 +204,9 @@ fn newer(key: &str, version: u32, latest: u32) -> ServiceError {
 /// `save` stores them as they are and `load` returns them as they are. Once
 /// there are steps, no migration can read them: `load` is an error and
 /// `save` refuses, so they are never lost and never stored as `null`.
+///
+/// [`StateStore::save`] looks at what is stored and replaces it in one step,
+/// so it needs a store that can ([`StateStore::update`]).
 pub struct VersionedStore {
     inner: Arc<dyn StateStore>,
     migrations: Migrations,
@@ -225,15 +228,15 @@ impl VersionedStore {
     }
 }
 
-impl StateStore for VersionedStore {
-    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
-        let Some(bytes) = self.inner.load(key)? else { return Ok(None) };
+impl VersionedStore {
+    /// What `bytes`, stored under `key`, are to this version.
+    fn opened(&self, key: &str, bytes: &[u8]) -> Result<Vec<u8>, ServiceError> {
         let latest = self.migrations.latest();
-        let Some((version, value)) = open(&bytes) else {
+        let Some((version, value)) = open(bytes) else {
             // Not JSON (L8-F6): with nothing to migrate it is the value as
             // saved; otherwise no step can read it.
             if latest == 1 {
-                return Ok(Some(bytes));
+                return Ok(bytes.to_vec());
             }
             return Err(ServiceError::new(format!("`{key}`: {}", not_json(1))));
         };
@@ -246,30 +249,66 @@ impl StateStore for VersionedStore {
             .migrations
             .migrate(value, version, latest)
             .map_err(|error| ServiceError::new(error.to_string()))?;
-        serde_json::to_vec(&value).map(Some).map_err(|error| ServiceError::new(error.to_string()))
+        serde_json::to_vec(&value).map_err(|error| ServiceError::new(error.to_string()))
     }
 
-    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
-        let latest = self.migrations.latest();
-        let parsed = serde_json::from_slice::<Value>(value);
-        if parsed.is_err() && latest > 1 {
-            return Err(ServiceError::new(format!(
-                "`{key}` is not JSON, so it cannot be versioned"
-            )));
-        }
-        // Never over a newer version's value, whatever the caller did with
-        // the failed load (L8-F6). A failed read refuses too: we cannot know.
-        if let Some((version, _)) = self.inner.load(key)?.as_deref().and_then(open) {
-            if version > latest {
-                return Err(newer(key, version, latest));
+    /// `value` as it is stored: with its version.
+    fn sealed(&self, key: &str, value: &[u8]) -> Result<Vec<u8>, ServiceError> {
+        let version = self.migrations.latest();
+        match serde_json::from_slice(value) {
+            Ok(value) => serde_json::to_vec(&Envelope { version, value })
+                .map_err(|error| ServiceError::new(error.to_string())),
+            // Opaque bytes with nothing to migrate pass through (see above).
+            Err(_) if version == 1 => Ok(value.to_vec()),
+            Err(_) => {
+                Err(ServiceError::new(format!("`{key}` is not JSON, so it cannot be versioned")))
             }
         }
-        // Opaque bytes with nothing to migrate pass through (see above).
-        let Ok(value) = parsed else { return self.inner.save(key, value) };
-        let envelope = Envelope { version: latest, value };
-        let bytes =
-            serde_json::to_vec(&envelope).map_err(|error| ServiceError::new(error.to_string()))?;
-        self.inner.save(key, &bytes)
+    }
+}
+
+impl StateStore for VersionedStore {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.inner.load(key)?.map(|bytes| self.opened(key, &bytes)).transpose()
+    }
+
+    /// Never over a newer version's value, whatever the caller did with the
+    /// failed load (L8-F6): looked at and replaced in one step, so another
+    /// process of that version cannot store it in between (U46).
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        let sealed = self.sealed(key, value)?;
+        let latest = self.migrations.latest();
+        let mut refused = Ok(());
+        self.inner.update(key, &mut |stored| match stored.and_then(open) {
+            Some((version, _)) if version > latest => {
+                refused = Err(newer(key, version, latest));
+                StateChange::Keep
+            }
+            _ => StateChange::Save(sealed.clone()),
+        })?;
+        refused
+    }
+
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        let mut refused = Ok(());
+        self.inner.update(key, &mut |stored| {
+            let changed =
+                stored.map(|bytes| self.opened(key, bytes)).transpose().and_then(|value| {
+                    match change(value.as_deref()) {
+                        StateChange::Save(value) => self.sealed(key, &value).map(StateChange::Save),
+                        other => Ok(other),
+                    }
+                });
+            changed.unwrap_or_else(|error| {
+                refused = Err(error);
+                StateChange::Keep
+            })
+        })?;
+        refused
     }
 
     fn remove(&self, key: &str) -> Result<(), ServiceError> {

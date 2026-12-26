@@ -206,7 +206,7 @@ impl Flags {
             )));
         }
         let value: Value = serde_json::from_slice(response.body_bytes())
-            .map_err(|error| ServiceError::new(error.to_string()))?;
+            .map_err(|error| ServiceError::new(crate::log::json_error(&error)))?;
         if !value.is_object() {
             return Err(ServiceError::new("the flag configuration is not a JSON object"));
         }
@@ -373,5 +373,14 @@ mod tests {
         assert!(outcome.is_err(), "a 500 is not configuration");
         assert!(flags.get(&NEW_EDITOR));
         assert_eq!(flags.to_cache(), serde_json::json!({ "new-editor": true }));
+    }
+
+    // U46: said as every other answer that does not decode.
+    #[test]
+    fn an_answer_that_is_not_json_is_not_quoted() {
+        let flags = Flags::default();
+        let refresh = flags.refresh(&Answer(200, "typed"), "https://flags.example/app");
+        let error = block_on_for_test(refresh).unwrap_err().to_string();
+        assert_eq!(error, "Syntax error at line 1, column 2");
     }
 }

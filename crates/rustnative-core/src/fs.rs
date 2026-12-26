@@ -74,6 +74,55 @@ pub fn write_atomic_private(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<
     write(path.as_ref(), bytes, true)
 }
 
+/// Opens and locks the file at `path`, until it is closed; `None` while
+/// another writer has it.
+///
+/// # Errors
+///
+/// The file could not be opened, or ([`io::ErrorKind::Unsupported`]) its file
+/// system has no locks.
+#[cfg(windows)]
+pub(crate) fn try_lock(path: &Path) -> io::Result<Option<std::fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(path)
+    {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn try_lock(path: &Path) -> io::Result<Option<std::fs::File>> {
+    use rustix::fs::{FlockOperation, flock};
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
+    let Err(error) = flock(&file, FlockOperation::NonBlockingLockExclusive) else {
+        return Ok(Some(file));
+    };
+    let error = io::Error::from(error);
+    match error.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(None),
+        _ => Err(io::Error::new(io::ErrorKind::Unsupported, error)),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn try_lock(_: &Path) -> io::Result<Option<std::fs::File>> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Writes `bytes` into the temporary `file` while it is owner-only, gives
 /// it its final mode only then, before the rename makes it visible, and
 /// flushes it. It owns the file, so the file is closed when it returns,

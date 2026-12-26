@@ -267,8 +267,9 @@ async fn a_write_to_an_unknown_collection_is_settled() {
 fn restoring_an_unreadable_snapshot_is_an_error() {
     let mut collection = replica(1);
     collection.put(&note("n1", "kept")).unwrap();
-    let error = collection.restore(json!({ "records": 7 })).unwrap_err();
+    let error = collection.restore(json!({ "records": "typed" })).unwrap_err();
     assert!(matches!(error, SyncError::Decode(_)), "{error:?}");
+    assert!(!error.to_string().contains("typed"), "{error}");
     assert_eq!(collection.get("n1").unwrap().text, "kept", "the local copy is untouched");
     let snapshot = collection.snapshot().unwrap();
     let mut restored = replica(1);

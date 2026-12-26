@@ -28,3 +28,11 @@ tokio = { workspace = true, features = ["macros"] }
 rustnative-server.workspace = true
 http = "1"
 bytes = "1"
+# The reference models (`tests/query_model.rs`, `tests/offline_model.rs`).
+proptest = "1"
+# The form rules, translated and run in Node (`tests/forms_client.rs`).
+rustnative-web.workspace = true
+rustnative-web-testing.workspace = true
+rustnative-webgen.workspace = true
+syn = { version = "2", features = ["full"] }
+quote = "1"

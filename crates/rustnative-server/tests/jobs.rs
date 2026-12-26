@@ -109,6 +109,32 @@ async fn a_panicking_job_does_not_stop_the_worker() {
     assert!(panicked.last_error.unwrap().contains("panicked"));
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct Typed {
+    count: u32,
+}
+
+#[async_trait::async_trait]
+impl Job for Typed {
+    const KIND: &'static str = "typed";
+    async fn run(&self, _: &JobContext) -> Result<(), String> {
+        Err(format!("it ran with {}", self.count))
+    }
+}
+
+// U46, after U36 N2: the error, which is kept with the job and shown by the
+// admin pages, quoted the payload.
+#[tokio::test]
+async fn a_payload_that_does_not_decode_is_not_quoted_in_the_jobs_error() {
+    let db = Db::memory("jobs-odd-payload", 2).unwrap();
+    let jobs = Jobs::new(db.clone()).unwrap().register::<Typed>();
+    jobs.enqueue(&Typed { count: 1 }, None).unwrap();
+    db.get().unwrap().execute(r#"UPDATE _jobs SET payload = '{"count":"secret"}'"#, []).unwrap();
+    jobs.work_until_idle().await.unwrap();
+    let error = jobs.inspect().unwrap().remove(0).last_error.unwrap();
+    assert!(error.contains("Data error at line 1") && !error.contains("secret"), "{error}");
+}
+
 /// Hands out its tree's background work.
 struct Lender(Rc<RefCell<Option<Background>>>);
 

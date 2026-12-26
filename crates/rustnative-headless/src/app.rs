@@ -1188,6 +1188,15 @@ impl HeadlessApp {
     // Process lifecycle
     // ------------------------------------------------------------------
 
+    /// Every restart on what is stored comes through here: the application
+    /// that the factory makes next is in another process than this one. A
+    /// launch, and what completes one ([`Self::relaunch_fresh`]), stays in
+    /// the process it is in, as two applications side by side do.
+    fn begin_next_process(&mut self) -> Factory {
+        rustnative_core::persistence::begin_another_process();
+        std::mem::replace(&mut self.factory, Box::new(|_, _, _| unreachable_factory()))
+    }
+
     /// Kills the process without warning — no flush, no lifecycle event, no
     /// destructor — and launches it again against the same durable state
     /// store. Only what was flushed before the kill survives, exactly as on
@@ -1198,13 +1207,17 @@ impl HeadlessApp {
     /// finish; their results reach nothing, but one that writes to the
     /// store itself would outlive the kill, which a real kill does not
     /// allow.
+    ///
+    /// What the killed process reserved in the store for some real time stays
+    /// reserved, as after a real kill, but virtual time does not shorten it:
+    /// a mutation that `rustnative_data`'s offline queue was sending is not
+    /// sent again for up to 30 real seconds.
     #[must_use]
     pub fn kill_and_restore(mut self) -> Self {
         // The killed process's leftovers are not the test's; the new one's
         // are, so exhaustive mode carries over (L4-F21).
         let exhaustive = std::mem::take(&mut self.exhaustive);
-        let factory =
-            std::mem::replace(&mut self.factory, Box::new(|_, _, _| unreachable_factory()));
+        let factory = self.begin_next_process();
         let services = self.services.clone();
         let theme = self.theme.clone();
         let state = Arc::clone(&self.state);
@@ -1241,8 +1254,7 @@ impl HeadlessApp {
     pub fn relaunch_with_deep_link(mut self, url: &str) -> Self {
         let exhaustive = std::mem::take(&mut self.exhaustive);
         let http = self.http.take();
-        let factory =
-            std::mem::replace(&mut self.factory, Box::new(|_, _, _| unreachable_factory()));
+        let factory = self.begin_next_process();
         let services = self.services.clone();
         let theme = self.theme.clone();
         let state = Arc::clone(&self.state);

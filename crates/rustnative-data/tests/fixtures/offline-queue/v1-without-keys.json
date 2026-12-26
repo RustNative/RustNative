@@ -1,0 +1,1 @@
+[{"kind":"add","payload":{"title":"eggs"},"invalidates":[["todos"]]},{"kind":"rename","payload":"milk","invalidates":[]}]

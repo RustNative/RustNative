@@ -267,6 +267,23 @@ async fn events_dead_letter_an_undecodable_row() {
     an_undecodable_row_is_dead_lettered_and_the_rest_run(&events("q-events-garbage", |r| r)).await;
 }
 
+// U46, after U36 N2: the error quoted the envelope.
+#[test]
+fn a_dead_letter_that_does_not_decode_is_not_quoted() {
+    let queue = events("events-odd-letter", |runner| runner);
+    queue
+        .db
+        .get()
+        .unwrap()
+        .execute(
+            "INSERT INTO _dead_letters (id, envelope, error) VALUES ('a', '\"typed\"', '')",
+            [],
+        )
+        .unwrap();
+    let error = queue.runner.dead_letters().unwrap_err().to_string();
+    assert!(error.contains("Data error at line 1") && !error.contains("typed"), "{error}");
+}
+
 #[tokio::test]
 async fn events_lease_expires_when_the_runner_dies() {
     let lease = Duration::from_secs(1);

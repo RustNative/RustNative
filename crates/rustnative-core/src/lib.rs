@@ -6,9 +6,10 @@
 //! native objects; **this crate never talks to a windowing system** — it
 //! depends on no native windowing/graphics API and no backend. Its
 //! dependencies are portable (`tokio`, an OS-abstracted async runtime, not a
-//! UI binding; `parking_lot`; `async-trait`; `serde`), except `libc` on Unix
-//! for owner-only files. The only host-conditional code is the filesystem's
-//! permission and replace semantics, in [`fs`], [`secret`], and [`crash`];
+//! UI binding; `parking_lot`; `async-trait`; `serde`), except `rustix` on
+//! Unix for owner-only files and the state store's lock. The only
+//! host-conditional code is the filesystem's permission and replace
+//! semantics, in [`fs`], [`secret`], and [`crash`];
 //! `crates/rustnative-conformance/tests/architecture.rs` holds the core to
 //! that, and gathering it into one module is owed (Task 1.11 in
 //! `docs/superpowers/plans/layer-solidity/OWED.md`).
@@ -356,6 +357,10 @@
 //!   `inspect::MAX_CONNECTIONS` slots are taken, a new connection takes the
 //!   place of the oldest that has not sent the token.
 //!
+//! # Migration note (2026-12, `U46`)
+//!
+//! [`StateStore::update`] is a new required method: see [`persistence`].
+//!
 //! # Documentation coverage
 //!
 //! Every public item — including individual struct fields and enum
@@ -367,9 +372,7 @@
 //! and the lint is now `deny` rather than `warn` so it cannot silently
 //! regress).
 #![deny(missing_docs)]
-// One call needs `unsafe_code` (`secret.rs`, `geteuid` on Unix) and carries its own
-// `#[expect]`; any other fails the build.
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 // `allow`, not `expect`, so the line stays quiet once clippy stops misfiring.
 #![cfg_attr(
     target_os = "android",
@@ -669,7 +672,7 @@ pub use node::{
 };
 pub use panic::{PanicAction, PanicPolicy, PanicReport};
 pub use permission::{FixedPermissions, Permission, PermissionService, PermissionState};
-pub use persistence::{MemoryStateStore, Persisted, StateStore};
+pub use persistence::{MemoryStateStore, Persisted, StateChange, StateStore};
 pub use platform::{Platform, UnsupportedPlatform};
 pub use reconcile::{FocusPlace, TreeDiff, TreeNode, TreeOp, TreeSnapshot};
 #[cfg(feature = "threads")]

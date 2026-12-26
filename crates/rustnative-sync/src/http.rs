@@ -56,7 +56,7 @@ impl HttpSync {
             )));
         }
         serde_json::from_slice(response.body_bytes())
-            .map_err(|error| SyncError::Decode(error.to_string()))
+            .map_err(|error| SyncError::Decode(rustnative_core::log::json_error(&error)))
     }
 
     /// Waits (up to the server's poll window) for anything newer than
@@ -80,7 +80,7 @@ impl HttpSync {
             .await
             .map_err(|error| SyncError::Unreachable(error.to_string()))?;
         serde_json::from_slice(response.body_bytes())
-            .map_err(|error| SyncError::Decode(error.to_string()))
+            .map_err(|error| SyncError::Decode(rustnative_core::log::json_error(&error)))
     }
 }
 

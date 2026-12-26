@@ -16,9 +16,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, CommandId, Component, ComponentContext, Event, ImageData,
-    ItemExtent, KeyCode, LayoutStyle, LiveRegion, Node, NodeId, SizeMode, Store, SuspendRule,
-    VirtualListStyle, VirtualRange, classes,
+    AccessibilityInfo, AccessibilityRole, CommandId, Component, ComponentContext, Constraints,
+    EdgeInsets, Event, ImageData, ItemExtent, KeyCode, LayoutStyle, LiveRegion, Node, NodeId,
+    RowStyle, SizeMode, Store, SuspendRule, VirtualListStyle, VirtualRange, classes,
 };
 
 use crate::behaviour::{ListSelection, Outcome, TreeItem, TreeNav};
@@ -36,6 +36,35 @@ fn named(node: Node, change: impl FnOnce(AccessibilityInfo) -> AccessibilityInfo
 
 fn store<T: 'static>(name: &str, value: T) -> Store<T> {
     Store::new(name, value)
+}
+
+/// A vertical virtual list of `count` items about `extent` high. It fills the
+/// height its parent has to give; where the parent sizes to its content
+/// (which asks a virtual list for its height and gets 0, as it does not
+/// measure its items), it is as high as its items, up to `most` of them.
+/// A given `height` replaces both.
+// ponytail: that is a least height, so a parent lower than it does not make
+// the list lower and clips its end. Only the layout engine knows both
+// heights; a list there needs `height`.
+fn list(
+    key: &str,
+    count: usize,
+    extent: ItemExtent,
+    most: u32,
+    height: Option<u32>,
+    items: impl IntoIterator<Item = Node>,
+) -> Node {
+    let (ItemExtent::Fixed(each) | ItemExtent::Estimated(each)) = extent;
+    let least = u32::try_from(count).unwrap_or(u32::MAX).min(most).saturating_mul(each);
+    let least = i32::try_from(least).unwrap_or(i32::MAX);
+    let layout = LayoutStyle::new().width(SizeMode::Fill);
+    let layout = match height {
+        Some(height) => layout.height(SizeMode::Fixed(height)),
+        None => {
+            layout.height(SizeMode::Fill).constraints(Constraints::new().with_min_height(least))
+        }
+    };
+    Node::virtual_list_with_layout(key, VirtualListStyle::new(count, extent), layout, items)
 }
 
 macro_rules! stateless {
@@ -822,6 +851,10 @@ pub struct ListViewProps {
     pub sections: Vec<(usize, String)>,
     /// The bound selection.
     pub selected: Store<Option<usize>>,
+    /// Its height; `None` fills the parent, or, where the parent sizes to
+    /// its content, is as high as the rows, up to ten. It is never lower than
+    /// that: in a parent that is, give the height, or its end is cut off.
+    pub height: Option<u32>,
 }
 
 impl Default for ListViewProps {
@@ -831,6 +864,7 @@ impl Default for ListViewProps {
             items: Vec::new(),
             sections: Vec::new(),
             selected: store("selection", None),
+            height: None,
         }
     }
 }
@@ -940,16 +974,12 @@ impl Component for ListView {
             };
             Some(node.with_item_index(row))
         });
-        Node::virtual_list(
-            "list",
-            VirtualListStyle::new(rows.len(), ItemExtent::Fixed(28)),
-            visible,
-        )
-        .with_accessibility(
-            AccessibilityInfo::new(AccessibilityRole::List)
-                .name(self.props.label.clone())
-                .focusable(true),
-        )
+        list("list", rows.len(), ItemExtent::Fixed(28), 10, self.props.height, visible)
+            .with_accessibility(
+                AccessibilityInfo::new(AccessibilityRole::List)
+                    .name(self.props.label.clone())
+                    .focusable(true),
+            )
     }
 }
 
@@ -980,6 +1010,11 @@ pub struct Section {
 pub struct SectionedViewProps {
     /// The sections, in order.
     pub sections: Vec<Section>,
+    /// Its height; `None` fills the parent, or, where the parent sizes to
+    /// its content, is as high as the sections (by estimate), up to three.
+    /// It is never lower than that: in a parent that is, give the height, or
+    /// its end is cut off.
+    pub height: Option<u32>,
 }
 
 /// A compositional list (`C26`): each section has a header and its own
@@ -1016,7 +1051,7 @@ impl SectionedView {
                 format!("s{index}-body"),
                 items,
                 LayoutStyle::new().width(SizeMode::Fill),
-                rustnative_core::RowStyle::new().gap(8).overflow(rustnative_core::Overflow::Scroll),
+                RowStyle::new().gap(8).overflow(rustnative_core::Overflow::Scroll),
             ),
         };
         Node::column(
@@ -1051,9 +1086,12 @@ impl Component for SectionedView {
             .range
             .indices()
             .filter_map(|index| Some(Self::section(index, self.props.sections.get(index)?)));
-        Node::virtual_list(
+        list(
             "sections",
-            VirtualListStyle::new(self.props.sections.len(), ItemExtent::Estimated(160)),
+            self.props.sections.len(),
+            ItemExtent::Estimated(160),
+            3,
+            self.props.height,
             visible,
         )
     }
@@ -1076,11 +1114,16 @@ pub struct DataTableProps {
     pub rows: Vec<Vec<String>>,
     /// The bound sort order.
     pub sort: Store<Sort>,
+    /// The height of the rows' list, under the headers; `None` fills the
+    /// parent, or, where the parent sizes to its content, is as high as the
+    /// rows, up to ten. It is never lower than that: in a parent that is, give
+    /// the height, or its end is cut off.
+    pub height: Option<u32>,
 }
 
 impl Default for DataTableProps {
     fn default() -> Self {
-        Self { columns: Vec::new(), rows: Vec::new(), sort: store("sort", None) }
+        Self { columns: Vec::new(), rows: Vec::new(), sort: store("sort", None), height: None }
     }
 }
 
@@ -1210,17 +1253,22 @@ impl Component for DataTable {
                     AccessibilityInfo::new(AccessibilityRole::Cell).name(cell.clone()),
                 )
             });
-            Some(Node::row(format!("row-{row}"), cells).with_item_index(shown))
+            // The headers' side padding, so the columns line up under them, and
+            // none above or below: the row is only as high as its text.
+            let padding = EdgeInsets { top: 0, bottom: 0, ..EdgeInsets::all(24) };
+            let row = Node::row_with_layout(
+                format!("row-{row}"),
+                cells,
+                LayoutStyle::new(),
+                RowStyle::new().padding(padding),
+            );
+            Some(row.with_item_index(shown))
         });
         Node::column(
             "table",
             [
                 Node::row("headers", headers),
-                Node::virtual_list(
-                    "rows",
-                    VirtualListStyle::new(order.len(), ItemExtent::Fixed(26)),
-                    rows,
-                ),
+                list("rows", order.len(), ItemExtent::Fixed(26), 10, self.props.height, rows),
             ],
         )
         .with_accessibility(AccessibilityInfo::new(AccessibilityRole::Table))
@@ -1512,12 +1560,7 @@ impl Component for AdaptiveNavigation {
                 layout,
                 rustnative_core::ColumnStyle::new(),
             ),
-            _ => Node::row_with_layout(
-                "navigation",
-                [bar, page],
-                layout,
-                rustnative_core::RowStyle::new(),
-            ),
+            _ => Node::row_with_layout("navigation", [bar, page], layout, RowStyle::new()),
         }
     }
 }

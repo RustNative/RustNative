@@ -424,6 +424,17 @@ pub struct Background {
     local: Rc<dyn LocalExecutor>,
 }
 
+/// Equal when both run their UI-thread work on the same live component tree:
+/// what tells two trees apart, as component ids repeat from one to the next.
+impl PartialEq for Background {
+    fn eq(&self, other: &Self) -> bool {
+        // The data's address alone: one executor can have several vtables.
+        std::ptr::addr_eq(Rc::as_ptr(&self.local), Rc::as_ptr(&other.local))
+    }
+}
+
+impl Eq for Background {}
+
 impl std::fmt::Debug for Background {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Background").finish_non_exhaustive()

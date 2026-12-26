@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use rustnative_core::{
     Component, ComponentContext, Control, Event, ExtentCache, ItemExtent, LayoutStyle, Lifecycle,
-    Node, NodeId, ServiceError, Services, Size, SizeMode, StateStore, Store, Theme,
+    Node, NodeId, ServiceError, Services, Size, SizeMode, StateChange, StateStore, Store, Theme,
     VirtualListStyle, VirtualRange, Window,
 };
 use rustnative_headless::{HeadlessApp, Query};
@@ -279,6 +279,13 @@ impl StateStore for Broken {
     }
     fn remove(&self, _: &str) -> Result<(), ServiceError> {
         Ok(())
+    }
+    fn update(
+        &self,
+        _: &str,
+        _: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        Err(ServiceError::new("the disk is full"))
     }
 }
 

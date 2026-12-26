@@ -15,6 +15,7 @@
 //! The server is in-process ([`DemoServer`]), so the example runs anywhere,
 //! with latency on a real executor and none on virtual time.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
@@ -52,6 +53,9 @@ struct TaskPage {
 struct ServerState {
     tasks: Vec<Task>,
     requests: Vec<String>,
+    /// The tasks made for each idempotency key: a request repeating one gets
+    /// the same answer and adds nothing.
+    answered: HashMap<String, Task>,
 }
 
 /// The in-process server: pages of tasks and task creation, with a switch
@@ -84,7 +88,7 @@ impl DemoServer {
     pub fn new(count: u32, latency: Duration) -> Self {
         let tasks = (1..=count).map(|id| Task { id, title: format!("Task {id}") }).collect();
         Self {
-            state: Arc::new(Mutex::new(ServerState { tasks, requests: Vec::new() })),
+            state: Arc::new(Mutex::new(ServerState { tasks, ..ServerState::default() })),
             reachable: Arc::new(AtomicBool::new(true)),
             latency,
             flaky_renders: Arc::new(AtomicU32::new(2)),
@@ -133,6 +137,11 @@ impl DemoServer {
                 Ok(json(200, &TaskPage { items, next }))
             }
             (Method::Post, None) if path == "tasks" => {
+                let key = request.headers().iter().find(|(name, _)| name == "idempotency-key");
+                let key = key.map(|(_, key)| key.clone());
+                if let Some(task) = key.as_ref().and_then(|key| state.answered.get(key)) {
+                    return Ok(json(201, task));
+                }
                 let mut task: Task = serde_json::from_slice(request.body_bytes())
                     .map_err(|error| ServiceError::new(error.to_string()))?;
                 if task.title.trim().is_empty() {
@@ -140,6 +149,9 @@ impl DemoServer {
                 }
                 task.id = u32::try_from(state.tasks.len() + 1).unwrap_or(u32::MAX);
                 state.tasks.push(task.clone());
+                if let Some(key) = key {
+                    state.answered.insert(key, task.clone());
+                }
                 Ok(json(201, &task))
             }
             _ => Ok(HttpResponse::new(404, vec![], Vec::new())),
@@ -216,13 +228,9 @@ pub fn make_client(
         async move {
             let task: Task = serde_json::from_value(request.payload)
                 .map_err(|error| MutationError::Rejected(error.to_string()))?;
-            match ADD.call(&http, &[], Some(&task)).await {
-                Ok(_) => Ok(()),
-                Err(error) if error.to_string().contains("unreachable") => {
-                    Err(MutationError::Unreachable(error.to_string()))
-                }
-                Err(error) => Err(MutationError::Rejected(error.to_string())),
-            }
+            // Carries the mutation's idempotency key, and says what the
+            // server's answer means for it.
+            ADD.write(&http, &[], Some(&task)).await
         }
     });
     client
@@ -265,7 +273,7 @@ impl Component for Board {
             client.mutate(
                 Mutation::new("add", &task)
                     .optimistic::<Pages<Task, u32>>(tasks_key(), move |pages| {
-                        pages.items.push(shown); // where the server will put it
+                        pages.items.push(shown.clone()); // where the server will put it
                     })
                     .invalidates(tasks_key()),
             );

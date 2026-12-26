@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use rustnative_conformance::services::{self, FakeServices, Outcome, SUITES, ServiceHost};
-use rustnative_core::{ServiceError, Services, StorageService};
+use rustnative_core::{ServiceError, Services, StateChange, StorageService};
 
 fn scratch(name: &str) -> std::path::PathBuf {
     let directory = std::env::temp_dir()
@@ -173,6 +173,13 @@ impl rustnative_core::StateStore for FirstOnly {
     fn remove(&self, key: &str) -> Result<(), ServiceError> {
         self.0.remove(key)
     }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        self.0.update(key, change)
+    }
 }
 
 #[test]
@@ -181,6 +188,41 @@ fn the_state_store_suite_catches_a_store_that_ignores_a_replacement() {
         services.with_state_store(Arc::new(FirstOnly(rustnative_core::MemoryStateStore::new())))
     });
     catches(services::state_store, &host, "a state store that keeps the first value");
+}
+
+/// A state store whose `update` loads and then saves.
+struct TwoSteps(rustnative_core::MemoryStateStore);
+
+impl rustnative_core::StateStore for TwoSteps {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.0.load(key)
+    }
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        self.0.save(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<(), ServiceError> {
+        self.0.remove(key)
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        match change(self.0.load(key)?.as_deref()) {
+            StateChange::Save(value) => self.0.save(key, &value),
+            StateChange::Remove => self.0.remove(key),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[test]
+fn the_state_store_suite_catches_an_update_that_is_two_steps() {
+    // U46 (H2)
+    let host = broken("two-steps", |services| {
+        services.with_state_store(Arc::new(TwoSteps(rustnative_core::MemoryStateStore::new())))
+    });
+    catches(services::state_store, &host, "a state store whose update loads and then saves");
 }
 
 /// Documents that are written once.

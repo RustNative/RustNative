@@ -317,7 +317,9 @@ impl EventRunner {
         // The lease could not be renewed in time: the handler was stopped,
         // and the events are another runner's to settle.
         let Ok((result, held_until)) = result else {
-            eprintln!("rustnative-durable: events: the run's lease ran out; stopped its handler");
+            rustnative_core::log::error(
+                "rustnative-durable: events: the run's lease ran out; stopped its handler",
+            );
             return Ok(None);
         };
         let failed = match result {
@@ -406,8 +408,12 @@ impl EventRunner {
         // silently is not there.
         rows.map(|row| {
             let (envelope, error) = row?;
-            let event = serde_json::from_str(&envelope)
-                .map_err(|failure| DbError::Task(format!("a dead letter: {failure}")))?;
+            let event = serde_json::from_str(&envelope).map_err(|error| {
+                DbError::Task(format!(
+                    "a dead letter: {}",
+                    rustnative_core::log::json_error(&error)
+                ))
+            })?;
             Ok((event, error))
         })
         .collect()

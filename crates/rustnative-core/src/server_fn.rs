@@ -131,7 +131,7 @@ pub async fn call<F: ServerFn>(
         return Err(ServerFnError::Server { status: response.status(), message });
     }
     serde_json::from_slice(response.body_bytes())
-        .map_err(|error| ServerFnError::Decode(error.to_string()))
+        .map_err(|error| ServerFnError::Decode(crate::log::json_error(&error)))
 }
 
 /// A server-only component's definition (`C05`): its name and the props
@@ -183,5 +183,47 @@ pub async fn fetch_component<C: ServerComponentDef>(
     }
     serde_json::from_slice::<crate::wire::WireNode>(response.body_bytes())
         .map(crate::wire::WireNode::into_node)
-        .map_err(|error| ServerFnError::Decode(error.to_string()))
+        .map_err(|error| ServerFnError::Decode(crate::log::json_error(&error)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scheduler::block_on_for_test;
+    use crate::services::HttpResponse;
+
+    struct Answer(&'static str);
+
+    #[async_trait::async_trait]
+    impl HttpService for Answer {
+        async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, crate::ServiceError> {
+            Ok(HttpResponse::new(200, Vec::new(), self.0.as_bytes().to_vec()))
+        }
+    }
+
+    struct Count;
+    impl ServerFn for Count {
+        const PATH: &'static str = "count";
+        type Input = u32;
+        type Output = u32;
+    }
+
+    struct Card;
+    impl ServerComponentDef for Card {
+        const NAME: &'static str = "card";
+        type Props = u32;
+    }
+
+    // U46, after U36 N2: the error quoted the answer.
+    #[test]
+    fn an_answer_that_does_not_decode_is_not_quoted() {
+        let http = Answer(r#""typed""#);
+        let call = block_on_for_test(call::<Count>(&http, "https://api.example", &1, &[]));
+        let fetched = fetch_component::<Card>(&http, "https://api.example", &1, &[]);
+        let fetched = block_on_for_test(fetched).map(drop);
+        for error in [call.unwrap_err(), fetched.unwrap_err()] {
+            assert!(matches!(error, ServerFnError::Decode(_)), "{error:?}");
+            assert!(!error.to_string().contains("typed"), "{error}");
+        }
+    }
 }

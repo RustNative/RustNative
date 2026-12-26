@@ -2100,7 +2100,7 @@ mod finish_tests {
 
     use rustnative_core::{
         Application, Component, ComponentContext, Event, ManualExecutor, Node, ServiceError,
-        Services, Size, StateStore, Window,
+        Services, Size, StateChange, StateStore, Window,
     };
 
     use super::{Session, TuiConfig};
@@ -2121,6 +2121,13 @@ mod finish_tests {
         }
         fn remove(&self, _key: &str) -> Result<(), ServiceError> {
             Ok(())
+        }
+        fn update(
+            &self,
+            _key: &str,
+            _change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+        ) -> Result<(), ServiceError> {
+            Err(ServiceError::new("the disk is full"))
         }
     }
 

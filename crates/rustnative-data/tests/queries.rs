@@ -6,23 +6,29 @@
     reason = "helper functions in an integration test are test code too: a failed expectation is the test failing"
 )]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
+use parking_lot::Mutex;
 use rustnative_core::{
-    Component, ComponentContext, ComponentTree, Event, ManualExecutor, MemoryStateStore, Node,
-    Scheduler, Services, StateStore, Theme,
+    Background, Component, ComponentContext, ComponentTree, Event, Executor, ExecutorHandle,
+    HostExecutor, HostWake, HttpRequest, HttpResponse, HttpService, ManualClock, ManualExecutor,
+    MemoryStateStore, Node, Resumed, Scheduler, ServiceError, Services, SleepFuture, StateChange,
+    StateStore, Theme, scheduler::BoxedTask,
 };
 use rustnative_data::{
-    BatchLoader, ConflictPolicy, Mutation, MutationError, Owner, Page, Pages, Query, QueryClient,
-    QueryError, QueryKey, QueryState, Revalidate,
+    BatchLoader, BearerAuth, ConflictPolicy, Endpoint, HttpClient, Interceptor, Mutation,
+    MutationError, Next, Owner, Page, Pages, Query, QueryClient, QueryError, QueryKey, QueryState,
+    Revalidate,
 };
+use rustnative_server::AppService;
 
 thread_local! {
+    static BACKGROUND: RefCell<Option<Background>> = const { RefCell::new(None) };
     static CLIENT: RefCell<Option<QueryClient>> = const { RefCell::new(None) };
     static SHOW: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
     static FAILURES_LEFT: RefCell<u32> = const { RefCell::new(0) };
@@ -31,6 +37,12 @@ thread_local! {
     // and tests run in parallel.
     static FETCHES: AtomicU32 = const { AtomicU32::new(0) };
     static BATCHES: AtomicU32 = const { AtomicU32::new(0) };
+    /// Holds the next page a `Feed` asks for until it is sent to.
+    static GATE: RefCell<Option<tokio::sync::oneshot::Receiver<()>>> = const { RefCell::new(None) };
+    /// How often `todos_query` is asked again by itself.
+    static EVERY: Cell<Option<Duration>> = const { Cell::new(None) };
+    /// Another window, which ends inside the next render of a `Root`.
+    static ENDING: RefCell<Option<Harness>> = const { RefCell::new(None) };
 }
 
 fn client() -> QueryClient {
@@ -55,6 +67,8 @@ impl Component for Root {
     fn update(&mut self, _: Event) {}
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         context.provide_scoped(client());
+        BACKGROUND.with(|slot| *slot.borrow_mut() = Some(context.background()));
+        drop(ENDING.with(|slot| slot.borrow_mut().take()));
         let shown = SHOW.with(|show| show.borrow().clone());
         let children = shown
             .into_iter()
@@ -86,7 +100,7 @@ fn todos_query() -> Query<Vec<String>> {
         on_mount: true,
         on_focus: true,
         on_reconnect: true,
-        interval: None,
+        interval: EVERY.get(),
     })
 }
 
@@ -149,9 +163,13 @@ impl Harness {
     /// Runs everything that can run without time passing.
     fn settle(&mut self) {
         for _ in 0..20 {
-            self.executor.run_until_stalled();
-            self.tree.pump_tasks();
+            self.step();
         }
+    }
+
+    fn step(&mut self) {
+        self.executor.run_until_stalled();
+        self.tree.pump_tasks();
     }
 
     fn advance(&mut self, by: Duration) {
@@ -301,6 +319,35 @@ fn optimistic_updates_apply_at_once_and_roll_back_when_rejected() {
 }
 
 #[test]
+fn a_rejection_does_not_roll_back_over_newer_data() {
+    // L8-F13, the same shape: rolling back put back what the cache held
+    // before the mutation, over whatever had arrived since.
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    let (reject, gate) = tokio::sync::oneshot::channel::<()>();
+    let gate = parking_lot::Mutex::new(Some(gate));
+    client.register_mutation("add", move |_| {
+        let gate = gate.lock().take().unwrap();
+        async move {
+            gate.await.unwrap();
+            Err(MutationError::Rejected("no".into()))
+        }
+    });
+    client.mutate(
+        Mutation::new("add", "poison")
+            .optimistic::<Vec<String>>(["todos"], |items| items.push("poison".into())),
+    );
+    app.settle();
+    assert_eq!(app.states(), ["ok: milk,poison"]);
+    SERVER.with(|server| server.borrow_mut().push("eggs".into()));
+    client.set_data(&QueryKey::from(["todos"]), vec!["milk".to_owned(), "eggs".to_owned()]);
+    reject.send(()).unwrap();
+    app.settle();
+    assert_eq!(app.states(), ["ok: milk,eggs"]);
+}
+
+#[test]
 fn offline_mutations_are_queued_durably_and_sent_in_order_on_reconnect() {
     let store = Arc::new(MemoryStateStore::new());
     let mut app = Harness::new(&["a"], &["milk"]);
@@ -344,7 +391,8 @@ fn a_conflict_is_resolved_by_the_merge_policy() {
     let client = client().with_offline_queue(
         store,
         ConflictPolicy::Merge(|client, server| {
-            serde_json::json!(format!("{}+{}", client.as_str().unwrap(), server.as_str().unwrap()))
+            let (mine, theirs) = (client.as_str().unwrap(), server?.as_str().unwrap());
+            Some(serde_json::json!(format!("{mine}+{theirs}")))
         }),
     );
     let sent = Arc::new(parking_lot::Mutex::new(Vec::new()));
@@ -356,7 +404,7 @@ fn a_conflict_is_resolved_by_the_merge_policy() {
                 log.lock().push(request.payload.as_str().unwrap().to_owned());
                 Ok(())
             } else {
-                Err(MutationError::Conflict { server: serde_json::json!("theirs") })
+                Err(MutationError::Conflict { server: Some(serde_json::json!("theirs")) })
             }
         }
     });
@@ -558,7 +606,8 @@ fn a_mutation_queued_by_one_person_is_never_sent_for_the_next() {
     app.settle();
     assert_eq!(*sent.lock(), Vec::<String>::new(), "nothing is sent");
     assert_eq!(client.queued_mutations(), []);
-    assert_eq!(client.store().read(|cache| cache.mutations().dropped), 1);
+    // N6: Bob is not told how many Alice had.
+    assert_eq!(client.store().read(|cache| cache.mutations().dropped), 0);
     let saved = store.load(rustnative_data::mutation::OFFLINE_QUEUE_KEY).unwrap().unwrap();
     assert!(!String::from_utf8(saved).unwrap().contains("alice's"), "gone from the store too");
 }
@@ -575,8 +624,9 @@ fn an_expired_mutation_and_one_stored_without_a_key_are_dropped_unsent() {
         )
         .unwrap();
     let mut app = Harness::new(&["a"], &["milk"]);
-    let client = client().with_offline_queue(store, ConflictPolicy::ServerWins);
-    assert_eq!(client.queued_mutations().len(), 2);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    assert_eq!(client.queued_mutations(), [], "not known to be this person's yet");
+    assert!(["old", "stale"].iter().all(|item| stored(&store).contains(item)));
     let sent = Arc::new(AtomicU32::new(0));
     let count = Arc::clone(&sent);
     client.register_mutation("add", move |_| {
@@ -602,6 +652,7 @@ fn a_queue_waits_for_its_owner_and_is_never_dropped_at_startup() {
     earlier.set_owner(Owner::Principal("alice".into()));
     earlier.set_online(false);
     earlier.mutate(Mutation::new("add", "alice's"));
+    drop(earlier);
 
     // The next run: the owner is not known yet.
     let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
@@ -622,14 +673,18 @@ fn a_queue_waits_for_its_owner_and_is_never_dropped_at_startup() {
     client.mutate(Mutation::new("add", "made before sign-in"));
     app.settle();
     assert_eq!(*sent.lock(), [], "nothing is sent while the owner is unknown");
-    assert_eq!(client.queued_mutations().len(), 2);
+    let queued = client.queued_mutations();
+    assert_eq!(queued.len(), 1, "only the one made in this run is shown (N6)");
+    assert_eq!(queued[0].payload, "made before sign-in");
 
     // Bob's session is restored: Alice's mutation is kept, not sent; the
     // one made meanwhile is Bob's.
     client.set_owner(Owner::Principal("bob".into()));
     app.settle();
     assert_eq!(*sent.lock(), [("made before sign-in".to_owned(), Some("bob".to_owned()))]);
-    assert_eq!(client.queued_mutations().len(), 1, "Alice's is kept");
+    // N6: Bob is shown neither Alice's mutation nor that there is one.
+    assert_eq!((client.queued_mutations(), status(&client).queued), (vec![], 0));
+    assert!(stored(&store).contains("alice's"), "it is kept");
     assert_eq!(client.store().read(|cache| cache.mutations().dropped), 0);
 
     // Bob signs out and Alice signs in: Bob's would be dropped, Alice's sent.
@@ -657,6 +712,17 @@ impl StateStore for FlakyStore {
     }
     fn remove(&self, key: &str) -> Result<(), rustnative_core::ServiceError> {
         self.inner.remove(key)
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        if self.failures.load(Ordering::SeqCst) > 0 {
+            self.failures.fetch_sub(1, Ordering::SeqCst);
+            return Err(ServiceError::new("the file is locked"));
+        }
+        self.inner.update(key, change)
     }
 }
 
@@ -701,6 +767,58 @@ fn a_stored_queue_that_does_not_decode_is_set_aside_not_overwritten() {
     assert!(String::from_utf8(memory.load(key).unwrap().unwrap()).unwrap().contains("new"));
 }
 
+/// tests/fixtures/offline-queue: v1 is the bare list written before the
+/// queue had a version, v2 the envelope this version writes, and v2-claimed
+/// that with a mutation that was being sent.
+fn stored_queue(version: &str) -> Vec<u8> {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    std::fs::read(fixtures.join(format!("offline-queue/v{version}.json"))).unwrap()
+}
+
+#[test]
+fn the_frozen_offline_queue_formats_still_load() {
+    let key = rustnative_data::mutation::OFFLINE_QUEUE_KEY;
+    for version in ["1", "2", "2-claimed"] {
+        let memory = MemoryStateStore::new();
+        memory.save(key, &stored_queue(version)).unwrap();
+        let client = QueryClient::new()
+            .with_offline_queue(Arc::new(memory.clone()), ConflictPolicy::ServerWins);
+        // Each person's client is shown their own.
+        let queued = [Owner::Principal("alice".into()), Owner::SignedOut].map(|owner| {
+            let client = QueryClient::new()
+                .with_offline_queue(Arc::new(memory.clone()), ConflictPolicy::ServerWins);
+            client.set_owner(owner);
+            let mut queued = client.queued_mutations();
+            assert_eq!(queued.len(), 1, "v{version}");
+            queued.remove(0)
+        });
+        assert_eq!((queued[0].kind.as_str(), queued[0].key.as_str()), ("add", "k-1"));
+        assert_eq!(queued[0].payload, serde_json::json!({ "title": "eggs" }));
+        assert_eq!(queued[0].invalidates, [QueryKey::from("todos")]);
+        assert_eq!(queued[0].owner, Owner::Principal("alice".into()));
+        assert_eq!((&queued[1].owner, queued[1].expires), (&Owner::SignedOut, 4_102_444_800_000));
+
+        client.set_online(false);
+        client.mutate(Mutation::new("add", "bread"));
+        let stored: serde_json::Value =
+            serde_json::from_slice(&memory.load(key).unwrap().unwrap()).unwrap();
+        assert_eq!(stored["version"], 2, "written as this version's");
+        assert_eq!(stored["mutations"].as_array().unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn a_queue_of_a_later_version_is_set_aside() {
+    let memory = MemoryStateStore::new();
+    let key = rustnative_data::mutation::OFFLINE_QUEUE_KEY;
+    let later = br#"{"version":3,"mutations":[]}"#;
+    memory.save(key, later).unwrap();
+    let client =
+        QueryClient::new().with_offline_queue(Arc::new(memory.clone()), ConflictPolicy::ServerWins);
+    assert_eq!(client.queued_mutations(), []);
+    assert_eq!(memory.quarantined(key).as_deref(), Some(&later[..]));
+}
+
 // ---------------------------------------------------------------------
 // Pagination and batching
 // ---------------------------------------------------------------------
@@ -722,13 +840,20 @@ impl Component for Feed {
     fn update(&mut self, _: Event) {}
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let client = client();
-        let query = Query::infinite(["feed"], |cursor: Option<u32>| async move {
-            let start = cursor.unwrap_or(0);
-            Ok::<_, QueryError>(Page {
-                items: (start..start + 3).collect::<Vec<u32>>(),
-                next: (start < 6).then_some(start + 3),
-            })
-        });
+        let query = Query::infinite(["feed"], |cursor: Option<u32>| {
+            let gate = GATE.with(|gate| gate.borrow_mut().take());
+            async move {
+                if let Some(gate) = gate {
+                    gate.await.unwrap();
+                }
+                let start = cursor.unwrap_or(0);
+                Ok::<_, QueryError>(Page {
+                    items: (start..start + 3).collect::<Vec<u32>>(),
+                    next: (start < 6).then_some(start + 3),
+                })
+            }
+        })
+        .stale_time(Duration::from_secs(10));
         let text = match client.use_query(context, query) {
             QueryState::Success(pages) | QueryState::Refreshing(pages) => {
                 let pages: &Pages<u32, u32> = &pages;
@@ -740,42 +865,73 @@ impl Component for Feed {
     }
 }
 
-#[test]
-fn an_infinite_query_loads_page_after_page() {
+/// A mounted `Feed` with its first page loaded.
+fn feed() -> Harness {
     CLIENT.with(|client| *client.borrow_mut() = Some(QueryClient::new()));
     let executor = ManualExecutor::new();
-    let mut tree = ComponentTree::with_scheduler(
+    let tree = ComponentTree::with_scheduler(
         Feed,
         Services::default(),
         Theme::default(),
         Scheduler::with_executor(Arc::new(executor.clone())),
     );
-    let settle = |tree: &mut ComponentTree| {
-        for _ in 0..10 {
-            executor.run_until_stalled();
-            tree.pump_tasks();
-        }
-    };
-    settle(&mut tree);
-    let text = |tree: &ComponentTree| {
-        let mut found = String::new();
-        tree.view().visit(&mut |node, _, _| {
-            if let Node::Label(label) = node {
-                found = label.text().to_owned();
-            }
-        });
-        found
-    };
-    assert_eq!(text(&tree), "[0, 1, 2] more=true");
+    let mut app = Harness { executor, tree };
+    app.settle();
+    app
+}
+
+#[test]
+fn an_infinite_query_loads_page_after_page() {
+    let mut app = feed();
+    assert_eq!(app.states(), ["[0, 1, 2] more=true"]);
     let key = QueryKey::from(["feed"]);
     client().fetch_next_page(&key);
-    settle(&mut tree);
+    app.settle();
     client().fetch_next_page(&key);
-    settle(&mut tree);
-    assert_eq!(text(&tree), "[0, 1, 2, 3, 4, 5, 6, 7, 8] more=false");
+    app.settle();
+    assert_eq!(app.states(), ["[0, 1, 2, 3, 4, 5, 6, 7, 8] more=false"]);
     client().fetch_next_page(&key);
-    settle(&mut tree);
+    app.settle();
     assert_eq!(client().fetch_count(), 3, "no page after the last");
+}
+
+#[test]
+fn revalidating_an_infinite_query_keeps_every_page_it_had() {
+    // L8-F16 (6): the first page replaced them all.
+    let mut app = feed();
+    client().fetch_next_page(&QueryKey::from(["feed"]));
+    app.settle();
+    client().invalidate("feed");
+    app.settle();
+    assert_eq!(app.states(), ["[0, 1, 2, 3, 4, 5] more=true"]);
+}
+
+#[test]
+fn a_next_page_does_not_make_the_pages_before_it_fresh() {
+    // L8-F13, the same shape: any settled fetch stamped the whole result.
+    let mut app = feed();
+    app.advance(Duration::from_secs(6));
+    client().fetch_next_page(&QueryKey::from(["feed"]));
+    app.advance(Duration::from_secs(6));
+    client().window_focused();
+    app.settle();
+    assert_eq!(client().fetch_count(), 3, "the first page is twelve seconds old");
+}
+
+#[test]
+fn a_page_loading_while_the_list_is_written_is_added_to_what_was_written() {
+    // L8-F13, the same shape: the page was appended to the list as it was
+    // when the page was asked for.
+    let mut app = feed();
+    let (open, gate) = tokio::sync::oneshot::channel::<()>();
+    GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    let key = QueryKey::from(["feed"]);
+    client().fetch_next_page(&key);
+    app.settle();
+    client().set_data(&key, Pages { items: vec![0_u32, 1, 2, 100], next: Some(3_u32), pages: 1 });
+    open.send(()).unwrap();
+    app.settle();
+    assert_eq!(app.states(), ["[0, 1, 2, 100, 3, 4, 5] more=true"]);
 }
 
 struct Authors;
@@ -872,4 +1028,2032 @@ fn colocated_requirements_are_batched_into_one_request() {
     });
     assert_eq!(names, ["author 1", "author 2", "author 3"]);
     assert_eq!(BATCHES.with(|f| f.load(Ordering::SeqCst)), 1, "one request for three rows");
+}
+
+// ---------------------------------------------------------------------
+// Fix round 1 of U46: one queue for every client, a key for every request
+// ---------------------------------------------------------------------
+
+/// Serves an application to an [`HttpClient`], and can leave the next
+/// request without an answer after running it, as a crash does.
+struct Backend {
+    service: AppService,
+    runtime: tokio::runtime::Runtime,
+    silent: AtomicBool,
+    /// Each request's idempotency key and answer.
+    seen: Mutex<Vec<(String, u16)>>,
+}
+
+impl Backend {
+    /// `/add` counts the writes it runs; `/rename` answers 409 unless the
+    /// payload says `force`; `/refuse` always answers 422; `/break` counts
+    /// the write and panics.
+    fn start() -> (Arc<Self>, Arc<AtomicU32>) {
+        use rustnative_server::{Json, ServerApp, post};
+        let effects = Arc::new(AtomicU32::new(0));
+        let (added, renamed) = (Arc::clone(&effects), Arc::clone(&effects));
+        let broken = Arc::clone(&effects);
+        let service = ServerApp::new()
+            .route(
+                "/add",
+                post(move || {
+                    let added = Arc::clone(&added);
+                    async move {
+                        added.fetch_add(1, Ordering::SeqCst);
+                        "added"
+                    }
+                })
+                .csrf_exempt()
+                .public(),
+            )
+            .route(
+                "/rename",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let renamed = Arc::clone(&renamed);
+                    async move {
+                        if body["force"] == true {
+                            renamed.fetch_add(1, Ordering::SeqCst);
+                            (http::StatusCode::OK, "\"renamed\"")
+                        } else {
+                            (http::StatusCode::CONFLICT, "\"theirs\"")
+                        }
+                    }
+                })
+                .csrf_exempt()
+                .public(),
+            )
+            .route(
+                "/refuse",
+                post(|| async { (http::StatusCode::UNPROCESSABLE_ENTITY, "no") })
+                    .csrf_exempt()
+                    .public(),
+            )
+            .route(
+                "/break",
+                post(move || {
+                    let broken = Arc::clone(&broken);
+                    async move {
+                        broken.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(broken.load(Ordering::SeqCst), 0, "the handler panics");
+                        "never"
+                    }
+                })
+                .csrf_exempt()
+                .public(),
+            )
+            .into_service();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (silent, seen) = (AtomicBool::new(false), Mutex::default());
+        (Arc::new(Self { service, runtime, silent, seen }), effects)
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.seen.lock().iter().map(|(key, _)| key.clone()).collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpService for Backend {
+    async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        let path = request.url().trim_start_matches("https://api.example.com");
+        let mut call = http::Request::builder().method(request.method().as_str()).uri(path);
+        let mut key = String::new();
+        for (name, value) in request.headers() {
+            if name == "idempotency-key" {
+                key.clone_from(value);
+            }
+            call = call.header(name, value);
+        }
+        let call = call.body(bytes::Bytes::from(request.body_bytes().to_vec())).unwrap();
+        let answer = self.runtime.block_on(self.service.handle(call, None));
+        self.seen.lock().push((key, answer.status().as_u16()));
+        if self.silent.swap(false, Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        let headers = answer
+            .headers()
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()));
+        Ok(HttpResponse::new(answer.status().as_u16(), headers.collect(), answer.body().to_vec()))
+    }
+}
+
+const ADD: Endpoint<serde_json::Value, ()> = Endpoint::post("add");
+const RENAME: Endpoint<serde_json::Value, ()> = Endpoint::post("rename");
+
+/// A run of an application whose handlers know nothing of keys.
+fn run_with(
+    store: &Arc<MemoryStateStore>,
+    backend: &Arc<Backend>,
+    policy: ConflictPolicy,
+) -> (Harness, QueryClient) {
+    let app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), policy);
+    let http = HttpClient::new(backend.clone(), "https://api.example.com");
+    let rename = http.clone();
+    for path in ["refuse", "break"] {
+        let http = http.clone();
+        client.register_mutation(path, move |request| {
+            let http = http.clone();
+            async move {
+                let endpoint = Endpoint::<serde_json::Value, ()>::post(path);
+                endpoint.write(&http, &[], Some(&request.payload)).await
+            }
+        });
+    }
+    client.register_mutation("add", move |request| {
+        let http = http.clone();
+        async move { ADD.write(&http, &[], Some(&request.payload)).await }
+    });
+    client.register_mutation("rename", move |request| {
+        let http = rename.clone();
+        async move {
+            let body = serde_json::json!({ "name": request.payload, "force": request.force });
+            RENAME.write(&http, &[], Some(&body)).await
+        }
+    });
+    client.set_owner(Owner::SignedOut);
+    (app, client)
+}
+
+/// Ends a run: its tree, its client, and whatever they were doing.
+fn end((app, client): (Harness, QueryClient)) {
+    drop(app);
+    CLIENT.with(|slot| slot.borrow_mut().take());
+    drop(client);
+}
+
+fn status(client: &QueryClient) -> rustnative_data::MutationStatus {
+    client.store().read(rustnative_data::Cache::mutations)
+}
+
+fn stored(store: &MemoryStateStore) -> String {
+    let queue = store.load(rustnative_data::mutation::OFFLINE_QUEUE_KEY).unwrap();
+    String::from_utf8(queue.unwrap_or_default()).unwrap()
+}
+
+#[test]
+fn a_write_the_server_ran_before_a_crash_is_not_run_again_by_the_next_run() {
+    // U46 review H1, against a RustNative server: the handler does nothing
+    // about the key, and the run ends after the write ran and before its
+    // answer.
+    let (backend, effects) = Backend::start();
+    let store = Arc::new(MemoryStateStore::new());
+    let mut run = run_with(&store, &backend, ConflictPolicy::ServerWins);
+    backend.silent.store(true, Ordering::SeqCst);
+    run.1.mutate(Mutation::new("add", "eggs"));
+    run.0.settle();
+    assert_eq!((effects.load(Ordering::SeqCst), status(&run.1).pending), (1, 1));
+    end(run);
+
+    let mut run = run_with(&store, &backend, ConflictPolicy::ServerWins);
+    run.0.settle();
+    let keys = backend.keys();
+    assert_eq!(keys.len(), 2, "sent again");
+    assert!(!keys[0].is_empty() && keys[0] == keys[1], "under one key: {keys:?}");
+    assert_eq!(effects.load(Ordering::SeqCst), 1, "one effect");
+    assert_eq!(run.1.queued_mutations(), []);
+}
+
+#[test]
+fn a_refusal_lost_in_a_crash_is_still_a_refusal_for_the_next_run() {
+    // U47 re-review 2 S1 b: the repeated answer has the first one's status.
+    let (backend, _) = Backend::start();
+    let store = Arc::new(MemoryStateStore::new());
+    let mut run = run_with(&store, &backend, ConflictPolicy::ClientWins);
+    backend.silent.store(true, Ordering::SeqCst);
+    run.1.mutate(Mutation::new("refuse", "eggs"));
+    run.0.settle();
+    end(run);
+
+    let mut run = run_with(&store, &backend, ConflictPolicy::ClientWins);
+    run.0.settle();
+    let answers: Vec<u16> = backend.seen.lock().iter().map(|(_, status)| *status).collect();
+    assert_eq!(answers, [422, 422]);
+    assert_eq!((status(&run.1).rejected, status(&run.1).unknown), (1, 0));
+    assert_eq!(run.1.queued_mutations(), []);
+}
+
+#[test]
+fn a_write_the_server_was_cut_off_in_is_neither_taken_for_sent_nor_sent_again() {
+    // U47 re-review 2 S1 c: the handler panicked after its effect. The client
+    // took the answer to the repeated key for success, and with another
+    // reading `ClientWins` would have run it twice.
+    let (backend, effects) = Backend::start();
+    let store = Arc::new(MemoryStateStore::new());
+    let mut run = run_with(&store, &backend, ConflictPolicy::ClientWins);
+    run.1.mutate(
+        Mutation::new("break", "eggs")
+            .optimistic::<Vec<String>>(["todos"], |items| items.push("eggs".into())),
+    );
+    run.1.mutate(Mutation::new("add", "bread"));
+    run.0.settle();
+    assert_eq!(backend.seen.lock().len(), 1, "a live 500 is not an answer yet");
+    assert_eq!(run.0.states(), ["ok: milk,eggs"]);
+    // What the server holds by now, which only a new fetch can show.
+    SERVER.with(|server| server.borrow_mut().push("bread".into()));
+
+    run.0.advance(Duration::from_secs(6));
+    assert_eq!((status(&run.1).unknown, status(&run.1).rejected), (1, 0));
+    assert_eq!(run.0.states(), ["ok: milk,bread"], "rolled back, and fetched again");
+    assert!(status(&run.1).online);
+    run.0.advance(Duration::from_secs(3600));
+    let keys = backend.keys();
+    assert_eq!(keys.len(), 3, "twice under its key, then the next mutation: {keys:?}");
+    assert!(keys[0] == keys[1] && keys[1] != keys[2], "{keys:?}");
+    assert_eq!(effects.load(Ordering::SeqCst), 2, "one effect each");
+    assert_eq!(run.1.queued_mutations(), []);
+    assert!(!stored(&store).contains("eggs"));
+}
+
+#[test]
+fn a_forced_write_after_a_conflict_is_a_request_of_its_own() {
+    // U46 review M1: sent under the first request's key, the server took it
+    // for another request (422) or repeated its 409.
+    for policy in
+        [ConflictPolicy::ClientWins, ConflictPolicy::Merge(|client, _| Some(client.clone()))]
+    {
+        let (backend, effects) = Backend::start();
+        let store = Arc::new(MemoryStateStore::new());
+        let mut run = run_with(&store, &backend, policy);
+        run.1.mutate(Mutation::new("rename", "mine"));
+        run.0.settle();
+        let keys = backend.keys();
+        assert_eq!(keys.len(), 2, "{policy:?}");
+        assert_eq!(keys[1], format!("{}-forced", keys[0]), "tied to the one it supersedes");
+        assert_eq!(effects.load(Ordering::SeqCst), 1);
+        assert_eq!((status(&run.1).rejected, run.1.queued_mutations()), (0, vec![]));
+    }
+}
+
+#[test]
+fn a_forced_write_the_server_ran_before_a_crash_is_not_run_again() {
+    // H1 with M1: the crash comes after the forced write ran.
+    let (backend, effects) = Backend::start();
+    let store = Arc::new(MemoryStateStore::new());
+    let mut run = run_with(&store, &backend, ConflictPolicy::ClientWins);
+    run.1.mutate(Mutation::new("rename", "first"));
+    run.0.settle();
+    assert_eq!(effects.load(Ordering::SeqCst), 1);
+    run.1.mutate(Mutation::new("rename", "mine"));
+    // The conflict is answered, then the forced write is not.
+    for _ in 0..50 {
+        if backend.seen.lock().len() == 3 {
+            backend.silent.store(true, Ordering::SeqCst);
+        }
+        run.0.step();
+    }
+    assert_eq!((effects.load(Ordering::SeqCst), backend.keys().len()), (2, 4));
+    assert!(stored(&store).contains("-forced"), "stored before it was sent");
+    end(run);
+
+    let mut run = run_with(&store, &backend, ConflictPolicy::ClientWins);
+    run.0.settle();
+    let keys = backend.keys();
+    assert_eq!((keys.len(), &keys[4]), (5, &keys[3]), "only the forced one is sent again");
+    assert_eq!(effects.load(Ordering::SeqCst), 2, "one effect each");
+    assert_eq!(run.1.queued_mutations(), []);
+}
+
+#[test]
+fn each_distinct_request_of_a_handler_has_its_own_key_on_every_attempt() {
+    // H1: two writes under one key are one request to the server.
+    let (backend, effects) = Backend::start();
+    let store = Arc::new(MemoryStateStore::new());
+    let mut run = run_with(&store, &backend, ConflictPolicy::ServerWins);
+    let http = HttpClient::new(backend.clone(), "https://api.example.com");
+    let tries = Arc::new(AtomicU32::new(0));
+    run.1.register_mutation("both", move |_| {
+        let (http, tries) = (http.clone(), Arc::clone(&tries));
+        async move {
+            for item in ["one", "two", "one"] {
+                ADD.write(&http, &[], Some(&item.into())).await?;
+            }
+            if tries.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(MutationError::NotYet("busy".into()));
+            }
+            Ok(())
+        }
+    });
+    run.1.mutate(Mutation::new("both", ()));
+    run.0.settle();
+    run.0.advance(Duration::from_secs(5));
+    let keys = backend.keys();
+    let (one, two) = (keys[0].clone(), format!("{}.2", keys[0]));
+    assert_eq!(keys, [&one, &two, &one, &one, &two, &one].map(Clone::clone));
+    assert_eq!(effects.load(Ordering::SeqCst), 2, "each distinct write ran once");
+}
+
+#[test]
+fn a_request_no_mutation_makes_carries_no_key() {
+    // H1: the key is the mutation's, not the thread's.
+    let (backend, _) = Backend::start();
+    let store = Arc::new(MemoryStateStore::new());
+    let mut run = run_with(&store, &backend, ConflictPolicy::ServerWins);
+    run.1.mutate(Mutation::new("add", "eggs"));
+    run.0.settle();
+    let http = HttpClient::new(backend.clone(), "https://api.example.com");
+    let write = async { ADD.write(&http, &[], Some(&"eggs".into())).await };
+    // Not on a runtime: the backend has its own.
+    let mut write = std::pin::pin!(write);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(write.as_mut().poll(&mut context).is_ready());
+    let keys = backend.keys();
+    assert!(!keys[0].is_empty() && keys[1].is_empty(), "{keys:?}");
+}
+
+#[test]
+fn mutations_are_sent_one_at_a_time_in_the_order_they_were_made() {
+    // U46 review M3: made online they were sent together, and one queued
+    // before a later one could arrive after it.
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    let (open, gate) = tokio::sync::oneshot::channel::<()>();
+    let gate = Mutex::new(Some(gate));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&sent);
+    client.register_mutation("set", move |request| {
+        log.lock().push(request.payload.as_u64().unwrap());
+        let gate = gate.lock().take();
+        async move {
+            if let Some(gate) = gate {
+                gate.await.unwrap();
+            }
+            Ok(())
+        }
+    });
+    for value in 1..=3 {
+        client.mutate(Mutation::new("set", value));
+        app.settle();
+    }
+    assert_eq!(*sent.lock(), [1], "the others wait for the first");
+    assert_eq!((status(&client).pending, status(&client).queued), (1, 2));
+    open.send(()).unwrap();
+    app.settle();
+    assert_eq!(*sent.lock(), [1, 2, 3]);
+}
+
+#[test]
+fn a_handler_that_panics_rejects_its_mutation_and_the_next_one_is_sent() {
+    // U46 review M4 (its probe): the queue stopped for good.
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let store = Arc::new(MemoryStateStore::new());
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&sent);
+    client.register_mutation("add", move |request| {
+        let log = Arc::clone(&log);
+        async move {
+            let item = request.payload.as_str().unwrap().to_owned();
+            assert_ne!(item, "poison", "the handler panics");
+            log.lock().push(item);
+            Ok(())
+        }
+    });
+    client.set_online(false);
+    client.mutate(
+        Mutation::new("add", "poison")
+            .optimistic::<Vec<String>>(["todos"], |items| items.push("poison".into())),
+    );
+    client.mutate(Mutation::new("add", "eggs"));
+    client.set_online(true);
+    app.settle();
+    assert_eq!(*sent.lock(), ["eggs"]);
+    assert_eq!((status(&client).rejected, status(&client).pending), (1, 0));
+    assert_eq!(app.states(), ["ok: milk"], "rolled back");
+    assert!(!stored(&store).contains("poison"));
+}
+
+#[test]
+fn a_merge_that_panics_rejects_its_mutation() {
+    // M4, the same shape: the merge function is the application's too.
+    let (backend, effects) = Backend::start();
+    let store = Arc::new(MemoryStateStore::new());
+    let policy = ConflictPolicy::Merge(|_, _| panic!("the merge panics"));
+    let mut run = run_with(&store, &backend, policy);
+    run.1.mutate(Mutation::new("rename", "mine"));
+    run.1.mutate(Mutation::new("add", "eggs"));
+    run.0.settle();
+    assert_eq!((status(&run.1).rejected, effects.load(Ordering::SeqCst)), (1, 1));
+}
+
+#[test]
+fn a_merge_that_refuses_rejects_its_mutation() {
+    // U46 re-review 3 S3: without the server's version, all it could return
+    // was a payload that overwrites it.
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let store = Arc::new(MemoryStateStore::new());
+    let policy = ConflictPolicy::Merge(|client, server| server.map(|_| client.clone()));
+    let client = client().with_offline_queue(store, policy);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&sent);
+    client.register_mutation("add", move |request| {
+        let conflict = request.payload == "eggs" && !request.force;
+        log.lock().push((request.payload.as_str().unwrap().to_owned(), request.force));
+        async move { if conflict { Err(MutationError::Conflict { server: None }) } else { Ok(()) } }
+    });
+    client.set_owner(Owner::SignedOut);
+    client.mutate(eggs());
+    client.mutate(Mutation::new("add", "bread"));
+    app.settle();
+    assert_eq!(
+        *sent.lock(),
+        [("eggs".to_owned(), false), ("bread".to_owned(), false)],
+        "never forced"
+    );
+    assert_eq!((status(&client).rejected, client.queued_mutations()), (1, vec![]));
+    assert_eq!(app.states(), ["ok: milk"], "rolled back");
+}
+
+#[test]
+fn a_queue_whose_tree_is_gone_goes_on_in_the_next_one() {
+    // M4, the same shape: the task the queue waited for was dropped with its
+    // tree, and the client waited for it for good. That a tree drops its
+    // remaining tasks with itself is U35's.
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    let sent = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&sent);
+    client.register_mutation("add", move |_| {
+        let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+        async move {
+            if first {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+    });
+    client.mutate(Mutation::new("add", "eggs"));
+    app.settle();
+    assert_eq!(status(&client).pending, 1);
+    drop(app);
+
+    let mut app = window(&ManualExecutor::new());
+    app.settle();
+    assert_eq!(sent.load(Ordering::SeqCst), 2, "sent again");
+    assert_eq!((status(&client).pending, client.queued_mutations()), (0, vec![]));
+}
+
+/// Two windows' clients on one store, for the same person.
+fn two_clients(
+    store: &Arc<MemoryStateStore>,
+    log: &Arc<Mutex<Vec<String>>>,
+) -> (Harness, [QueryClient; 2]) {
+    let app = Harness::new(&["a"], &["milk"]);
+    let clients = [client(), QueryClient::new()]
+        .map(|client| client.with_offline_queue(store.clone(), ConflictPolicy::ServerWins));
+    for client in &clients {
+        let log = Arc::clone(log);
+        client.register_mutation("add", move |request| {
+            log.lock().push(request.payload.as_str().unwrap().to_owned());
+            async { Ok(()) }
+        });
+        client.bind(BACKGROUND.with(|slot| slot.borrow().clone().unwrap()));
+        client.set_owner(Owner::Principal("ada".into()));
+        client.set_online(false);
+    }
+    (app, clients)
+}
+
+#[test]
+fn two_clients_on_one_store_keep_each_others_mutations_and_send_each_once() {
+    // U46 review H2: each wrote its own list over the other's.
+    let store = Arc::new(MemoryStateStore::new());
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let (mut app, [one, two]) = two_clients(&store, &sent);
+    for (client, item) in [(&one, "1a"), (&two, "2a"), (&one, "1b"), (&two, "2b")] {
+        client.mutate(Mutation::new("add", item));
+    }
+    let text = stored(&store);
+    let places = ["1a", "2a", "1b", "2b"].map(|item| text.find(&format!("\"{item}\"")));
+    assert!(places.iter().all(Option::is_some) && places.is_sorted(), "{text}");
+    assert_eq!((one.queued_mutations().len(), two.queued_mutations().len()), (2, 2));
+
+    one.set_online(true);
+    app.settle();
+    assert_eq!(*sent.lock(), ["1a", "1b"], "only what it made");
+    let text = stored(&store);
+    assert!(
+        text.contains("\"2a\"") && text.contains("\"2b\"") && !text.contains("\"1a\""),
+        "{text}"
+    );
+    two.set_online(true);
+    app.settle();
+    assert_eq!(*sent.lock(), ["1a", "1b", "2a", "2b"]);
+    assert!(!stored(&store).contains("\"add\""));
+}
+
+#[test]
+fn a_restart_in_a_test_ends_what_was_held_and_the_next_clients_share_theirs() {
+    // U46: a harness restarts an application without ending the process, and
+    // the killed one's client, which is never dropped, kept its mutations.
+    let store = Arc::new(MemoryStateStore::new());
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let (killed, clients) = two_clients(&store, &sent);
+    clients[0].mutate(Mutation::new("add", "left"));
+    std::mem::forget((killed, clients));
+
+    rustnative_core::persistence::begin_another_process();
+    let (mut app, [one, two]) = two_clients(&store, &sent);
+    let queued = || (one.queued_mutations().len(), two.queued_mutations().len());
+    assert_eq!(queued(), (1, 0), "the first to look has it, and the other sees that");
+    two.mutate(Mutation::new("add", "mine"));
+    assert_eq!(queued(), (1, 1));
+    one.set_online(true);
+    two.set_online(true);
+    app.settle();
+    assert_eq!(*sent.lock(), ["left", "mine"]);
+}
+
+#[test]
+fn a_client_takes_over_what_a_closed_one_left() {
+    // H2: what a closed window queued is not stranded until the next start.
+    let store = Arc::new(MemoryStateStore::new());
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let (mut app, [one, two]) = two_clients(&store, &sent);
+    two.mutate(Mutation::new("add", "left"));
+    drop(two);
+    one.mutate(Mutation::new("add", "mine"));
+    one.set_online(true);
+    app.settle();
+    assert_eq!(*sent.lock(), ["left", "mine"]);
+}
+
+#[test]
+fn another_person_signing_in_sees_and_keeps_nothing_of_the_one_before() {
+    // U46 review H3, M2: a fetch and a mutation in flight and one queued,
+    // all of Alice's, when Bob signs in.
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["alice's milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::Principal("alice".into()));
+    let (open, gate) = tokio::sync::oneshot::channel::<()>();
+    let gate = Mutex::new(Some(gate));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&sent);
+    client.register_mutation("add", move |request| {
+        log.lock().push((request.payload, request.owner));
+        let gate = gate.lock().take();
+        async move {
+            if let Some(gate) = gate {
+                gate.await.ok();
+                return Err(MutationError::NotYet("busy".into()));
+            }
+            Ok(())
+        }
+    });
+    client.mutate(
+        Mutation::new("add", "alice's eggs")
+            .optimistic::<Vec<String>>(["todos"], |items| items.push("alice's eggs".into())),
+    );
+    client.mutate(Mutation::new("add", "alice's bread"));
+    app.settle();
+    assert_eq!((status(&client).pending, status(&client).queued), (1, 1));
+    // The fetch asks, and has not settled yet.
+    client.invalidate("todos");
+    app.tree.pump_tasks();
+
+    SERVER.with(|server| *server.borrow_mut() = vec!["bob's tea".to_owned()]);
+    client.set_owner(Owner::Principal("bob".into()));
+    assert!(!stored(&store).contains("alice"), "gone from the store at once");
+    assert_eq!(client.data::<Vec<String>>(&QueryKey::from(["todos"])), None);
+    assert_eq!((status(&client).pending, status(&client).queued), (0, 0));
+    assert_eq!(status(&client).dropped, 0, "nor is Bob told of them (N6)");
+    app.tree.pump_tasks();
+    assert!(!app.states()[0].contains("alice"), "{:?}", app.states());
+
+    open.send(()).ok();
+    client.mutate(Mutation::new("add", "bob's cake"));
+    app.settle();
+    app.advance(Duration::from_secs(60 * 60));
+    assert_eq!(app.states(), ["ok: bob's tea"], "fetched again, for Bob");
+    let sent = sent.lock().clone();
+    assert_eq!(sent.len(), 2, "Alice's is not sent again: {sent:?}");
+    assert_eq!(sent[1], (serde_json::json!("bob's cake"), Some("bob".to_owned())));
+    assert!(!stored(&store).contains("alice"));
+}
+
+#[test]
+fn a_fetch_does_not_hide_an_optimistic_update_that_is_still_on_its_way() {
+    // U46 review M5: a fetch that asked after the update and before the
+    // server had it took the update off the screen.
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    let (open, gate) = tokio::sync::oneshot::channel::<()>();
+    let gate = Mutex::new(Some(gate));
+    client.register_mutation("add", move |_| {
+        let gate = gate.lock().take().unwrap();
+        async move {
+            gate.await.unwrap();
+            Ok(())
+        }
+    });
+    client.mutate(
+        Mutation::new("add", "eggs")
+            .optimistic::<Vec<String>>(["todos"], |items| items.push("eggs".into())),
+    );
+    client.invalidate("todos");
+    app.settle();
+    assert_eq!(app.states(), ["ok: milk,eggs"]);
+    let fetches = client.fetch_count();
+    app.settle();
+    assert_eq!(client.fetch_count(), fetches, "nor is it asked for again and again");
+
+    SERVER.with(|server| server.borrow_mut().extend(["eggs".into(), "bread".into()]));
+    open.send(()).unwrap();
+    app.settle();
+    assert_eq!(app.states(), ["ok: milk,eggs,bread"], "settled: the server's own");
+}
+
+#[test]
+fn a_mutation_that_expires_in_the_queue_is_rolled_back() {
+    // M4, the same shape: it was dropped, and its update stayed on screen.
+    // Its expiry is brought forward in the store, as time here is real.
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    client.set_online(false);
+    client.mutate(
+        Mutation::new("add", "eggs")
+            .optimistic::<Vec<String>>(["todos"], |items| items.push("eggs".into())),
+    );
+    app.settle();
+    assert_eq!(app.states(), ["ok: milk,eggs"]);
+    let mut queue: serde_json::Value = serde_json::from_str(&stored(&store)).unwrap();
+    queue["mutations"][0]["expires"] = 1.into();
+    let queue = serde_json::to_vec(&queue).unwrap();
+    store.save(rustnative_data::mutation::OFFLINE_QUEUE_KEY, &queue).unwrap();
+    client.set_online(true);
+    app.settle();
+    assert_eq!((status(&client).dropped, app.states()), (1, vec!["ok: milk".to_owned()]));
+}
+
+#[test]
+fn a_store_that_cannot_be_written_is_tried_again_without_another_change() {
+    // U46 review L10: what a locked store refused waited for the next change.
+    let memory = MemoryStateStore::new();
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let flaky = Arc::new(FlakyStore { inner: memory.clone(), failures: AtomicU32::new(2) });
+    let client = client().with_offline_queue(flaky, ConflictPolicy::ServerWins);
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "while-locked"));
+    app.settle();
+    assert!(status(&client).unsaved);
+    app.advance(Duration::from_secs(5));
+    assert!(!status(&client).unsaved);
+    assert!(stored(&memory).contains("while-locked"));
+}
+
+#[test]
+fn a_stored_entry_that_does_not_decode_does_not_cost_the_others() {
+    // U46 review L9: one strange entry set the whole queue aside.
+    let memory = MemoryStateStore::new();
+    let key = rustnative_data::mutation::OFFLINE_QUEUE_KEY;
+    let queue = br#"{"version":2,"mutations":[
+        {"kind":"strange","expires":4102444800000},
+        {"kind":"strange"},
+        {"kind":"add","payload":"eggs","invalidates":[],"key":"decodes","owner":"SignedOut","expires":4102444800000}]}"#;
+    memory.save(key, queue).unwrap();
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(Arc::new(memory.clone()), ConflictPolicy::ServerWins);
+    let sent = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&sent);
+    client.register_mutation("add", move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        async { Ok(()) }
+    });
+    client.set_owner(Owner::SignedOut);
+    app.settle();
+    assert_eq!((sent.load(Ordering::SeqCst), status(&client).dropped), (1, 1));
+    assert_eq!(memory.quarantined(key), None);
+    assert_eq!(stored(&memory).matches("strange").count(), 1, "kept until it expires");
+}
+
+#[test]
+fn the_offline_queue_of_a_build_without_keys_is_dropped_unsent() {
+    // U46 review L14: tests/fixtures/offline-queue/v1-without-keys.json has
+    // the fields the first queue had, before keys, owners, and expiry.
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let queue = std::fs::read(fixtures.join("offline-queue/v1-without-keys.json")).unwrap();
+    let memory = MemoryStateStore::new();
+    memory.save(rustnative_data::mutation::OFFLINE_QUEUE_KEY, &queue).unwrap();
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(Arc::new(memory.clone()), ConflictPolicy::ServerWins);
+    assert_eq!(stored(&memory).matches("\"kind\"").count(), 2);
+    client.set_owner(Owner::SignedOut);
+    app.settle();
+    assert_eq!((status(&client).dropped, client.queued_mutations()), (2, vec![]));
+    let set_aside = memory.quarantined(rustnative_data::mutation::OFFLINE_QUEUE_KEY);
+    assert_eq!(set_aside, None, "it still decodes");
+}
+
+// ---------------------------------------------------------------------
+// Fetches that panic, or change their own query (U46 review L2, L3)
+// ---------------------------------------------------------------------
+
+thread_local! {
+    /// What `Local`'s next fetch does before it answers.
+    static DURING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+struct Local;
+impl Component for Local {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("local", "")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let query = Query::local(["local"], || async {
+            if let Some(during) = DURING.with(|during| during.borrow_mut().take()) {
+                during();
+            }
+            Ok::<_, QueryError>(SERVER.with(|server| server.borrow().len()))
+        });
+        let state = client().use_query(context, query);
+        Node::label("local", format!("{:?}", state.data()))
+    }
+}
+
+/// A mounted `Local` whose first fetch does `during`.
+fn local(during: impl FnOnce() + 'static) -> Harness {
+    CLIENT.with(|client| *client.borrow_mut() = Some(QueryClient::new()));
+    SERVER.with(|server| *server.borrow_mut() = vec![String::new()]);
+    DURING.with(|slot| *slot.borrow_mut() = Some(Box::new(during)));
+    let executor = ManualExecutor::new();
+    let tree = ComponentTree::with_scheduler(
+        Local,
+        Services::default(),
+        Theme::default(),
+        Scheduler::with_executor(Arc::new(executor.clone())),
+    );
+    let mut app = Harness { executor, tree };
+    app.settle();
+    app
+}
+
+#[test]
+fn a_query_that_panicked_can_be_fetched_again() {
+    // L2 (the review's probe): the key counted as being fetched for good.
+    let mut app = local(|| panic!("the fetch panics"));
+    assert_eq!(app.states(), ["None"]);
+    client().invalidate("local");
+    app.settle();
+    assert_eq!((client().fetch_count(), app.states()), (2, vec!["Some(1)".to_owned()]));
+}
+
+#[test]
+fn a_fetch_that_invalidates_its_own_query_ends() {
+    // L3: it counted as a change made since the fetch began, so the query
+    // was fetched again, and again.
+    let mut app = local(|| {
+        client().invalidate("local");
+        client().set_data(&QueryKey::from(["local"]), 0_usize);
+    });
+    app.settle();
+    assert_eq!((client().fetch_count(), app.states()), (1, vec!["Some(1)".to_owned()]));
+}
+
+#[test]
+fn a_page_asked_for_before_an_invalidation_is_loaded_after_it() {
+    // U46 review M6: the page was dropped with the list it was for, and
+    // nobody asked for it again.
+    let mut app = feed();
+    let (open, gate) = tokio::sync::oneshot::channel::<()>();
+    GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    let key = QueryKey::from(["feed"]);
+    client().fetch_next_page(&key);
+    app.settle();
+    client().set_data(&key, Pages { items: vec![0_u32, 1, 2], next: Some(3_u32), pages: 1 });
+    client().invalidate("feed");
+    open.send(()).unwrap();
+    app.settle();
+    assert_eq!(app.states(), ["[0, 1, 2, 3, 4, 5] more=true"]);
+}
+
+// ---------------------------------------------------------------------
+// A client and the trees that use it (U46 review M4; re-review N2-N4)
+// ---------------------------------------------------------------------
+
+/// A window of the application on `executor`, not settled.
+fn window(executor: &ManualExecutor) -> Harness {
+    let tree = ComponentTree::with_scheduler(
+        Root,
+        Services::default(),
+        Theme::default(),
+        Scheduler::with_executor(Arc::new(executor.clone())),
+    );
+    Harness { executor: executor.clone(), tree }
+}
+
+fn background() -> Background {
+    BACKGROUND.with(|slot| slot.borrow().clone().unwrap())
+}
+
+type Gate = tokio::sync::oneshot::Sender<()>;
+
+/// Counts the "add" mutations sent; the first is answered once the gate
+/// opens.
+fn gated(client: &QueryClient) -> (Arc<AtomicU32>, Gate) {
+    let (open, gate) = tokio::sync::oneshot::channel::<()>();
+    let (gate, sent) = (Mutex::new(Some(gate)), Arc::new(AtomicU32::new(0)));
+    let count = Arc::clone(&sent);
+    client.register_mutation("add", move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        let gate = gate.lock().take();
+        async move {
+            if let Some(gate) = gate {
+                gate.await.ok();
+            }
+            Ok(())
+        }
+    });
+    (sent, open)
+}
+
+fn eggs() -> Mutation {
+    Mutation::new("add", "eggs").optimistic::<Vec<String>>(["todos"], |items| {
+        items.push("eggs".into());
+    })
+}
+
+fn todos() -> Option<Vec<String>> {
+    client().data::<Vec<String>>(&QueryKey::from(["todos"])).map(|items| (*items).clone())
+}
+
+/// Sets the first stored mutation's `field`, as time in the store is real.
+fn rewrite(store: &MemoryStateStore, field: &str, value: serde_json::Value) {
+    let mut queue: serde_json::Value = serde_json::from_str(&stored(store)).unwrap();
+    queue["mutations"][0][field] = value;
+    let queue = serde_json::to_vec(&queue).unwrap();
+    store.save(rustnative_data::mutation::OFFLINE_QUEUE_KEY, &queue).unwrap();
+}
+
+/// `seconds` after the first stored mutation was made, by the client's own
+/// clock: as an end of a claim is stored.
+fn millis_after_made(store: &MemoryStateStore, seconds: u64) -> u64 {
+    let queue: serde_json::Value = serde_json::from_str(&stored(store)).unwrap();
+    let lifetime = rustnative_data::mutation::QUEUE_LIFETIME.as_secs() * 1000;
+    queue["mutations"][0]["expires"].as_u64().unwrap() - lifetime + seconds * 1000
+}
+
+#[test]
+fn a_client_that_outlives_its_first_tree_fetches_and_sends_in_the_next() {
+    // N3 (the review's probe) and U35's re-review 3: the client kept to the
+    // first tree it was used in, so what that tree had been fetching counted
+    // as in flight for good, and mutations were lost.
+    drop(Harness::new(&["a"], &["milk"]));
+    CLIENT.with(|slot| *slot.borrow_mut() = Some(QueryClient::new()));
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    let (sent, open) = gated(&client);
+    drop(open); // answered at once
+    let first = window(&ManualExecutor::new());
+    assert_eq!((first.states(), client.fetch_count()), (vec!["loading".to_owned()], 1));
+    client.mutate(eggs());
+    drop(first); // in the middle of both
+    client.mutate(Mutation::new("add", "bread"));
+    assert_eq!((status(&client).pending, status(&client).queued), (0, 2), "kept meanwhile");
+
+    // The components have the same ids as in the first tree, and the clock
+    // of its executor starts again.
+    let mut second = window(&ManualExecutor::new());
+    second.settle();
+    assert_eq!(second.states(), ["ok: milk"]);
+    assert_eq!((status(&client).pending, client.queued_mutations()), (0, vec![]));
+    assert_eq!(sent.load(Ordering::SeqCst), 2, "both are sent");
+    drop(second);
+
+    // And back once more, when the result is stale.
+    SERVER.with(|server| server.borrow_mut().push("tea".into()));
+    client.invalidate("todos");
+    let mut third = window(&ManualExecutor::new());
+    third.settle();
+    assert_eq!(third.states(), ["ok: milk,tea"]);
+}
+
+#[test]
+fn a_tree_that_has_ended_holds_nothing_up() {
+    // N2: work given to a tree that had ended was recorded as running, and
+    // nothing was left to clear it.
+    let app = Harness::new(&[], &["milk"]);
+    let ended = background();
+    drop(app);
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    let (sent, open) = gated(&client);
+    drop(open);
+    client.bind(ended.clone());
+    client.mutate(Mutation::new("add", "eggs"));
+    client.prefetch(&ended, &todos_query());
+    client.window_focused();
+    assert_eq!((status(&client).pending, client.fetch_count()), (0, 0));
+
+    SHOW.with(|show| *show.borrow_mut() = vec!["a"]);
+    let mut app = window(&ManualExecutor::new());
+    app.settle();
+    assert_eq!((app.states(), sent.load(Ordering::SeqCst)), (vec!["ok: milk".to_owned()], 1));
+    assert_eq!(client.queued_mutations(), []);
+}
+
+#[test]
+fn what_a_tree_ran_moves_to_the_other_one_in_one_step() {
+    // Two windows with one client, either of which ends first: with the
+    // mutation being sent, which must not be sent twice for it, and with a
+    // fetch that the other window still observes.
+    for ends_first in [0, 1] {
+        let one = Harness::new(&["a"], &["milk"]);
+        let executor = one.executor.clone();
+        let mut windows = [one, window(&executor)].map(Some);
+        for window in windows.iter_mut().flatten() {
+            window.settle();
+        }
+        let client = client();
+        client.set_owner(Owner::SignedOut);
+        let (sent, open) = gated(&client);
+        client.mutate(Mutation::new("add", "eggs"));
+        windows.iter_mut().flatten().for_each(Harness::settle);
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+        SERVER.with(|server| server.borrow_mut().push("eggs".into()));
+        client.invalidate("todos"); // asked for, not answered
+
+        drop(windows[ends_first].take());
+        assert_eq!(status(&client).pending, 1, "it goes on");
+        let left = windows[1 - ends_first].as_mut().unwrap();
+        left.settle();
+        assert_eq!(left.states(), ["ok: milk,eggs"]);
+        assert_eq!(sent.load(Ordering::SeqCst), 1, "window {ends_first} ended first");
+        open.send(()).unwrap();
+        left.settle();
+        assert_eq!((status(&client).pending, client.queued_mutations()), (0, vec![]));
+        assert_eq!(sent.load(Ordering::SeqCst), 1, "once");
+
+        // The timers moved too: unobserved, the result is still collected.
+        left.show(&[]);
+        assert!(client.contains(&QueryKey::from(["todos"])));
+        left.advance(Duration::from_secs(60));
+        assert!(!client.contains(&QueryKey::from(["todos"])));
+    }
+}
+
+#[test]
+fn polling_a_query_ends_with_its_tree_and_goes_on_in_the_next() {
+    // A loop around a delay is its tree's: left behind, it would wait for
+    // good (U35's re-review 3), and nothing would poll the query again.
+    let one = Harness::new(&[], &["milk"]);
+    let minute = Duration::from_secs(60);
+    EVERY.set(Some(minute));
+    SHOW.with(|show| *show.borrow_mut() = vec!["a"]);
+    let executor = one.executor.clone();
+    let mut windows = vec![window(&executor), window(&executor)];
+    windows.iter_mut().for_each(Harness::settle);
+    let fetches = || client().fetch_count();
+    assert_eq!(fetches(), 1);
+    windows[0].advance(minute);
+    windows[1].settle();
+    assert_eq!(fetches(), 2, "once a minute, however many windows");
+    for _ in 0..2 {
+        let before = fetches();
+        // The newest one first.
+        windows.pop();
+        executor.advance(minute);
+        windows.iter_mut().for_each(Harness::settle);
+        let left = u64::try_from(windows.len()).unwrap();
+        assert_eq!(fetches() - before, left, "{left} windows left");
+    }
+    let mut next = window(&executor);
+    next.settle();
+    let before = fetches();
+    next.advance(minute);
+    assert_eq!(fetches() - before, 1, "and in the next window");
+}
+
+#[test]
+fn a_tree_may_end_inside_the_render_of_another() {
+    let mut one = Harness::new(&["a"], &["milk"]);
+    let mut other = window(&one.executor);
+    other.settle();
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    let (sent, open) = gated(&client);
+    client.bind(background()); // `other`'s: it runs what follows
+    client.mutate(Mutation::new("add", "eggs"));
+    other.settle();
+    ENDING.with(|slot| *slot.borrow_mut() = Some(other));
+    one.show(&["a", "b"]);
+    assert!(ENDING.with(|slot| slot.borrow().is_none()), "it ended while `one` rendered");
+    open.send(()).unwrap();
+    one.settle();
+    assert_eq!(one.states(), ["ok: milk", "ok: milk"]);
+    assert_eq!((sent.load(Ordering::SeqCst), client.queued_mutations()), (1, vec![]));
+}
+
+#[test]
+fn when_a_task_of_the_last_tree_ends_the_one_before_it_the_queue_waits() {
+    // The one tree is dropped by a task of the other, as that is dropped by
+    // its own tree: both are gone at the end.
+    let one = Harness::new(&["a"], &["milk"]);
+    let mut other = window(&one.executor);
+    other.settle();
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    let (sent, _open) = gated(&client);
+    let executor = one.executor.clone();
+    background().spawn_local(async move {
+        let _one = one;
+        std::future::pending::<()>().await;
+    });
+    client.mutate(Mutation::new("add", "eggs"));
+    other.settle();
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+    drop(other);
+    assert_eq!((status(&client).pending, client.queued_mutations().len()), (0, 1));
+
+    let mut next = window(&executor);
+    next.settle();
+    assert_eq!((sent.load(Ordering::SeqCst), client.queued_mutations()), (2, vec![]));
+}
+
+/// A window on an executor of its own.
+fn window_of_a_host() -> (Arc<HostExecutor>, ComponentTree) {
+    let host = Arc::new(HostExecutor::new(Arc::new(ManualClock::new())));
+    let wake = HostWake::new(|| {}, || Resumed::Queued);
+    let scheduler = Scheduler::with_host(Arc::clone(&host) as Arc<dyn Executor>, wake);
+    let tree =
+        ComponentTree::with_scheduler(Root, Services::default(), Theme::default(), scheduler);
+    (host, tree)
+}
+
+#[test]
+fn a_fetch_whose_executor_ends_is_made_again_not_failed() {
+    let stays = Harness::new(&[], &["milk"]);
+    SHOW.with(|show| *show.borrow_mut() = vec!["a"]);
+    let (host, tree) = window_of_a_host();
+    host.shutdown();
+    let mut ends = Harness { executor: stays.executor.clone(), tree };
+    ends.settle();
+    assert_eq!(ends.states(), ["loading"], "the server has not failed");
+    drop(ends);
+    let mut next = window(&stays.executor);
+    next.settle();
+    assert_eq!(next.states(), ["ok: milk"]);
+}
+
+#[test]
+fn a_mutation_whose_executor_ends_is_sent_again_not_rejected() {
+    // A window on an executor of its own ends with the request unfinished.
+    // Whether that ends the wait for it at once or leaves it to the send
+    // limit, it says nothing about the mutation.
+    let mut stays = Harness::new(&["a"], &["milk"]);
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    let (sent, _open) = gated(&client);
+    let (host, mut ends) = window_of_a_host();
+    client.bind(background());
+    client.mutate(eggs());
+    ends.pump_tasks(); // sent, and not answered
+    assert_eq!((sent.load(Ordering::SeqCst), status(&client).pending), (1, 1));
+    host.shutdown();
+    drop(ends);
+    stays.advance(Duration::from_secs(120));
+    stays.advance(Duration::from_secs(5));
+    assert_eq!((status(&client).rejected, client.queued_mutations()), (0, vec![]));
+    assert_eq!(sent.load(Ordering::SeqCst), 2);
+}
+
+/// An executor of the application's that has no room.
+struct Full(ManualExecutor);
+
+impl Executor for Full {
+    fn spawn(&self, _: BoxedTask) -> Box<dyn ExecutorHandle> {
+        panic!("the pool is full")
+    }
+    fn sleep(&self, duration: Duration) -> SleepFuture {
+        self.0.sleep(duration)
+    }
+    fn driven_by_host(&self) -> bool {
+        false
+    }
+    fn bind_wake(&self, _: Arc<dyn Fn() + Send + Sync>) {}
+}
+
+#[test]
+fn a_fetch_the_executor_panics_on_has_failed_and_says_so() {
+    // U46 re-review 2 P11: it was taken for work that was dropped, and loaded
+    // for good.
+    let _app = Harness::new(&[], &["milk"]);
+    SHOW.with(|show| *show.borrow_mut() = vec!["a"]);
+    let tree = ComponentTree::with_scheduler(
+        Root,
+        Services::default(),
+        Theme::default(),
+        Scheduler::with_executor(Arc::new(Full(ManualExecutor::new()))),
+    );
+    let mut full = Harness { executor: ManualExecutor::new(), tree };
+    full.settle();
+    let state = full.states().remove(0);
+    assert!(state.contains("could not be started: the pool is full"), "{state}");
+}
+
+#[test]
+fn a_queue_the_store_refused_is_saved_from_the_next_tree() {
+    // N4: the try that was to save it again ended with its tree, and no
+    // other was made.
+    let memory = MemoryStateStore::new();
+    let app = Harness::new(&["a"], &["milk"]);
+    let flaky = Arc::new(FlakyStore { inner: memory.clone(), failures: AtomicU32::new(0) });
+    let client = client().with_offline_queue(flaky.clone(), ConflictPolicy::ServerWins);
+    flaky.failures.store(1, Ordering::SeqCst);
+    client.mutate(Mutation::new("add", "while-locked"));
+    assert!(status(&client).unsaved);
+    drop(app);
+    let _next = window(&ManualExecutor::new());
+    assert!(!status(&client).unsaved);
+    assert!(stored(&memory).contains("while-locked"));
+}
+
+#[test]
+fn a_batch_whose_tree_has_ended_is_an_error_not_a_wait() {
+    // N2, the same shape: the loader waited for its batch for good.
+    let app = Harness::new(&[], &[]);
+    let load = |ids: Vec<u32>| async move {
+        Ok::<_, QueryError>(ids.into_iter().map(|id| (id, id)).collect::<HashMap<_, _>>())
+    };
+    let loader = BatchLoader::new(&background(), load);
+    let waiting = loader.load(1);
+    drop(app);
+    for asked in [waiting, loader.load(2), loader.load(3)] {
+        let mut asked = std::pin::pin!(asked);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let answer = asked.as_mut().poll(&mut context);
+        assert!(matches!(answer, std::task::Poll::Ready(Err(_))), "{answer:?}");
+    }
+}
+
+// ---------------------------------------------------------------------
+// Optimistic updates that outlive what they were made on
+// ---------------------------------------------------------------------
+
+#[test]
+fn an_update_is_made_again_on_the_first_answer_after_an_eviction() {
+    // N1: the answer was dropped for being older than the update, so the
+    // screen loaded for as long as the mutation waited: up to a day.
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    client.set_online(false);
+    client.mutate(eggs());
+    app.show(&[]);
+    app.advance(Duration::from_secs(60));
+    assert_eq!(todos(), None, "collected, with the mutation on its way");
+    app.show(&["a"]);
+    assert_eq!(app.states(), ["ok: milk,eggs"]);
+
+    // It is still the mutation's to roll back.
+    client.register_mutation("add", |_| async { Err(MutationError::Rejected("no".into())) });
+    client.set_online(true);
+    app.settle();
+    assert_eq!(app.states(), ["ok: milk"]);
+}
+
+#[test]
+fn an_update_made_while_the_query_loads_is_shown_with_its_answer() {
+    // N1, the same shape: there was nothing to update yet.
+    let mut app = Harness::new(&[], &["milk"]);
+    let client = client();
+    client.set_online(false);
+    SHOW.with(|show| *show.borrow_mut() = vec!["a"]);
+    app.tree.render().unwrap();
+    assert_eq!(app.states(), ["loading"]);
+    client.mutate(eggs());
+    app.settle();
+    assert_eq!(app.states(), ["ok: milk,eggs"]);
+}
+
+#[test]
+fn rolling_back_the_first_of_two_updates_takes_it_out_of_the_second() {
+    // N12: the second one's rollback put the first one's rejected change
+    // back. The query cannot be fetched again here, which would hide it.
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    client.register_mutation("add", |request| async move {
+        if request.payload == "poison" {
+            return Err(MutationError::Rejected("no".into()));
+        }
+        Err(MutationError::NotYet("busy".into()))
+    });
+    FAILURES_LEFT.with(|left| *left.borrow_mut() = u32::MAX);
+    client.mutate(
+        Mutation::new("add", "poison")
+            .optimistic::<Vec<String>>(["todos"], |items| items.push("poison".into())),
+    );
+    client.mutate(eggs());
+    assert_eq!(todos().unwrap(), ["milk", "poison", "eggs"]);
+    app.settle();
+    assert_eq!(todos().unwrap(), ["milk", "eggs"], "the second one stays");
+    let key = client.queued_mutations()[0].key.clone();
+    assert!(client.discard(&key));
+    assert_eq!(todos().unwrap(), ["milk"]);
+}
+
+#[test]
+fn an_update_follows_its_mutation_to_the_client_that_sends_it() {
+    // N15: once another client had taken the mutation over, this one rolled
+    // its update back, although the write went on.
+    let store = Arc::new(MemoryStateStore::new());
+    let app = Harness::new(&["a"], &["milk"]);
+    let one = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    one.set_owner(Owner::SignedOut);
+    one.set_online(false);
+    one.mutate(eggs());
+    drop(app);
+
+    let two = QueryClient::new().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    CLIENT.with(|slot| *slot.borrow_mut() = Some(two.clone()));
+    let mut app = window(&ManualExecutor::new());
+    let (sent, open) = gated(&two);
+    two.set_owner(Owner::SignedOut);
+    app.settle();
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+    CLIENT.with(|slot| *slot.borrow_mut() = Some(one.clone()));
+    one.bind(background());
+    assert_eq!(todos().unwrap(), ["milk", "eggs"], "still on its way");
+    assert_eq!(one.queued_mutations(), [], "but not this one's to send");
+
+    open.send(()).unwrap();
+    app.settle();
+    assert_eq!(two.queued_mutations(), []);
+    app.advance(Duration::from_secs(10));
+    // Its own data is from before the write: it is to ask for it again.
+    assert_eq!(todos().unwrap(), ["milk"], "and seen to have ended");
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_offline_mutation_that_expires_is_rolled_back_when_it_does() {
+    // N14: expiry was looked at only before sending.
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    client.set_online(false);
+    client.mutate(eggs());
+    rewrite(&store, "expires", 1.into());
+    app.advance(Duration::from_secs(24 * 60 * 60));
+    assert_eq!((status(&client).dropped, app.states()), (1, vec!["ok: milk".to_owned()]));
+    assert!(!stored(&store).contains("eggs"));
+}
+
+// ---------------------------------------------------------------------
+// A queue that is held up, and one that is lost
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_mutation_without_an_answer_is_given_up_after_the_send_limit_and_sent_again() {
+    // N5: a handler that never answered stopped the queue for good, and the
+    // mutation it had was not even listed.
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_send_limit(Duration::from_secs(20));
+    client.set_owner(Owner::SignedOut);
+    let (sent, _open) = gated(&client);
+    client.mutate(Mutation::new("add", "eggs"));
+    app.settle();
+    assert_eq!((status(&client).pending, status(&client).queued), (1, 0));
+    assert_eq!(client.queued_mutations().len(), 1, "listed while it is sent");
+    app.advance(Duration::from_secs(20));
+    let held_up = client.store().read(|cache| cache.held_up().cloned()).unwrap();
+    assert_eq!(held_up.key, client.queued_mutations()[0].key);
+    assert!(held_up.attempts == 1 && held_up.error.contains("no answer"), "{held_up:?}");
+    app.advance(Duration::from_secs(5));
+    assert_eq!((sent.load(Ordering::SeqCst), client.queued_mutations()), (2, vec![]));
+    assert_eq!(client.store().read(|cache| cache.held_up().cloned()), None);
+}
+
+#[test]
+fn a_mutation_that_holds_the_queue_up_is_seen_and_can_be_discarded() {
+    // N5: nothing overtakes it, and the person can give it up, whether it
+    // waits to be sent again or is being sent.
+    for answers in [true, false] {
+        let mut app = Harness::new(&["a"], &["milk"]);
+        let client = client();
+        client.set_owner(Owner::SignedOut);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&sent);
+        client.register_mutation("add", move |request| {
+            let item = request.payload.as_str().unwrap().to_owned();
+            log.lock().push(item.clone());
+            async move {
+                match item.as_str() {
+                    "eggs" if answers => Err(MutationError::NotYet("out of eggs".into())),
+                    "eggs" => std::future::pending().await,
+                    _ => Ok(()),
+                }
+            }
+        });
+        client.mutate(eggs());
+        client.mutate(Mutation::new("add", "bread"));
+        app.settle();
+        app.advance(Duration::from_secs(5));
+        let error = client.store().read(|cache| cache.held_up().map(|held| held.error.clone()));
+        assert_eq!(error.as_deref(), answers.then_some("out of eggs"));
+        assert!(!sent.lock().contains(&"bread".to_owned()), "the next one waits");
+
+        let key = client.queued_mutations()[0].key.clone();
+        assert!(client.discard(&key));
+        app.settle();
+        assert_eq!(sent.lock().last().unwrap(), "bread");
+        assert_eq!(
+            (app.states(), client.queued_mutations()),
+            (vec!["ok: milk".to_owned()], vec![])
+        );
+        assert_eq!(client.store().read(|cache| cache.held_up().cloned()), None);
+        assert!(!client.discard(&key), "it is not there any more");
+    }
+}
+
+#[test]
+fn mutations_made_before_the_queue_has_a_store_are_stored() {
+    // N13: the store's queue replaced them.
+    let store = Arc::new(MemoryStateStore::new());
+    let app = Harness::new(&["a"], &["milk"]);
+    let client = client();
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "early"));
+    let client = client.with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    assert!(stored(&store).contains("early"));
+    assert_eq!(client.queued_mutations().len(), 1);
+    drop(app);
+}
+
+#[test]
+fn a_client_that_is_dropped_tries_once_more_to_store_its_queue() {
+    // N16
+    let memory = MemoryStateStore::new();
+    let flaky = Arc::new(FlakyStore { inner: memory.clone(), failures: AtomicU32::new(2) });
+    let client = QueryClient::new().with_offline_queue(flaky, ConflictPolicy::ServerWins);
+    client.mutate(Mutation::new("add", "last words"));
+    assert!(status(&client).unsaved && !stored(&memory).contains("last words"));
+    drop(client);
+    assert!(stored(&memory).contains("last words"));
+}
+
+#[test]
+fn a_client_that_found_the_server_unreachable_tries_again_by_itself() {
+    // N7: it waited for the application to say that the network was back,
+    // which nobody does when it was never gone.
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    let sent = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&sent);
+    client.register_mutation("add", move |_| {
+        let reached = count.fetch_add(1, Ordering::SeqCst) > 0;
+        async move {
+            if reached { Ok(()) } else { Err(MutationError::Unreachable("no route".into())) }
+        }
+    });
+    client.mutate(Mutation::new("add", "eggs"));
+    app.settle();
+    assert!(!client.is_online() && sent.load(Ordering::SeqCst) == 1);
+
+    // Told so, it waits to be told otherwise.
+    client.set_online(false);
+    app.advance(Duration::from_secs(60 * 60));
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+    client.set_online(true);
+    app.settle();
+    assert_eq!((sent.load(Ordering::SeqCst), client.queued_mutations()), (2, vec![]));
+
+    sent.store(0, Ordering::SeqCst);
+    client.mutate(Mutation::new("add", "bread"));
+    app.settle();
+    assert!(!client.is_online());
+    app.advance(Duration::from_secs(5));
+    assert!(client.is_online(), "it was reached");
+    assert_eq!((sent.load(Ordering::SeqCst), client.queued_mutations()), (2, vec![]));
+}
+
+/// A transport that never gets through.
+struct Unplugged;
+#[async_trait::async_trait]
+impl HttpService for Unplugged {
+    async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        Err(ServiceError::new("no route to host"))
+    }
+}
+
+/// A server that knows no token.
+struct Locked;
+#[async_trait::async_trait]
+impl HttpService for Locked {
+    async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        Ok(HttpResponse::new(401, Vec::new(), Vec::new()))
+    }
+}
+
+#[test]
+fn a_failed_write_says_whether_the_network_time_or_nothing_will_help() {
+    // N7: all of these were `Unreachable`.
+    let write = |http: HttpClient| {
+        let write = async move { ADD.write(&http, &[], Some(&"eggs".into())).await };
+        let mut write = std::pin::pin!(write);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match write.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(outcome) => outcome.unwrap_err(),
+            std::task::Poll::Pending => panic!("nothing here waits"),
+        }
+    };
+    let token = || {
+        BearerAuth::new("old", || Box::pin(async { Err(ServiceError::new("the sign-in is down")) }))
+    };
+    let api = "https://api.example.com";
+    let error = write(HttpClient::new(Arc::new(Unplugged), api).with(token()));
+    assert!(matches!(error, MutationError::Unreachable(_)), "{error:?}");
+    let error = write(HttpClient::new(Arc::new(Locked), api).with(token()));
+    assert!(matches!(error, MutationError::NotYet(_)), "{error:?}");
+    for base in ["http://api.example.com", "api.example.com"] {
+        let error = write(HttpClient::new(Arc::new(Locked), base).with(token()));
+        assert!(matches!(error, MutationError::Rejected(_)), "{base}: {error:?}");
+    }
+}
+
+/// Answers every request the same.
+struct Scripted(u16, Vec<(&'static str, &'static str)>, &'static str);
+#[async_trait::async_trait]
+impl HttpService for Scripted {
+    async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        let headers = self.1.iter().map(|(name, value)| ((*name).into(), (*value).into()));
+        Ok(HttpResponse::new(self.0, headers.collect(), self.2.into()))
+    }
+}
+
+#[test]
+fn what_a_repeated_write_came_to_is_read_from_its_first_status_alone() {
+    // U47 re-review 2 S1: every `409` with `duplicate:` was success.
+    const DUPLICATE: &str = r#"{"error":"duplicate: this write has already run"}"#;
+    let write = |status, headers: &[(&'static str, &'static str)], body| {
+        let service = Scripted(status, headers.to_vec(), body);
+        let http = HttpClient::new(Arc::new(service), "https://api.example.com");
+        let write = async move { ADD.write(&http, &[], Some(&"eggs".into())).await };
+        let mut write = std::pin::pin!(write);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match write.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(Ok(())) => "sent".to_owned(),
+            std::task::Poll::Ready(Err(MutationError::Rejected(_))) => "rejected".to_owned(),
+            std::task::Poll::Ready(Err(MutationError::NotYet(_))) => "not yet".to_owned(),
+            std::task::Poll::Ready(Err(MutationError::OutcomeUnknown(_))) => "unknown".to_owned(),
+            std::task::Poll::Ready(Err(MutationError::Conflict { server })) => {
+                format!("{server:?}")
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let ran = ("x-rn-replayed", "1");
+    // The first answer was not kept.
+    for (first, outcome) in [
+        ("200", "sent"),
+        ("204", "sent"),
+        ("303", "sent"),
+        ("401", "rejected"),
+        ("422", "rejected"),
+        ("429", "rejected"),
+        ("500", "unknown"),
+        ("503", "unknown"),
+        ("interrupted", "unknown"),
+        ("", "unknown"),
+        ("100", "unknown"),
+        ("2000", "unknown"),
+    ] {
+        let headers = [ran, ("X-RN-First-Status", first)];
+        assert_eq!(write(409, &headers, DUPLICATE), outcome, "first status {first:?}");
+    }
+    assert_eq!(write(409, &[ran], DUPLICATE), "unknown", "an older server");
+    // A conflict: with the version it was refused for, without one, and with
+    // one that is `null`.
+    let conflict = [ran, ("x-rn-first-status", "409")];
+    assert_eq!(write(409, &conflict, "7"), "Some(Number(7))");
+    assert_eq!(write(409, &conflict, ""), "None");
+    assert_eq!(write(409, &conflict, "null"), "Some(Null)");
+    // The first answer was kept. The same key only gets it again.
+    assert_eq!(write(200, &[ran], ""), "sent");
+    assert_eq!(write(303, &[ran], ""), "sent");
+    assert_eq!(write(422, &[ran], ""), "rejected");
+    assert_eq!(write(429, &[ran], ""), "rejected");
+    // Whatever the answer's own status, the first one decides.
+    assert_eq!(write(503, &[ran, ("x-rn-first-status", "200")], ""), "sent");
+    assert_eq!(write(200, &[ran, ("x-rn-first-status", "500")], ""), "unknown");
+    assert_eq!(write(200, &[ran, ("x-rn-first-status", "interrupted")], ""), "unknown");
+    assert_eq!(write(422, &[ran, ("x-rn-first-status", "422")], ""), "rejected");
+    // Not repeated: as before.
+    assert_eq!(write(303, &[], ""), "rejected", "a proxy's, perhaps");
+    assert_eq!(write(429, &[], ""), "not yet");
+    assert_eq!(write(500, &[], ""), "not yet");
+    assert_eq!(write(409, &[("retry-after", "5")], DUPLICATE), "not yet");
+    assert_eq!(write(409, &[], "7"), "Some(Number(7))");
+}
+
+#[test]
+fn the_handlers_may_be_replaced_after_the_owner_is_named() {
+    // The order of the two was a trap: what was queued went out with the
+    // previous person's token.
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store, ConflictPolicy::ServerWins);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let handler = |token: &'static str| {
+        let log = Arc::clone(&sent);
+        move |_| {
+            log.lock().push(token);
+            async { Ok(()) }
+        }
+    };
+    client.register_mutation("add", handler("ada's"));
+    client.set_owner(Owner::Principal("ada".into()));
+    app.settle();
+    client.set_owner(Owner::Principal("bob".into()));
+    client.mutate(Mutation::new("add", "eggs"));
+    client.register_mutation("add", handler("bob's"));
+    app.settle();
+    assert_eq!(*sent.lock(), ["bob's"]);
+}
+
+/// Registers a handler that is out of eggs; what it is asked for.
+fn out_of_eggs(client: &QueryClient) -> Arc<Mutex<Vec<String>>> {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    client.register_mutation("add", move |request| {
+        let item = request.payload.as_str().unwrap().to_owned();
+        log.lock().push(item.clone());
+        async move {
+            if item == "eggs" { Err(MutationError::NotYet("out of eggs".into())) } else { Ok(()) }
+        }
+    });
+    asked
+}
+
+fn held_up(client: &QueryClient) -> Option<rustnative_data::HeldUp> {
+    client.store().read(|cache| cache.held_up().cloned())
+}
+
+#[test]
+fn a_mutation_that_leaves_the_queue_takes_its_delay_with_it() {
+    // U46 re-review 2 P2: the next one waited for the rest of it, up to an
+    // hour, and `held_up` named one that could not be discarded.
+    for expires in [true, false] {
+        let store = Arc::new(MemoryStateStore::new());
+        let mut app = Harness::new(&["a"], &["milk"]);
+        let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+        client.set_owner(Owner::SignedOut);
+        let asked = out_of_eggs(&client);
+        client.mutate(eggs());
+        client.mutate(Mutation::new("add", "bread"));
+        for seconds in [0, 5, 10, 20, 40] {
+            app.advance(Duration::from_secs(seconds));
+        }
+        assert_eq!(held_up(&client).unwrap().attempts, 5, "the next one is in 80 seconds");
+
+        if expires {
+            rewrite(&store, "claim", serde_json::json!({ "by": "whoever", "until": 1 }));
+            rewrite(&store, "expires", 1.into());
+        } else {
+            // Another process has sent it.
+            let mut queue: serde_json::Value = serde_json::from_str(&stored(&store)).unwrap();
+            queue["mutations"].as_array_mut().unwrap().remove(0);
+            let queue = serde_json::to_vec(&queue).unwrap();
+            store.save(rustnative_data::mutation::OFFLINE_QUEUE_KEY, &queue).unwrap();
+        }
+        app.advance(Duration::from_secs(30));
+        assert_eq!(asked.lock().last().unwrap(), "bread", "expires: {expires}");
+        assert_eq!((held_up(&client), client.queued_mutations()), (None, vec![]));
+        assert_eq!(
+            (status(&client).dropped, app.states()),
+            (expires.into(), vec!["ok: milk".into()])
+        );
+    }
+}
+
+#[test]
+fn a_mutation_is_discarded_by_the_key_it_had_before_a_conflict() {
+    // U46 re-review 2 P9
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ClientWins);
+    client.set_owner(Owner::SignedOut);
+    client.register_mutation("add", |request| async move {
+        if request.force {
+            return Err(MutationError::NotYet("busy".into()));
+        }
+        Err(MutationError::Conflict { server: None })
+    });
+    client.mutate(eggs());
+    let key = client.queued_mutations()[0].key.clone();
+    app.settle();
+    assert_ne!(client.queued_mutations()[0].key, key, "it is another request now");
+    assert_eq!(app.states(), ["ok: milk,eggs"]);
+    assert!(client.discard(&key), "but the same mutation");
+    app.settle();
+    assert_eq!((held_up(&client), client.queued_mutations()), (None, vec![]));
+    assert_eq!(app.states(), ["ok: milk"]);
+    assert!(!stored(&store).contains("eggs"));
+}
+
+#[test]
+fn a_server_that_answers_not_yet_has_been_reached() {
+    // U46 re-review 2 P10: the client went on showing itself offline.
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client();
+    client.set_owner(Owner::SignedOut);
+    let sent = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&sent);
+    client.register_mutation("add", move |_| {
+        let reached = count.fetch_add(1, Ordering::SeqCst) > 0;
+        async move {
+            Err(if reached {
+                MutationError::NotYet("busy".into())
+            } else {
+                MutationError::Unreachable("no route".into())
+            })
+        }
+    });
+    client.mutate(Mutation::new("add", "eggs"));
+    app.settle();
+    assert!(!client.is_online());
+    app.advance(Duration::from_secs(5));
+    assert!(client.is_online(), "it answered");
+    // And is not asked again before its time.
+    assert_eq!((sent.load(Ordering::SeqCst), held_up(&client).unwrap().attempts), (2, 2));
+    app.advance(Duration::from_secs(9));
+    assert_eq!(sent.load(Ordering::SeqCst), 2);
+    app.advance(Duration::from_secs(1));
+    assert_eq!(sent.load(Ordering::SeqCst), 3);
+}
+
+/// Signs the first request, and then cannot reach the service that signs.
+struct Signed(AtomicBool);
+#[async_trait::async_trait]
+impl Interceptor for Signed {
+    async fn intercept(
+        &self,
+        request: HttpRequest,
+        next: Next<'_>,
+    ) -> Result<HttpResponse, ServiceError> {
+        if self.0.swap(false, Ordering::SeqCst) {
+            return next.run(request).await;
+        }
+        Err(ServiceError::new("no signature"))
+    }
+}
+
+#[test]
+fn a_mutation_that_could_not_be_sent_says_nothing_about_the_server() {
+    // U46 re-review 3 Q2: an interceptor that failed on the same dead network
+    // showed the client online.
+    for reaches in [true, false] {
+        let mut app = Harness::new(&["a"], &["milk"]);
+        let client = client();
+        client.set_owner(Owner::SignedOut);
+        let http = HttpClient::new(Arc::new(Unplugged), "https://api.example.com")
+            .with(Signed(reaches.into()));
+        client.register_mutation("add", move |request| {
+            let http = http.clone();
+            async move { ADD.write(&http, &[], Some(&request.payload)).await }
+        });
+        client.mutate(Mutation::new("add", "eggs"));
+        app.settle();
+        assert_eq!(client.is_online(), !reaches, "only the transport can tell");
+        let fetches = FETCHES.with(|f| f.load(Ordering::SeqCst));
+        app.advance(Duration::from_secs(5));
+        let held = held_up(&client).unwrap();
+        assert!(held.error.contains("no signature"), "{held:?}");
+        assert_eq!((held.attempts, client.is_online()), (2, !reaches), "as it was");
+        assert_eq!(FETCHES.with(|f| f.load(Ordering::SeqCst)), fetches, "no reconnection");
+    }
+}
+
+// ---------------------------------------------------------------------
+// Two processes on one store (U46 review H2)
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_mutation_another_process_is_sending_is_left_to_it_until_its_claim_lapses() {
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    let (sent, open) = gated(&client);
+    client.set_owner(Owner::SignedOut);
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "first"));
+    client.mutate(Mutation::new("add", "second"));
+    let claim = |until: u64| serde_json::json!({ "by": "another process", "until": until });
+    rewrite(&store, "claim", claim(millis_after_made(&store, 25)));
+    client.set_online(true);
+    app.advance(Duration::from_secs(60));
+    assert_eq!(sent.load(Ordering::SeqCst), 0, "nor does the second one overtake it");
+
+    // That process ended; time in the store is real, so its claim lapses by
+    // hand.
+    rewrite(&store, "claim", claim(1));
+    app.advance(Duration::from_secs(60));
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+    let queue: serde_json::Value = serde_json::from_str(&stored(&store)).unwrap();
+    let ours = &queue["mutations"][0]["claim"];
+    assert!(ours["by"] != "another process" && ours["until"].as_u64().unwrap() > 1, "{ours}");
+    assert!(queue["mutations"][1].get("claim").is_none(), "one at a time");
+    open.send(()).unwrap();
+    app.settle();
+    assert_eq!((sent.load(Ordering::SeqCst), client.queued_mutations()), (2, vec![]));
+}
+
+#[test]
+fn a_change_stays_shown_when_another_process_met_the_conflict_of_its_mutation() {
+    // U46 re-review 3 Q3: accepted under the forced key, the change was still
+    // filed under the first one, so the old data came back until the fetch.
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ClientWins);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&sent);
+    client.register_mutation("add", move |request| {
+        log.lock().push((request.key, request.force));
+        async { Ok(()) }
+    });
+    client.set_owner(Owner::SignedOut);
+    client.set_online(false);
+    client.mutate(eggs());
+    // The other process met the conflict, stored this, and ended.
+    let forced = format!("{}-forced", client.queued_mutations()[0].key);
+    rewrite(&store, "key", forced.clone().into());
+    rewrite(&store, "force", true.into());
+    // What the server has cannot be fetched for now.
+    FAILURES_LEFT.with(|left| *left.borrow_mut() = 100);
+    client.set_online(true);
+    app.settle();
+    assert_eq!(*sent.lock(), [(forced, true)]);
+    assert_eq!(client.queued_mutations(), []);
+    assert_eq!(todos().unwrap(), ["milk", "eggs"], "accepted, so not undone");
+}
+
+/// A store that another process gets before this one, every time: it claims
+/// the oldest mutation while this one waits.
+struct Overtaken {
+    inner: MemoryStateStore,
+    overtaken: AtomicBool,
+}
+
+impl StateStore for Overtaken {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.inner.load(key)
+    }
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        self.inner.save(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<(), ServiceError> {
+        self.inner.remove(key)
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        if self.overtaken.load(Ordering::SeqCst) {
+            // It claims ten seconds after this one was called.
+            let until = millis_after_made(&self.inner, 40);
+            let claim = serde_json::json!({ "by": "another process", "until": until });
+            rewrite(&self.inner, "claim", claim);
+        }
+        self.inner.update(key, change)
+    }
+}
+
+#[test]
+fn a_mutation_claimed_while_this_process_waited_for_the_store_is_left_alone() {
+    // U46 re-review 2 P1: the claim ended later than this process, by the
+    // time it had read before it waited, took to be possible.
+    let store = Overtaken { inner: MemoryStateStore::new(), overtaken: false.into() };
+    let store = Arc::new(store);
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    let (sent, _open) = gated(&client);
+    client.set_owner(Owner::SignedOut);
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "first"));
+    client.mutate(Mutation::new("add", "second"));
+    store.overtaken.store(true, Ordering::SeqCst);
+    client.set_online(true);
+    app.advance(Duration::from_secs(20));
+    assert_eq!(sent.load(Ordering::SeqCst), 0, "one process sends it");
+}
+
+#[test]
+fn a_claim_outlives_a_small_correction_of_the_clock() {
+    // U46 re-review 2 P1
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    let (sent, _open) = gated(&client);
+    client.set_owner(Owner::SignedOut);
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "first"));
+    let until = millis_after_made(&store, 45); // made fifteen seconds ahead
+    rewrite(&store, "claim", serde_json::json!({ "by": "another process", "until": until }));
+    client.set_online(true);
+    app.settle();
+    assert_eq!(sent.load(Ordering::SeqCst), 0, "it is still being sent");
+}
+
+#[test]
+fn an_expired_mutation_that_another_process_is_sending_is_waited_for() {
+    // U46 re-review 2 P7: the next one was sent beside it.
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    let (sent, open) = gated(&client);
+    drop(open); // answered at once
+    client.set_owner(Owner::SignedOut);
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "first"));
+    client.mutate(Mutation::new("add", "second"));
+    let claim = |until: u64| serde_json::json!({ "by": "another process", "until": until });
+    rewrite(&store, "claim", claim(millis_after_made(&store, 25)));
+    rewrite(&store, "expires", 1.into());
+    client.set_online(true);
+    app.advance(Duration::from_secs(20));
+    assert_eq!(sent.load(Ordering::SeqCst), 0, "the second one waits");
+
+    rewrite(&store, "claim", claim(1));
+    app.advance(Duration::from_secs(60));
+    assert_eq!((sent.load(Ordering::SeqCst), status(&client).dropped), (1, 1));
+    assert_eq!(client.queued_mutations(), []);
+}
+
+#[test]
+fn a_claim_from_before_the_clock_was_set_back_holds_nothing() {
+    let store = Arc::new(MemoryStateStore::new());
+    store.save(rustnative_data::mutation::OFFLINE_QUEUE_KEY, &stored_queue("2-claimed")).unwrap();
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store, ConflictPolicy::ServerWins);
+    let (sent, open) = gated(&client);
+    drop(open);
+    client.set_owner(Owner::Principal("alice".into()));
+    app.settle();
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_claim_is_renewed_while_the_mutation_is_sent() {
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    let (_sent, _open) = gated(&client);
+    client.mutate(Mutation::new("add", "slow"));
+    app.settle();
+    let until = |store: &MemoryStateStore| {
+        let queue: serde_json::Value = serde_json::from_str(&stored(store)).unwrap();
+        queue["mutations"][0]["claim"].clone()
+    };
+    let mut claim = until(&store);
+    // As if eleven seconds had passed.
+    let aged = claim["until"].as_u64().unwrap() - 11_000;
+    claim["until"] = aged.into();
+    rewrite(&store, "claim", claim);
+    app.advance(Duration::from_secs(10));
+    assert!(until(&store)["until"].as_u64().unwrap() > aged + 5_000, "{}", until(&store));
+}
+
+const PROCESS: &str = "RUSTNATIVE_QUEUE_CHILD";
+
+/// This test binary again, running only the test `name`, as another process
+/// on `directory`.
+fn another_process(name: &str, directory: &std::path::Path) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env(PROCESS, directory)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn shared_directory(name: &str) -> std::path::PathBuf {
+    let name = format!("rustnative-queue-{name}-{}", std::process::id());
+    let directory = std::env::temp_dir().join(name);
+    std::fs::remove_dir_all(&directory).ok();
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+fn file_client(directory: &std::path::Path) -> QueryClient {
+    let store = rustnative_core::services::FileStateStore::in_directory(directory).unwrap();
+    QueryClient::new().with_offline_queue(Arc::new(store), ConflictPolicy::ServerWins)
+}
+
+fn queue_some(directory: &std::path::Path) {
+    let client = file_client(directory);
+    client.set_owner(Owner::SignedOut);
+    for item in 0..40 {
+        client.mutate(Mutation::new("add", format!("{}-{item}", std::process::id())));
+    }
+    // Which process gets the store next is not said, so one can wait longer
+    // than the store lets it.
+    let mut turns = 0;
+    while status(&client).unsaved {
+        turns += 1;
+        assert!(turns < 100, "it had its turn");
+        client.set_online(false);
+        client.set_online(true); // has it try again
+    }
+}
+
+#[test]
+fn queueing_process() {
+    let Some(directory) = std::env::var_os(PROCESS) else { return };
+    queue_some(std::path::Path::new(&directory));
+}
+
+/// Sends the queue in `directory` until nothing is left. Sending a mutation
+/// is making a file, which only one can do, and then `sending`; `turn_ended`
+/// runs after every turn.
+fn send_all(directory: &std::path::Path, sending: fn(), mut turn_ended: impl FnMut()) {
+    let mut app = Harness::new(&[], &[]);
+    let client = file_client(directory);
+    let to = directory.to_owned();
+    client.register_mutation("add", move |request| {
+        let sent = to.join(format!("sent-{}", request.payload.as_str().unwrap()));
+        async move {
+            if std::fs::File::create_new(&sent).is_err() {
+                std::fs::write(sent.with_extension("twice"), b"").unwrap();
+            }
+            sending();
+            Ok(())
+        }
+    });
+    client.bind(background());
+    client.set_owner(Owner::SignedOut);
+    // Until the store has it too: what it still has is sent again. Each turn
+    // waits for the store's lock, and so for the other process.
+    let mut turns = 0;
+    while !client.queued_mutations().is_empty() || status(&client).unsaved {
+        turns += 1;
+        assert!(turns < 10_000, "{:?}", status(&client));
+        app.advance(Duration::from_secs(10));
+        turn_ended();
+    }
+}
+
+#[test]
+fn sending_process() {
+    let Some(directory) = std::env::var_os(PROCESS) else { return };
+    // Says so, and is not done before the other process closes its input;
+    // from then on this holds nothing up.
+    let sending = || {
+        println!("\nsending");
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+    };
+    send_all(std::path::Path::new(&directory), sending, || {});
+}
+
+#[test]
+fn two_processes_on_one_store_lose_no_mutation_and_send_each_once() {
+    use std::io::BufRead as _;
+    // H2, between processes: one's load and save lost what the other had
+    // saved in between, and each sent all it found.
+    let directory = shared_directory("two");
+    let mut child = another_process("queueing_process", &directory);
+    queue_some(&directory);
+    assert!(child.wait().unwrap().success());
+    let queued = {
+        let client = file_client(&directory);
+        client.set_owner(Owner::SignedOut);
+        client.queued_mutations().len()
+    };
+    assert_eq!(queued, 80, "both processes' mutations");
+
+    // The other one is in the middle of its first while this one has a turn,
+    // so both send at once whichever is the faster.
+    let mut child = another_process("sending_process", &directory);
+    let mut said = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(said.any(|line| line.unwrap() == "sending"), "the other process sends");
+    send_all(&directory, || {}, || drop(child.stdin.take()));
+    assert!(child.wait().unwrap().success());
+    let files = std::fs::read_dir(&directory).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    let sent = names.filter(|name| name.starts_with("sent-")).collect::<Vec<_>>();
+    assert_eq!(sent.iter().filter(|name| name.contains(".twice")).count(), 0, "{sent:?}");
+    assert_eq!(sent.len(), 80);
+    std::fs::remove_dir_all(&directory).ok();
 }

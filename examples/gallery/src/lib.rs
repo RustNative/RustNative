@@ -84,6 +84,7 @@ impl Gallery {
                     vec!["Alan Turing".into(), "1912".into()],
                 ],
                 sort: self.sort.clone(),
+                height: None,
             },
             DataTable::new,
         );
@@ -117,6 +118,7 @@ impl Gallery {
                         items: (1..=6).map(|index| format!("Photo {index}")).collect(),
                     },
                 ],
+                height: None,
             },
             SectionedView::new,
         );

@@ -3,7 +3,7 @@
 //! result — observable by any component, and shown by the standard
 //! progress components (Milestone 48).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::future::Future;
 use std::rc::Rc;
@@ -30,9 +30,32 @@ pub enum OperationState<P, R> {
     Cancelled,
 }
 
-/// Reports an operation's progress.
+/// Reports the progress of one run of an operation. Once that run is over —
+/// finished, cancelled, or pre-empted by a newer goal — its reports go
+/// nowhere (`L8-F16`).
 pub struct Progress<P: 'static, R: 'static> {
     store: Store<OperationState<P, R>>,
+    run: Run,
+}
+
+/// One run of an operation: the current one while the count is still what it
+/// was when the run started.
+#[derive(Clone)]
+struct Run {
+    started: u64,
+    count: Rc<Cell<u64>>,
+}
+
+impl Run {
+    /// Ends the current run and starts the next.
+    fn next(count: &Rc<Cell<u64>>) -> Self {
+        count.set(count.get() + 1);
+        Self { started: count.get(), count: Rc::clone(count) }
+    }
+
+    fn is_current(&self) -> bool {
+        self.count.get() == self.started
+    }
 }
 
 impl<P, R> fmt::Debug for Progress<P, R> {
@@ -44,6 +67,9 @@ impl<P, R> fmt::Debug for Progress<P, R> {
 impl<P: 'static, R: 'static> Progress<P, R> {
     /// Reports `progress`.
     pub fn report(&self, progress: P) {
+        if !self.run.is_current() {
+            return;
+        }
         self.store.update(move |state| {
             if let OperationState::Running { progress: current, .. } = state {
                 *current = Some(progress);
@@ -59,6 +85,7 @@ impl<P: 'static, R: 'static> Progress<P, R> {
 pub struct Operation<P: 'static, R: 'static> {
     store: Store<OperationState<P, R>>,
     task: Rc<RefCell<Option<TaskHandle>>>,
+    runs: Rc<Cell<u64>>,
     background: Background,
 }
 
@@ -67,6 +94,7 @@ impl<P, R> Clone for Operation<P, R> {
         Self {
             store: self.store.clone(),
             task: Rc::clone(&self.task),
+            runs: Rc::clone(&self.runs),
             background: self.background.clone(),
         }
     }
@@ -84,6 +112,7 @@ impl<P: 'static, R: 'static> Operation<P, R> {
         Self {
             store: Store::new(name, OperationState::Idle),
             task: Rc::new(RefCell::new(None)),
+            runs: Rc::default(),
             background,
         }
     }
@@ -104,12 +133,16 @@ impl<P: 'static, R: 'static> Operation<P, R> {
             previous.cancel();
         }
         let goal = goal.into();
+        let run = Run::next(&self.runs);
         self.store.set(OperationState::Running { goal, progress: None });
-        let running = work(Progress { store: self.store.clone() });
+        let running = work(Progress { store: self.store.clone(), run: run.clone() });
         let store = self.store.clone();
         let task = Rc::clone(&self.task);
         let handle = self.background.spawn_local(async move {
             let outcome = running.await;
+            if !run.is_current() {
+                return; // it was cancelled, or pre-empted, by its own work
+            }
             task.borrow_mut().take();
             store.set(match outcome {
                 Ok(result) => OperationState::Succeeded(result),
@@ -123,6 +156,7 @@ impl<P: 'static, R: 'static> Operation<P, R> {
     pub fn cancel(&self) {
         if let Some(task) = self.task.borrow_mut().take() {
             task.cancel();
+            self.runs.set(self.runs.get() + 1);
             self.store.set(OperationState::Cancelled);
         }
     }
