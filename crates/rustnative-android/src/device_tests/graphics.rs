@@ -276,6 +276,107 @@ pub(super) fn rows_past_two_to_the_31_dp_are_where_they_are_scrolled_to(_: &Inst
     });
 }
 
+/// From right to left: a list that runs sideways, of items 50 wide.
+struct Sideways {
+    range: VirtualRange,
+    width: u32,
+}
+
+impl Component for Sideways {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { range: VirtualRange::EMPTY, width: 300 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let side = LayoutStyle::new().width(SizeMode::Fixed(50)).height(SizeMode::Fixed(40));
+        let items = self.range.indices().map(|index| {
+            Node::column_with_layout(format!("item-{index}"), [], side, ColumnStyle::new())
+                .with_item_index(index)
+        });
+        let list = Node::virtual_list_with_layout(
+            "list",
+            VirtualListStyle::new(100_000_000, ItemExtent::Fixed(50))
+                .axis(rustnative_core::Axis::Horizontal)
+                .overscan(2),
+            LayoutStyle::new().width(SizeMode::Fixed(self.width)).height(SizeMode::Fixed(40)),
+            items,
+        );
+        Node::column_with_layout(
+            "window",
+            [Node::button("narrower", "Narrower"), list],
+            LayoutStyle::new().direction(rustnative_core::LayoutDirection::Rtl),
+            ColumnStyle::new(),
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::VisibleRangeChanged { range, .. } => self.range = range,
+            Event::Click { .. } => self.width = 200,
+            _ => {}
+        }
+    }
+}
+
+// At offset zero a mirrored list showed its far end, and had realized its
+// first items.
+pub(super) fn a_sideways_list_from_right_to_left_starts_at_the_right(_: &Instrumentation) {
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Sideways::new(()),
+            Window::new("Sideways", Size::new(360, 600)),
+        ));
+        let list = harness.expect("list");
+        let px = |dp: i32| crate::units::to_px(dp, harness.density());
+        let position = || {
+            java(Class::Views, "scrollOffset", "(Landroid/view/View;)[I", &[Arg::Obj(&list)]).ints()
+                [0]
+        };
+        // How far left of the list's right edge the item's right edge is.
+        let along = |item: &str| {
+            let [left, _, width, _] = harness.frame(item);
+            harness.frame("list")[2] - (left + width - position())
+        };
+        let near = |item: &str, dp: i32| {
+            let at = along(item);
+            assert!((at - px(dp)).abs() <= 2, "{item} is {at} from the start, not {}", px(dp));
+        };
+        harness.pump();
+        near("item-0", 0);
+        near("item-5", 250);
+        // To the left, past where the content view is laid anew.
+        let scroll_by = |dp: i32| {
+            java(
+                Class::Views,
+                "scrollTo",
+                "(Landroid/view/View;II)V",
+                &[Arg::Obj(&list), Arg::Int(position() - px(dp)), Arg::Int(0)],
+            );
+            harness.pump();
+        };
+        scroll_by(1_000);
+        near("item-20", 0);
+        near("item-25", 250);
+        scroll_by(3_000_000);
+        near("item-60020", 0);
+        scroll_by(-1_000);
+        near("item-60000", 0);
+        // Twice: the first stops where the content view begins.
+        scroll_by(-4_000_000);
+        scroll_by(-4_000_000);
+        near("item-0", 0);
+        // At the start it stays there when the list is made narrower.
+        harness.click("narrower");
+        harness.pump();
+        near("item-0", 0);
+        near("item-3", 150);
+    });
+}
+
 /// A canvas of known colours.
 struct Picture;
 

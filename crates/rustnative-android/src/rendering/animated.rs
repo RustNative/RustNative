@@ -13,7 +13,6 @@ use rustnative_core::{
 use super::controls;
 use super::realization::Renderer;
 use crate::Error;
-use crate::units::to_px;
 
 /// A transition the renderer found and the window's timeline will start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,15 +252,10 @@ impl Renderer {
     /// animating its geometry applied.
     pub(crate) fn place_node(&mut self, id: NodeId) -> Result<(), Error> {
         let Some(rect) = self.placed.get(&id).copied() else { return Ok(()) };
-        let rect = self.animated.rect_for(id, rect);
-        let Some(object) = self.registry.get(id) else { return Ok(()) };
-        let density = self.density;
-        let (left, top) = (to_px(rect.x, density), to_px(rect.y, density));
-        let (right, bottom) = (
-            to_px(rect.x.saturating_add(rect.width), density),
-            to_px(rect.y.saturating_add(rect.height), density),
-        );
-        controls::place(object, left, top, (right - left).max(0), (bottom - top).max(0))
+        let (Some(object), Some(node)) = (self.registry.get(id), self.snapshot.get(id)) else {
+            return Ok(());
+        };
+        self.place_view(object, node, self.animated.rect_for(id, rect))
     }
 
     /// Realizes a node's opacity: its own, or whatever animates it.

@@ -373,9 +373,14 @@
 //! - **`LayoutResult::content_sizes` and `scroll_ranges`** hold a
 //!   [`ContentSize`] (`u64`), not a `Size`. An offset is a [`ScrollOffset`]
 //!   (`u64`), not a [`Point`]: `ScrollOffset::within` keeps it in the range.
+//! - **An offset counts from the content's start**, which is the right edge
+//!   from right to left. `LayoutResult::physical_rects` reflects a child
+//!   within its container's own width, and no longer within its content's: a
+//!   host that places them moves them by `ScrollOffset::physical_shift`,
+//!   turns a wheel or a drag into an offset by `ScrollOffset::dragged_by`,
+//!   and adds `LayoutResult::host_inset` where a view of its own scrolls.
 //! - **A long virtual list's children count from an origin** near the ones
-//!   realized: [`LayoutResult::origin`], or `physical_origin` for a host
-//!   that places `physical_rects`. Draw a container's children moved by
+//!   realized: [`LayoutResult::origin`]. Draw a container's children moved by
 //!   `offset.shift(origin)`, which is minus the offset wherever the origin
 //!   is zero: everywhere but in a virtual list past two million pixels. A
 //!   host whose own view scrolls sizes its content by

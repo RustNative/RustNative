@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use rustnative_core::{ContentSize, Point, Rect, ScrollOffset};
+use rustnative_core::{ContentSize, LayoutDirection, Point, Rect, ScrollOffset};
 
 mod imp {
     use super::{Cell, HashMap, Point, Rect, RefCell, glib};
@@ -41,8 +41,9 @@ mod imp {
         /// content of a scroll container.
         pub(super) content_size: Cell<Option<(i32, i32)>>,
         /// How far from its rectangle each child is allocated: how far an
-        /// [`RnList`](super::RnList) is scrolled, and zero in any other
-        /// container.
+        /// [`RnList`](super::RnList) is scrolled, how far right the content
+        /// of another container that scrolls starts from right to left
+        /// (`LayoutResult::host_inset`), and zero anywhere else.
         pub(super) shift: Cell<Point>,
         /// Told the new size when an allocation changes it (a window's
         /// root, whose size is the window's).
@@ -291,6 +292,14 @@ impl RnLayout {
         }
     }
 
+    /// Allocates every child `right` of its rectangle.
+    pub(crate) fn set_inset(&self, right: i32) {
+        let shift = Point::new(right, 0);
+        if self.imp().shift.replace(shift) != shift {
+            self.queue_allocate();
+        }
+    }
+
     /// Lists `elements` as this container's first accessible children.
     pub(crate) fn set_virtual_children(
         &self,
@@ -349,7 +358,7 @@ mod list_imp {
     use gtk::prelude::*;
     use gtk::subclass::prelude::*;
 
-    use super::{ContentSize, ScrollOffset, pixels};
+    use super::{ContentSize, LayoutDirection, ScrollOffset, pixels};
 
     /// Something watched, and the handler that watches it.
     type Watched<T> = RefCell<Option<(T, glib::SignalHandlerId)>>;
@@ -390,13 +399,13 @@ mod list_imp {
         }
 
         /// Tells `slot`'s adjustment how much of `total` a viewport of
-        /// `length` shows; returns how far it is scrolled.
+        /// `length` shows; returns how far it is scrolled from the start.
         fn configure(
             &self,
             slot: &Watched<gtk::Adjustment>,
             total: u64,
             length: i32,
-            sideways: bool,
+            from_end: bool,
         ) -> u64 {
             // Cloned, not borrowed: configuring it calls whoever watches it.
             let adjustment = slot.borrow().as_ref().map(|(adjustment, _)| adjustment.clone());
@@ -404,14 +413,14 @@ mod list_imp {
             let page = f64::from(length);
             let upper = pixels(total).max(page);
             let mut value = adjustment.value();
-            if sideways && self.obj().direction() == gtk::TextDirection::Rtl {
+            if from_end {
                 // As `GtkViewport`: it stays as far from its right end.
-                let from_end = adjustment.upper() - (value + adjustment.page_size());
-                value = upper - from_end - page;
+                let past = adjustment.upper() - (value + adjustment.page_size());
+                value = upper - past - page;
             }
             let value = value.clamp(0.0, upper - page);
             adjustment.configure(value, 0.0, upper, page * 0.1, page * 0.9, page);
-            super::offset_of(&adjustment)
+            super::offset_of(&adjustment, from_end)
         }
 
         /// Scrolls to what has the focus, as a `GtkViewport` does.
@@ -571,6 +580,24 @@ mod list_imp {
             );
         }
 
+        // Read the other way, it stays as far from its start.
+        fn direction_changed(&self, previous: gtk::TextDirection) {
+            crate::gtk::backend::guarded(
+                "RnList::direction_changed",
+                crate::gtk::registry::window_of(&*self.obj()),
+                || (),
+                || {
+                    self.parent_direction_changed(previous);
+                    let adjustment =
+                        self.horizontal.borrow().as_ref().map(|(adjustment, _)| adjustment.clone());
+                    if let Some(adjustment) = adjustment {
+                        let end = adjustment.upper() - adjustment.page_size();
+                        adjustment.set_value(end - adjustment.value());
+                    }
+                },
+            );
+        }
+
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             crate::gtk::backend::guarded(
                 "RnList::size_allocate",
@@ -578,13 +605,16 @@ mod list_imp {
                 || (),
                 || {
                     let extent = self.extent.get();
+                    let list = self.obj();
+                    let rtl = super::from_right(&*list);
+                    let direction = if rtl { LayoutDirection::Rtl } else { LayoutDirection::Ltr };
                     let offset = ScrollOffset::new(
-                        self.configure(&self.horizontal, extent.width, width, true),
+                        self.configure(&self.horizontal, extent.width, width, rtl),
                         self.configure(&self.vertical, extent.height, height, false),
                     );
-                    let list = self.obj();
                     let layout: &super::RnLayout = list.upcast_ref();
-                    layout.imp().shift.set(offset.shift(self.origin.get()));
+                    let shift = offset.physical_shift(self.origin.get(), direction);
+                    layout.imp().shift.set(shift);
                     self.parent_size_allocate(width, height, baseline);
                 },
             );
@@ -621,10 +651,17 @@ impl RnList {
         }
         // An offset asked for before the next allocation may lie in what the
         // list just grew by.
-        for (slot, length) in [(&imp.horizontal, extent.width), (&imp.vertical, extent.height)] {
+        for (slot, length, from_end) in [
+            (&imp.horizontal, extent.width, from_right(self)),
+            (&imp.vertical, extent.height, false),
+        ] {
             let adjustment = slot.borrow().as_ref().map(|(adjustment, _)| adjustment.clone());
             if let Some(adjustment) = adjustment {
+                let offset = offset_of(&adjustment, from_end);
                 adjustment.set_upper(adjustment.upper().max(pixels(length)));
+                if from_end {
+                    scroll_to(&adjustment, offset, true);
+                }
             }
         }
         self.queue_allocate();
@@ -640,14 +677,32 @@ pub(crate) fn pixels(length: u64) -> f64 {
     length as f64
 }
 
-/// How far `adjustment` is scrolled, in whole pixels.
+/// Whether the content of `widget` starts at its right edge.
+pub(crate) fn from_right(widget: &impl IsA<gtk::Widget>) -> bool {
+    widget.as_ref().direction() == gtk::TextDirection::Rtl
+}
+
+/// How far `adjustment` is scrolled from the start of what it scrolls, in
+/// whole pixels. GTK counts from the left whichever way a widget reads, so
+/// the start is an adjustment's end where the content starts at the right
+/// (`from_end`).
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "rounded, and held at zero"
 )]
-pub(crate) fn offset_of(adjustment: &gtk::Adjustment) -> u64 {
-    adjustment.value().round().max(0.0) as u64
+pub(crate) fn offset_of(adjustment: &gtk::Adjustment, from_end: bool) -> u64 {
+    let value = adjustment.value();
+    let offset = if from_end { adjustment.upper() - adjustment.page_size() - value } else { value };
+    offset.round().max(0.0) as u64
+}
+
+/// Scrolls `adjustment` to `offset` from the start of what it scrolls: the
+/// other way round from [`offset_of`].
+pub(crate) fn scroll_to(adjustment: &gtk::Adjustment, offset: u64, from_end: bool) {
+    let offset = pixels(offset);
+    let end = adjustment.upper() - adjustment.page_size();
+    adjustment.set_value(if from_end { end - offset } else { offset });
 }
 
 /// A container that is itself a custom control to assistive technology: it

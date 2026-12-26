@@ -1725,12 +1725,17 @@ impl<T: Terminal> Session<T> {
         }
     }
 
+    /// Scrolls `node` to show what is `dx` to the right and `dy` further
+    /// down.
     fn scroll_node(&mut self, window: WindowId, node: NodeId, dx: i32, dy: i32) {
         let Some(model) = self.models.get_mut(&window) else { return };
-        let Some(current) = model.get(node).map(|node| node.scroll) else { return };
+        let Some((current, direction)) = model.get(node).map(|node| (node.scroll, node.direction))
+        else {
+            return;
+        };
         // A viewport change only: no render (`PLAN.md` 2.10); the next
         // frame places the content and reports a virtual list's range.
-        if model.scroll_to(node, current.scrolled_by(dx, dy)) {
+        if model.scroll_to(node, current.dragged_by(Point::new(-dx, -dy), direction)) {
             self.dirty = true;
         }
     }

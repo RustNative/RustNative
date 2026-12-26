@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use crate::command::CommandId;
 use crate::control::{CalendarDate, Control};
 use crate::extents::{Axis, VirtualListStyle};
-use crate::geometry::{ColumnStyle, EdgeInsets, LayoutStyle, Overflow, RowStyle, SizeMode};
+use crate::geometry::{
+    Alignment, ColumnStyle, EdgeInsets, LayoutStyle, Overflow, RowStyle, SizeMode,
+};
 use crate::graphics::{DrawList, ImageData};
 use crate::identity::NodeId;
 use crate::input::Scalar;
@@ -433,7 +435,7 @@ impl Node {
 
     /// Creates a grid: children placed in `grid`'s rows and columns, each
     /// where its [`LayoutStyle::grid`] says, or in the next free cell (see
-    /// [`crate::geometry::GridStyle`]).
+    /// [`crate::layout::GridStyle`]).
     ///
     /// ```
     /// use rustnative_core::{GridPlacement, GridStyle, LayoutStyle, Node, Track};
@@ -1213,7 +1215,7 @@ impl Node {
     ///
     /// The motion is the node's [`AnimatedProperty::Position`] transition if
     /// it declares one, otherwise a short ease; with reduced motion it is
-    /// instant. See [`crate::motion::matched_geometry`].
+    /// instant. See [`crate::animation::matched_geometry`].
     ///
     /// ```
     /// use rustnative_core::Node;
@@ -1642,7 +1644,7 @@ impl Node {
     /// and overflow; does nothing for a leaf.
     pub(crate) fn with_container_fields(
         &mut self,
-        apply: impl FnOnce(&mut EdgeInsets, &mut i32, &mut crate::geometry::Alignment, &mut Overflow),
+        apply: impl FnOnce(&mut EdgeInsets, &mut i32, &mut Alignment, &mut Overflow),
     ) {
         match self {
             Self::Column(node) => {
@@ -1978,7 +1980,7 @@ impl TextInput {
 
 /// A macro-free way to keep [`Column`] and [`Row`] — the two container node
 /// payloads — from drifting apart while still being distinct types (see the
-/// same reasoning on `crate::geometry::ColumnStyle`/`RowStyle`).
+/// same reasoning on `crate::layout::ColumnStyle`/`RowStyle`).
 macro_rules! container_node {
     ($name:ident, $style:ty) => {
         /// A container UI node (see [`Node`]).

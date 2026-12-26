@@ -128,7 +128,9 @@ impl LayoutResult {
     /// far that a coordinate from there would not be exact on every host.
     ///
     /// A container scrolled to `offset` shows its children moved by
-    /// [`offset.shift(origin)`](ScrollOffset::shift). The origin moves as
+    /// [`offset.shift(origin)`](ScrollOffset::shift), or by
+    /// [`offset.physical_shift(origin, direction)`](ScrollOffset::physical_shift)
+    /// where they are at [`Self::physical_rects`]. The origin moves as
     /// other items are realized, and the children's rectangles with it: a
     /// child whose list's origin moved has not itself moved.
     #[must_use]
@@ -136,21 +138,22 @@ impl LayoutResult {
         self.origins.get(&id).copied().unwrap_or_default()
     }
 
-    /// [`Self::origin`] for a host that places
-    /// [`Self::physical_rects`]. A mirrored list counts from the left edge
-    /// of its content, so one that runs sideways keeps its origin there.
+    /// `id`'s effective layout direction, as [`Self::directions`] has it,
+    /// found by walking up from the node.
     #[must_use]
-    pub fn physical_origin(
-        &self,
+    pub fn direction_of(
         snapshot: &TreeSnapshot,
         base: super::LayoutDirection,
         id: NodeId,
-    ) -> ScrollOffset {
-        let origin = self.origin(id);
-        if origin.x != 0 && direction_at(snapshot, base, id).is_rtl() {
-            return ScrollOffset::new(0, origin.y);
+    ) -> super::LayoutDirection {
+        let mut current = snapshot.get(id);
+        while let Some(node) = current {
+            if let Some(own) = node.layout.direction {
+                return own;
+            }
+            current = node.parent.and_then(|parent| snapshot.get(parent));
         }
-        origin
+        base
     }
 
     /// The size of the native view that holds `id`'s children, for a host
@@ -163,6 +166,22 @@ impl LayoutResult {
         let limit = if self.origins.contains_key(&id) { HOST_LENGTH } else { i32::MAX as u64 };
         let length = |total: u64, from: u64| total.saturating_sub(from).min(limit) as u32;
         Size::new(length(content.width, origin.x), length(content.height, origin.y))
+    }
+
+    /// How far right of its [`Self::physical_rect`] a host that scrolls one
+    /// view inside another places each child of the container `id`, laid out
+    /// in `direction`. Right to left, content that is wider than the
+    /// container runs out of it to the left, where such a view shows
+    /// nothing: the view is [`Self::host_size`] wide, and the content starts
+    /// at its right end. Zero from left to right.
+    #[must_use]
+    pub fn host_inset(&self, id: NodeId, direction: super::LayoutDirection) -> i32 {
+        if !direction.is_rtl() {
+            return 0;
+        }
+        let width = i32::try_from(self.host_size(id, self.origin(id)).width).unwrap_or(i32::MAX);
+        let shown = self.rects.get(&id).map_or(0, |rect| rect.width.max(0));
+        width.saturating_sub(shown).max(0)
     }
 
     /// [`Self::physical_rects`] for one node, without visiting the rest of
@@ -179,21 +198,20 @@ impl LayoutResult {
         let Some(parent) = snapshot.get(id).and_then(|node| node.parent) else {
             return Some(rect);
         };
-        if direction_at(snapshot, base, parent).is_rtl() {
+        if Self::direction_of(snapshot, base, parent).is_rtl() {
             return Some(self.mirrored(parent, rect));
         }
         Some(rect)
     }
 
-    /// `rect`, a child of `parent`, reflected within the width of its
-    /// parent's content.
+    /// `rect`, a child of `parent`, reflected within its parent's own width:
+    /// what the parent shows at offset zero is its content's start, so
+    /// content wider than the parent runs out of it at the left. The width
+    /// of the content takes no part, and neither does the origin.
     fn mirrored(&self, parent: NodeId, mut rect: Rect) -> Rect {
         let Some(parent_rect) = self.rects.get(&parent) else { return rect };
-        let content = self.content_sizes.get(&parent).map_or(0, |size| size.width);
-        let width = content.max(parent_rect.size().width.into());
-        // Both are far inside `i64`: offsets stop at 2^53 (`MAX_LENGTH`).
-        let far = self.origin(parent).x as i64 + i64::from(rect.x) + i64::from(rect.width);
-        rect.x = (width as i64 - far)
+        let far = i64::from(rect.x) + i64::from(rect.width);
+        rect.x = (i64::from(parent_rect.width) - far)
             .clamp(i32::MIN.into(), i64::from(i32::MAX - rect.width.max(0)))
             as i32;
         rect
@@ -201,7 +219,8 @@ impl LayoutResult {
 
     /// The rectangles as a host *without* its own mirroring must place
     /// them: every child of a right-to-left container reflected about the
-    /// middle of that container, so start is on the right.
+    /// middle of that container, so start is on the right. Scrolled, they
+    /// move by [`ScrollOffset::physical_shift`].
     ///
     /// [`Self::rects`] are logical — start is always the left edge of the
     /// parent — which is what a host that mirrors for itself (Windows'
@@ -265,22 +284,6 @@ impl LayoutResult {
         }
         physical
     }
-}
-
-/// `id`'s effective layout direction, found by walking up from it.
-fn direction_at(
-    snapshot: &TreeSnapshot,
-    base: super::LayoutDirection,
-    id: NodeId,
-) -> super::LayoutDirection {
-    let mut current = snapshot.get(id);
-    while let Some(node) = current {
-        if let Some(own) = node.layout.direction {
-            return own;
-        }
-        current = node.parent.and_then(|parent| snapshot.get(parent));
-    }
-    base
 }
 
 /// One realized virtual-list item's measured extent along its list's axis.
@@ -1944,6 +1947,35 @@ mod tests {
         let shift = ScrollOffset::new(900_000_000 * 20, 0).shift(output.origin(list));
         assert_eq!(output.rects[&NodeId::from_key("row-900000002")].x + shift.x, 40);
         assert_eq!(output.scroll_ranges[&list].height, 0);
+    }
+
+    // The first item of a mirrored list was at the far left of all of its
+    // content, and past 2^31 pixels nowhere.
+    #[test]
+    fn a_sideways_list_from_right_to_left_is_the_mirror_image_of_one_from_left_to_right() {
+        use crate::layout::LayoutDirection::{Ltr, Rtl};
+        let list = NodeId::from_key("list");
+        for first in [0_usize, 200, 900_000_000] {
+            let snapshot = endless(Axis::Horizontal, first..first + 3);
+            let output = laid_out(&snapshot);
+            let width = output.rects[&list].width;
+            let offset = ScrollOffset::new(first as u64 * 20 + 3, 0);
+            for row in 0..3_i32 {
+                let id = NodeId::from_key(&format!("row-{}", first + row as usize));
+                let at = |direction| {
+                    let rect = output.physical_rect(&snapshot, direction, id).expect("laid out");
+                    rect.x + offset.physical_shift(output.origin(list), direction).x
+                };
+                assert_eq!(at(Ltr), row * 20 - 3);
+                assert_eq!(at(Rtl), width - (row * 20 - 3) - 20, "item {row} from {first}");
+            }
+            // A host's own view: the same place from its left end, which
+            // no child it can show is left of.
+            let inset = output.host_inset(list, Rtl);
+            let view = output.host_size(list, output.origin(list)).width;
+            assert_eq!(i64::from(inset), i64::from(view) - i64::from(width));
+            assert_eq!(output.host_inset(list, Ltr), 0);
+        }
     }
 
     #[test]

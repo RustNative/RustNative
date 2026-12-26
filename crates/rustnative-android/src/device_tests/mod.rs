@@ -165,6 +165,10 @@ const TESTS: &[(&str, Test)] = &[
         "graphics::rows_past_two_to_the_31_dp_are_where_they_are_scrolled_to",
         graphics::rows_past_two_to_the_31_dp_are_where_they_are_scrolled_to,
     ),
+    (
+        "graphics::a_sideways_list_from_right_to_left_starts_at_the_right",
+        graphics::a_sideways_list_from_right_to_left_starts_at_the_right,
+    ),
     ("graphics::a_canvas_draws_its_list", graphics::a_canvas_draws_its_list),
     (
         "graphics::a_native_surface_is_a_live_window_the_size_of_its_node",

@@ -8,8 +8,13 @@
 //! ([`LayoutResult::origin`](crate::LayoutResult::origin)), and the only way
 //! from an offset to a coordinate is [`ScrollOffset::shift`], which asks for
 //! that origin. An offset subtracted from a rectangle does not compile.
+//!
+//! An offset counts from the content's *start* on every host: the right edge
+//! of a right-to-left container. A host that mirrors nothing itself turns it
+//! into a movement on the screen, and back, by
+//! [`ScrollOffset::physical_shift`] and [`ScrollOffset::dragged_by`] alone.
 
-use super::{Point, Size};
+use super::{LayoutDirection, Point, Size};
 
 /// How finely a virtual list's origin moves, in logical pixels.
 ///
@@ -68,7 +73,8 @@ fn difference(from: u64, to: u64, least: i32) -> i32 {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ScrollOffset {
-    /// From the content's left edge.
+    /// From the content's start edge: the left one, or the right one of a
+    /// right-to-left container.
     pub x: u64,
     /// From the content's top.
     pub y: u64,
@@ -81,7 +87,8 @@ impl ScrollOffset {
         Self { x, y }
     }
 
-    /// This offset moved by a wheel, a key, or a drag, never past the start.
+    /// This offset moved `dx` and `dy` further into the content, never past
+    /// the start.
     #[must_use]
     pub fn scrolled_by(self, dx: i32, dy: i32) -> Self {
         Self::new(
@@ -105,6 +112,35 @@ impl ScrollOffset {
     pub fn shift(self, origin: Self) -> Point {
         let shift = |offset, origin| difference(offset, origin, -i32::MAX);
         Point::new(shift(self.x, origin.x), shift(self.y, origin.y))
+    }
+
+    /// [`Self::shift`] for a host that places
+    /// [`LayoutResult::physical_rects`](crate::LayoutResult::physical_rects):
+    /// how far the children of a container laid out in `direction` move on
+    /// the screen. A right-to-left container's move right as it scrolls.
+    ///
+    /// ```
+    /// use rustnative_core::{LayoutDirection, Point, ScrollOffset};
+    ///
+    /// let (start, offset) = (ScrollOffset::default(), ScrollOffset::new(30, 40));
+    /// assert_eq!(offset.physical_shift(start, LayoutDirection::Ltr), Point::new(-30, -40));
+    /// assert_eq!(offset.physical_shift(start, LayoutDirection::Rtl), Point::new(30, -40));
+    /// ```
+    #[must_use]
+    pub fn physical_shift(self, origin: Self, direction: LayoutDirection) -> Point {
+        let shift = self.shift(origin);
+        // Never `i32::MIN`: `shift` stops one short of it.
+        Point::new(if direction.is_rtl() { -shift.x } else { shift.x }, shift.y)
+    }
+
+    /// The offset that a container laid out in `direction` has once its
+    /// content moved by `by` on the screen, never past the start: the other
+    /// way round from [`Self::physical_shift`]. A wheel turned to the right
+    /// moves the content left, whichever way it reads.
+    #[must_use]
+    pub fn dragged_by(self, by: Point, direction: LayoutDirection) -> Self {
+        let further = if direction.is_rtl() { by.x } else { by.x.saturating_neg() };
+        self.scrolled_by(further, by.y.saturating_neg())
     }
 }
 
@@ -152,6 +188,27 @@ mod tests {
         assert_eq!(far.shift(ScrollOffset::default()), Point::new(-i32::MAX, 0));
         assert_eq!(ScrollOffset::default().shift(far), Point::new(FAR, 0));
         assert_eq!((place_from(0, MAX_LENGTH), place_from(MAX_LENGTH, 0)), (FAR, -FAR));
+    }
+
+    #[test]
+    fn an_offset_and_the_movement_it_shows_as_agree_in_both_directions() {
+        let origin = ScrollOffset::new(5_000_000_000, 7);
+        for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+            for offset in
+                [origin, ScrollOffset::new(5_000_000_300, 9), ScrollOffset::new(4_999_999_990, 0)]
+            {
+                let shift = offset.physical_shift(origin, direction);
+                assert_eq!(origin.dragged_by(shift, direction), offset, "{direction:?}");
+            }
+        }
+        let further = ScrollOffset::new(origin.x + 300, 7);
+        assert_eq!(further.physical_shift(origin, LayoutDirection::Ltr), Point::new(-300, 0));
+        assert_eq!(further.physical_shift(origin, LayoutDirection::Rtl), Point::new(300, 0));
+        let far = ScrollOffset::new(MAX_LENGTH, 0);
+        let start = ScrollOffset::default();
+        assert_eq!(far.physical_shift(start, LayoutDirection::Rtl), Point::new(i32::MAX, 0));
+        let start = start.dragged_by(Point::new(i32::MIN, i32::MAX), LayoutDirection::Rtl);
+        assert_eq!(start, ScrollOffset::default(), "never past the start");
     }
 
     #[test]

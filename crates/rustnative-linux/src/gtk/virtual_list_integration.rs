@@ -13,8 +13,9 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use rustnative_core::{
-    Application, ColumnStyle, Component, ComponentContext, Event, ItemExtent, LayoutStyle, Node,
-    NodeId, Size, SizeMode, VirtualListStyle, VirtualRange, Window, WindowId,
+    Application, Axis, ColumnStyle, Component, ComponentContext, Event, ItemExtent,
+    LayoutDirection, LayoutStyle, Node, NodeId, Overflow, RowStyle, Size, SizeMode,
+    VirtualListStyle, VirtualRange, Window, WindowId,
 };
 
 use super::testing::{Harness, on_gtk};
@@ -228,6 +229,113 @@ fn rows_past_two_to_the_31_pixels_are_where_they_are_scrolled_to() {
             }
         }
         assert_eq!(fixture.last_range().last_exclusive, 200_000_000, "the end is reached");
+    });
+}
+
+/// From right to left: a list that runs sideways, of items 50 wide, and
+/// under it a row that scrolls, twice as wide as it shows.
+struct Sideways {
+    range: VirtualRange,
+    count: usize,
+}
+
+impl Component for Sideways {
+    type Props = usize;
+    type Message = ();
+    fn new(count: usize) -> Self {
+        Self { range: VirtualRange::EMPTY, count }
+    }
+    fn props(&self) -> &usize {
+        &self.count
+    }
+    fn set_props(&mut self, count: usize) {
+        self.count = count;
+    }
+    fn view(&self) -> Node {
+        let side = LayoutStyle::new().width(SizeMode::Fixed(400)).height(SizeMode::Fixed(40));
+        let item = LayoutStyle::new().width(SizeMode::Fixed(50)).height(SizeMode::Fixed(20));
+        let block =
+            |key: String, layout| Node::column_with_layout(key, [], layout, ColumnStyle::new());
+        let items = self
+            .range
+            .indices()
+            .map(|index| block(format!("item-{index}"), item).with_item_index(index));
+        let style = VirtualListStyle::new(self.count, ItemExtent::Fixed(50))
+            .axis(Axis::Horizontal)
+            .overscan(2);
+        let wide = LayoutStyle::new().width(SizeMode::Fixed(400)).height(SizeMode::Fixed(20));
+        let padding = rustnative_core::EdgeInsets::all(0);
+        Node::column_with_layout(
+            "root",
+            [
+                Node::virtual_list_with_layout("list", style, side, items),
+                Node::row_with_layout(
+                    "row",
+                    [block("start".into(), wide), block("end".into(), wide)],
+                    side,
+                    RowStyle::new().padding(padding).gap(0).overflow(Overflow::Scroll),
+                ),
+            ],
+            LayoutStyle::new().direction(LayoutDirection::Rtl),
+            ColumnStyle::new(),
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::VisibleRangeChanged { range, .. } = event {
+            self.range = range;
+        }
+    }
+}
+
+// At offset zero a mirrored list showed its far end, and had realized its
+// first items.
+#[test]
+fn a_sideways_list_from_right_to_left_starts_at_the_right_and_scrolls_to_the_left() {
+    on_gtk(|| {
+        let window = Window::new("sideways", Size::new(500, 200));
+        let mut application = Application::new(Sideways::new(100_000_000), window);
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let scrolled = harness.expect_as::<gtk::ScrolledWindow>("list");
+        let adjustment = scrolled.hadjustment();
+        super::testing::wait_frames(&scrolled, 2);
+        harness.pump();
+        let end = 5_000_000_000.0 - 400.0;
+        // GTK's own numbers: the start is at the right end.
+        assert!((adjustment.value() - end).abs() < f64::EPSILON, "{}", adjustment.value());
+        for offset in [0.0, 10_000.0, 3_000_000_000.0, end] {
+            adjustment.set_value(end - offset);
+            harness.pump();
+            super::testing::wait_frames(&scrolled, 2);
+            harness.pump();
+            let mut shown = 0;
+            for (index, widget) in rows(&harness) {
+                let index = f64::from(u32::try_from(index).expect("in range"));
+                let expected = 400.0 - (index * 50.0 - offset) - 50.0;
+                let x = f64::from(widget.compute_bounds(&scrolled).expect("placed").x());
+                assert!((x - expected).abs() < 0.01, "item {index} is at {x}, not {expected}");
+                shown += i32::from((0.0..=350.0).contains(&expected));
+            }
+            assert_eq!(shown, 8, "a viewport full of items at {offset}");
+        }
+    });
+}
+
+#[test]
+fn a_row_from_right_to_left_that_scrolls_starts_at_its_right_edge() {
+    on_gtk(|| {
+        let window = Window::new("sideways", Size::new(500, 200));
+        let mut application = Application::new(Sideways::new(10), window);
+        // SAFETY: as above.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let row = harness.expect_as::<gtk::ScrolledWindow>("row");
+        super::testing::wait_frames(&row, 2);
+        let x = |key: &str| {
+            let widget = harness.expect_as::<gtk::Widget>(key);
+            widget.compute_bounds(&row).expect("placed").x()
+        };
+        assert!((x("start") - 0.0).abs() < 0.01, "the first child is shown: {}", x("start"));
+        assert!((x("end") + 400.0).abs() < 0.01, "the second is left of it: {}", x("end"));
     });
 }
 

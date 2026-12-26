@@ -10,9 +10,9 @@ use std::fmt::Write as _;
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibilityTree, AnimatedProperty, AnimatedValue,
-    ContentSize, FocusPlace, LayoutCache, LayoutEngine, Node, NodeId, NodeKind, Overflow, Point,
-    Rect, ResolvedStyle, ScrollOffset, Size, Tabs, Theme, TreeDiff, TreeNode, TreeOp, TreeSnapshot,
-    VirtualLists, VirtualRange,
+    ContentSize, FocusPlace, LayoutCache, LayoutDirection, LayoutEngine, Node, NodeId, NodeKind,
+    Overflow, Point, Rect, ResolvedStyle, ScrollOffset, Size, Tabs, Theme, TreeDiff, TreeNode,
+    TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
 };
 
 use crate::animation::Change;
@@ -63,7 +63,10 @@ pub struct RealizedNode {
     pub tabs: Option<Tabs>,
     /// Its control and state, for a native control (Milestone 48).
     pub control: Option<rustnative_core::Control>,
-    /// Its scroll offset, for a scrolling container.
+    /// Its layout direction: its own, or its parent's, or the window's.
+    pub direction: LayoutDirection,
+    /// Its scroll offset, for a scrolling container: from its content's
+    /// start, which is the right edge from right to left.
     pub scroll: ScrollOffset,
     /// How far it can scroll on each axis, for a scrolling container.
     pub scroll_range: ContentSize,
@@ -358,7 +361,7 @@ impl HeadlessTree {
         let (parent_origin, parent_visible, parent_hidden) = parent.map_or(
             (Point::new(0, 0), Rect::new(0, 0, i32::MAX, i32::MAX), false),
             |parent: &RealizedNode| {
-                let shift = parent.scroll.shift(parent.origin);
+                let shift = parent.scroll.physical_shift(parent.origin, parent.direction);
                 (
                     Point::new(
                         parent.window_rect.x.saturating_add(shift.x),
@@ -385,7 +388,11 @@ impl HeadlessTree {
             _ => visible_rect,
         };
         let scroll_range = layout.scroll_ranges.get(&id).copied().unwrap_or_default();
-        let origin = layout.physical_origin(&self.snapshot, direction, id);
+        let origin = layout.origin(id);
+        let own_direction = node
+            .layout
+            .direction
+            .unwrap_or_else(|| parent.map_or(direction, |parent| parent.direction));
         // The clamped offset is what the viewport now holds, so it is kept:
         // content that grows back does not restore the offset it could no
         // longer show (U38 fix round 1, review M7).
@@ -425,18 +432,20 @@ impl HeadlessTree {
             opacity: node.opacity.get(),
             tabs: node.tabs.clone(),
             control: node.control.clone(),
+            direction: own_direction,
             scroll,
             scroll_range,
             origin,
             item_index: node.item_index,
         };
         let inherited = |node: &RealizedNode| {
-            (node.window_rect, node.visible_rect, node.hidden, node.scroll, node.origin)
+            let shown = (node.window_rect, node.visible_rect, node.hidden);
+            (shown, node.scroll, node.origin, node.direction)
         };
         let old = self.nodes.get(&id);
         let changed = old.is_none_or(|old| inherited(old) != inherited(&realized));
         if let Some(old) = old.filter(|old| old.origin != origin) {
-            let by = origin.shift(old.origin);
+            let by = origin.physical_shift(old.origin, own_direction);
             self.rebased.extend(realized.children.iter().map(|child| (*child, by)));
         }
         if let (Some(old), false) = (old, node.transitions.is_empty()) {

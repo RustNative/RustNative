@@ -3228,7 +3228,8 @@ tests this pass added) remain future work.
  Split into ~20 focused modules matching the audit's
 own suggested map: `identity`, `event`, `node`, `component/{context,
 effects,error,tree}`, `reconcile/{snapshot,diff}`,
-`layout/{geometry,constraints,measure,engine}`, `style/theme`,
+`layout/{measure,engine}`, `geometry/constraints` (in `layout` until
+U36c), `style/theme`,
 `scheduler/{mod,executor}`, `services/{mod,memory}`, `capability`, `menu`,
 `window`, `application`, `platform`. The public API is re-exported flat
 from the crate root exactly as before (`rustnative_core::NodeId`,
@@ -3245,7 +3246,7 @@ syntax the public fields used to allow). `TreeNode` and the plain
 geometry/color value types (`Rect`, `Point`, `Size`, `Color`,
 `Typography`, ...) deliberately kept public fields: they have no
 invariant a getter would protect and are read broadly by any backend by
-design — see `crate::reconcile::snapshot`'s and `crate::layout::geometry`'s
+design — see `crate::reconcile::snapshot`'s and `crate::geometry`'s
 module docs for the reasoning.
 
 **Other P2s closed:** removed the unused, never-adopted `ServiceFuture`

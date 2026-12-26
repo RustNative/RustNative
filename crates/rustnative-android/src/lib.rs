@@ -15,7 +15,7 @@
 //! - `jni_host`: the JNI boundary — the one module that names `jni::`.
 //! - `entry`: where Android starts the application (`export_main!`).
 //! - `backend`, `registry`: the work queue and every window's state.
-//! - `rendering`, `measure`, `styling`, `units`: realization.
+//! - `rendering`, `scroll_view`, `measure`, `styling`, `units`: realization.
 //! - `input`, `accessibility`, `animation`, `lifecycle`, `environment`,
 //!   `host_traits`, `menus`, `intents`, `surfaces`, `services`: the rest.
 //!
@@ -185,6 +185,8 @@ mod registry;
 mod rendering;
 #[cfg(any(test, all(target_os = "android", feature = "device-tests")))]
 mod restore;
+#[cfg(any(target_os = "android", test))]
+mod scroll_view;
 mod services;
 #[cfg(target_os = "android")]
 mod surfaces;

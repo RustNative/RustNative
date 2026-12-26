@@ -85,7 +85,8 @@ pub struct RealizedNode {
     pub overflow: Option<Overflow>,
     /// A container's padding.
     pub padding: Option<EdgeInsets>,
-    /// Its scroll offset.
+    /// Its scroll offset, from its content's start: the right edge, right
+    /// to left.
     pub scroll: ScrollOffset,
     /// How far it scrolls.
     pub scroll_range: ContentSize,
@@ -263,7 +264,7 @@ impl Place {
     ) -> Self {
         let (origin, inherited_clip) =
             parent.map_or((Point::new(0, 0), Rect::new(0, 0, i32::MAX, i32::MAX)), |parent| {
-                let shift = parent.scroll.shift(parent.origin);
+                let shift = parent.scroll.physical_shift(parent.origin, parent.direction);
                 (
                     Point::new(
                         parent.window_rect.x.saturating_add(shift.x),
@@ -611,7 +612,7 @@ impl TuiModel {
             .map(|style| style.padding)
             .or(node.row_style.map(|style| style.padding));
         let scroll_range = layout.scroll_ranges.get(&id).copied().unwrap_or_default();
-        let origin = layout.physical_origin(snapshot, direction, id);
+        let origin = layout.origin(id);
         // The cells layout kept clear at the end edge
         // (`TuiMeasurer::scroll_gutter`).
         let bar = if node.keeps_scroll_gutter(scroll_range) {
@@ -981,7 +982,8 @@ impl TuiModel {
     }
 
     /// The nearest node from `id` up that scrolls (vertically when
-    /// `vertical`), and can still move in direction `sign`.
+    /// `vertical`), and can still move in direction `sign`: down or to the
+    /// right when it is positive.
     #[must_use]
     pub fn scroller(&self, id: NodeId, vertical: bool, sign: i32) -> Option<NodeId> {
         self.ancestry(id).into_iter().find(|candidate| {
@@ -991,6 +993,8 @@ impl TuiModel {
                 } else {
                     (node.scroll.x, node.scroll_range.width)
                 };
+                // Its content's end is at its left, right to left.
+                let sign = if !vertical && node.direction.is_rtl() { -sign } else { sign };
                 range > 0 && ((sign > 0 && offset < range) || (sign < 0 && offset > 0))
             })
         })
@@ -1048,20 +1052,21 @@ impl TuiModel {
         };
         for ancestor in self.ancestry(id).into_iter().skip(1) {
             let Some(node) = self.nodes.get(&ancestor) else { continue };
-            let (viewport, before, visible) =
-                (node.viewport, node.scroll, node.overflow == Some(Overflow::Visible));
+            let (viewport, before, direction) = (node.viewport, node.scroll, node.direction);
+            let visible = node.overflow == Some(Overflow::Visible);
             if node.scroll_range != ContentSize::default() {
-                let offset = before.scrolled_by(
-                    toward(target.x, target.width, viewport.x, viewport.width),
-                    toward(target.y, target.height, viewport.y, viewport.height),
+                let by = Point::new(
+                    -toward(target.x, target.width, viewport.x, viewport.width),
+                    -toward(target.y, target.height, viewport.y, viewport.height),
                 );
+                let offset = before.dragged_by(by, direction);
                 moved |= self.scroll_to(ancestor, offset);
                 // The target moved with the content: by what the container
                 // did scroll, not by what was asked.
                 let after = self.nodes.get(&ancestor).map_or(before, |node| node.scroll);
-                let scrolled = before.shift(after);
-                target.x -= scrolled.x;
-                target.y -= scrolled.y;
+                let went = after.physical_shift(before, direction);
+                target.x += went.x;
+                target.y += went.y;
             }
             // Further out, only what this container shows of it can show.
             if !visible {
@@ -1210,6 +1215,56 @@ mod tests {
         let last = model.get(NodeId::from_key("row-499999992")).expect("still realized");
         assert_eq!(last.cells.y, 3);
         assert_eq!(model.scroller(list, true, 1), Some(list), "it can go back down");
+    }
+
+    // A mirrored list showed the far end of itself at offset zero, with
+    // none of the items it realized there.
+    #[test]
+    fn a_sideways_list_from_right_to_left_starts_at_the_right_and_scrolls_to_the_left() {
+        use rustnative_core::{LayoutStyle, SizeMode};
+        let mapping = GridMapping::new(8, 16);
+        let show = |model: &mut TuiModel, range: VirtualRange| {
+            let side = LayoutStyle::new().width(SizeMode::Fixed(16)).height(SizeMode::Fixed(16));
+            let items = range.indices().map(|index| {
+                Node::label_with_layout(format!("item-{index}"), "it", side).with_item_index(index)
+            });
+            let style = VirtualListStyle::new(500_000_000, rustnative_core::ItemExtent::Fixed(16))
+                .axis(rustnative_core::Axis::Horizontal);
+            let (theme, size) = (Theme::default(), Size::new(160, 16));
+            let measurer = TuiMeasurer::new(mapping, Width::default());
+            let (rtl, none) = (LayoutDirection::Rtl, EdgeInsets::default());
+            let view = Node::virtual_list("list", style, items);
+            model.realize(&view, &theme, size, &measurer, mapping, rtl, none).expect("realized");
+            model.range_changes()
+        };
+        let mut model = TuiModel::default();
+        let list = NodeId::from_key("list");
+        show(&mut model, VirtualRange { first: 0, last_exclusive: 10 });
+        assert_eq!(model.scroller(list, false, 1), None, "nothing is right of the start");
+        assert_eq!(model.scroller(list, false, -1), Some(list));
+        for first in [0, 7, 300_000_000] {
+            model.scroll_to(list, ScrollOffset::new(first * 16, 0));
+            let range = VirtualRange {
+                first: usize::try_from(first).expect("in range"),
+                last_exclusive: usize::try_from(first).expect("in range") + 10,
+            };
+            show(&mut model, range);
+            for place in 0..10 {
+                let id = NodeId::from_key(&format!("item-{}", first + place));
+                let cells = model.get(id).expect("an item in view is realized").cells;
+                let expected = 18 - 2 * i32::try_from(place).expect("small");
+                assert_eq!((cells.x, cells.width), (expected, 2), "item {first}+{place}");
+            }
+        }
+        // Two items further, the item now past the right edge is brought
+        // back by moving the content left, which is toward the start.
+        let before = model.get(list).expect("the list").scroll;
+        assert!(model.scroll_to(list, before.scrolled_by(32, 0)));
+        let hidden = NodeId::from_key("item-300000000");
+        assert_eq!(model.get(hidden).expect("still realized").cells.x, 22);
+        assert!(model.reveal(hidden));
+        assert_eq!(model.get(list).expect("the list").scroll, before);
+        assert_eq!(model.get(hidden).expect("still realized").cells.x, 18);
     }
 
     // L5-F16: Tab after the focused node went away continues from where it

@@ -1,7 +1,7 @@
 //! An immutable, indexed snapshot of one rendered [`crate::Node`] tree.
 //!
 //! [`TreeSnapshot`] is what [`super::diff::TreeDiff`] compares two of, and
-//! what [`crate::geometry::LayoutEngine`] and a platform backend read
+//! what [`crate::layout::LayoutEngine`] and a platform backend read
 //! structure from. It pre-computes a children index and a depth index at
 //! construction time specifically so that later operations —
 //! `children_of`, `ordered_nodes`, depth lookups during diffing — are O(1)/

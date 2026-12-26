@@ -758,11 +758,22 @@ impl HeadlessApp {
     ///
     /// The query failed, or the node does not scroll.
     pub fn scroll(&mut self, query: &Query, dy: i32) -> Result<(), QueryError> {
+        self.scroll_by(query, 0, dy)
+    }
+
+    /// [`Self::scroll`] on both axes: `dx` logical pixels further from the
+    /// content's start edge, which is the right one from right to left, and
+    /// `dy` further down.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::scroll`].
+    pub fn scroll_by(&mut self, query: &Query, dx: i32, dy: i32) -> Result<(), QueryError> {
         let node = self.find(query)?.clone();
         if node.scroll_range == ContentSize::default() && self.virtual_style(node.id).is_none() {
             return Err(not_interactable(&node, "it does not scroll"));
         }
-        let offset = node.scroll.scrolled_by(0, dy);
+        let offset = node.scroll.scrolled_by(dx, dy);
         if let Some(tree) = self.trees.get_mut(&self.window) {
             tree.scroll_to(node.id, offset);
         }

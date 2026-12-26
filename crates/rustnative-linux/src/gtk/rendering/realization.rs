@@ -25,16 +25,16 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
-    AnimatedOverrides, ContentSize, LayoutCache, LayoutDirection, LayoutEngine, NodeId, NodeKind,
-    Point, Rect, ScrollOffset, Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists,
-    VirtualRange,
+    AnimatedOverrides, ContentSize, LayoutCache, LayoutDirection, LayoutEngine, LayoutResult,
+    NodeId, NodeKind, Point, Rect, ScrollOffset, Size, Theme, TreeNode, TreeOp, TreeSnapshot,
+    VirtualLists, VirtualRange,
 };
 
 use super::controls;
 use super::styling::StyleSheet;
 use super::{NativeRegistry, unparent};
 use crate::Error;
-use crate::gtk::layout_widget::{RnLayout, RnList, offset_of, pixels};
+use crate::gtk::layout_widget::{RnLayout, RnList, from_right, offset_of, scroll_to};
 use crate::gtk::measure::{GtkMeasurer, Prototypes};
 use crate::mappers::MappedProperty;
 
@@ -73,7 +73,7 @@ pub(crate) struct Renderer {
     /// The last layout's content sizes (for the inspector and scrolling).
     content_sizes: HashMap<NodeId, ContentSize>,
     /// Where each virtual list's items are placed from
-    /// (`LayoutResult::physical_origin`).
+    /// (`LayoutResult::origin`).
     origins: HashMap<NodeId, ScrollOffset>,
     engine: LayoutEngine,
     /// What layout keeps between passes (L3-F30).
@@ -636,12 +636,14 @@ impl Renderer {
         } else {
             changed.iter().copied().collect()
         };
-        if !everything && self.direction.is_rtl() {
+        if !everything {
             // Mirrored, a child's place depends on its parent's width, so
             // the children of a node laid out again are placed again too.
+            let (snapshot, base) = (&self.snapshot, self.direction);
             let children = changed
                 .iter()
-                .flat_map(|id| self.snapshot.children_of(*id).map(|child| child.id))
+                .filter(|id| LayoutResult::direction_of(snapshot, base, **id).is_rtl())
+                .flat_map(|id| snapshot.children_of(*id).map(|child| child.id))
                 .collect::<Vec<_>>();
             ids.extend(children);
             ids.sort_unstable();
@@ -670,11 +672,12 @@ impl Renderer {
             .collect();
         let mut rebased = HashMap::new();
         for id in &ids {
-            let origin = output.physical_origin(&self.snapshot, self.direction, *id);
+            let origin = output.origin(*id);
             let before = self.origins.get(id).copied().unwrap_or_default();
             if before != origin {
                 self.origins.insert(*id, origin);
-                rebased.insert(*id, origin.shift(before));
+                let direction = LayoutResult::direction_of(&self.snapshot, self.direction, *id);
+                rebased.insert(*id, origin.physical_shift(before, direction));
             }
         }
         // Layout is where a node's position and size change, so it is where
@@ -685,13 +688,19 @@ impl Renderer {
             let Some(object) = self.registry.get(node.id) else { continue };
             // The layout engine mirrors where widgets go; GTK mirrors what
             // is drawn inside each one (text alignment, a check box's side).
-            let direction = if direction_of(&self.snapshot, node.id, self.direction).is_rtl() {
-                gtk::TextDirection::Rtl
-            } else {
-                gtk::TextDirection::Ltr
-            };
-            if object.widget.direction() != direction {
-                object.widget.set_direction(direction);
+            let direction = LayoutResult::direction_of(&self.snapshot, self.direction, node.id);
+            let text =
+                if direction.is_rtl() { gtk::TextDirection::Rtl } else { gtk::TextDirection::Ltr };
+            // GTK hands a direction on to no child: what scrolls the content
+            // is told too, for it decides at which end the content starts.
+            let content =
+                object.content.clone().map(gtk::glib::object::Cast::upcast::<gtk::Widget>);
+            let inside = std::iter::successors(content, gtk::Widget::parent)
+                .take_while(|inside| *inside != object.widget);
+            for widget in inside.chain([object.widget.clone()]) {
+                if widget.direction() != text {
+                    widget.set_direction(text);
+                }
             }
             let Some(rect) = physical.get(&node.id).copied() else { continue };
             let container = self.content_of(node.parent, window_root);
@@ -705,6 +714,7 @@ impl Renderer {
                     list.set_extent(content_size, origin);
                     continue;
                 }
+                content.set_inset(self.layout_cache.result().host_inset(node.id, direction));
                 content.set_content_size(Some((
                     i32::try_from(content_size.width).unwrap_or(i32::MAX).max(rect.width),
                     i32::try_from(content_size.height).unwrap_or(i32::MAX).max(rect.height),
@@ -747,8 +757,8 @@ impl Renderer {
             let Some(scrolled) = self.scrolled(id) else { continue };
             // The adjustments already reach as far as the list does now
             // (`RnList::set_extent`).
-            scrolled.hadjustment().set_value(pixels(offset.x));
-            scrolled.vadjustment().set_value(pixels(offset.y));
+            scroll_to(&scrolled.hadjustment(), offset.x, from_right(&scrolled));
+            scroll_to(&scrolled.vadjustment(), offset.y, false);
         }
     }
 
@@ -824,18 +834,8 @@ fn scroll_offset(registry: &super::NativeRegistry, id: NodeId) -> ScrollOffset {
     else {
         return ScrollOffset::default();
     };
-    ScrollOffset::new(offset_of(&scrolled.hadjustment()), offset_of(&scrolled.vadjustment()))
-}
-
-/// The direction `id` lays out in: its own, else its nearest ancestor's,
-/// else `base` — found by walking up, not by projecting the whole tree.
-fn direction_of(snapshot: &TreeSnapshot, id: NodeId, base: LayoutDirection) -> LayoutDirection {
-    let mut current = snapshot.get(id);
-    while let Some(node) = current {
-        if let Some(own) = node.layout.direction {
-            return own;
-        }
-        current = node.parent.and_then(|parent| snapshot.get(parent));
-    }
-    base
+    ScrollOffset::new(
+        offset_of(&scrolled.hadjustment(), from_right(&scrolled)),
+        offset_of(&scrolled.vadjustment(), false),
+    )
 }

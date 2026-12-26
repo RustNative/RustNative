@@ -42,7 +42,10 @@
 //! `RealizedNode::scroll` is a [`rustnative_core::ScrollOffset`] and
 //! `scroll_range` a [`rustnative_core::ContentSize`], both `u64`; the new
 //! field `origin` is where a long virtual list's items' `rect`s count from.
-//! `window_rect` is where a node shows, as before.
+//! `window_rect` is where a node shows, as before. An offset counts from the
+//! content's start, which is the right edge from right to left, and
+//! [`HeadlessApp::scroll_by`] scrolls sideways too. `RealizedNode` has
+//! another new field, `direction`.
 //!
 //! # Migration (layer-solidity U36)
 //!

@@ -371,14 +371,16 @@ final class RnViews {
      * sized and placed anew, to go on showing what it shows. The content is
      * laid out here: scrolling stops at the size it was last laid out at,
      * and a frame drawn in between would show neither place. A fling goes
-     * by where it began, so it ends.
+     * by where it began, so it ends. The scroll view is laid out with its
+     * content, where it was just placed: it scrolls no further than its size
+     * lets it, and from right to left the start is as far as it goes.
      */
     static void rebase(View scroll, int x, int y) {
         View inner = ((ViewGroup) scroll).getChildAt(0);
-        int any = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
-        inner.measure(any, any);
-        inner.layout(inner.getLeft(), inner.getTop(), inner.getLeft() + inner.getMeasuredWidth(),
-            inner.getTop() + inner.getMeasuredHeight());
+        RnLayout.Params at = (RnLayout.Params) scroll.getLayoutParams();
+        scroll.measure(View.MeasureSpec.makeMeasureSpec(at.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(at.height, View.MeasureSpec.EXACTLY));
+        scroll.layout(at.x, at.y, at.x + at.width, at.y + at.height);
         scrollTo(scroll, x, y);
         if (inner instanceof HorizontalScrollView) {
             ((HorizontalScrollView) inner).smoothScrollBy(0, 0);
@@ -781,8 +783,27 @@ final class RnViews {
         }
     }
 
+    /**
+     * Has {@code view} lay out from right to left or from left to right. A
+     * {@code HorizontalScrollView} told the first goes to its other end when
+     * it is first laid out, wherever it was put before: it is told the
+     * second always, and its content which it is (`ContentPlace`).
+     */
     static void setDirection(View view, boolean rightToLeft) {
         int direction = rightToLeft ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR;
+        View inner = view instanceof ScrollView ? ((ViewGroup) view).getChildAt(0) : view;
+        if (inner instanceof HorizontalScrollView
+            && ((ViewGroup) inner).getChildAt(0) instanceof RnLayout) {
+            layOutFrom(inner, View.LAYOUT_DIRECTION_LTR);
+            layOutFrom(((ViewGroup) inner).getChildAt(0), direction);
+            if (inner == view) {
+                return;
+            }
+        }
+        layOutFrom(view, direction);
+    }
+
+    private static void layOutFrom(View view, int direction) {
         if (view.getLayoutDirection() != direction) {
             view.setLayoutDirection(direction);
         }

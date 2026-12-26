@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, ItemExtent, KeyCode,
-    KeyModifiers, LayoutStyle, Node, NodeId, Size, SizeMode, VirtualListStyle, VirtualRange,
-    Window,
+    KeyModifiers, LayoutDirection, LayoutStyle, Node, NodeId, Size, SizeMode, VirtualListStyle,
+    VirtualRange, Window,
 };
 use rustnative_headless::{HeadlessApp, Query, QueryError, assert_golden};
 
@@ -340,6 +340,98 @@ fn rows_do_not_slide_when_only_the_place_they_are_counted_from_moves() -> Result
     assert_ne!(app.find(&rows)?.origin.y, 0, "the list counts from further down now");
     assert_eq!(app.find(&row)?.window_rect.y, before - 300);
     assert_eq!(app.drawn_rect(&row)?.y, before - 300, "drawn where it is at once");
+    Ok(())
+}
+
+/// A list that runs sideways, of items 50 wide in a view 400 wide: the one
+/// the browser test `a_right_to_left_list_shows_the_items_it_is_scrolled_to`
+/// scrolls.
+struct Sideways {
+    props: (LayoutDirection, usize),
+    range: VirtualRange,
+}
+
+impl Component for Sideways {
+    type Props = (LayoutDirection, usize);
+    type Message = ();
+    fn new(props: Self::Props) -> Self {
+        Self { props, range: VirtualRange::EMPTY }
+    }
+    fn props(&self) -> &Self::Props {
+        &self.props
+    }
+    fn set_props(&mut self, props: Self::Props) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        let (direction, count) = self.props;
+        let item = LayoutStyle::new().width(SizeMode::Fixed(50)).height(SizeMode::Fixed(20));
+        Node::column(
+            "root",
+            [Node::virtual_list_with_layout(
+                "items",
+                VirtualListStyle::new(count, ItemExtent::Fixed(50))
+                    .axis(rustnative_core::Axis::Horizontal)
+                    .overscan(2),
+                LayoutStyle::new()
+                    .width(SizeMode::Fixed(400))
+                    .height(SizeMode::Fixed(20))
+                    .direction(direction),
+                self.range.indices().map(|index| {
+                    Node::label_with_layout(format!("item-{index}"), format!("{index}"), item)
+                        .with_item_index(index)
+                }),
+            )],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::VisibleRangeChanged { range, .. } = event {
+            self.range = range;
+        }
+    }
+}
+
+// At offset zero a mirrored list showed its last items' places and realized
+// its first: nothing was on the screen.
+#[test]
+fn a_sideways_list_shows_the_items_it_is_scrolled_to_in_both_directions() -> Result<(), QueryError>
+{
+    let items = Query::key("items");
+    for (count, steps) in [(1_000, vec![0, 10_000]), (100_000_000, vec![i32::MAX, i32::MAX])] {
+        for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+            let mut app =
+                HeadlessApp::launch(Window::new("Sideways", Size::new(500, 100)), move || {
+                    Sideways::new((direction, count))
+                });
+            for step in &steps {
+                app.scroll_by(&items, *step, 0)?;
+                let list = app.find(&items)?.clone();
+                let (first, past) = (list.scroll.x / 50, list.scroll.x % 50);
+                let past = i32::try_from(past).expect("under 50");
+                for place in 0..8_i32 {
+                    let index = first + u64::from(place.unsigned_abs());
+                    let item = app.find(&Query::key(format!("item-{index}")))?;
+                    let along = place * 50 - past;
+                    let expected = if direction == LayoutDirection::Rtl {
+                        list.window_rect.x + 400 - along - 50
+                    } else {
+                        list.window_rect.x + along
+                    };
+                    assert_eq!(item.window_rect.x, expected, "item {index}, {direction:?}");
+                    if along >= 0 && along + 50 <= 400 {
+                        assert_eq!(item.visible_rect.width, 50, "item {index}, {direction:?}");
+                    }
+                }
+            }
+            if count == 1_000 {
+                // The range a browser asks for at the same offset.
+                assert!(app.find(&Query::key("item-198")).is_ok());
+                assert!(app.find(&Query::key("item-197")).is_err());
+                assert!(app.find(&Query::key("item-209")).is_ok());
+                assert!(app.find(&Query::key("item-210")).is_err());
+            }
+        }
+    }
     Ok(())
 }
 

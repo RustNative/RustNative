@@ -368,6 +368,38 @@ fn text_scrolled_sideways_keeps_the_background_it_lies_on() {
     assert_eq!(under(&terminal), before);
 }
 
+// A row from right to left starts at its right edge, so the wheel takes it
+// to the left; it was shown from its end, and scrolled the other way.
+#[test]
+fn a_row_from_right_to_left_is_scrolled_from_its_right_edge() {
+    let (_, mut terminal) = launch(20, 2, |_| {
+        let wide = LayoutStyle::new().width(SizeMode::Fixed(60 * 8));
+        let row = Node::row_with_layout(
+            "row",
+            [Node::label_with_layout("line", "line", wide)],
+            LayoutStyle::new()
+                .width(SizeMode::Fill)
+                .height(SizeMode::Fixed(16))
+                .direction(LayoutDirection::Rtl),
+            RowStyle::new().padding(EdgeInsets::all(0)).overflow(Overflow::Scroll),
+        );
+        common::dense("root", [row, Node::button("after", "After")])
+    });
+    let right_end = |terminal: &TuiHarness| {
+        let cells = terminal.node("line").unwrap().cells;
+        cells.x + cells.width
+    };
+    assert_eq!(right_end(&terminal), 20);
+    // The wheel, to the right: there is nothing there.
+    terminal.send(b"\x1b[<67;4;1M");
+    assert_eq!(terminal.node("row").unwrap().scroll.x, 0);
+    // And to the left.
+    terminal.send(b"\x1b[<66;4;1M");
+    let scrolled = i32::try_from(terminal.node("row").unwrap().scroll.x).unwrap();
+    assert!(scrolled > 0, "{}", terminal.text());
+    assert_eq!(right_end(&terminal), 20 + scrolled / 8);
+}
+
 // U45 review, R11: a row whose content is higher than it scrolls down, and
 // drew no bar though the documentation said it did.
 #[test]

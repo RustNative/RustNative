@@ -97,7 +97,9 @@
 //! what [`model::TuiModel::scroll_to`] takes, are
 //! [`rustnative_core::ScrollOffset`] and [`rustnative_core::ContentSize`]
 //! (`u64`), and its new field `origin` is where a long virtual list's items'
-//! `rect`s count from.
+//! `rect`s count from. A sideways offset counts from the content's start: the
+//! right edge, right to left. [`model::TuiModel::scroller`]'s sideways `sign`
+//! is a side of the screen, as before.
 //!
 //! Since U36, [`model`] has no focus model of its own: Tab's order and where
 //! it goes on from are `rustnative_core::FocusPlace` and

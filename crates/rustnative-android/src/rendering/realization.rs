@@ -24,8 +24,9 @@ use std::collections::{HashMap, HashSet};
 
 use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
-    AnimatedOverrides, LayoutCache, LayoutDirection, LayoutEngine, NodeId, NodeKind, Point, Rect,
-    ScrollOffset, Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
+    AnimatedOverrides, LayoutCache, LayoutDirection, LayoutEngine, LayoutResult, NodeId, NodeKind,
+    Point, Rect, ScrollOffset, Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists,
+    VirtualRange,
 };
 
 use super::{HostObject, NativeRegistry, controls, detach};
@@ -33,6 +34,7 @@ use crate::Error;
 use crate::echo::Muted;
 use crate::jni_host::{Arg, Class, JavaRef, call_static};
 use crate::measure::{AndroidMeasurer, Measurements};
+use crate::scroll_view::ContentPlace;
 use crate::styling::StyleSheet;
 use crate::units::to_px;
 
@@ -53,10 +55,8 @@ pub(crate) struct Renderer {
     pub(crate) placed: HashMap<NodeId, Rect>,
     /// How large the last layout made each container's content view (dp).
     content_sizes: HashMap<NodeId, Size>,
-    /// Where each virtual list's content view begins in its content (dp):
-    /// a view is as long as a list only up to a point
-    /// (`LayoutResult::physical_origin`, `LayoutResult::host_size`).
-    origins: HashMap<NodeId, ScrollOffset>,
+    /// How each scroll container's content view lies in its content.
+    contents: HashMap<NodeId, ContentPlace>,
     /// Lists scrolled to before where their content view begins, which no
     /// view can be: the items realized are not those they are scrolled to,
     /// until a render answers the range that is reported from here.
@@ -123,7 +123,7 @@ impl Renderer {
             layout: HashMap::new(),
             placed: HashMap::new(),
             content_sizes: HashMap::new(),
-            origins: HashMap::new(),
+            contents: HashMap::new(),
             awaiting: HashMap::new(),
             engine: LayoutEngine,
             layout_cache: LayoutCache::default(),
@@ -331,7 +331,7 @@ impl Renderer {
             strip(&mut object);
         }
         self.layout.remove(&node.id);
-        self.origins.remove(&node.id);
+        self.contents.remove(&node.id);
         self.awaiting.remove(&node.id);
         self.placed.remove(&node.id);
         self.animated.forget(node.id);
@@ -424,7 +424,7 @@ impl Renderer {
             detach(&object.view);
         }
         self.layout.remove(&id);
-        self.origins.remove(&id);
+        self.contents.remove(&id);
         self.awaiting.remove(&id);
         self.placed.remove(&id);
         self.animated.forget(id);
@@ -524,12 +524,14 @@ impl Renderer {
         } else {
             changed.iter().copied().collect()
         };
-        if !everything && self.direction.is_rtl() {
+        if !everything {
             // Mirrored, a child's place depends on its parent's width, so
             // the children of a node laid out again are placed again too.
+            let (snapshot, base) = (&self.snapshot, self.direction);
             let children = changed
                 .iter()
-                .flat_map(|id| self.snapshot.children_of(*id).map(|child| child.id))
+                .filter(|id| LayoutResult::direction_of(snapshot, base, **id).is_rtl())
+                .flat_map(|id| snapshot.children_of(*id).map(|child| child.id))
                 .collect::<Vec<_>>();
             ids.extend(children);
             ids.sort_unstable();
@@ -554,8 +556,7 @@ impl Renderer {
                 None => self.layout.remove(id),
             };
             if output.content_sizes.contains_key(id) {
-                let origin = output.physical_origin(&self.snapshot, self.direction, *id);
-                self.content_sizes.insert(*id, output.host_size(*id, origin));
+                self.content_sizes.insert(*id, output.host_size(*id, output.origin(*id)));
             } else {
                 self.content_sizes.remove(id);
             }
@@ -573,12 +574,25 @@ impl Renderer {
         let mut rebased = HashMap::new();
         let mut counted_anew = Vec::new();
         for id in &ids {
-            let origin = output.physical_origin(&self.snapshot, self.direction, *id);
-            let before = self.origins.get(id).copied().unwrap_or_default();
-            if before != origin {
-                counted_anew.push((*id, origin, self.scroll_offset(*id)));
-                rebased.insert(*id, origin.shift(before));
+            let Some(axes) = self.snapshot.get(*id).and_then(controls::scroll_axes) else {
+                continue;
+            };
+            let direction = LayoutResult::direction_of(&self.snapshot, self.direction, *id);
+            // A `ScrollView` does not stay where it is put sideways: what is
+            // wider than it runs out of it at its end.
+            let inset = if axes == 1 { output.host_inset(*id, direction) } else { 0 };
+            let place = ContentPlace { origin: output.origin(*id), inset, direction };
+            let before = self.contents.get(id).copied().unwrap_or_default();
+            if before != place {
+                counted_anew.push((*id, place, self.scroll_offset(*id)));
             }
+            if before.origin != place.origin {
+                rebased.insert(*id, place.origin.physical_shift(before.origin, direction));
+            }
+        }
+        // Before the children are placed: they are placed by it.
+        for (id, place, _) in &counted_anew {
+            self.contents.insert(*id, *place);
         }
         // Layout is where a node's position and size change, so it is where
         // their transitions begin.
@@ -587,16 +601,10 @@ impl Renderer {
         for node in ids.iter().filter_map(|id| self.snapshot.get(*id)) {
             rustnative_core::perf::visit(1);
             let Some(object) = self.registry.get(node.id) else { continue };
-            let rtl = direction_of(&self.snapshot, node.id, self.direction).is_rtl();
+            let rtl = LayoutResult::direction_of(&self.snapshot, self.direction, node.id).is_rtl();
             object.told.right_to_left(rtl, |rtl| controls::set_direction(&object.view, rtl))?;
             let Some(rect) = physical.get(&node.id).copied() else { continue };
-            let shown = self.animated.rect_for(node.id, rect);
-            let (left, top) = (to_px(shown.x, density), to_px(shown.y, density));
-            let (right, bottom) = (
-                to_px(shown.x.saturating_add(shown.width), density),
-                to_px(shown.y.saturating_add(shown.height), density),
-            );
-            controls::place(object, left, top, (right - left).max(0), (bottom - top).max(0))?;
+            self.place_view(object, node, self.animated.rect_for(node.id, rect))?;
             self.placed.insert(node.id, rect);
             if let (Some(content), true) =
                 (&object.content, object.java_kind == crate::protocol::SCROLL)
@@ -608,15 +616,13 @@ impl Renderer {
                 controls::set_content_size(content, to_px(width, density), to_px(height, density))?;
             }
         }
-        for (id, origin, offset) in counted_anew {
-            self.origins.insert(id, origin);
+        for (id, place, offset) in counted_anew {
             self.awaiting.remove(&id);
-            let shift = offset.shift(origin);
-            if shift.x > 0 || shift.y > 0 {
+            if offset.x < place.origin.x || offset.y < place.origin.y {
                 self.awaiting.insert(id, offset);
             } else if let Some(object) = self.registry.get(id) {
-                let (x, y) = (to_px(-shift.x, density), to_px(-shift.y, density));
-                controls::rebase(&object.view, x, y)?;
+                let at = place.position(offset);
+                controls::rebase(&object.view, to_px(at.x, density), to_px(at.y, density))?;
             }
         }
         if lists {
@@ -624,6 +630,25 @@ impl Renderer {
             self.update_visible_ranges();
         }
         Ok(())
+    }
+
+    /// Places `object`, the view of `node`, at `rect` (dp) in its parent:
+    /// from where the parent's content view starts, if the parent scrolls.
+    pub(super) fn place_view(
+        &self,
+        object: &HostObject,
+        node: &TreeNode,
+        mut rect: Rect,
+    ) -> Result<(), Error> {
+        let parent = node.parent.and_then(|parent| self.contents.get(&parent));
+        rect.x = rect.x.saturating_add(parent.map_or(0, |place| place.inset));
+        let density = self.density;
+        let (left, top) = (to_px(rect.x, density), to_px(rect.y, density));
+        let (right, bottom) = (
+            to_px(rect.x.saturating_add(rect.width), density),
+            to_px(rect.y.saturating_add(rect.height), density),
+        );
+        controls::place(object, left, top, (right - left).max(0), (bottom - top).max(0))
     }
 
     /// Runs layout in what the safe area leaves of `size`, and once more if
@@ -666,8 +691,8 @@ impl Renderer {
                 continue;
             }
             let Some(object) = self.registry.get(id) else { continue };
-            let shift = offset.shift(self.origins.get(&id).copied().unwrap_or_default());
-            let (x, y) = (to_px(-shift.x, self.density), to_px(-shift.y, self.density));
+            let at = self.contents.get(&id).copied().unwrap_or_default().position(offset);
+            let (x, y) = (to_px(at.x, self.density), to_px(at.y, self.density));
             if self.awaiting.remove(&id).is_some() {
                 controls::rebase(&object.view, x, y)?;
             } else {
@@ -698,17 +723,17 @@ impl Renderer {
         self.virtual_lists.extents().keys().map(|id| (*id, self.scroll_offset(*id))).collect()
     }
 
-    /// Where the container realizing `id` is scrolled to, in dp: how far its
-    /// view is, from where its content view begins.
+    /// Where the container realizing `id` is scrolled to, in dp: where its
+    /// scroll view stands, by how its content view lies in the content.
     fn scroll_offset(&self, id: NodeId) -> ScrollOffset {
         if let Some(offset) = self.awaiting.get(&id) {
             return *offset;
         }
-        let origin = self.origins.get(&id).copied().unwrap_or_default();
+        let place = self.contents.get(&id).copied().unwrap_or_default();
         let Some(object) =
             self.registry.get(id).filter(|object| object.java_kind == crate::protocol::SCROLL)
         else {
-            return origin;
+            return place.origin;
         };
         let (x, y) = controls::scroll_offset(&object.view);
         let density = f64::from(self.density.max(0.1));
@@ -717,7 +742,7 @@ impl Renderer {
             reason = "a scroll offset in pixels, rounded, and held at the ends of `i32`"
         )]
         let dp = |pixels: i32| (f64::from(pixels) / density).round() as i32;
-        origin.scrolled_by(dp(x), dp(y))
+        place.offset(Point::new(dp(x), dp(y)))
     }
 
     /// Virtual lists that need a different window of items.
@@ -835,17 +860,4 @@ fn is_virtual_item(snapshot: &TreeSnapshot, node: &TreeNode) -> bool {
         parent = ancestor.parent;
     }
     false
-}
-
-/// The direction `id` lays out in: its own, else its nearest ancestor's,
-/// else `base` — found by walking up, not by projecting the whole tree.
-fn direction_of(snapshot: &TreeSnapshot, id: NodeId, base: LayoutDirection) -> LayoutDirection {
-    let mut current = snapshot.get(id);
-    while let Some(node) = current {
-        if let Some(own) = node.layout.direction {
-            return own;
-        }
-        current = node.parent.and_then(|parent| snapshot.get(parent));
-    }
-    base
 }
