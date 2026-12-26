@@ -42,7 +42,7 @@ fn intersects(a: Rect, b: Rect) -> bool {
         && b.y < a.y + a.height
 }
 
-fn px(value: u32) -> i32 {
+fn px(value: u64) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
 

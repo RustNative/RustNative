@@ -20,6 +20,7 @@ use super::{
     MotionPreference, ReducedMotion, Repeat, Transition,
 };
 use crate::identity::NodeId;
+use crate::layout::Point;
 
 /// One property's value for this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,6 +258,21 @@ impl Timeline {
         id
     }
 
+    /// Moves `node`'s [`AnimatedProperty::Position`] animation by `by`,
+    /// with where it goes and where it started: the place its rectangle
+    /// counts from moved, and the node did not
+    /// ([`LayoutResult::origin`](crate::LayoutResult::origin)).
+    pub fn move_position(&mut self, node: NodeId, by: Point) {
+        let Some(track) = self.tracks.get_mut(&(node, AnimatedProperty::Position)) else { return };
+        let ends =
+            [Some(&mut track.from), Some(&mut track.to), track.rest.as_mut(), track.last.as_mut()];
+        for value in ends.into_iter().flatten() {
+            if let AnimatedValue::Offset(point) = value {
+                *point = point.moved_by(by);
+            }
+        }
+    }
+
     /// Stops one animation, returning the frame that puts its property
     /// back where the rendered tree says (or leaves it, for
     /// [`Fill::Forwards`]).
@@ -428,7 +444,6 @@ fn fraction_of(position: u128, duration: u128) -> f32 {
 mod tests {
     use super::super::Easing;
     use super::*;
-    use crate::layout::Point;
     use crate::style::Color;
 
     fn node() -> NodeId {
@@ -715,6 +730,17 @@ mod tests {
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].value, Some(AnimatedValue::opacity(1.0)), "back to where it started");
         assert!(!timeline.is_active());
+    }
+
+    #[test]
+    fn an_animation_goes_on_as_it_was_when_the_place_it_counts_from_moves() {
+        let mut timeline = Timeline::new();
+        let position = AnimatedProperty::Position;
+        timeline.transition(node(), position, offset(0), offset(100), linear(100), Duration::ZERO);
+        timeline.tick(ms(40));
+        timeline.move_position(node(), Point::new(-1000, 0));
+        assert_eq!(timeline.current(node(), position), Some(offset(-960)));
+        assert_eq!(timeline.tick(ms(50)).frames[0].value, Some(offset(-950)));
     }
 
     #[test]

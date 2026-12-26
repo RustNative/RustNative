@@ -107,6 +107,15 @@ impl AnimatedOverrides {
         true
     }
 
+    /// Moves `node`'s animated position by `by`, as
+    /// [`Timeline::move_position`](crate::Timeline::move_position) moves
+    /// what animates it.
+    pub fn move_position(&mut self, node: NodeId, by: Point) {
+        if let Some(position) = self.nodes.get_mut(&node).and_then(|node| node.position.as_mut()) {
+            *position = position.moved_by(by);
+        }
+    }
+
     /// `layout` adjusted by this node's animated geometry.
     #[must_use]
     pub fn rect_for(&self, node: NodeId, layout: Rect) -> Rect {

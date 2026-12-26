@@ -87,6 +87,9 @@ impl WindowRegistry {
     pub(crate) fn after_animation_change(&mut self, window: WindowId) {
         let Some(runtime) = self.windows.get_mut(&window) else { return };
         let now = runtime.animation.clock.now();
+        for (node, by) in runtime.renderer.take_rebased() {
+            runtime.animation.timeline.move_position(node, by);
+        }
         for request in runtime.renderer.take_transitions() {
             runtime.animation.timeline.transition(
                 request.node,

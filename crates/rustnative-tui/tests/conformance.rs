@@ -54,7 +54,8 @@ impl Driver for TuiDriver {
     }
 
     fn scroll_offset(&self, key: &str) -> i32 {
-        self.0.node(key).unwrap_or_else(|| panic!("no `{key}` to read")).scroll.y
+        let node = self.0.node(key).unwrap_or_else(|| panic!("no `{key}` to read"));
+        i32::try_from(node.scroll.y).unwrap_or(i32::MAX)
     }
 
     fn advance(&mut self, duration: Duration) {

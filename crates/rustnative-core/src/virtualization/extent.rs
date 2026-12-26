@@ -37,12 +37,11 @@
 //!
 //! # Saturation
 //!
-//! Extents are summed exactly (in `i128`) and returned as `u32`,
-//! saturating. A list longer than `u32::MAX` pixels cannot be scrolled to
-//! its end — layout coordinates are `i32`, so the reachable length is
-//! `i32::MAX` pixels, about 89 million rows of 24 pixels — and saturating
-//! keeps the type honest instead of wrapping a scroll position around to
-//! the top.
+//! Extents are summed exactly (in `i128`) and returned as `u64`, saturating
+//! at 2^53 pixels: the integers a browser's numbers and a GTK adjustment hold
+//! exactly. Every item of a list shorter than that — 375 trillion rows of 24
+//! pixels — can be scrolled to on every host
+//! ([`LayoutResult::origin`](crate::LayoutResult::origin)).
 
 // Index and width arithmetic runs in `u128`/`i128`, which hold every
 // `usize` index and every exact sum; each cast back is range-checked or
@@ -55,6 +54,7 @@
 )]
 
 use super::ItemExtent;
+use crate::layout::MAX_LENGTH;
 
 /// Where every item in one virtual list starts.
 ///
@@ -340,7 +340,7 @@ impl ExtentCache {
     /// An index past the end returns [`Self::total`], which is where a
     /// hypothetical item after the last one would begin.
     #[must_use]
-    pub fn offset_of(&self, index: usize) -> u32 {
+    pub fn offset_of(&self, index: usize) -> u64 {
         match &self.kind {
             Kind::Uniform { count, extent } => {
                 saturate(i128::from(*extent) * index.min(*count) as i128)
@@ -364,7 +364,9 @@ impl ExtentCache {
             }
             Kind::Measured { estimate, count, tree } => {
                 if index < *count {
-                    saturate(i128::from(*estimate) + tree.delta_at(index))
+                    // What was recorded for it, or the estimate: a `u32`.
+                    let extent = i128::from(*estimate) + tree.delta_at(index);
+                    u32::try_from(extent).unwrap_or_default()
                 } else {
                     0
                 }
@@ -378,15 +380,15 @@ impl ExtentCache {
     /// landing exactly where a zero-length item "is" belongs to the next
     /// item that actually occupies space.
     #[must_use]
-    pub fn index_at(&self, offset: u32) -> usize {
+    pub fn index_at(&self, offset: u64) -> usize {
         let count = self.count();
         if count == 0 {
             return 0;
         }
         let index = match &self.kind {
-            Kind::Uniform { extent, .. } => {
-                offset.checked_div(*extent).map_or(0, |index| index as usize)
-            }
+            Kind::Uniform { extent, .. } => offset
+                .checked_div(u64::from(*extent))
+                .map_or(0, |index| usize::try_from(index).unwrap_or(usize::MAX)),
             Kind::Measured { estimate, tree, .. } => {
                 usize::try_from(tree.search(*estimate, u128::from(offset))).unwrap_or(usize::MAX)
             }
@@ -396,14 +398,14 @@ impl ExtentCache {
 
     /// The total length of every item together.
     #[must_use]
-    pub fn total(&self) -> u32 {
+    pub fn total(&self) -> u64 {
         self.offset_of(self.count())
     }
 }
 
-/// Saturates an exact sum of extents into the `u32` this module exposes.
-fn saturate(value: i128) -> u32 {
-    value.clamp(0, i128::from(u32::MAX)) as u32
+/// Saturates an exact sum of extents into the offsets this module exposes.
+fn saturate(value: i128) -> u64 {
+    value.clamp(0, i128::from(MAX_LENGTH)) as u64
 }
 
 #[cfg(test)]
@@ -456,7 +458,7 @@ mod tests {
     #[test]
     fn an_offset_past_the_end_clamps_to_the_last_item() {
         let extents = ExtentCache::new(3, ItemExtent::Estimated(10));
-        assert_eq!(extents.index_at(u32::MAX), 2);
+        assert_eq!(extents.index_at(u64::MAX), 2);
     }
 
     #[test]
@@ -498,7 +500,8 @@ mod tests {
     #[test]
     fn an_estimated_list_of_any_length_stores_only_its_measurements() {
         let mut extents = ExtentCache::new(usize::MAX, ItemExtent::Estimated(24));
-        assert_eq!(extents.offset_of(1_000_000_000), u32::MAX, "24 billion pixels saturate");
+        assert_eq!(extents.offset_of(1_000_000_000), 24_000_000_000);
+        assert_eq!(extents.index_at(24_000_000_000), 1_000_000_000);
         assert!(extents.record(usize::MAX - 1, 10));
         assert_eq!(extents.extent_of(usize::MAX - 1), 10);
         assert_eq!(extents.index_at(48), 2);
@@ -516,6 +519,19 @@ mod tests {
     #[test]
     fn a_pathological_list_saturates_instead_of_wrapping() {
         let extents = ExtentCache::new(usize::MAX, ItemExtent::Fixed(u32::MAX));
-        assert_eq!(extents.total(), u32::MAX);
+        assert_eq!(extents.total(), MAX_LENGTH);
+    }
+
+    // L3-F43: past 2^31 and 2^32 pixels, to the last item and back.
+    #[test]
+    fn every_item_of_a_long_list_has_its_own_offset() {
+        for extent in [ItemExtent::Fixed(24), ItemExtent::Estimated(24)] {
+            let extents = ExtentCache::new(200_000_000, extent);
+            for index in [89_478_485, 89_478_486, 178_956_971, 199_999_999] {
+                assert_eq!(extents.offset_of(index), index as u64 * 24);
+                assert_eq!(extents.index_at(index as u64 * 24 + 23), index);
+            }
+            assert_eq!(extents.total(), 4_800_000_000);
+        }
     }
 }

@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
     AnimatedOverrides, LayoutCache, LayoutDirection, LayoutEngine, NodeId, NodeKind, Point, Rect,
-    Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
+    ScrollOffset, Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
 };
 
 use super::{HostObject, NativeRegistry, controls, detach};
@@ -51,8 +51,16 @@ pub(crate) struct Renderer {
     layout: HashMap<NodeId, Rect>,
     /// What each view was placed at (physical dp), before animation.
     pub(crate) placed: HashMap<NodeId, Rect>,
-    /// The last layout's content sizes (dp).
+    /// How large the last layout made each container's content view (dp).
     content_sizes: HashMap<NodeId, Size>,
+    /// Where each virtual list's content view begins in its content (dp):
+    /// a view is as long as a list only up to a point
+    /// (`LayoutResult::physical_origin`, `LayoutResult::host_size`).
+    origins: HashMap<NodeId, ScrollOffset>,
+    /// Lists scrolled to before where their content view begins, which no
+    /// view can be: the items realized are not those they are scrolled to,
+    /// until a render answers the range that is reported from here.
+    awaiting: HashMap<NodeId, ScrollOffset>,
     engine: LayoutEngine,
     /// What layout keeps between passes (L3-F30).
     layout_cache: LayoutCache,
@@ -83,6 +91,9 @@ pub(crate) struct Renderer {
     pool: HashMap<(i32, i32), Vec<HostObject>>,
     /// Nodes removed this render, whose animations are over.
     pub(crate) removed_nodes: Vec<NodeId>,
+    /// Nodes whose rectangle counts from elsewhere, and by how much that
+    /// changed it: their list's origin moved.
+    pub(crate) rebased: Vec<(NodeId, Point)>,
     /// Transitions found, waiting for the window's timeline.
     pub(crate) pending_transitions: Vec<super::animated::TransitionRequest>,
     /// Nodes arriving in place of one with the same shared identity.
@@ -112,6 +123,8 @@ impl Renderer {
             layout: HashMap::new(),
             placed: HashMap::new(),
             content_sizes: HashMap::new(),
+            origins: HashMap::new(),
+            awaiting: HashMap::new(),
             engine: LayoutEngine,
             layout_cache: LayoutCache::default(),
             measurements: Measurements::default(),
@@ -127,6 +140,7 @@ impl Renderer {
             virtual_lists: VirtualLists::default(),
             pool: HashMap::new(),
             removed_nodes: Vec::new(),
+            rebased: Vec::new(),
             pending_transitions: Vec::new(),
             matched: Vec::new(),
             accessibility: crate::accessibility::AccessibilityBridge::default(),
@@ -174,9 +188,10 @@ impl Renderer {
         // Anchors are captured against the tree still on screen, before the
         // snapshot moves on.
         if !self.virtual_lists.is_empty() {
-            let Self { virtual_lists, snapshot, registry, .. } = self;
+            let offsets = self.scroll_offsets();
+            let Self { virtual_lists, snapshot, .. } = self;
             virtual_lists.capture_anchors(
-                |id| scroll_offset(registry, id, 1.0),
+                |id| offsets.get(&id).copied().unwrap_or_default(),
                 |list, index| item_at(snapshot, list, index),
             );
         }
@@ -316,6 +331,8 @@ impl Renderer {
             strip(&mut object);
         }
         self.layout.remove(&node.id);
+        self.origins.remove(&node.id);
+        self.awaiting.remove(&node.id);
         self.placed.remove(&node.id);
         self.animated.forget(node.id);
         self.removed_nodes.push(node.id);
@@ -407,6 +424,8 @@ impl Renderer {
             detach(&object.view);
         }
         self.layout.remove(&id);
+        self.origins.remove(&id);
+        self.awaiting.remove(&id);
         self.placed.remove(&id);
         self.animated.forget(id);
         self.removed_nodes.push(id);
@@ -534,10 +553,12 @@ impl Renderer {
                 Some(rect) => self.layout.insert(*id, shift(*id, *rect)),
                 None => self.layout.remove(id),
             };
-            match output.content_sizes.get(id) {
-                Some(size) => self.content_sizes.insert(*id, *size),
-                None => self.content_sizes.remove(id),
-            };
+            if output.content_sizes.contains_key(id) {
+                let origin = output.physical_origin(&self.snapshot, self.direction, *id);
+                self.content_sizes.insert(*id, output.host_size(*id, origin));
+            } else {
+                self.content_sizes.remove(id);
+            }
             if !self.snapshot.contains(*id) {
                 self.placed.remove(id);
             }
@@ -549,9 +570,19 @@ impl Renderer {
                 Some((*id, shift(*id, rect)))
             })
             .collect();
+        let mut rebased = HashMap::new();
+        let mut counted_anew = Vec::new();
+        for id in &ids {
+            let origin = output.physical_origin(&self.snapshot, self.direction, *id);
+            let before = self.origins.get(id).copied().unwrap_or_default();
+            if before != origin {
+                counted_anew.push((*id, origin, self.scroll_offset(*id)));
+                rebased.insert(*id, origin.shift(before));
+            }
+        }
         // Layout is where a node's position and size change, so it is where
         // their transitions begin.
-        self.collect_geometry_transitions(&physical);
+        self.collect_geometry_transitions(&physical, &rebased);
         let density = self.density;
         for node in ids.iter().filter_map(|id| self.snapshot.get(*id)) {
             rustnative_core::perf::visit(1);
@@ -575,6 +606,17 @@ impl Renderer {
                 let height =
                     i32::try_from(content_size.height).unwrap_or(i32::MAX).max(rect.height);
                 controls::set_content_size(content, to_px(width, density), to_px(height, density))?;
+            }
+        }
+        for (id, origin, offset) in counted_anew {
+            self.origins.insert(id, origin);
+            self.awaiting.remove(&id);
+            let shift = offset.shift(origin);
+            if shift.x > 0 || shift.y > 0 {
+                self.awaiting.insert(id, offset);
+            } else if let Some(object) = self.registry.get(id) {
+                let (x, y) = (to_px(-shift.x, density), to_px(-shift.y, density));
+                controls::rebase(&object.view, x, y)?;
             }
         }
         if lists {
@@ -618,24 +660,64 @@ impl Renderer {
         let Self { virtual_lists, snapshot, .. } = self;
         let offsets = virtual_lists.resolve_anchors(|node| index_of(snapshot, node));
         for (id, offset) in offsets {
+            // Where it is already, to the dp: not moved by what rounding
+            // its pixels to dp left out.
+            if offset == self.scroll_offset(id) {
+                continue;
+            }
             let Some(object) = self.registry.get(id) else { continue };
-            controls::scroll_to(
-                &object.view,
-                to_px(offset.x, self.density),
-                to_px(offset.y, self.density),
-            )?;
+            let shift = offset.shift(self.origins.get(&id).copied().unwrap_or_default());
+            let (x, y) = (to_px(-shift.x, self.density), to_px(-shift.y, self.density));
+            if self.awaiting.remove(&id).is_some() {
+                controls::rebase(&object.view, x, y)?;
+            } else {
+                controls::scroll_to(&object.view, x, y)?;
+            }
         }
         Ok(())
     }
 
     /// Recomputes every virtual list's visible range.
     pub(crate) fn update_visible_ranges(&mut self) {
-        let density = self.density;
-        let Self { virtual_lists, layout, registry, .. } = self;
+        let offsets = self.scroll_offsets();
+        let Self { virtual_lists, layout, .. } = self;
         virtual_lists.update_ranges(
             |id| layout.get(&id).copied(),
-            |id| scroll_offset(registry, id, density),
+            |id| offsets.get(&id).copied().unwrap_or_default(),
         );
+    }
+
+    /// A person scrolled: the lists are where their views say.
+    pub(crate) fn scrolled(&mut self) {
+        self.awaiting.clear();
+        self.update_visible_ranges();
+    }
+
+    /// Where every virtual list is scrolled to.
+    fn scroll_offsets(&self) -> HashMap<NodeId, ScrollOffset> {
+        self.virtual_lists.extents().keys().map(|id| (*id, self.scroll_offset(*id))).collect()
+    }
+
+    /// Where the container realizing `id` is scrolled to, in dp: how far its
+    /// view is, from where its content view begins.
+    fn scroll_offset(&self, id: NodeId) -> ScrollOffset {
+        if let Some(offset) = self.awaiting.get(&id) {
+            return *offset;
+        }
+        let origin = self.origins.get(&id).copied().unwrap_or_default();
+        let Some(object) =
+            self.registry.get(id).filter(|object| object.java_kind == crate::protocol::SCROLL)
+        else {
+            return origin;
+        };
+        let (x, y) = controls::scroll_offset(&object.view);
+        let density = f64::from(self.density.max(0.1));
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "a scroll offset in pixels, rounded, and held at the ends of `i32`"
+        )]
+        let dp = |pixels: i32| (f64::from(pixels) / density).round() as i32;
+        origin.scrolled_by(dp(x), dp(y))
     }
 
     /// Virtual lists that need a different window of items.
@@ -753,23 +835,6 @@ fn is_virtual_item(snapshot: &TreeSnapshot, node: &TreeNode) -> bool {
         parent = ancestor.parent;
     }
     false
-}
-
-/// Where the scroll container realizing `id` is scrolled to, in dp.
-fn scroll_offset(registry: &NativeRegistry, id: NodeId, density: f32) -> Point {
-    let Some(object) =
-        registry.get(id).filter(|object| object.java_kind == crate::protocol::SCROLL)
-    else {
-        return Point::new(0, 0);
-    };
-    let (x, y) = controls::scroll_offset(&object.view);
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        reason = "a scroll offset in pixels, rounded"
-    )]
-    let dp = |pixels: i32| (pixels as f32 / density.max(0.1)).round() as i32;
-    Point::new(dp(x), dp(y))
 }
 
 /// The direction `id` lays out in: its own, else its nearest ancestor's,

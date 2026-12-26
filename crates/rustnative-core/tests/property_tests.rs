@@ -339,7 +339,7 @@ proptest! {
             &std::collections::HashMap::new(),
         );
         for (id, range) in &output.scroll_ranges {
-            let content = output.content_sizes.get(id).copied().unwrap_or(Size::new(0, 0));
+            let content = output.content_sizes.get(id).copied().unwrap_or_default();
             // A scroll range for a node with no rectangle would itself be
             // a bug, but this property is about the range/content
             // relationship; treat a missing rectangle as zero-sized so the
@@ -347,7 +347,9 @@ proptest! {
             let (rect_width, rect_height) = output
                 .rects
                 .get(id)
-                .map_or((0, 0), |rect| (rect.size().width, rect.size().height));
+                .map_or((0, 0), |rect| {
+                    (u64::from(rect.size().width), u64::from(rect.size().height))
+                });
             prop_assert!(
                 range.width == 0 || content.width > rect_width,
                 "node {:?} reports a horizontal scroll range of {} with content {} in a \
@@ -1613,10 +1615,10 @@ mod virtualization {
         /// structure is an optimization, never a different answer.
         #[test]
         fn measured_offsets_equal_naive_prefix_sums((cache, plain) in measured()) {
-            let mut sum = 0u32;
+            let mut sum = 0u64;
             for (index, extent) in plain.iter().enumerate() {
                 prop_assert_eq!(cache.offset_of(index), sum);
-                sum += extent;
+                sum += u64::from(*extent);
             }
             prop_assert_eq!(cache.total(), sum);
         }
@@ -1626,11 +1628,11 @@ mod virtualization {
         fn the_item_at_an_offset_contains_it((cache, _) in measured(), fraction in 0.0f64..1.0) {
             let total = cache.total();
             prop_assume!(total > 0);
-            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a fraction in 0..1 of a `u32` total is a non-negative value below it")]
-            let offset = (f64::from(total - 1) * fraction) as u32;
+            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "a fraction in 0..1 of a total below 2^53 is a non-negative value below it")]
+            let offset = ((total - 1) as f64 * fraction) as u64;
             let index = cache.index_at(offset);
             prop_assert!(cache.offset_of(index) <= offset);
-            prop_assert!(offset < cache.offset_of(index) + cache.extent_of(index));
+            prop_assert!(offset < cache.offset_of(index) + u64::from(cache.extent_of(index)));
         }
 
         /// Whatever the scroll position and viewport, the range realizes
@@ -1639,7 +1641,7 @@ mod virtualization {
         #[test]
         fn a_range_always_covers_its_viewport(
             (cache, _) in measured(),
-            offset in 0u32..20_000,
+            offset in 0u64..20_000,
             viewport in 1u32..600,
             overscan in 0usize..5,
         ) {
@@ -1647,7 +1649,7 @@ mod virtualization {
             let count = cache.count();
             prop_assert!(range.last_exclusive <= count);
             let first_visible = cache.index_at(offset);
-            let last_visible = cache.index_at(offset.saturating_add(viewport - 1));
+            let last_visible = cache.index_at(offset + u64::from(viewport - 1));
             for index in first_visible..=last_visible {
                 prop_assert!(range.contains(index), "item {} is visible but not realized", index);
             }
@@ -1659,8 +1661,8 @@ mod virtualization {
         #[test]
         fn ranges_are_monotone_in_the_scroll_offset(
             (cache, _) in measured(),
-            offset in 0u32..20_000,
-            delta in 0u32..500,
+            offset in 0u64..20_000,
+            delta in 0u64..500,
             viewport in 1u32..600,
         ) {
             let before = VirtualRange::compute(offset, viewport, &cache, 2);
@@ -1697,12 +1699,12 @@ mod virtualization {
             }
             prop_assert_eq!(cache.count(), plain.len());
             prop_assert_eq!(cache.total(), fresh.total());
-            let mut sum = 0u32;
+            let mut sum = 0u64;
             for index in 0..=plain.len() {
                 prop_assert_eq!(cache.offset_of(index), sum, "the naive prefix sum");
                 prop_assert_eq!(cache.offset_of(index), fresh.offset_of(index));
                 prop_assert_eq!(cache.extent_of(index), fresh.extent_of(index));
-                sum += plain.get(index).copied().unwrap_or(0);
+                sum += plain.get(index).copied().map_or(0, u64::from);
             }
             for offset in (0..cache.total().saturating_add(5)).step_by(7) {
                 prop_assert_eq!(cache.index_at(offset), fresh.index_at(offset), "offset {}", offset);
@@ -1714,7 +1716,7 @@ mod virtualization {
         #[test]
         fn anchoring_survives_insertions_above(
             count in 10usize..500,
-            offset in 0u32..5_000,
+            offset in 0u64..5_000,
             inserted in 0usize..200,
         ) {
             let row = |datum: usize| NodeId::from_key(&format!("row-{datum}"));

@@ -69,7 +69,8 @@ const SIGNED = { i8: true, i16: true, i32: true, i64: true, isize: true };
 function inRange(value, kind, operation) {
   const range = RANGES[kind];
   if (!(value >= range[0] && value <= range[1])) panic(`attempt to ${operation} with overflow`);
-  return value + 0; // never -0
+  // Never -0.
+  return value + 0;
 }
 
 /** @param {any} a @param {unknown} b @param {string} kind */
@@ -1524,22 +1525,22 @@ export class Realizer {
     let classes = kind;
     if (node.virt) {
       classes = kind + " rn-vlist";
-      const style = node.virt;
+      const { item_count: count, extent: { Fixed, Estimated }, overscan } = node.virt, extent = Fixed ?? Estimated;
+      const [axis, property] = node.virt.axis === "Horizontal" ? ["row", "width"] : ["column", "height"];
       const first = realized.length ? Math.min(...realized) : 0;
       const end = realized.length ? Math.max(...realized) + 1 : 0;
-      /** @param {number} index */
-      const offset = (index) => extentOffset(style, index);
-      const before = offset(first);
-      const after = Math.max(0, offset(style.item_count) - offset(Math.min(end, style.item_count)));
-      const property = style.axis === "Horizontal" ? "width" : "height";
+      const start = extent * first, total = extent * count, long = total > LONGEST;
+      // A longer list's spacers are cut, and its items are placed from an
+      // origin in its content (`scrolledTo`).
+      const origin = long ? Math.max(0, Math.floor(start / 2 ** 20) - 1) * 2 ** 20 : 0;
+      const after = Math.min(Math.max(0, total - extent * end), long ? LONGEST / 2 : total);
       /** @param {number} length */
-      const spacer = (length) => {
-        return el("div", { "aria-hidden": true, class: `rn rn-spacer ${this.sheet.layout(`${property}:${length}px;`) ?? ""}` });
-      };
-      element.c.push(spacer(before), ...items, spacer(after));
-      // Axis, item count, item extent, and overscan: what a scroll needs to
-      // compute the visible range (`visibleRange`).
-      setAttr(element, "data-vlist", `${style.axis === "Horizontal" ? "row" : "column"} ${style.item_count} ${style.extent.Fixed ?? style.extent.Estimated} ${style.overscan}`);
+      const spacer = (length) => el("div", { "aria-hidden": true, class: `rn rn-spacer ${this.sheet.layout(`${property}:${length}px;`) ?? ""}` });
+      element.c.push(spacer(start - origin), ...items, spacer(after));
+      // Axis, item count, item extent, overscan, and the origin when there
+      // is one: what a scroll needs to compute the visible range
+      // (`visibleRange`).
+      setAttr(element, "data-vlist", `${axis} ${count} ${extent} ${overscan}${origin ? " " + origin : ""}`);
     } else {
       element.c.push(...items);
     }
@@ -1734,26 +1735,38 @@ function asListItem(item) {
   return wrapper;
 }
 
+/// The longest content a virtual list is given whole: what every browser
+/// can make an element of.
+const LONGEST = 2 ** 24;
+
+/** @param {string | undefined} vlist */
+const originOf = (vlist) => Number(vlist?.split(" ")[4] ?? 0);
+
+/// What a virtual list's `data-vlist` says, and how far into its content it
+/// is scrolled. One longer than `LONGEST` holds only what is around its
+/// items, so either end of that is the list's own: a scroll bar taken to its
+/// end, or End pressed, goes there.
+/** @param {HTMLElement} list */
+function scrolledTo(list) {
+  const [axis, ...numbers] = (list.getAttribute("data-vlist") || "").split(" ");
+  const [count = 0, extent = 0, overscan = 0, origin = 0] = numbers.map(Number);
+  const row = axis === "row", side = row ? "scrollLeft" : "scrollTop";
+  const [view, size] = row ? [list.clientWidth, list.scrollWidth] : [list.clientHeight, list.scrollHeight];
+  // Right to left, `scrollLeft` runs from zero down (L7-F30).
+  const at = Math.abs(list[side]), total = count * extent;
+  const offset = total > LONGEST && at + view >= size - 1 ? Math.max(0, total - view) : at && at + origin;
+  return { count, extent, overscan, view, offset, side };
+}
+
 /// The items a scrolled virtual list should realize: those its viewport
 /// shows plus its overscan, as `VirtualRange::compute` computes them.
 /** @param {HTMLElement} list */
 export function visibleRange(list) {
-  const [axis, count, extent, overscan] = (list.getAttribute("data-vlist") || "").split(" ");
-  const items = Number(count), length = Number(extent), extra = Number(overscan) || 0;
-  if (!(items > 0) || !(length > 0)) return null;
-  const horizontal = axis === "row";
-  // Right to left, `scrollLeft` runs from zero down (L7-F30).
-  const offset = Math.abs(horizontal ? list.scrollLeft : list.scrollTop);
-  const viewport = Math.max(1, horizontal ? list.clientWidth : list.clientHeight);
-  const firstVisible = Math.min(items - 1, Math.floor(offset / length));
-  const lastVisible = Math.min(items - 1, Math.floor((offset + viewport - 1) / length));
-  return { first: Math.max(0, firstVisible - extra), last_exclusive: Math.min(items, lastVisible + 1 + extra) };
-}
-
-/** @param {any} style @param {number} index */
-function extentOffset(style, index) {
-  const extent = style.extent.Fixed ?? style.extent.Estimated;
-  return extent * index;
+  const { count, extent, overscan, view, offset } = scrolledTo(list);
+  if (!(count > 0) || !(extent > 0)) return null;
+  /** @param {number} pixel */
+  const itemAt = (pixel) => Math.min(count - 1, Math.floor(pixel / extent));
+  return { first: Math.max(0, itemAt(offset) - overscan), last_exclusive: Math.min(count, itemAt(offset + Math.max(1, view) - 1) + 1 + overscan) };
 }
 
 /// Normalizes an element to its serialized form (the form the Rust side's
@@ -1995,6 +2008,9 @@ export function patch(dom, old, next, svg = false) {
   const oldAttrs = new Map(old.a || []);
   /** @type {Map<any, any>} */
   const nextAttrs = new Map(next.a || []);
+  // A virtual list whose origin moved goes on showing what it shows.
+  const origin = originOf(nextAttrs.get("data-vlist"));
+  const shown = origin !== originOf(oldAttrs.get("data-vlist")) && scrolledTo(dom);
   for (const [name] of oldAttrs) if (!nextAttrs.has(name)) {
     dom.removeAttribute(name);
     if (PROPERTIES[name] && name in dom) dom[PROPERTIES[name]] = name === "value" ? "" : false;
@@ -2015,6 +2031,7 @@ export function patch(dom, old, next, svg = false) {
     return dom;
   }
   patchChildren(dom, old.c || [], next.c || [], inSvg);
+  if (shown) dom[shown.side] = (shown.offset - origin) * (dom[shown.side] < 0 ? -1 : 1);
   return dom;
 }
 

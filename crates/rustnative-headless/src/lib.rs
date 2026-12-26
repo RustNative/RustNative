@@ -37,6 +37,13 @@
 //! - The realized model is built from the diff's operations, and in debug
 //!   builds checked against the snapshot after every realization.
 //!
+//! # Migration (layer-solidity U20c)
+//!
+//! `RealizedNode::scroll` is a [`rustnative_core::ScrollOffset`] and
+//! `scroll_range` a [`rustnative_core::ContentSize`], both `u64`; the new
+//! field `origin` is where a long virtual list's items' `rect`s count from.
+//! `window_rect` is where a node shows, as before.
+//!
 //! # Migration (layer-solidity U36)
 //!
 //! Animations run, on the virtual clock:

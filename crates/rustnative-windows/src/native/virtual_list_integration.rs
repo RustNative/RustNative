@@ -356,6 +356,50 @@ fn inserting_items_above_the_viewport_leaves_the_visible_rows_stationary() {
     assert_eq!(rect(moved).top, before, "the datum from item {index} must not move on screen");
 }
 
+/// The end of a list longer than 2^31 pixels is reached, and its rows are
+/// where the wheel puts them there (L3-F43: they were all at `i32::MAX`).
+#[test]
+fn rows_past_two_to_the_31_pixels_are_where_they_are_scrolled_to() {
+    let fixture = Fixture::new();
+    let mut component =
+        Rows::new(Props { renders: fixture.renders.clone(), ranges: fixture.ranges.clone() });
+    component.count = 200_000_000;
+    let window = Window::new("a long virtual list", Size::new(320, 400));
+    let mut application = Application::new(component, window);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let viewport = rect(harness.expect_control(WindowId::PRIMARY, "list"));
+    let (dpi, height) = harness.with_runtime(WindowId::PRIMARY, |runtime| {
+        let size = runtime.renderer.layout_size(list()).expect("the list is laid out");
+        (runtime.renderer.scale_dpi(), u64::from(size.height))
+    });
+    let far = |harness: &mut NativeHarness| {
+        harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+            runtime.renderer.scroll_container(list(), 0, i32::MAX);
+            super::virtual_list::after_render(runtime);
+        });
+    };
+    let in_place = |harness: &NativeHarness, offset: u64| {
+        let rows = rows(harness);
+        assert!(rows.len() >= 11, "a screenful is realized: {}", rows.len());
+        for (index, hwnd) in rows {
+            let from_top = i64::try_from(index * 20).expect("in range")
+                - i64::try_from(offset).expect("in range");
+            let expected = super::dpi::to_device(i32::try_from(from_top).expect("near"), dpi);
+            let top = rect(hwnd).top - viewport.top;
+            // Two lengths are rounded to device pixels, one after another.
+            assert!((top - expected).abs() <= 1, "row {index} is at {top}, not {expected}");
+        }
+    };
+
+    far(&mut harness);
+    wheel(&mut harness, 1);
+    in_place(&harness, 2_147_483_647 + 40);
+    far(&mut harness);
+    assert_eq!(fixture.last_range().last_exclusive, 200_000_000, "the end is reached");
+    in_place(&harness, 200_000_000 * u64::from(ROW) - height);
+}
+
 /// A list whose items are estimated measures the ones it realizes, and the
 /// offsets of every later item move with what it learned.
 #[test]
@@ -368,7 +412,11 @@ fn estimated_items_are_measured_and_move_the_offsets_after_them() {
     let estimated_total = harness.with_runtime(WindowId::PRIMARY, |runtime| {
         runtime.renderer.virtual_lists.extents()[&list()].total()
     });
-    assert_eq!(estimated_total, 100_000 * ROW, "fixed rows: the list is exactly as long as stated");
+    assert_eq!(
+        estimated_total,
+        100_000 * u64::from(ROW),
+        "fixed rows: the list is exactly as long as stated"
+    );
 
     // Switch the list to estimated 20 px rows that are really 50 px.
     harness.click(WindowId::PRIMARY, "measure");

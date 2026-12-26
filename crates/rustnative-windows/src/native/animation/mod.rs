@@ -126,6 +126,9 @@ pub(crate) fn sync_motion_preference(runtime: &mut Runtime) {
 /// driver to match.
 pub(crate) fn after_render(runtime: &mut Runtime) {
     let now = runtime.animation.clock.now();
+    for (node, by) in runtime.renderer.take_rebased() {
+        runtime.animation.timeline.move_position(node, by);
+    }
     for request in runtime.renderer.take_transitions() {
         runtime.animation.timeline.transition(
             request.node,

@@ -199,6 +199,73 @@ fn a_right_to_left_list_shows_the_items_it_is_scrolled_to() {
     assert_eq!(ranges[1], ranges[0]);
 }
 
+// L3-F43: a browser cuts an element at some 2^24 or 2^25 pixels, and the
+// items past that could not be scrolled to.
+#[test]
+fn every_item_of_a_list_longer_than_an_element_is_reached_by_scrolling() {
+    let Some(site) =
+        Site::start("every_item_of_a_list_longer_than_an_element_is_reached_by_scrolling")
+    else {
+        return;
+    };
+    site.page("/", "<main></main>", &[]);
+    let page = site.open("/");
+    let seen = page
+        .eval(
+            r#"(async () => {
+  const { create, patch, visibleRange } = await import("/rn.js");
+  const count = 200000000, step = 2 ** 20;
+  // As `linear` makes a list of rows of 20 pixels realized at `range`.
+  const tree = ({ first, last_exclusive }) => {
+    const origin = Math.max(0, Math.floor(first * 20 / step) - 1) * step;
+    const block = (height, k) => ({ t: "div", k, a: [["style", `flex:none;height:${height}px`]] });
+    const rows = Array.from({ length: last_exclusive - first }, (_, at) => block(20, `row-${first + at}`));
+    const after = Math.min((count - last_exclusive) * 20, 2 ** 23);
+    return { t: "div", a: [["data-vlist", `column ${count} 20 2${origin ? " " + origin : ""}`], ["style", "display:flex;flex-direction:column;overflow:auto;height:200px"]], c: [block(first * 20 - origin, "before"), ...rows, block(after, "after")] };
+  };
+  let old = tree({ first: 0, last_exclusive: 12 });
+  const list = create(old);
+  document.querySelector("main").replaceChildren(list);
+  // Renders what a scroll asks for, and returns it, how far the first item
+  // that shows is from the top, and whether another scroll event would ask
+  // for something else.
+  const scrolled = () => {
+    const range = visibleRange(list), next = tree(range);
+    patch(list, old, next);
+    old = next;
+    const again = visibleRange(list);
+    const top = list.getBoundingClientRect().top;
+    const first = [...list.children].slice(1, -1).findIndex((row) => row.getBoundingClientRect().bottom > top);
+    const row = list.children[first + 1];
+    return [range.first + first, Math.round(row.getBoundingClientRect().top - top), again.first === range.first && again.last_exclusive === range.last_exclusive];
+  };
+  const seen = [];
+  list.scrollTop = 4000005;
+  seen.push(scrolled());
+  list.scrollTop += 4000000;
+  seen.push(scrolled());
+  list.scrollTop = list.scrollHeight;
+  seen.push(scrolled());
+  list.scrollTop -= 1000;
+  seen.push(scrolled());
+  list.scrollTop = 0;
+  seen.push(scrolled());
+  return seen;
+})()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        seen,
+        json!([
+            [200_000, -5, true],
+            [400_000, -5, true],
+            [199_999_990, 0, true],
+            [199_999_940, 0, true],
+            [0, 0, true],
+        ])
+    );
+}
+
 // L7-F27, L7-F16 (a malformed fragment, a page fetched ahead long ago)
 #[test]
 fn back_shows_the_page_the_address_names() {

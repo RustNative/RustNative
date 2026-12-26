@@ -72,6 +72,9 @@ pub(crate) fn after_render(registry: &mut WindowRegistry, window: WindowId) -> R
     let Some(renderer) = runtime.renderer.as_mut() else { return Ok(()) };
     runtime.animation.timeline.set_motion_preference(motion);
     let now = runtime.animation.clock.now();
+    for (node, by) in renderer.take_rebased() {
+        runtime.animation.timeline.move_position(node, by);
+    }
     for request in renderer.take_transitions() {
         runtime.animation.timeline.transition(
             request.node,

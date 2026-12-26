@@ -14,10 +14,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityTree, Control, DrawList, EdgeInsets, FocusPlace, InputInterest,
-    LayoutCache, LayoutDirection, LayoutEngine, Node, NodeId, NodeKind, Overflow, Point, Rect,
-    Size, StyleOverride, Tabs, Theme, TreeError, TreeNode, TreeOp, TreeSnapshot, VirtualListStyle,
-    VirtualLists, VirtualRange,
+    AccessibilityInfo, AccessibilityTree, ContentSize, Control, DrawList, EdgeInsets, FocusPlace,
+    InputInterest, LayoutCache, LayoutDirection, LayoutEngine, Node, NodeId, NodeKind, Overflow,
+    Point, Rect, ScrollOffset, Size, StyleOverride, Tabs, Theme, TreeError, TreeNode, TreeOp,
+    TreeSnapshot, VirtualListStyle, VirtualLists, VirtualRange,
 };
 use rustnative_drawlist::{GridMapping, GridRect};
 
@@ -86,9 +86,13 @@ pub struct RealizedNode {
     /// A container's padding.
     pub padding: Option<EdgeInsets>,
     /// Its scroll offset.
-    pub scroll: Point,
+    pub scroll: ScrollOffset,
     /// How far it scrolls.
-    pub scroll_range: Size,
+    pub scroll_range: ContentSize,
+    /// The place in its content its children's [`Self::rect`]s count from:
+    /// not the start only in a virtual list scrolled far
+    /// ([`rustnative_core::LayoutResult::origin`]).
+    pub origin: ScrollOffset,
     /// A virtual list's description.
     pub virtualization: Option<VirtualListStyle>,
     /// Which virtual-list item it is.
@@ -110,7 +114,7 @@ impl RealizedNode {
     /// Whether it scrolls.
     #[must_use]
     pub fn scrolls(&self) -> bool {
-        self.scroll_range != Size::new(0, 0) || self.virtualization.is_some()
+        self.scroll_range != ContentSize::default() || self.virtualization.is_some()
     }
 
     /// Whether it draws a scroll bar: in the column between `viewport` and
@@ -259,15 +263,21 @@ impl Place {
     ) -> Self {
         let (origin, inherited_clip) =
             parent.map_or((Point::new(0, 0), Rect::new(0, 0, i32::MAX, i32::MAX)), |parent| {
+                let shift = parent.scroll.shift(parent.origin);
                 (
                     Point::new(
-                        parent.window_rect.x - parent.scroll.x,
-                        parent.window_rect.y - parent.scroll.y,
+                        parent.window_rect.x.saturating_add(shift.x),
+                        parent.window_rect.y.saturating_add(shift.y),
                     ),
                     parent.clip,
                 )
             });
-        let window_rect = Rect::new(origin.x + rect.x, origin.y + rect.y, rect.width, rect.height);
+        let window_rect = Rect::new(
+            origin.x.saturating_add(rect.x),
+            origin.y.saturating_add(rect.y),
+            rect.width,
+            rect.height,
+        );
         let visible_rect = intersect(window_rect, inherited_clip);
         let mut viewport = window_rect;
         viewport.width -= bar;
@@ -306,12 +316,6 @@ fn mark(set: &mut HashSet<NodeId>, id: NodeId, member: bool) {
     } else {
         set.remove(&id);
     }
-}
-
-fn clamp_scroll(offset: Point, range: Size) -> Point {
-    let max_x = i32::try_from(range.width).unwrap_or(i32::MAX);
-    let max_y = i32::try_from(range.height).unwrap_or(i32::MAX);
-    Point::new(offset.x.clamp(0, max_x), offset.y.clamp(0, max_y))
 }
 
 /// How far a viewport of `length` at `start` scrolls to show the span of
@@ -379,7 +383,7 @@ impl TuiModel {
         // screen: items inserted or measured above it must not move it.
         let (snapshot, nodes) = (&self.snapshot, &self.nodes);
         self.lists.capture_anchors(
-            |id| nodes.get(&id).map_or(Point::new(0, 0), |node| node.scroll),
+            |id| nodes.get(&id).map(|node| node.scroll).unwrap_or_default(),
             |list, index| item_at(snapshot, list, index),
         );
         let again_whole = !std::mem::take(&mut self.complete);
@@ -606,7 +610,8 @@ impl TuiModel {
             .column_style
             .map(|style| style.padding)
             .or(node.row_style.map(|style| style.padding));
-        let scroll_range = layout.scroll_ranges.get(&id).copied().unwrap_or(Size::new(0, 0));
+        let scroll_range = layout.scroll_ranges.get(&id).copied().unwrap_or_default();
+        let origin = layout.physical_origin(snapshot, direction, id);
         // The cells layout kept clear at the end edge
         // (`TuiMeasurer::scroll_gutter`).
         let bar = if node.keeps_scroll_gutter(scroll_range) {
@@ -616,11 +621,7 @@ impl TuiModel {
         };
         let Place { window_rect, visible_rect, viewport, clip, cells, visible_cells } =
             Place::of(rect, bar, overflow, node_direction, parent, mapping);
-        let scroll = self
-            .scroll
-            .get(&id)
-            .copied()
-            .map_or(Point::new(0, 0), |offset| clamp_scroll(offset, scroll_range));
+        let scroll = self.scroll.get(&id).copied().unwrap_or_default().within(scroll_range);
         let text = if rendered_value(node.kind, node.text.as_ref(), node.control.as_ref()).is_some()
         {
             let value = self.native_values.0.get(&id);
@@ -658,6 +659,7 @@ impl TuiModel {
             padding,
             scroll,
             scroll_range,
+            origin,
             virtualization: node.virtualization,
             item_index: node.item_index,
             transitions: node.transitions.clone(),
@@ -685,7 +687,7 @@ impl TuiModel {
             matches!(realized.control, Some(Control::Progress { percent: None })),
         );
         let inherited = |node: &RealizedNode| {
-            (node.window_rect, node.clip, node.scroll, node.hidden, node.direction)
+            (node.window_rect, node.clip, node.scroll, node.origin, node.hidden, node.direction)
         };
         let old = self.nodes.insert(id, realized);
         if old.is_none() {
@@ -718,7 +720,7 @@ impl TuiModel {
         let nodes = &self.nodes;
         self.lists.update_ranges(
             |id| nodes.get(&id).map(|node| node.rect),
-            |id| nodes.get(&id).map_or(Point::new(0, 0), |node| node.scroll),
+            |id| nodes.get(&id).map(|node| node.scroll).unwrap_or_default(),
         );
         self.lists.take_changes()
     }
@@ -985,9 +987,9 @@ impl TuiModel {
         self.ancestry(id).into_iter().find(|candidate| {
             self.nodes.get(candidate).is_some_and(|node| {
                 let (offset, range) = if vertical {
-                    (node.scroll.y, i32::try_from(node.scroll_range.height).unwrap_or(i32::MAX))
+                    (node.scroll.y, node.scroll_range.height)
                 } else {
-                    (node.scroll.x, i32::try_from(node.scroll_range.width).unwrap_or(i32::MAX))
+                    (node.scroll.x, node.scroll_range.width)
                 };
                 range > 0 && ((sign > 0 && offset < range) || (sign < 0 && offset > 0))
             })
@@ -998,10 +1000,10 @@ impl TuiModel {
     /// and moves its content with it: what the next event asks of the model
     /// is where things are now, not at the last frame (L6-F65). Returns
     /// whether it moved.
-    pub fn scroll_to(&mut self, id: NodeId, offset: Point) -> bool {
-        let range = self.nodes.get(&id).map_or(Size::new(0, 0), |node| node.scroll_range);
-        let clamped = clamp_scroll(offset, range);
-        let previous = self.scroll.insert(id, clamped).unwrap_or(Point::new(0, 0));
+    pub fn scroll_to(&mut self, id: NodeId, offset: ScrollOffset) -> bool {
+        let range = self.nodes.get(&id).map(|node| node.scroll_range).unwrap_or_default();
+        let clamped = offset.within(range);
+        let previous = self.scroll.insert(id, clamped).unwrap_or_default();
         if let Some(node) = self.nodes.get_mut(&id) {
             node.scroll = clamped;
         }
@@ -1048,17 +1050,18 @@ impl TuiModel {
             let Some(node) = self.nodes.get(&ancestor) else { continue };
             let (viewport, before, visible) =
                 (node.viewport, node.scroll, node.overflow == Some(Overflow::Visible));
-            if node.scroll_range != Size::new(0, 0) {
-                let offset = Point::new(
-                    before.x + toward(target.x, target.width, viewport.x, viewport.width),
-                    before.y + toward(target.y, target.height, viewport.y, viewport.height),
+            if node.scroll_range != ContentSize::default() {
+                let offset = before.scrolled_by(
+                    toward(target.x, target.width, viewport.x, viewport.width),
+                    toward(target.y, target.height, viewport.y, viewport.height),
                 );
                 moved |= self.scroll_to(ancestor, offset);
                 // The target moved with the content: by what the container
                 // did scroll, not by what was asked.
                 let after = self.nodes.get(&ancestor).map_or(before, |node| node.scroll);
-                target.x -= after.x - before.x;
-                target.y -= after.y - before.y;
+                let scrolled = before.shift(after);
+                target.x -= scrolled.x;
+                target.y -= scrolled.y;
             }
             // Further out, only what this container shows of it can show.
             if !visible {
@@ -1170,6 +1173,43 @@ mod tests {
         realize(&mut model, &["a"]);
         realize(&mut model, &["a", "b"]);
         assert_eq!(model.caret_area(b), None);
+    }
+
+    // L3-F43: past 2^31 pixels every row was drawn at `i32::MAX`.
+    #[test]
+    fn a_row_past_two_to_the_31_pixels_is_drawn_where_it_is_scrolled_to() {
+        let mut model = TuiModel::default();
+        let mapping = GridMapping::new(8, 16);
+        let show = |model: &mut TuiModel, range: VirtualRange| {
+            let rows = range.indices().map(|index| {
+                Node::label(format!("row-{index}"), format!("Row {index}")).with_item_index(index)
+            });
+            let style = VirtualListStyle::new(500_000_000, rustnative_core::ItemExtent::Fixed(16));
+            let (theme, size) = (Theme::default(), Size::new(160, 128));
+            let measurer = TuiMeasurer::new(mapping, Width::default());
+            let (ltr, none) = (LayoutDirection::Ltr, EdgeInsets::default());
+            let view = Node::virtual_list("list", style, rows);
+            model.realize(&view, &theme, size, &measurer, mapping, ltr, none).expect("realized");
+            model.range_changes()
+        };
+        let list = NodeId::from_key("list");
+        show(&mut model, VirtualRange { first: 0, last_exclusive: 8 });
+        for (offset, first) in [(300_000_000 * 16, 300_000_000), (u64::MAX, 499_999_992)] {
+            assert!(model.scroll_to(list, ScrollOffset::new(0, offset)));
+            let [(_, range)] = model.range_changes()[..] else { panic!("one list moved") };
+            assert!(show(&mut model, range).is_empty(), "the range asked for is the one shown");
+            for row in 0..8 {
+                let id = NodeId::from_key(&format!("row-{}", first + row));
+                let cells = model.get(id).expect("a row in view is realized").cells;
+                assert_eq!((cells.y, cells.height), (row, 1), "row {first}+{row}");
+            }
+        }
+        // A notch further up moves them by a notch, across the origin too.
+        let before = model.get(list).expect("the list").scroll;
+        assert!(model.scroll_to(list, before.scrolled_by(0, -48)));
+        let last = model.get(NodeId::from_key("row-499999992")).expect("still realized");
+        assert_eq!(last.cells.y, 3);
+        assert_eq!(model.scroller(list, true, 1), Some(list), "it can go back down");
     }
 
     // L5-F16: Tab after the focused node went away continues from where it

@@ -100,7 +100,7 @@ fn row(terminal: &TuiHarness, y: i32) -> String {
 }
 
 fn rows_scrolled(terminal: &TuiHarness, key: &str) -> i32 {
-    terminal.node(key).unwrap().scroll.y / 16
+    i32::try_from(terminal.node(key).unwrap().scroll.y / 16).unwrap()
 }
 
 // L6-F61: a child of a `Visible` container escaped the scroll container

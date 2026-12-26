@@ -130,6 +130,14 @@ fn corpus() -> Vec<Node> {
             LayoutStyle::new().height(SizeMode::Fixed(200)),
             (10..14).map(|index| Node::label(format!("item-{index}"), format!("Item {index}")).with_item_index(index)),
         ),
+        // Longer than an element can be: both sides cut its spacers alike.
+        Node::virtual_list_with_layout(
+            "far-vlist",
+            VirtualListStyle::new(200_000_000, ItemExtent::Fixed(20)),
+            LayoutStyle::new().height(SizeMode::Fixed(200)),
+            (150_000_000..150_000_004)
+                .map(|index| Node::label(format!("far-{index}"), format!("Item {index}")).with_item_index(index)),
+        ),
         Node::label("styled", "Styled")
             .with_style(
                 VisualStyle::new()

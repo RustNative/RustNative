@@ -44,15 +44,21 @@ fn realized(node: &RealizedNode, property: AnimatedProperty) -> Option<AnimatedV
     })
 }
 
-/// What realizing `old` again as `new` changed of the properties `declared`
-/// to move.
+/// What realizing `old`, `moved` since by where its rectangle counts from,
+/// again as `new` changed of the properties `declared` to move.
 pub(crate) fn changes(
     old: &RealizedNode,
+    moved: Point,
     new: &RealizedNode,
     declared: &[NodeTransition],
 ) -> Vec<Change> {
     let change = |declared: &NodeTransition| {
-        let from = realized(old, declared.property)?;
+        let from = match declared.property {
+            AnimatedProperty::Position => {
+                AnimatedValue::Offset(Point::new(old.rect.x, old.rect.y).moved_by(moved))
+            }
+            property => realized(old, property)?,
+        };
         let to = realized(new, declared.property)?;
         (from != to).then_some(Change {
             node: new.id,
@@ -89,6 +95,10 @@ impl Animator {
         now: Duration,
     ) {
         self.timeline.set_motion_preference(motion);
+        for (node, by) in tree.take_rebased() {
+            self.timeline.move_position(node, by);
+            self.overrides.move_position(node, by);
+        }
         let (changes, removed) = tree.take_changes();
         for Change { node, property, from, to, transition } in changes {
             self.timeline.transition(node, property, from, to, transition, now);

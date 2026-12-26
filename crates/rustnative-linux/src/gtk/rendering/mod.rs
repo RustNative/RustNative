@@ -56,6 +56,8 @@ pub(crate) enum Shape {
     Plain,
     /// A container that scrolls (a `GtkScrolledWindow` around its content).
     Scrolling,
+    /// A virtual list (a `GtkScrolledWindow` around an `RnList`).
+    VirtualList,
     /// A container that is a custom control to assistive technology
     /// (`RnControl`).
     Interactive,

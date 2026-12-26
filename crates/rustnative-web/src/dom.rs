@@ -40,6 +40,10 @@ use serde::{Deserialize, Serialize};
 use crate::css::{self, Container, Display, Flow, Layer, StyleSheet};
 use crate::image::ImageFiles;
 
+/// The longest content a virtual list is given whole: what every browser can
+/// make an element of (`LONGEST` in `rn.js`).
+const LONGEST: u64 = 1 << 24;
+
 /// One element of the browser's tree.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Element {
@@ -768,14 +772,23 @@ impl<'a> Realizer<'a> {
             let extents = style.extents();
             let first = realized.iter().copied().min().unwrap_or(0);
             let end = realized.iter().copied().max().map_or(0, |last| last + 1);
-            let before = extents.offset_of(first);
-            let after =
-                extents.total().saturating_sub(extents.offset_of(end.min(style.item_count)));
+            let start = extents.offset_of(first);
+            let rest = extents.total().saturating_sub(extents.offset_of(end.min(style.item_count)));
+            // A browser makes no element longer than some 2^24 pixels, so a
+            // longer list's spacers are cut, and its items are placed from an
+            // origin in its content (`rn.js`, `scrolledTo`).
+            let (origin, after) = if extents.total() > LONGEST {
+                let step = 1 << 20;
+                ((start / step * step).saturating_sub(step), rest.min(LONGEST / 2))
+            } else {
+                (0, rest)
+            };
+            let before = start - origin;
             let property = match style.axis {
                 rustnative_core::Axis::Vertical => "height",
                 rustnative_core::Axis::Horizontal => "width",
             };
-            let spacer = |sheet: &mut StyleSheet, length: u32| {
+            let spacer = |sheet: &mut StyleSheet, length: u64| {
                 let mut spacer = Element::new("div").attr("aria-hidden", "true");
                 let class = sheet.layout(&format!("{property}:{length}px;")).unwrap_or_default();
                 spacer.set("class", format!("rn rn-spacer {class}"));
@@ -794,12 +807,14 @@ impl<'a> Realizer<'a> {
                 rustnative_core::ItemExtent::Fixed(length)
                 | rustnative_core::ItemExtent::Estimated(length) => length,
             };
-            // Axis, item count, item extent, and overscan: what the browser
-            // runtime computes the visible range from on scroll.
-            element = element.attr(
-                "data-vlist",
-                format!("{axis} {} {extent} {}", style.item_count, style.overscan),
-            );
+            // Axis, item count, item extent, overscan, and the origin when
+            // there is one: what the browser runtime computes the visible
+            // range from on scroll.
+            let mut list = format!("{axis} {} {extent} {}", style.item_count, style.overscan);
+            if origin > 0 {
+                list = format!("{list} {origin}");
+            }
+            element = element.attr("data-vlist", list);
         } else {
             for item in items {
                 element = element.child(item);

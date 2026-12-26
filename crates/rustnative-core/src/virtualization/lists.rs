@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use super::{Axis, ExtentCache, ScrollAnchor, VirtualListStyle, VirtualRange};
 use crate::identity::NodeId;
-use crate::layout::{MeasuredItem, Point, Rect};
+use crate::layout::{MeasuredItem, Rect, ScrollOffset};
 use crate::reconcile::TreeSnapshot;
 
 /// What one virtual list is, beyond its measured extents.
@@ -133,7 +133,7 @@ impl VirtualLists {
     pub fn update_ranges(
         &mut self,
         viewport_of: impl Fn(NodeId) -> Option<Rect>,
-        offset_of: impl Fn(NodeId) -> Point,
+        offset_of: impl Fn(NodeId) -> ScrollOffset,
     ) {
         for (id, meta) in &mut self.meta {
             let Some(viewport) = viewport_of(*id) else {
@@ -142,7 +142,11 @@ impl VirtualLists {
             let Some(extents) = self.extents.get(id) else {
                 continue;
             };
-            let (offset, length) = along(meta.style.axis, offset_of(*id), viewport);
+            let offset = along(meta.style.axis, offset_of(*id));
+            let length = match meta.style.axis {
+                Axis::Vertical => viewport.size().height,
+                Axis::Horizontal => viewport.size().width,
+            };
             let range = VirtualRange::compute(offset, length, extents, meta.style.overscan);
             if range == meta.range {
                 continue;
@@ -182,14 +186,14 @@ impl VirtualLists {
     /// `item_at` finds the node realizing one item of one list.
     pub fn capture_anchors(
         &mut self,
-        offset_of: impl Fn(NodeId) -> Point,
+        offset_of: impl Fn(NodeId) -> ScrollOffset,
         item_at: impl Fn(NodeId, usize) -> Option<NodeId>,
     ) {
         for (id, meta) in &mut self.meta {
             let Some(extents) = self.extents.get(id) else {
                 continue;
             };
-            let (offset, _) = along(meta.style.axis, offset_of(*id), Rect::new(0, 0, 0, 0));
+            let offset = along(meta.style.axis, offset_of(*id));
             meta.anchor = ScrollAnchor::capture(offset, extents, |index| item_at(*id, index));
         }
     }
@@ -209,7 +213,7 @@ impl VirtualLists {
     pub fn resolve_anchors(
         &mut self,
         index_of: impl Fn(NodeId) -> Option<usize>,
-    ) -> Vec<(NodeId, Point)> {
+    ) -> Vec<(NodeId, ScrollOffset)> {
         let mut offsets = Vec::new();
         for (id, meta) in &mut self.meta {
             let Some(anchor) = meta.anchor.take() else {
@@ -221,14 +225,11 @@ impl VirtualLists {
             let Some(offset) = anchor.resolve(extents, &index_of) else {
                 continue;
             };
-            let offset = offset.min(i32::MAX.unsigned_abs());
-            #[allow(clippy::cast_possible_wrap, reason = "clamped into i32's range above")]
-            let offset = offset as i32;
             offsets.push((
                 *id,
                 match meta.style.axis {
-                    Axis::Vertical => Point::new(0, offset),
-                    Axis::Horizontal => Point::new(offset, 0),
+                    Axis::Vertical => ScrollOffset::new(0, offset),
+                    Axis::Horizontal => ScrollOffset::new(offset, 0),
                 },
             ));
         }
@@ -251,13 +252,11 @@ pub fn index_of(snapshot: &TreeSnapshot, node: NodeId) -> Option<usize> {
     snapshot.get(node).map(|node| node.item_index.unwrap_or(node.index))
 }
 
-/// A list's scroll offset and viewport length along its own axis.
-fn along(axis: Axis, offset: Point, viewport: Rect) -> (u32, u32) {
-    #[allow(clippy::cast_sign_loss, reason = "floored at zero first")]
-    let to_u32 = |value: i32| value.max(0) as u32;
+/// A list's scroll offset along its own axis.
+const fn along(axis: Axis, offset: ScrollOffset) -> u64 {
     match axis {
-        Axis::Vertical => (to_u32(offset.y), to_u32(viewport.height)),
-        Axis::Horizontal => (to_u32(offset.x), to_u32(viewport.width)),
+        Axis::Vertical => offset.y,
+        Axis::Horizontal => offset.x,
     }
 }
 
@@ -299,22 +298,37 @@ mod tests {
         let mut lists = VirtualLists::default();
         lists.sync(&list(1000, ItemExtent::Fixed(20)));
         // A 90 px viewport over 20 px rows shows rows 0..5.
-        lists.update_ranges(viewport(90), |_| Point::new(0, 0));
+        lists.update_ranges(viewport(90), |_| ScrollOffset::new(0, 0));
         assert_eq!(
             lists.take_changes(),
             vec![(id(), VirtualRange { first: 0, last_exclusive: 5 })]
         );
 
         // Scrolled 5 px: the same five rows still cover the viewport.
-        lists.update_ranges(viewport(90), |_| Point::new(0, 5));
+        lists.update_ranges(viewport(90), |_| ScrollOffset::new(0, 5));
         assert!(lists.take_changes().is_empty(), "scrolling inside a range must reach no one");
 
         // A whole row further down, and the window of rows moves with it.
-        lists.update_ranges(viewport(90), |_| Point::new(0, 20));
+        lists.update_ranges(viewport(90), |_| ScrollOffset::new(0, 20));
         assert_eq!(
             lists.take_changes(),
             vec![(id(), VirtualRange { first: 1, last_exclusive: 6 })]
         );
+    }
+
+    // L3-F43
+    #[test]
+    fn an_anchor_and_a_range_past_two_to_the_31_pixels_are_exact() {
+        let mut lists = VirtualLists::default();
+        lists.sync(&list(1_000_000_000, ItemExtent::Fixed(20)));
+        let offset = ScrollOffset::new(0, 600_000_000 * 20 + 7);
+        lists.update_ranges(viewport(90), |_| offset);
+        let range = VirtualRange { first: 600_000_000, last_exclusive: 600_000_005 };
+        assert_eq!(lists.take_changes(), vec![(id(), range)]);
+
+        lists.capture_anchors(|_| offset, |_, _| Some(NodeId::from_key("row")));
+        let resolved = lists.resolve_anchors(|_| Some(600_000_010));
+        assert_eq!(resolved, vec![(id(), ScrollOffset::new(0, 600_000_010 * 20 + 7))]);
     }
 
     #[test]
@@ -371,12 +385,12 @@ mod tests {
         lists.sync(&list(100, ItemExtent::Fixed(20)));
         // Scrolled to row 5, with 3 px of it above the viewport.
         lists.capture_anchors(
-            |_| Point::new(0, 103),
+            |_| ScrollOffset::new(0, 103),
             |_, index| Some(NodeId::from_key(&format!("row-{index}"))),
         );
         // Ten rows were inserted above it, so it is row 15 now.
         let resolved = lists.resolve_anchors(|_| Some(15));
-        assert_eq!(resolved, vec![(id(), Point::new(0, 303))]);
+        assert_eq!(resolved, vec![(id(), ScrollOffset::new(0, 303))]);
         assert!(lists.resolve_anchors(|_| Some(15)).is_empty(), "an anchor is used once");
     }
 }

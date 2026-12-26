@@ -36,9 +36,20 @@
 //! On Windows those insertions reuse the native windows the removals freed,
 //! so a list scrolled from end to end creates a screenful of controls once.
 //!
+//! # Lists longer than a coordinate
+//!
+//! A host places its objects by `i32` coordinates, and draws some of them
+//! through `f32`. A list can be longer than either holds, so its items are
+//! placed from an origin near the realized ones
+//! ([`LayoutResult::origin`](crate::LayoutResult::origin)), which layout moves
+//! along as other items are realized, and an offset into the whole content
+//! ([`ScrollOffset`](crate::ScrollOffset)) becomes a coordinate only through
+//! it. That costs a screenful of objects placed again about once in a million
+//! pixels, and nothing per item.
+//!
 //! # Placement, padding, and gaps
 //!
-//! Items are laid end to end from the list's content origin, each at
+//! Items are laid end to end from the start of the list's content, each at
 //! [`ExtentCache::offset_of`] along the list's axis and filling it across.
 //! A virtual list therefore ignores the container padding and gap an
 //! ordinary column would apply: those would have to be folded into every

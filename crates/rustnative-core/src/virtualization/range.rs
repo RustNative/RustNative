@@ -44,7 +44,7 @@ impl VirtualRange {
     /// the item at `offset`, so a list is never left with nothing to show
     /// the moment it gains a size again.
     #[must_use]
-    pub fn compute(offset: u32, viewport: u32, extents: &ExtentCache, overscan: usize) -> Self {
+    pub fn compute(offset: u64, viewport: u32, extents: &ExtentCache, overscan: usize) -> Self {
         let count = extents.count();
         if count == 0 {
             return Self::EMPTY;
@@ -53,7 +53,7 @@ impl VirtualRange {
         // The viewport covers `offset .. offset + viewport`, exclusive at
         // the far end: an item starting exactly on the bottom edge is not
         // visible, so the last visible pixel is what decides the last item.
-        let last_pixel = offset.saturating_add(viewport.max(1) - 1);
+        let last_pixel = offset.saturating_add(u64::from(viewport.max(1) - 1));
         let last_visible = extents.index_at(last_pixel);
         let first = first_visible.saturating_sub(overscan);
         let last_exclusive = last_visible.saturating_add(1).saturating_add(overscan).min(count);
@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn scrolling_past_the_end_stays_inside_the_list() {
         let extents = fixed(100);
-        let range = VirtualRange::compute(u32::MAX, 500, &extents, 5);
+        let range = VirtualRange::compute(u64::MAX, 500, &extents, 5);
         assert_eq!(range.last_exclusive, 100);
         assert!(range.first < 100);
     }

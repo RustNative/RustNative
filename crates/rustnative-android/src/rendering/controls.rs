@@ -378,8 +378,11 @@ pub(crate) fn insert(parent: &JavaRef, child: &JavaRef, index: i32) -> Result<()
 }
 
 /// Sets the size a scroll container's content layout scrolls over, in
-/// pixels.
+/// pixels: no more than Android measures a view at (`MEASURED_SIZE_MASK`,
+/// 24 bits; a longer one is as long as what is left over).
 pub(crate) fn set_content_size(content: &JavaRef, width: i32, height: i32) -> Result<(), Error> {
+    let measurable = |length: i32| length.min(0x00ff_ffff);
+    let (width, height) = (measurable(width), measurable(height));
     call_static(
         Class::Layout,
         "setContentSize",
@@ -396,6 +399,13 @@ pub(crate) fn scroll_offset(view: &JavaRef) -> (i32, i32) {
             .map(crate::jni_host::Ret::ints)
             .unwrap_or_default();
     (values.first().copied().unwrap_or(0), values.get(1).copied().unwrap_or(0))
+}
+
+/// Lays a scroll container's content out as it was just placed and scrolls
+/// to `(x, y)` pixels in it, in one step: the same content is now counted
+/// from elsewhere.
+pub(crate) fn rebase(view: &JavaRef, x: i32, y: i32) -> Result<(), Error> {
+    views("rebase", &format!("({VIEW}II)V"), &[Arg::Obj(view), Arg::Int(x), Arg::Int(y)])
 }
 
 /// Scrolls a scroll container to `(x, y)` pixels.

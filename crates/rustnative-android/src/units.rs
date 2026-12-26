@@ -15,12 +15,10 @@ pub(crate) fn to_dp(pixels: i32, density: f32) -> u32 {
 
 /// dp to device pixels, rounded half away from zero.
 pub(crate) fn to_px(dp: i32, density: f32) -> i32 {
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        reason = "a length in dp times a density, well inside i32"
-    )]
-    let px = (dp as f32 * density).round() as i32;
+    // In `f64`: an `f32` is a pixel off from 2^23 on, which an item far down
+    // a list is at.
+    #[allow(clippy::cast_possible_truncation, reason = "rounded, and held at the ends of `i32`")]
+    let px = (f64::from(dp) * f64::from(density)).round() as i32;
     px
 }
 
@@ -31,5 +29,7 @@ mod tests {
         assert_eq!(super::to_dp(105, 2.75), 39); // 38.2 rounds up
         assert_eq!(super::to_px(10, 2.75), 28); // 27.5 rounds half away from zero
         assert_eq!(super::to_px(-10, 2.75), -28);
+        // 7 875 018.375, which an `f32` rounds up to a half, and so to 19.
+        assert_eq!(super::to_px(3_000_007, 2.625), 7_875_018);
     }
 }

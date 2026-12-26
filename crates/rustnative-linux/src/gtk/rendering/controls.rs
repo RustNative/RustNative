@@ -3,7 +3,7 @@
 //!
 //! | Node | GTK widget |
 //! |---|---|
-//! | Column, Row | `RnLayout`; inside a `GtkScrolledWindow` when it scrolls |
+//! | Column, Row | `RnLayout`; inside a `GtkScrolledWindow` when it scrolls, and a virtual list's an `RnList` |
 //! | Label | `GtkLabel` (wrapping, not selectable) |
 //! | Button | `GtkButton` |
 //! | `TextInput` | `GtkEntry`; `GtkPasswordEntry` when masked (`secret`) |
@@ -38,7 +38,7 @@ use rustnative_core::{
 use super::{HostObject, Shape, secret};
 use crate::gtk::accessibility::construct_role;
 use crate::gtk::backend::{Work, post, post_later};
-use crate::gtk::layout_widget::{RnControl, RnLayout};
+use crate::gtk::layout_widget::{RnControl, RnLayout, RnList};
 
 /// Reports `event` for `window` through the backend queue.
 fn report(window: WindowId, event: Event) {
@@ -66,7 +66,13 @@ pub(crate) fn shape_of(node: &TreeNode) -> Shape {
         return Shape::Foreign(kind.clone());
     }
     match node.kind {
-        NodeKind::Column | NodeKind::Row if scrolls(node) => Shape::Scrolling,
+        NodeKind::Column | NodeKind::Row if scrolls(node) => {
+            if node.virtualization.is_some() {
+                Shape::VirtualList
+            } else {
+                Shape::Scrolling
+            }
+        }
         NodeKind::Column | NodeKind::Row if interactive(node) => Shape::Interactive,
         NodeKind::Control => {
             node.control.as_ref().map_or(Shape::Plain, |control| Shape::Control(variant(control)))
@@ -124,11 +130,12 @@ pub(crate) fn create(node: &TreeNode, window: WindowId) -> Result<HostObject, cr
     let mut signals = Vec::new();
     let (widget, content): (gtk::Widget, Option<RnLayout>) = match node.kind {
         NodeKind::Column | NodeKind::Row => {
-            let content = RnLayout::with_role(if scrolls(node) {
-                gtk::AccessibleRole::Generic
+            let content: RnLayout = if shape == Shape::VirtualList {
+                RnList::create().upcast()
             } else {
-                role
-            });
+                let generic = gtk::AccessibleRole::Generic;
+                RnLayout::with_role(if scrolls(node) { generic } else { role })
+            };
             if scrolls(node) {
                 let scrolled: gtk::ScrolledWindow = glib::Object::builder()
                     .property("accessible-role", role)

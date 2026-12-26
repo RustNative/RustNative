@@ -265,6 +265,84 @@ fn scrolling_a_virtual_list_renders_only_when_its_range_moves() -> Result<(), Qu
     Ok(())
 }
 
+/// Two hundred million rows of 32 pixels, which is past 2^31 three times
+/// over, each of which slides to a new place.
+struct Endless(VirtualRange);
+
+impl Component for Endless {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(VirtualRange { first: 0, last_exclusive: 13 })
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let slide = rustnative_core::Transition::new(Duration::from_secs(1));
+        Node::column(
+            "root",
+            [Node::virtual_list_with_layout(
+                "rows",
+                VirtualListStyle::new(200_000_000, ItemExtent::Fixed(32)),
+                LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(330)),
+                self.0.indices().map(|index| {
+                    Node::label(format!("row-{index}"), format!("Row {index}"))
+                        .with_item_index(index)
+                        .with_transition(rustnative_core::AnimatedProperty::Position, slide)
+                }),
+            )],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::VisibleRangeChanged { range, .. } = event {
+            self.0 = range;
+        }
+    }
+}
+
+fn endless() -> HeadlessApp {
+    HeadlessApp::launch(Window::new("Endless", Size::new(300, 400)), || Endless::new(()))
+}
+
+// L3-F43: an offset stopped at 2^31 pixels, a third of the way down.
+#[test]
+fn the_last_row_of_a_list_longer_than_a_coordinate_is_reached_by_scrolling()
+-> Result<(), QueryError> {
+    let mut app = endless();
+    let rows = Query::key("rows");
+    for _ in 0..3 {
+        app.scroll(&rows, i32::MAX)?;
+    }
+    let list = app.find(&rows)?;
+    assert_eq!(list.scroll.y, 200_000_000 * 32 - 330);
+    let bottom = list.window_rect.y + list.window_rect.height;
+    let last = app.find(&Query::text("Row 199999999"))?;
+    assert_eq!(last.window_rect.y + last.window_rect.height, bottom, "to the pixel");
+    let above = app.find(&Query::text("Row 199999998"))?;
+    assert_eq!(above.window_rect.y, last.window_rect.y - 32);
+
+    // And one pixel at a time from there.
+    app.scroll(&rows, -1)?;
+    assert_eq!(app.find(&Query::text("Row 199999998"))?.window_rect.y, bottom - 63);
+    Ok(())
+}
+
+#[test]
+fn rows_do_not_slide_when_only_the_place_they_are_counted_from_moves() -> Result<(), QueryError> {
+    let mut app = endless();
+    let (rows, row) = (Query::key("rows"), Query::text("Row 65535"));
+    app.scroll(&rows, (1 << 21) - 400)?;
+    assert_eq!(app.find(&rows)?.origin.y, 0);
+    let before = app.find(&row)?.window_rect.y;
+    app.scroll(&rows, 300)?;
+    assert_ne!(app.find(&rows)?.origin.y, 0, "the list counts from further down now");
+    assert_eq!(app.find(&row)?.window_rect.y, before - 300);
+    assert_eq!(app.drawn_rect(&row)?.y, before - 300, "drawn where it is at once");
+    Ok(())
+}
+
 // ---------------------------------------------------------------------
 // Time: delays run on virtual time only.
 // ---------------------------------------------------------------------

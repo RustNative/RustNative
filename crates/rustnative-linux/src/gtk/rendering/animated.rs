@@ -32,6 +32,12 @@ impl Renderer {
         std::mem::take(&mut self.pending_transitions)
     }
 
+    /// Nodes whose rectangle counts from elsewhere since this was last
+    /// called, for what animates their position to be told of.
+    pub(crate) fn take_rebased(&mut self) -> Vec<(NodeId, Point)> {
+        std::mem::take(&mut self.rebased)
+    }
+
     /// Nodes removed since this was last called.
     pub(crate) fn forgotten_nodes(&mut self) -> Vec<NodeId> {
         std::mem::take(&mut self.removed_nodes)
@@ -102,10 +108,24 @@ impl Renderer {
 
     /// Finds the geometry transitions a layout (placing widgets at `next`)
     /// starts, including matched geometry, and pins each at its start.
-    pub(crate) fn collect_geometry_transitions(&mut self, next: &HashMap<NodeId, Rect>) {
+    /// `rebased` is the virtual lists whose origin it moved, and by how much
+    /// that changed their items' rectangles.
+    pub(crate) fn collect_geometry_transitions(
+        &mut self,
+        next: &HashMap<NodeId, Rect>,
+        rebased: &HashMap<NodeId, Point>,
+    ) {
         let mut geometry = Vec::new();
         // Only a node placed anew can start a geometry transition.
         for node in next.keys().filter_map(|id| self.snapshot.get(*id)) {
+            // The items did not move with their rectangles: where they were
+            // is told in the new numbers.
+            let moved = node.parent.and_then(|list| rebased.get(&list)).copied();
+            let moved = moved.unwrap_or_default();
+            if moved != Point::default() {
+                self.animated.move_position(node.id, moved);
+                self.rebased.push((node.id, moved));
+            }
             if node.transitions.is_empty() {
                 continue;
             }
@@ -119,7 +139,9 @@ impl Renderer {
                 let (from, to) = match declared.property {
                     AnimatedProperty::Position => (
                         AnimatedValue::Offset(
-                            overrides.position.unwrap_or(Point::new(previous.x, previous.y)),
+                            overrides
+                                .position
+                                .unwrap_or(Point::new(previous.x, previous.y).moved_by(moved)),
                         ),
                         AnimatedValue::Offset(Point::new(new.x, new.y)),
                     ),

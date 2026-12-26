@@ -241,7 +241,8 @@ impl Driver for HeadlessDriver {
     }
 
     fn scroll_offset(&self, key: &str) -> i32 {
-        or_panic(&format!("find `{key}`"), self.0.find(&Query::key(key))).scroll.y
+        let node = or_panic(&format!("find `{key}`"), self.0.find(&Query::key(key)));
+        i32::try_from(node.scroll.y).unwrap_or(i32::MAX)
     }
 
     fn advance(&mut self, duration: Duration) {

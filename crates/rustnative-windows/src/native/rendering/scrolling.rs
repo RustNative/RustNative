@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use rustnative_core::{NodeId, Point, Rect, Size};
+use rustnative_core::{ContentSize, NodeId, Rect, ScrollOffset, Size};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
 
 use super::super::registry::{NativeObject, NativeObjectRegistry};
@@ -45,9 +45,14 @@ pub(crate) fn dimension_to_i32(value: u32) -> i32 {
 /// scrolled, how far it may scroll, and how large its content is.
 #[derive(Debug, Default)]
 pub(crate) struct ScrollState {
-    offsets: HashMap<NodeId, Point>,
-    ranges: HashMap<NodeId, Size>,
-    content_sizes: HashMap<NodeId, Size>,
+    offsets: HashMap<NodeId, ScrollOffset>,
+    ranges: HashMap<NodeId, ContentSize>,
+    /// Where each virtual list's children are placed from, unless it is the
+    /// start of the content: where its content host begins
+    /// (`LayoutResult::origin`).
+    origins: HashMap<NodeId, ScrollOffset>,
+    /// How large each content host is (`LayoutResult::host_size`).
+    host_sizes: HashMap<NodeId, Size>,
     /// The window's DPI: offsets and extents are logical, and are converted
     /// to device pixels where the content host is moved (`native::dpi`).
     dpi: u32,
@@ -59,8 +64,8 @@ impl ScrollState {
         self.dpi = dpi;
     }
 
-    /// Replaces the ranges and content sizes a layout pass just produced,
-    /// then reconciles existing offsets against them.
+    /// Replaces the ranges a layout pass just produced, then reconciles
+    /// existing offsets against them.
     ///
     /// Offsets survive layout rather than being recomputed by it: they are
     /// runtime viewport state, not layout output, so a relayout caused by
@@ -73,28 +78,19 @@ impl ScrollState {
     #[cfg(test)]
     pub(crate) fn adopt_layout(
         &mut self,
-        ranges: HashMap<NodeId, Size>,
-        content_sizes: HashMap<NodeId, Size>,
+        ranges: HashMap<NodeId, ContentSize>,
         still_present: impl Fn(NodeId) -> bool,
     ) {
         self.ranges = ranges;
-        self.content_sizes = content_sizes;
         self.offsets.retain(|id, _| still_present(*id));
         for (id, offset) in &mut self.offsets {
-            if let Some(range) = self.ranges.get(id) {
-                offset.x = offset.x.clamp(0, dimension_to_i32(range.width));
-                offset.y = offset.y.clamp(0, dimension_to_i32(range.height));
-            } else {
-                offset.x = 0;
-                offset.y = 0;
-            }
+            *offset = offset.within(self.ranges.get(id).copied().unwrap_or_default());
         }
     }
 
-    /// Adopts a layout pass's ranges and content sizes, as `adopt_layout`
-    /// does, for the containers `ids` names alone — those a
-    /// layout pass laid out or removed — taking their ranges and content
-    /// sizes from `result` (L3-F30).
+    /// Adopts a layout pass's ranges, as `adopt_layout` does, and its
+    /// content hosts, for the containers `ids` names alone — those a layout
+    /// pass laid out or removed (L3-F30).
     pub(crate) fn adopt_changes<'a>(
         &mut self,
         result: &rustnative_core::LayoutResult,
@@ -106,30 +102,36 @@ impl ScrollState {
                 Some(range) => self.ranges.insert(*id, *range),
                 None => self.ranges.remove(id),
             };
-            match result.content_sizes.get(id) {
-                Some(size) => self.content_sizes.insert(*id, *size),
-                None => self.content_sizes.remove(id),
-            };
+            let origin = result.origin(*id);
+            if origin == ScrollOffset::default() {
+                self.origins.remove(id);
+            } else {
+                self.origins.insert(*id, origin);
+            }
+            if result.content_sizes.contains_key(id) {
+                self.host_sizes.insert(*id, result.host_size(*id, origin));
+            } else {
+                self.host_sizes.remove(id);
+            }
             if !still_present(*id) {
                 self.offsets.remove(id);
                 continue;
             }
-            let range = self.ranges.get(id).copied();
+            let range = self.ranges.get(id).copied().unwrap_or_default();
             if let Some(offset) = self.offsets.get_mut(id) {
-                match range {
-                    Some(range) => {
-                        offset.x = offset.x.clamp(0, dimension_to_i32(range.width));
-                        offset.y = offset.y.clamp(0, dimension_to_i32(range.height));
-                    }
-                    None => *offset = Point::default(),
-                }
+                *offset = offset.within(range);
             }
         }
     }
 
     /// This container's current scroll offset, defaulting to the origin.
-    pub(crate) fn offset(&self, id: NodeId) -> Point {
+    pub(crate) fn offset(&self, id: NodeId) -> ScrollOffset {
         self.offsets.get(&id).copied().unwrap_or_default()
+    }
+
+    /// The place in this container's content its children count from.
+    pub(crate) fn origin(&self, id: NodeId) -> ScrollOffset {
+        self.origins.get(&id).copied().unwrap_or_default()
     }
 
     /// Puts `id` at `offset`, clamped to its scroll range, and reports
@@ -138,12 +140,8 @@ impl ScrollState {
     /// Used by scroll anchoring, which computes where a container has to be
     /// for the item a person is looking at to stay where it is (see
     /// `rendering::virtual_list`).
-    pub(crate) fn scroll_to(&mut self, id: NodeId, offset: Point) -> bool {
-        let range = self.ranges.get(&id).copied().unwrap_or(Size::new(0, 0));
-        let next = Point::new(
-            offset.x.clamp(0, dimension_to_i32(range.width)),
-            offset.y.clamp(0, dimension_to_i32(range.height)),
-        );
+    pub(crate) fn scroll_to(&mut self, id: NodeId, offset: ScrollOffset) -> bool {
+        let next = offset.within(self.ranges.get(&id).copied().unwrap_or_default());
         if next == self.offset(id) {
             return false;
         }
@@ -154,28 +152,18 @@ impl ScrollState {
     /// Moves `id` by `(delta_x, delta_y)`, clamped to its scroll range,
     /// and reports whether the offset actually changed.
     pub(crate) fn scroll_by(&mut self, id: NodeId, delta_x: i32, delta_y: i32) -> bool {
-        let range = self.ranges.get(&id).copied().unwrap_or(Size::new(0, 0));
-        let current = self.offset(id);
-        let next = Point::new(
-            current.x.saturating_add(delta_x).clamp(0, dimension_to_i32(range.width)),
-            current.y.saturating_add(delta_y).clamp(0, dimension_to_i32(range.height)),
-        );
-        if next == current {
-            return false;
-        }
-        self.offsets.insert(id, next);
-        true
+        self.scroll_to(id, self.offset(id).scrolled_by(delta_x, delta_y))
     }
 
-    /// The size the content host should be given for `id`: its measured
-    /// content size, never smaller than the viewport it sits in.
+    /// The size the content host should be given for `id`: that of what it
+    /// holds, never smaller than the viewport it sits in.
     ///
     /// Falling back to the viewport rectangle when no content size was
     /// recorded keeps a container that has not been measured yet from
     /// collapsing its children to nothing.
     fn content_extent(&self, id: NodeId, viewport: Rect) -> (i32, i32) {
         let viewport_size = viewport.size();
-        let content = self.content_sizes.get(&id).copied().unwrap_or(viewport_size);
+        let content = self.host_sizes.get(&id).copied().unwrap_or(viewport_size);
         (
             dimension_to_i32(content.width.max(viewport_size.width)),
             dimension_to_i32(content.height.max(viewport_size.height)),
@@ -191,14 +179,11 @@ impl ScrollState {
         let Some(NativeObject::Container { content, .. }) = registry.get(id) else {
             return;
         };
-        let offset = self.offset(id);
+        let shift = self.offset(id).shift(self.origin(id));
         let (width, height) = self.content_extent(id, viewport);
         let to_device = |value: i32| super::super::dpi::to_device(value, self.dpi);
-        let (offset, width, height) = (
-            Point::new(to_device(offset.x), to_device(offset.y)),
-            to_device(width),
-            to_device(height),
-        );
+        let (x, y, width, height) =
+            (to_device(shift.x), to_device(shift.y), to_device(width), to_device(height));
 
         // SAFETY: `content` is a live HWND owned by this node's registry
         // entry (matched above); a null `hWndInsertAfter` combined with
@@ -209,8 +194,8 @@ impl ScrollState {
             SetWindowPos(
                 *content,
                 std::ptr::null_mut(),
-                -offset.x,
-                -offset.y,
+                x,
+                y,
                 width,
                 height,
                 SWP_NOACTIVATE | SWP_NOZORDER,
@@ -228,50 +213,67 @@ impl ScrollState {
 mod tests {
     use super::*;
 
-    fn state_with_range(id: NodeId, range: Size) -> ScrollState {
+    fn state_with_range(id: NodeId, range: ContentSize) -> ScrollState {
         let mut state = ScrollState::default();
-        state.adopt_layout(HashMap::from([(id, range)]), HashMap::new(), |_| true);
+        state.adopt_layout(HashMap::from([(id, range)]), |_| true);
         state
+    }
+
+    // L3-F43: an offset stopped at 2^31 pixels.
+    #[test]
+    fn a_range_longer_than_a_coordinate_is_scrolled_to_its_end() {
+        let id = NodeId::from_key("list");
+        let mut state = state_with_range(id, ContentSize::new(0, 5_000_000_000));
+        for _ in 0..3 {
+            state.scroll_by(id, 0, i32::MAX);
+        }
+        assert_eq!(state.offset(id), ScrollOffset::new(0, 5_000_000_000));
+        assert!(state.scroll_by(id, 0, -1), "and back a pixel at a time");
+        assert_eq!(state.offset(id).y, 4_999_999_999);
     }
 
     #[test]
     fn scrolling_clamps_to_the_range_rather_than_running_past_it() {
         let id = NodeId::from_key("list");
-        let mut state = state_with_range(id, Size::new(0, 100));
+        let mut state = state_with_range(id, ContentSize::new(0, 100));
         assert!(state.scroll_by(id, 0, 250));
-        assert_eq!(state.offset(id), Point::new(0, 100), "must stop at the bottom of the range");
+        assert_eq!(
+            state.offset(id),
+            ScrollOffset::new(0, 100),
+            "must stop at the bottom of the range"
+        );
         assert!(!state.scroll_by(id, 0, 50), "already clamped, so nothing changed");
     }
 
     #[test]
     fn scrolling_never_goes_above_the_origin() {
         let id = NodeId::from_key("list");
-        let mut state = state_with_range(id, Size::new(0, 100));
+        let mut state = state_with_range(id, ContentSize::new(0, 100));
         assert!(!state.scroll_by(id, 0, -10), "already at the top");
-        assert_eq!(state.offset(id), Point::new(0, 0));
+        assert_eq!(state.offset(id), ScrollOffset::new(0, 0));
     }
 
     #[test]
     fn a_pathological_delta_saturates_instead_of_overflowing() {
         let id = NodeId::from_key("list");
-        let mut state = state_with_range(id, Size::new(0, 100));
+        let mut state = state_with_range(id, ContentSize::new(0, 100));
         state.scroll_by(id, 0, 50);
         state.scroll_by(id, i32::MAX, i32::MAX);
-        assert_eq!(state.offset(id), Point::new(0, 100));
+        assert_eq!(state.offset(id), ScrollOffset::new(0, 100));
         state.scroll_by(id, i32::MIN, i32::MIN);
-        assert_eq!(state.offset(id), Point::new(0, 0));
+        assert_eq!(state.offset(id), ScrollOffset::new(0, 0));
     }
 
     #[test]
     fn a_relayout_clamps_an_existing_offset_into_the_new_range() {
         let id = NodeId::from_key("list");
-        let mut state = state_with_range(id, Size::new(0, 500));
+        let mut state = state_with_range(id, ContentSize::new(0, 500));
         state.scroll_by(id, 0, 400);
         // The container grew, so less of it now overflows.
-        state.adopt_layout(HashMap::from([(id, Size::new(0, 120))]), HashMap::new(), |_| true);
+        state.adopt_layout(HashMap::from([(id, ContentSize::new(0, 120))]), |_| true);
         assert_eq!(
             state.offset(id),
-            Point::new(0, 120),
+            ScrollOffset::new(0, 120),
             "a shrinking scroll range must pull the offset back in, not leave it out of bounds"
         );
     }
@@ -279,18 +281,22 @@ mod tests {
     #[test]
     fn a_container_that_stopped_scrolling_returns_to_the_origin() {
         let id = NodeId::from_key("list");
-        let mut state = state_with_range(id, Size::new(0, 500));
+        let mut state = state_with_range(id, ContentSize::new(0, 500));
         state.scroll_by(id, 0, 400);
-        state.adopt_layout(HashMap::new(), HashMap::new(), |_| true);
-        assert_eq!(state.offset(id), Point::new(0, 0));
+        state.adopt_layout(HashMap::new(), |_| true);
+        assert_eq!(state.offset(id), ScrollOffset::new(0, 0));
     }
 
     #[test]
     fn a_removed_container_stops_being_tracked() {
         let id = NodeId::from_key("list");
-        let mut state = state_with_range(id, Size::new(0, 500));
+        let mut state = state_with_range(id, ContentSize::new(0, 500));
         state.scroll_by(id, 0, 400);
-        state.adopt_layout(HashMap::new(), HashMap::new(), |_| false);
-        assert_eq!(state.offset(id), Point::new(0, 0), "state for a gone node must not linger");
+        state.adopt_layout(HashMap::new(), |_| false);
+        assert_eq!(
+            state.offset(id),
+            ScrollOffset::new(0, 0),
+            "state for a gone node must not linger"
+        );
     }
 }

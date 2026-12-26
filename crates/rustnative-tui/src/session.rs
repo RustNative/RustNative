@@ -1730,7 +1730,7 @@ impl<T: Terminal> Session<T> {
         let Some(current) = model.get(node).map(|node| node.scroll) else { return };
         // A viewport change only: no render (`PLAN.md` 2.10); the next
         // frame places the content and reports a virtual list's range.
-        if model.scroll_to(node, Point::new(current.x + dx, current.y + dy)) {
+        if model.scroll_to(node, current.scrolled_by(dx, dy)) {
             self.dirty = true;
         }
     }

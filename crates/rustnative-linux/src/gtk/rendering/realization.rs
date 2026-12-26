@@ -25,15 +25,16 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
-    AnimatedOverrides, LayoutCache, LayoutDirection, LayoutEngine, NodeId, NodeKind, Point, Rect,
-    Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
+    AnimatedOverrides, ContentSize, LayoutCache, LayoutDirection, LayoutEngine, NodeId, NodeKind,
+    Point, Rect, ScrollOffset, Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists,
+    VirtualRange,
 };
 
 use super::controls;
 use super::styling::StyleSheet;
 use super::{NativeRegistry, unparent};
 use crate::Error;
-use crate::gtk::layout_widget::RnLayout;
+use crate::gtk::layout_widget::{RnLayout, RnList, offset_of, pixels};
 use crate::gtk::measure::{GtkMeasurer, Prototypes};
 use crate::mappers::MappedProperty;
 
@@ -70,7 +71,10 @@ pub(crate) struct Renderer {
     /// What each widget was placed at (physical), before animation.
     pub(super) placed: HashMap<NodeId, Rect>,
     /// The last layout's content sizes (for the inspector and scrolling).
-    content_sizes: HashMap<NodeId, Size>,
+    content_sizes: HashMap<NodeId, ContentSize>,
+    /// Where each virtual list's items are placed from
+    /// (`LayoutResult::physical_origin`).
+    origins: HashMap<NodeId, ScrollOffset>,
     engine: LayoutEngine,
     /// What layout keeps between passes (L3-F30).
     layout_cache: LayoutCache,
@@ -91,6 +95,9 @@ pub(crate) struct Renderer {
     pub(super) pending_transitions: Vec<super::animated::TransitionRequest>,
     /// Nodes removed, whose animations are over.
     pub(super) removed_nodes: Vec<NodeId>,
+    /// Nodes whose rectangle counts from elsewhere, and by how much that
+    /// changed it: their list's origin moved.
+    pub(super) rebased: Vec<(NodeId, Point)>,
     /// Nodes arriving in place of one with the same shared identity.
     pub(super) matched: Vec<rustnative_core::MatchedGeometry>,
     /// The providers animated colours are applied through, per node.
@@ -192,6 +199,7 @@ impl Renderer {
             layout: HashMap::new(),
             placed: HashMap::new(),
             content_sizes: HashMap::new(),
+            origins: HashMap::new(),
             engine: LayoutEngine,
             layout_cache: LayoutCache::default(),
             prototypes: Prototypes::default(),
@@ -204,6 +212,7 @@ impl Renderer {
             animated: AnimatedOverrides::default(),
             pending_transitions: Vec::new(),
             removed_nodes: Vec::new(),
+            rebased: Vec::new(),
             matched: Vec::new(),
             animation_providers: HashMap::new(),
             virtual_lists: VirtualLists::default(),
@@ -475,6 +484,7 @@ impl Renderer {
             unparent(&object.widget);
         }
         self.layout.remove(&id);
+        self.origins.remove(&id);
         self.placed.remove(&id);
         self.animated.forget(id);
         self.removed_nodes.push(id);
@@ -658,9 +668,18 @@ impl Renderer {
                 output.physical_rect(&self.snapshot, self.direction, *id).map(|rect| (*id, rect))
             })
             .collect();
+        let mut rebased = HashMap::new();
+        for id in &ids {
+            let origin = output.physical_origin(&self.snapshot, self.direction, *id);
+            let before = self.origins.get(id).copied().unwrap_or_default();
+            if before != origin {
+                self.origins.insert(*id, origin);
+                rebased.insert(*id, origin.shift(before));
+            }
+        }
         // Layout is where a node's position and size change, so it is where
         // their transitions begin.
-        self.collect_geometry_transitions(&physical);
+        self.collect_geometry_transitions(&physical, &rebased);
         for node in ids.iter().filter_map(|id| self.snapshot.get(*id)) {
             rustnative_core::perf::visit(1);
             let Some(object) = self.registry.get(node.id) else { continue };
@@ -681,6 +700,11 @@ impl Renderer {
             self.placed.insert(node.id, rect);
             if let (Some(content), true) = (&object.content, controls::scrolls(node)) {
                 let content_size = self.content_sizes.get(&node.id).copied().unwrap_or_default();
+                if let Some(list) = content.downcast_ref::<RnList>() {
+                    let origin = self.origins.get(&node.id).copied().unwrap_or_default();
+                    list.set_extent(content_size, origin);
+                    continue;
+                }
                 content.set_content_size(Some((
                     i32::try_from(content_size.width).unwrap_or(i32::MAX).max(rect.width),
                     i32::try_from(content_size.height).unwrap_or(i32::MAX).max(rect.height),
@@ -721,20 +745,10 @@ impl Renderer {
         let offsets = virtual_lists.resolve_anchors(|node| index_of(snapshot, node));
         for (id, offset) in offsets {
             let Some(scrolled) = self.scrolled(id) else { continue };
-            // The content's new size must be known to the adjustment first.
-            if let Some(content) = self.registry.get(id).and_then(|object| object.content.clone()) {
-                let size = self.content_sizes.get(&id).copied().unwrap_or_default();
-                let (width, height) = (
-                    i32::try_from(size.width).unwrap_or(i32::MAX),
-                    i32::try_from(size.height).unwrap_or(i32::MAX),
-                );
-                content.set_content_size(Some((width, height)));
-                let (hadjustment, vadjustment) = (scrolled.hadjustment(), scrolled.vadjustment());
-                hadjustment.set_upper(hadjustment.upper().max(f64::from(width)));
-                vadjustment.set_upper(vadjustment.upper().max(f64::from(height)));
-            }
-            scrolled.hadjustment().set_value(f64::from(offset.x));
-            scrolled.vadjustment().set_value(f64::from(offset.y));
+            // The adjustments already reach as far as the list does now
+            // (`RnList::set_extent`).
+            scrolled.hadjustment().set_value(pixels(offset.x));
+            scrolled.vadjustment().set_value(pixels(offset.y));
         }
     }
 
@@ -803,16 +817,14 @@ fn is_virtual_item(snapshot: &TreeSnapshot, node: &TreeNode) -> bool {
 }
 
 /// Where the container realizing `id` is scrolled to.
-fn scroll_offset(registry: &super::NativeRegistry, id: NodeId) -> Point {
+fn scroll_offset(registry: &super::NativeRegistry, id: NodeId) -> ScrollOffset {
     let Some(scrolled) = registry
         .get(id)
         .and_then(|object| object.widget.downcast_ref::<gtk::ScrolledWindow>().cloned())
     else {
-        return Point::new(0, 0);
+        return ScrollOffset::default();
     };
-    #[allow(clippy::cast_possible_truncation, reason = "a scroll offset in pixels, rounded")]
-    let pixels = |value: f64| value.round().clamp(0.0, f64::from(i32::MAX)) as i32;
-    Point::new(pixels(scrolled.hadjustment().value()), pixels(scrolled.vadjustment().value()))
+    ScrollOffset::new(offset_of(&scrolled.hadjustment()), offset_of(&scrolled.vadjustment()))
 }
 
 /// The direction `id` lays out in: its own, else its nearest ancestor's,

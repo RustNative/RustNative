@@ -328,19 +328,20 @@ fn border_glyph(edges: Edges) -> &'static str {
 
 fn draw_scrollbar(to: &mut Painter<'_>, node: &RealizedNode, mapping: GridMapping) {
     let rows = node.cells.height;
-    let range_rows = mapping.rows(i32::try_from(node.scroll_range.height).unwrap_or(0));
-    if rows < 2 || range_rows <= 0 {
+    // Content is longer than an `i32` says, in pixels and in rows.
+    let unit = u64::from(mapping.unit_height());
+    let in_rows = |length: u64| ((length + unit / 2) / unit).max(u64::from(length > 0));
+    let range_rows = in_rows(node.scroll_range.height);
+    if rows < 2 || range_rows == 0 {
         return;
     }
     // The column its content is kept clear of, whatever shows of it.
     let column =
         if node.direction == LayoutDirection::Rtl { node.cells.x } else { node.cells.right() - 1 };
-    let total = rows + range_rows;
-    let thumb = (rows * rows / total).max(1);
-    let offset_rows = mapping.rows(node.scroll.y).clamp(0, range_rows);
-    let position = offset_rows * (rows - thumb) / range_rows;
-    for row in 0..rows {
-        let y = node.cells.y + row;
+    let shown = u64::from(rows.unsigned_abs());
+    let thumb = (shown * shown / (shown + range_rows)).max(1);
+    let position = in_rows(node.scroll.y).min(range_rows) * (shown - thumb) / range_rows;
+    for (row, y) in (0..shown).zip(node.cells.y..) {
         let (glyph, attrs) = if row >= position && row < position + thumb {
             ("█", Attrs::NONE)
         } else {

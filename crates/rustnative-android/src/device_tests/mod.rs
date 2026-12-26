@@ -161,6 +161,10 @@ const TESTS: &[(&str, Test)] = &[
         "graphics::a_hundred_thousand_rows_realize_a_screenful_and_recycle",
         graphics::a_hundred_thousand_rows_realize_a_screenful_and_recycle,
     ),
+    (
+        "graphics::rows_past_two_to_the_31_dp_are_where_they_are_scrolled_to",
+        graphics::rows_past_two_to_the_31_dp_are_where_they_are_scrolled_to,
+    ),
     ("graphics::a_canvas_draws_its_list", graphics::a_canvas_draws_its_list),
     (
         "graphics::a_native_surface_is_a_live_window_the_size_of_its_node",

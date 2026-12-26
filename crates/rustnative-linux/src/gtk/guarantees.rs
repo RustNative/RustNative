@@ -463,6 +463,7 @@ fn host_resources() -> Vec<i32> {
     let mut counts = vec![i32::try_from(descriptors).unwrap_or(i32::MAX)];
     for name in [
         "RnLayout",
+        "RnList",
         "GtkLabel",
         "GtkButton",
         "GtkEntry",

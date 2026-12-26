@@ -36,7 +36,7 @@ use super::extent::ExtentCache;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScrollAnchor {
     item: NodeId,
-    within: u32,
+    within: u64,
 }
 
 impl ScrollAnchor {
@@ -48,7 +48,7 @@ impl ScrollAnchor {
     /// nothing to anchor to and the caller keeps its pixel offset.
     #[must_use]
     pub fn capture(
-        offset: u32,
+        offset: u64,
         extents: &ExtentCache,
         item_at: impl Fn(usize) -> Option<NodeId>,
     ) -> Option<Self> {
@@ -74,7 +74,7 @@ impl ScrollAnchor {
         &self,
         extents: &ExtentCache,
         index_of: impl Fn(NodeId) -> Option<usize>,
-    ) -> Option<u32> {
+    ) -> Option<u64> {
         let index = index_of(self.item)?;
         Some(extents.offset_of(index).saturating_add(self.within))
     }

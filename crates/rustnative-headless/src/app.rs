@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustnative_core::{
-    AnimationRequest, Application, Component, Event, Executor, InputRequest, KeyCode, KeyModifiers,
-    Lifecycle, ManualExecutor, MemoryStateStore, NodeId, NodeKind, NodeOverrides, Point, Rect,
-    Services, Size, Theme, VirtualRange, Window, WindowId,
+    AnimationRequest, Application, Component, ContentSize, Event, Executor, InputRequest, KeyCode,
+    KeyModifiers, Lifecycle, ManualExecutor, MemoryStateStore, NodeId, NodeKind, NodeOverrides,
+    Point, Rect, Services, Size, Theme, VirtualRange, Window, WindowId,
 };
 
 use crate::animation::{Animator, FRAME};
@@ -759,10 +759,10 @@ impl HeadlessApp {
     /// The query failed, or the node does not scroll.
     pub fn scroll(&mut self, query: &Query, dy: i32) -> Result<(), QueryError> {
         let node = self.find(query)?.clone();
-        if node.scroll_range == Size::new(0, 0) && self.virtual_style(node.id).is_none() {
+        if node.scroll_range == ContentSize::default() && self.virtual_style(node.id).is_none() {
             return Err(not_interactable(&node, "it does not scroll"));
         }
-        let offset = Point::new(node.scroll.x, node.scroll.y.saturating_add(dy));
+        let offset = node.scroll.scrolled_by(0, dy);
         if let Some(tree) = self.trees.get_mut(&self.window) {
             tree.scroll_to(node.id, offset);
         }

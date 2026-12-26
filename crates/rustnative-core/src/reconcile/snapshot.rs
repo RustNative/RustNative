@@ -15,7 +15,7 @@ use crate::event::AccessibilityInfo;
 use crate::graphics::DrawList;
 use crate::identity::NodeId;
 use crate::input::{InputInterest, Scalar};
-use crate::layout::{ColumnStyle, LayoutStyle, Overflow, RowStyle, Size};
+use crate::layout::{ColumnStyle, ContentSize, LayoutStyle, Overflow, RowStyle};
 use crate::node::NodeTransition;
 use crate::node::{Children, Node, NodeKind, Tabs, TreeError};
 #[cfg(test)]
@@ -229,7 +229,7 @@ impl TreeNode {
     /// it grows; a row with [`Overflow::Scroll`](crate::Overflow), which
     /// scrolls sideways first, only while its content is higher than it.
     #[must_use]
-    pub fn keeps_scroll_gutter(&self, range: Size) -> bool {
+    pub fn keeps_scroll_gutter(&self, range: ContentSize) -> bool {
         self.scrolls_down()
             || (range.height > 0
                 && self.kind == NodeKind::Row

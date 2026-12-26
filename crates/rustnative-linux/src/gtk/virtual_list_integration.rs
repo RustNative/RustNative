@@ -198,6 +198,39 @@ fn a_hundred_thousand_items_realize_only_a_screenful_of_widgets() {
     });
 }
 
+// L3-F43: past 2^31 pixels every row was at `i32::MAX`, and past 2^24 GTK
+// drew them a pixel or more off.
+#[test]
+fn rows_past_two_to_the_31_pixels_are_where_they_are_scrolled_to() {
+    on_gtk(|| {
+        let fixture = Fixture::new();
+        let mut component =
+            Rows::new(Props { renders: fixture.renders.clone(), ranges: fixture.ranges.clone() });
+        component.count = 200_000_000;
+        let window = Window::new("a long virtual list", Size::new(320, 400));
+        let mut application = Application::new(component, window);
+        // SAFETY: as above.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let scrolled = harness.expect_as::<gtk::ScrolledWindow>("list");
+        let adjustment = scrolled.vadjustment();
+        assert!((adjustment.upper() - 4_000_000_000.0).abs() < f64::EPSILON, "all of it");
+        let end = 4_000_000_000.0 - adjustment.page_size();
+        for offset in [16_777_217.0, 3_000_000_007.0, end] {
+            scroll_to(&harness, offset);
+            assert!((adjustment.value() - offset).abs() < f64::EPSILON, "{offset}");
+            let rows = rows(&harness);
+            assert!(rows.len() >= 11, "a screenful is realized: {}", rows.len());
+            for (index, widget) in rows {
+                let index = f64::from(u32::try_from(index).expect("in range"));
+                let expected = index * f64::from(ROW) - offset;
+                let y = f64::from(widget.compute_bounds(&scrolled).expect("placed").y());
+                assert!((y - expected).abs() < 0.01, "row {index} is at {y}, not {expected}");
+            }
+        }
+        assert_eq!(fixture.last_range().last_exclusive, 200_000_000, "the end is reached");
+    });
+}
+
 #[test]
 fn scrolling_inside_a_range_never_renders_and_crossing_one_renders_once() {
     on_gtk(|| {

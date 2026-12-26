@@ -92,6 +92,9 @@ pub(crate) struct Renderer {
     matched: Vec<rustnative_core::MatchedGeometry>,
     /// Nodes removed since the last time animation state was reconciled.
     removed_nodes: Vec<NodeId>,
+    /// Nodes whose rectangle counts from elsewhere since then, and by how
+    /// much that changed it: their list's origin moved.
+    rebased: Vec<(NodeId, Point)>,
     scroll: ScrollState,
     /// Each virtual list's measured extents and current visible range — see
     /// `rendering::virtual_list`.
@@ -160,6 +163,7 @@ impl Renderer {
             pending_transitions: Vec::new(),
             matched: Vec::new(),
             removed_nodes: Vec::new(),
+            rebased: Vec::new(),
             scroll: ScrollState::default(),
             virtual_lists: VirtualLists::default(),
             pool: ControlPool::default(),
@@ -1044,6 +1048,12 @@ impl Renderer {
         std::mem::take(&mut self.pending_transitions)
     }
 
+    /// Nodes whose rectangle counts from elsewhere since this was last
+    /// called, for what animates their position to be told of.
+    pub(crate) fn take_rebased(&mut self) -> Vec<(NodeId, Point)> {
+        std::mem::take(&mut self.rebased)
+    }
+
     /// Nodes removed since this was last called, whose animations are over
     /// because the node is.
     pub(crate) fn forgotten_nodes(&mut self) -> Vec<NodeId> {
@@ -1203,10 +1213,20 @@ impl Renderer {
     }
 
     fn collect_geometry_transitions(&mut self, changed: &std::collections::HashSet<NodeId>) {
-        let next = &self.layout_cache.result().rects;
+        let result = self.layout_cache.result();
+        let next = &result.rects;
         let mut geometry = Vec::new();
         // Only what this pass laid out can have moved.
         for node in changed.iter().filter_map(|id| self.snapshot.get(*id)) {
+            // A virtual list's origin moves its items' rectangles and not
+            // the items: where they were is told in the new numbers.
+            let moved = node.parent.map_or_else(Point::default, |list| {
+                result.origin(list).shift(self.scroll.origin(list))
+            });
+            if moved != Point::default() {
+                self.animated.move_position(node.id, moved);
+                self.rebased.push((node.id, moved));
+            }
             if node.transitions.is_empty() {
                 continue;
             }
@@ -1220,7 +1240,9 @@ impl Renderer {
                 let (from, to) = match declared.property {
                     AnimatedProperty::Position => (
                         AnimatedValue::Offset(
-                            overrides.position.unwrap_or(Point::new(previous.x, previous.y)),
+                            overrides
+                                .position
+                                .unwrap_or(Point::new(previous.x, previous.y).moved_by(moved)),
                         ),
                         AnimatedValue::Offset(Point::new(new.x, new.y)),
                     ),

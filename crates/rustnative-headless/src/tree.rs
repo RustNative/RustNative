@@ -10,9 +10,9 @@ use std::fmt::Write as _;
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibilityTree, AnimatedProperty, AnimatedValue,
-    FocusPlace, LayoutCache, LayoutEngine, Node, NodeId, NodeKind, Overflow, Point, Rect,
-    ResolvedStyle, Size, Tabs, Theme, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualLists,
-    VirtualRange,
+    ContentSize, FocusPlace, LayoutCache, LayoutEngine, Node, NodeId, NodeKind, Overflow, Point,
+    Rect, ResolvedStyle, ScrollOffset, Size, Tabs, Theme, TreeDiff, TreeNode, TreeOp, TreeSnapshot,
+    VirtualLists, VirtualRange,
 };
 
 use crate::animation::Change;
@@ -64,9 +64,13 @@ pub struct RealizedNode {
     /// Its control and state, for a native control (Milestone 48).
     pub control: Option<rustnative_core::Control>,
     /// Its scroll offset, for a scrolling container.
-    pub scroll: Point,
+    pub scroll: ScrollOffset,
     /// How far it can scroll on each axis, for a scrolling container.
-    pub scroll_range: Size,
+    pub scroll_range: ContentSize,
+    /// The place in its content its children's [`Self::rect`]s count from:
+    /// not the start only in a virtual list scrolled far
+    /// ([`rustnative_core::LayoutResult::origin`]).
+    pub origin: ScrollOffset,
     /// Which item of its virtual list it realizes.
     pub item_index: Option<usize>,
 }
@@ -136,7 +140,7 @@ pub struct HeadlessTree {
     stats: RealizationStats,
     native_values: HashMap<NodeId, String>,
     rendered_values: HashMap<NodeId, String>,
-    scroll: HashMap<NodeId, Point>,
+    scroll: HashMap<NodeId, ScrollOffset>,
     focused: Option<NodeId>,
     /// Where the next Tab goes on from, also when the focused node is gone.
     focus_place: FocusPlace,
@@ -145,6 +149,9 @@ pub struct HeadlessTree {
     /// starts and forgets.
     changes: Vec<Change>,
     removed: Vec<NodeId>,
+    /// The items of the virtual lists whose origin the last realization
+    /// moved, and by how much their rectangles changed without them moving.
+    rebased: HashMap<NodeId, Point>,
     /// The objects the debug shadow has met in this cycle over a large tree
     /// and not looked at yet.
     #[cfg(debug_assertions)]
@@ -196,6 +203,7 @@ impl HeadlessTree {
         };
         self.changes.clear();
         self.removed.clear();
+        self.rebased.clear();
         // Matched geometry (`C25`): a node arriving with the shared identity
         // of one that leaves moves from where that one was.
         let mut leaving = HashMap::new();
@@ -350,16 +358,23 @@ impl HeadlessTree {
         let (parent_origin, parent_visible, parent_hidden) = parent.map_or(
             (Point::new(0, 0), Rect::new(0, 0, i32::MAX, i32::MAX), false),
             |parent: &RealizedNode| {
-                let scroll = parent.scroll;
+                let shift = parent.scroll.shift(parent.origin);
                 (
-                    Point::new(parent.window_rect.x - scroll.x, parent.window_rect.y - scroll.y),
+                    Point::new(
+                        parent.window_rect.x.saturating_add(shift.x),
+                        parent.window_rect.y.saturating_add(shift.y),
+                    ),
                     parent.visible_rect,
                     parent.hidden,
                 )
             },
         );
-        let window_rect =
-            Rect::new(parent_origin.x + rect.x, parent_origin.y + rect.y, rect.width, rect.height);
+        let window_rect = Rect::new(
+            parent_origin.x.saturating_add(rect.x),
+            parent_origin.y.saturating_add(rect.y),
+            rect.width,
+            rect.height,
+        );
         let visible_rect = intersect(window_rect, parent_visible);
         let visible_rect = match node
             .column_style
@@ -369,19 +384,20 @@ impl HeadlessTree {
             Some(Overflow::Visible) => window_rect,
             _ => visible_rect,
         };
-        let scroll_range = layout.scroll_ranges.get(&id).copied().unwrap_or(Size::new(0, 0));
+        let scroll_range = layout.scroll_ranges.get(&id).copied().unwrap_or_default();
+        let origin = layout.physical_origin(&self.snapshot, direction, id);
         // The clamped offset is what the viewport now holds, so it is kept:
         // content that grows back does not restore the offset it could no
         // longer show (U38 fix round 1, review M7).
         let scroll = match self.scroll.get(&id).copied() {
             Some(offset) => {
-                let clamped = clamp_scroll(offset, scroll_range);
+                let clamped = offset.within(scroll_range);
                 if clamped != offset {
                     self.scroll.insert(id, clamped);
                 }
                 clamped
             }
-            None => Point::new(0, 0),
+            None => ScrollOffset::default(),
         };
         let text = if node.kind == NodeKind::TextInput {
             self.native_values
@@ -411,14 +427,23 @@ impl HeadlessTree {
             control: node.control.clone(),
             scroll,
             scroll_range,
+            origin,
             item_index: node.item_index,
         };
-        let inherited =
-            |node: &RealizedNode| (node.window_rect, node.visible_rect, node.hidden, node.scroll);
+        let inherited = |node: &RealizedNode| {
+            (node.window_rect, node.visible_rect, node.hidden, node.scroll, node.origin)
+        };
         let old = self.nodes.get(&id);
         let changed = old.is_none_or(|old| inherited(old) != inherited(&realized));
+        if let Some(old) = old.filter(|old| old.origin != origin) {
+            let by = origin.shift(old.origin);
+            self.rebased.extend(realized.children.iter().map(|child| (*child, by)));
+        }
         if let (Some(old), false) = (old, node.transitions.is_empty()) {
-            self.changes.extend(crate::animation::changes(old, &realized, &node.transitions));
+            // Where it was, counted from where its list counts now.
+            let by = self.rebased.get(&id).copied().unwrap_or_default();
+            let found = crate::animation::changes(old, by, &realized, &node.transitions);
+            self.changes.extend(found);
         }
         self.nodes.insert(id, realized);
         changed
@@ -682,6 +707,12 @@ impl HeadlessTree {
         (std::mem::take(&mut self.changes), std::mem::take(&mut self.removed))
     }
 
+    /// The nodes whose rectangle counts from elsewhere since this was last
+    /// asked, and by how much that changed it.
+    pub(crate) fn take_rebased(&mut self) -> HashMap<NodeId, Point> {
+        std::mem::take(&mut self.rebased)
+    }
+
     /// The realized node for `id`.
     #[must_use]
     pub fn get(&self, id: NodeId) -> Option<&RealizedNode> {
@@ -768,9 +799,9 @@ impl HeadlessTree {
     /// Scrolls `id` to `offset` (clamped to its range) without a render —
     /// a native viewport change, as `PLAN.md` 2.10 requires. Returns the
     /// offset actually applied.
-    pub(crate) fn scroll_to(&mut self, id: NodeId, offset: Point) -> Point {
-        let range = self.nodes.get(&id).map_or(Size::new(0, 0), |node| node.scroll_range);
-        let clamped = clamp_scroll(offset, range);
+    pub(crate) fn scroll_to(&mut self, id: NodeId, offset: ScrollOffset) -> ScrollOffset {
+        let range = self.nodes.get(&id).map(|node| node.scroll_range).unwrap_or_default();
+        let clamped = offset.within(range);
         self.scroll.insert(id, clamped);
         let Some(node) = self.nodes.get_mut(&id) else { return clamped };
         if node.scroll == clamped {
@@ -821,7 +852,7 @@ impl HeadlessTree {
         let Self { lists, nodes, .. } = self;
         lists.update_ranges(
             |id| nodes.get(&id).map(|node| node.rect),
-            |id| nodes.get(&id).map_or(Point::new(0, 0), |node| node.scroll),
+            |id| nodes.get(&id).map(|node| node.scroll).unwrap_or_default(),
         );
         lists.take_changes()
     }
@@ -887,7 +918,7 @@ impl HeadlessTree {
                     let _ = write!(out, " {flag}");
                 }
             }
-            if node.scroll != Point::new(0, 0) {
+            if node.scroll != ScrollOffset::default() {
                 let _ = write!(out, " scroll={},{}", node.scroll.x, node.scroll.y);
             }
             out.push('\n');
@@ -915,12 +946,6 @@ fn default_role(kind: NodeKind) -> AccessibilityRole {
         NodeKind::TabBar => AccessibilityRole::TabList,
         _ => AccessibilityRole::Group,
     }
-}
-
-fn clamp_scroll(offset: Point, range: Size) -> Point {
-    let max_x = i32::try_from(range.width).unwrap_or(i32::MAX);
-    let max_y = i32::try_from(range.height).unwrap_or(i32::MAX);
-    Point::new(offset.x.clamp(0, max_x), offset.y.clamp(0, max_y))
 }
 
 fn intersect(a: Rect, b: Rect) -> Rect {

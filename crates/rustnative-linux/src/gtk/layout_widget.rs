@@ -12,7 +12,9 @@
 //! A container never asks for space of its own (its parent's rectangle
 //! for it is final), except the content of a scroll container, which
 //! reports its content size so `GtkScrolledWindow` knows how far it
-//! scrolls ([`RnLayout::set_content_size`]).
+//! scrolls ([`RnLayout::set_content_size`]). The content of a virtual list
+//! is longer than a widget can be, so it is an [`RnList`], which scrolls
+//! itself.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -20,10 +22,10 @@ use std::collections::HashMap;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use rustnative_core::Rect;
+use rustnative_core::{ContentSize, Point, Rect, ScrollOffset};
 
 mod imp {
-    use super::{Cell, HashMap, Rect, RefCell, glib};
+    use super::{Cell, HashMap, Point, Rect, RefCell, glib};
     use gtk::prelude::*;
     use gtk::subclass::prelude::*;
 
@@ -38,6 +40,10 @@ mod imp {
         /// container (its parent decides), the content size for the
         /// content of a scroll container.
         pub(super) content_size: Cell<Option<(i32, i32)>>,
+        /// How far from its rectangle each child is allocated: how far an
+        /// [`RnList`](super::RnList) is scrolled, and zero in any other
+        /// container.
+        pub(super) shift: Cell<Point>,
         /// Told the new size when an allocation changes it (a window's
         /// root, whose size is the window's).
         pub(super) on_resize: RefCell<Option<ResizeCallback>>,
@@ -204,6 +210,7 @@ mod imp {
                     if let Some(callback) = self.on_allocate.borrow().as_ref() {
                         callback(width, height);
                     }
+                    let shift = self.shift.get();
                     let placements = self.placements.borrow();
                     let mut child = self.obj().first_child();
                     while let Some(widget) = child {
@@ -217,8 +224,9 @@ mod imp {
                         let child_width = i32::try_from(size.width).unwrap_or(i32::MAX);
                         let child_height = i32::try_from(size.height).unwrap_or(i32::MAX);
                         let _ = widget.measure(gtk::Orientation::Vertical, child_width);
+                        let at = Point::new(rect.x, rect.y).moved_by(shift);
                         widget.size_allocate(
-                            &gtk::Allocation::new(rect.x, rect.y, child_width, child_height),
+                            &gtk::Allocation::new(at.x, at.y, child_width, child_height),
                             -1,
                         );
                     }
@@ -322,6 +330,325 @@ pub(crate) trait RnLayoutImpl: WidgetImpl {}
 // subclass's class and instance extend them exactly as they would extend
 // `GtkWidget`'s.
 unsafe impl<T: RnLayoutImpl> IsSubclassable<T> for RnLayout {}
+
+/// The content of a virtual list, which GTK scrolls by its adjustments
+/// alone (`GtkScrollable`).
+///
+/// A `GtkViewport` scrolls by moving a widget as large as the content, and a
+/// widget's size and place are an `int`, drawn through a `float`: rows past
+/// 2^31 pixels had no place, and rows past 2^24 not their own. The
+/// adjustments are `double`s and span the whole content, so the scroll bar
+/// and everything that scrolls are the platform's; this widget stays as
+/// large as what shows, and allocates the few children there are where they
+/// show.
+mod list_imp {
+    use std::cell::{Cell, RefCell};
+    use std::sync::OnceLock;
+
+    use gtk::glib;
+    use gtk::prelude::*;
+    use gtk::subclass::prelude::*;
+
+    use super::{ContentSize, ScrollOffset, pixels};
+
+    /// Something watched, and the handler that watches it.
+    type Watched<T> = RefCell<Option<(T, glib::SignalHandlerId)>>;
+
+    #[derive(Default)]
+    pub struct RnList {
+        pub(super) horizontal: Watched<gtk::Adjustment>,
+        pub(super) vertical: Watched<gtk::Adjustment>,
+        pub(super) extent: Cell<ContentSize>,
+        /// Where in the content the children's rectangles count from.
+        pub(super) origin: Cell<ScrollOffset>,
+        /// `hscroll-policy` and `vscroll-policy`: kept for whoever asks. The
+        /// list asks for no space, so they decide nothing.
+        policies: Cell<[Option<gtk::ScrollablePolicy>; 2]>,
+        root: Watched<gtk::Root>,
+    }
+
+    impl RnList {
+        fn watch(&self, slot: &Watched<gtk::Adjustment>, adjustment: Option<gtk::Adjustment>) {
+            let list = self.obj().downgrade();
+            let watched = adjustment.map(|adjustment| {
+                let handler = adjustment.connect_value_changed(crate::gtk::callbacks::callback!(
+                    "RnList value-changed",
+                    list.upgrade().and_then(|list| crate::gtk::registry::window_of(&list)),
+                    || (),
+                    move |_| {
+                        if let Some(list) = list.upgrade() {
+                            list.queue_allocate();
+                        }
+                    }
+                ));
+                (adjustment, handler)
+            });
+            if let Some((adjustment, handler)) = slot.replace(watched) {
+                adjustment.disconnect(handler);
+            }
+            self.obj().queue_allocate();
+        }
+
+        /// Tells `slot`'s adjustment how much of `total` a viewport of
+        /// `length` shows; returns how far it is scrolled.
+        fn configure(
+            &self,
+            slot: &Watched<gtk::Adjustment>,
+            total: u64,
+            length: i32,
+            sideways: bool,
+        ) -> u64 {
+            // Cloned, not borrowed: configuring it calls whoever watches it.
+            let adjustment = slot.borrow().as_ref().map(|(adjustment, _)| adjustment.clone());
+            let Some(adjustment) = adjustment else { return 0 };
+            let page = f64::from(length);
+            let upper = pixels(total).max(page);
+            let mut value = adjustment.value();
+            if sideways && self.obj().direction() == gtk::TextDirection::Rtl {
+                // As `GtkViewport`: it stays as far from its right end.
+                let from_end = adjustment.upper() - (value + adjustment.page_size());
+                value = upper - from_end - page;
+            }
+            let value = value.clamp(0.0, upper - page);
+            adjustment.configure(value, 0.0, upper, page * 0.1, page * 0.9, page);
+            super::offset_of(&adjustment)
+        }
+
+        /// Scrolls to what has the focus, as a `GtkViewport` does.
+        fn reveal_focus(&self) {
+            let list = self.obj();
+            let focus = list.root().and_then(|root| RootExt::focus(&root));
+            let Some(focus) = focus.filter(|focus| focus.is_ancestor(&*list)) else { return };
+            let Some(bounds) = focus.compute_bounds(&*list) else { return };
+            for (slot, start, length) in [
+                (&self.horizontal, bounds.x(), bounds.width()),
+                (&self.vertical, bounds.y(), bounds.height()),
+            ] {
+                let adjustment = slot.borrow().as_ref().map(|(adjustment, _)| adjustment.clone());
+                if let Some(adjustment) = adjustment {
+                    let start = adjustment.value() + f64::from(start);
+                    adjustment.clamp_page(start, start + f64::from(length));
+                }
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for RnList {
+        const NAME: &'static str = "RnList";
+        type Type = super::RnList;
+        type ParentType = super::RnLayout;
+        type Interfaces = (gtk::Scrollable,);
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_css_name("rn-list");
+        }
+    }
+
+    impl ObjectImpl for RnList {
+        fn properties() -> &'static [glib::ParamSpec] {
+            static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
+            PROPERTIES.get_or_init(|| {
+                ["hadjustment", "vadjustment", "hscroll-policy", "vscroll-policy"]
+                    .map(glib::ParamSpecOverride::for_interface::<gtk::Scrollable>)
+                    .into()
+            })
+        }
+
+        fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
+            crate::gtk::backend::guarded(
+                "RnList::set_property",
+                crate::gtk::registry::window_of(&*self.obj()),
+                || (),
+                || {
+                    let [horizontal, vertical] = self.policies.get();
+                    match pspec.name() {
+                        "hadjustment" => self.watch(&self.horizontal, value.get().ok().flatten()),
+                        "vadjustment" => self.watch(&self.vertical, value.get().ok().flatten()),
+                        "hscroll-policy" => self.policies.set([value.get().ok(), vertical]),
+                        "vscroll-policy" => self.policies.set([horizontal, value.get().ok()]),
+                        _ => {}
+                    }
+                },
+            );
+        }
+
+        fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
+            crate::gtk::backend::guarded(
+                "RnList::property",
+                crate::gtk::registry::window_of(&*self.obj()),
+                || glib::Value::from_type(pspec.value_type()),
+                || {
+                    let adjustment = |slot: &Watched<gtk::Adjustment>| {
+                        slot.borrow().as_ref().map(|(adjustment, _)| adjustment.clone()).to_value()
+                    };
+                    let policy = |policy: Option<gtk::ScrollablePolicy>| {
+                        policy.unwrap_or(gtk::ScrollablePolicy::Minimum).to_value()
+                    };
+                    let [horizontal, vertical] = self.policies.get();
+                    match pspec.name() {
+                        "hadjustment" => adjustment(&self.horizontal),
+                        "vadjustment" => adjustment(&self.vertical),
+                        "hscroll-policy" => policy(horizontal),
+                        "vscroll-policy" => policy(vertical),
+                        _ => glib::Value::from_type(pspec.value_type()),
+                    }
+                },
+            )
+        }
+
+        fn dispose(&self) {
+            crate::gtk::backend::guarded(
+                "RnList::dispose",
+                None,
+                || (),
+                || {
+                    for slot in [&self.horizontal, &self.vertical] {
+                        if let Some((adjustment, handler)) = slot.take() {
+                            adjustment.disconnect(handler);
+                        }
+                    }
+                },
+            );
+        }
+    }
+
+    impl ScrollableImpl for RnList {
+        // Not left out: the default asks the parent class, and `RnLayout`
+        // does not scroll.
+        fn border(&self) -> Option<gtk::Border> {
+            crate::gtk::backend::guarded(
+                "RnList::border",
+                crate::gtk::registry::window_of(&*self.obj()),
+                || None,
+                || None,
+            )
+        }
+    }
+
+    impl WidgetImpl for RnList {
+        fn root(&self) {
+            crate::gtk::backend::guarded(
+                "RnList::root",
+                crate::gtk::registry::window_of(&*self.obj()),
+                || (),
+                || {
+                    self.parent_root();
+                    let list = self.obj().downgrade();
+                    let root = self.obj().root().map(|root| {
+                        let handler = root.connect_notify_local(
+                            Some("focus-widget"),
+                            crate::gtk::callbacks::callback!(
+                                "RnList focus-widget",
+                                list.upgrade()
+                                    .and_then(|list| crate::gtk::registry::window_of(&list)),
+                                || (),
+                                move |_, _| {
+                                    if let Some(list) = list.upgrade() {
+                                        list.imp().reveal_focus();
+                                    }
+                                }
+                            ),
+                        );
+                        (root, handler)
+                    });
+                    self.root.replace(root);
+                },
+            );
+        }
+
+        fn unroot(&self) {
+            crate::gtk::backend::guarded(
+                "RnList::unroot",
+                crate::gtk::registry::window_of(&*self.obj()),
+                || (),
+                || {
+                    if let Some((root, handler)) = self.root.take() {
+                        root.disconnect(handler);
+                    }
+                    self.parent_unroot();
+                },
+            );
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            crate::gtk::backend::guarded(
+                "RnList::size_allocate",
+                crate::gtk::registry::window_of(&*self.obj()),
+                || (),
+                || {
+                    let extent = self.extent.get();
+                    let offset = ScrollOffset::new(
+                        self.configure(&self.horizontal, extent.width, width, true),
+                        self.configure(&self.vertical, extent.height, height, false),
+                    );
+                    let list = self.obj();
+                    let layout: &super::RnLayout = list.upcast_ref();
+                    layout.imp().shift.set(offset.shift(self.origin.get()));
+                    self.parent_size_allocate(width, height, baseline);
+                },
+            );
+        }
+    }
+
+    impl super::RnLayoutImpl for RnList {}
+}
+
+glib::wrapper! {
+    /// The content of a virtual list (see `list_imp`).
+    pub struct RnList(ObjectSubclass<list_imp::RnList>)
+        @extends RnLayout, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Scrollable;
+}
+
+impl RnList {
+    /// An empty list, for a `GtkScrolledWindow` to scroll.
+    pub(crate) fn create() -> Self {
+        let list: Self = glib::Object::builder()
+            .property("accessible-role", gtk::AccessibleRole::Generic)
+            .build();
+        list.set_overflow(gtk::Overflow::Hidden);
+        list
+    }
+
+    /// Scrolls over `extent`, its children's rectangles counting from
+    /// `origin` in it.
+    pub(crate) fn set_extent(&self, extent: ContentSize, origin: ScrollOffset) {
+        let imp = self.imp();
+        let before = (imp.extent.replace(extent), imp.origin.replace(origin));
+        if before == (extent, origin) {
+            return;
+        }
+        // An offset asked for before the next allocation may lie in what the
+        // list just grew by.
+        for (slot, length) in [(&imp.horizontal, extent.width), (&imp.vertical, extent.height)] {
+            let adjustment = slot.borrow().as_ref().map(|(adjustment, _)| adjustment.clone());
+            if let Some(adjustment) = adjustment {
+                adjustment.set_upper(adjustment.upper().max(pixels(length)));
+            }
+        }
+        self.queue_allocate();
+    }
+}
+
+/// A length in a container's content as an adjustment holds it.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "lengths stop at 2^53 (`ExtentCache`), up to which an `f64` is exact"
+)]
+pub(crate) fn pixels(length: u64) -> f64 {
+    length as f64
+}
+
+/// How far `adjustment` is scrolled, in whole pixels.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "rounded, and held at zero"
+)]
+pub(crate) fn offset_of(adjustment: &gtk::Adjustment) -> u64 {
+    adjustment.value().round().max(0.0) as u64
+}
 
 /// A container that is itself a custom control to assistive technology: it
 /// declared an Invoke action (which AT-SPI performs as "activate", through

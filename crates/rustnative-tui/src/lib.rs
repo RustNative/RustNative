@@ -93,6 +93,12 @@
 //!   [`TuiPlatform::run`](rustnative_core::Platform::run) returns when the run otherwise succeeded, and is
 //!   `#[non_exhaustive]`: an exhaustive `match` on it needs a `_ =>` arm.
 //!
+//! Since U20c, [`model::RealizedNode`]'s `scroll` and `scroll_range`, and
+//! what [`model::TuiModel::scroll_to`] takes, are
+//! [`rustnative_core::ScrollOffset`] and [`rustnative_core::ContentSize`]
+//! (`u64`), and its new field `origin` is where a long virtual list's items'
+//! `rect`s count from.
+//!
 //! Since U36, [`model`] has no focus model of its own: Tab's order and where
 //! it goes on from are `rustnative_core::FocusPlace` and
 //! `TreeSnapshot::next_focus`. What the framework writes to its error log

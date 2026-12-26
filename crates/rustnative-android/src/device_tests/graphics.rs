@@ -182,6 +182,100 @@ pub(super) fn a_hundred_thousand_rows_realize_a_screenful_and_recycle(_: &Instru
     });
 }
 
+/// A list that ninety million rows are put before when it is told.
+struct Prepended {
+    range: VirtualRange,
+    before: usize,
+}
+
+impl Component for Prepended {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { range: VirtualRange::EMPTY, before: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        // Named by its place after the rows put before it, so that a row is
+        // the same one after as before.
+        let rows = self.range.indices().map(|index| {
+            let (side, name) = if index < self.before {
+                ("before", self.before - index)
+            } else {
+                ("row", index - self.before)
+            };
+            Node::column_with_layout(
+                format!("{side}-{name}"),
+                [Node::label(format!("label-{side}-{name}"), format!("Row {name}"))],
+                LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(40)),
+                ColumnStyle::new(),
+            )
+            .with_item_index(index)
+        });
+        let list = Node::virtual_list_with_layout(
+            "list",
+            VirtualListStyle::new(self.before + 1_000, ItemExtent::Fixed(40)).overscan(2),
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(400)),
+            rows,
+        );
+        Node::column("window", [Node::button("prepend", "Prepend"), list])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::VisibleRangeChanged { range, .. } => self.range = range,
+            Event::Click { .. } => {
+                self.before += 90_000_000;
+                self.range.first += 90_000_000;
+                self.range.last_exclusive += 90_000_000;
+            }
+            _ => {}
+        }
+    }
+}
+
+// L3-F43: past 2^31 dp every row was at `i32::MAX`, and no view is that long.
+pub(super) fn rows_past_two_to_the_31_dp_are_where_they_are_scrolled_to(_: &Instrumentation) {
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Prepended::new(()),
+            Window::new("Prepended", Size::new(360, 600)),
+        ));
+        let list = harness.expect("list");
+        let scrolled = || {
+            java(Class::Views, "scrollOffset", "(Landroid/view/View;)[I", &[Arg::Obj(&list)]).ints()
+                [1]
+        };
+        let scroll_by = |dp: i32| {
+            let y = scrolled() + crate::units::to_px(dp, harness.density());
+            java(
+                Class::Views,
+                "scrollTo",
+                "(Landroid/view/View;II)V",
+                &[Arg::Obj(&list), Arg::Int(0), Arg::Int(y)],
+            );
+            harness.pump();
+        };
+        let shown_at = |row: &str| harness.frame(row)[1] - scrolled();
+        scroll_by(40 * 20);
+        let before = shown_at("row-22");
+        harness.click("prepend");
+        harness.pump();
+        let after = shown_at("row-22");
+        assert!((after - before).abs() <= 1, "row 22 went from {before} to {after}");
+        scroll_by(40 * 100);
+        let moved = shown_at("row-122");
+        assert!((moved - before).abs() <= 1, "row 122 is at {moved}, not {before}");
+        scroll_by(-40 * 125);
+        assert!(harness.view("before-3").is_some(), "the rows put before are reached");
+        // The list's end, which is within one view of here.
+        scroll_by(40 * 1_000);
+        assert!(harness.view("row-999").is_some(), "the last row is reached");
+    });
+}
+
 /// A canvas of known colours.
 struct Picture;
 

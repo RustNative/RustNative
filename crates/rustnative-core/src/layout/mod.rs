@@ -14,9 +14,12 @@ mod engine;
 mod geometry;
 mod grid;
 mod measure;
+mod scroll;
 
 pub use constraints::{ColumnStyle, Constraints, LayoutStyle, RowStyle};
 pub use engine::{LayoutCache, LayoutEngine, LayoutInvalidation, LayoutResult, MeasuredItem};
 pub use geometry::{Alignment, EdgeInsets, LayoutDirection, Overflow, Point, Rect, Size, SizeMode};
 pub use grid::{GridPlacement, GridStyle, Track};
 pub use measure::{DefaultIntrinsicMeasurer, IntrinsicMeasurer};
+pub(crate) use scroll::MAX_LENGTH;
+pub use scroll::{ContentSize, ScrollOffset};

@@ -366,6 +366,30 @@ final class RnViews {
         return new int[] {scroll.getScrollX(), scroll.getScrollY()};
     }
 
+    /**
+     * Scrolls a scroll container to {@code (x, y)} in content that was just
+     * sized and placed anew, to go on showing what it shows. The content is
+     * laid out here: scrolling stops at the size it was last laid out at,
+     * and a frame drawn in between would show neither place. A fling goes
+     * by where it began, so it ends.
+     */
+    static void rebase(View scroll, int x, int y) {
+        View inner = ((ViewGroup) scroll).getChildAt(0);
+        int any = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        inner.measure(any, any);
+        inner.layout(inner.getLeft(), inner.getTop(), inner.getLeft() + inner.getMeasuredWidth(),
+            inner.getTop() + inner.getMeasuredHeight());
+        scrollTo(scroll, x, y);
+        if (inner instanceof HorizontalScrollView) {
+            ((HorizontalScrollView) inner).smoothScrollBy(0, 0);
+        }
+        if (scroll instanceof HorizontalScrollView) {
+            ((HorizontalScrollView) scroll).smoothScrollBy(0, 0);
+        } else {
+            ((ScrollView) scroll).smoothScrollBy(0, 0);
+        }
+    }
+
     /** Scrolls a scroll container to {@code (x, y)}. */
     static void scrollTo(View scroll, int x, int y) {
         View inner = ((ViewGroup) scroll).getChildAt(0);

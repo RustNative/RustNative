@@ -357,6 +357,33 @@
 //!   `inspect::MAX_CONNECTIONS` slots are taken, a new connection takes the
 //!   place of the oldest that has not sent the token.
 //!
+//! # Migration notes (2026-12, `U20c`)
+//!
+//! A virtual list may be as long as 2^53 pixels, and every item of it is
+//! reached by scrolling. A component changes nothing. A host, and what
+//! calls the layout engine or the virtual-list types itself, does:
+//!
+//! - **`LayoutResult::content_sizes` and `scroll_ranges`** hold a
+//!   [`ContentSize`] (`u64`), not a `Size`. An offset is a [`ScrollOffset`]
+//!   (`u64`), not a [`Point`]: `ScrollOffset::within` keeps it in the range.
+//! - **A long virtual list's children count from an origin** near the ones
+//!   realized: [`LayoutResult::origin`], or `physical_origin` for a host
+//!   that places `physical_rects`. Draw a container's children moved by
+//!   `offset.shift(origin)`, which is minus the offset wherever the origin
+//!   is zero: everywhere but in a virtual list past two million pixels. A
+//!   host whose own view scrolls sizes its content by
+//!   `LayoutResult::host_size`.
+//! - **When an origin moves**, a child's rectangle changes and the child
+//!   does not: tell [`Timeline::move_position`] and
+//!   `AnimatedOverrides::move_position`, and compare its old position
+//!   `moved_by` as much, before looking for transitions.
+//! - **[`ExtentCache`], [`VirtualRange::compute`], [`ScrollAnchor`] and
+//!   [`VirtualLists`]** take and return offsets and totals as `u64` or
+//!   `ScrollOffset`. One item's extent is a `u32` as before.
+//!
+//! A container that is not a virtual list still ends at `i32::MAX` pixels:
+//! each of its children is realized, and that is some 89 million rows.
+//!
 //! # Migration note (2026-12, `U46`)
 //!
 //! [`StateStore::update`] is a new required method: see [`persistence`].
@@ -691,10 +718,10 @@ pub use input::{
     PointerButtons, PointerEvent, PointerKind, PointerPhase, Scalar, WheelDelta, Winner, arbitrate,
 };
 pub use layout::{
-    Alignment, ColumnStyle, Constraints, DefaultIntrinsicMeasurer, EdgeInsets, GridPlacement,
-    GridStyle, IntrinsicMeasurer, LayoutCache, LayoutDirection, LayoutEngine, LayoutInvalidation,
-    LayoutResult, LayoutStyle, MeasuredItem, Overflow, Point, Rect, RowStyle, Size, SizeMode,
-    Track,
+    Alignment, ColumnStyle, Constraints, ContentSize, DefaultIntrinsicMeasurer, EdgeInsets,
+    GridPlacement, GridStyle, IntrinsicMeasurer, LayoutCache, LayoutDirection, LayoutEngine,
+    LayoutInvalidation, LayoutResult, LayoutStyle, MeasuredItem, Overflow, Point, Rect, RowStyle,
+    ScrollOffset, Size, SizeMode, Track,
 };
 pub use lifecycle::{Lifecycle, WindowLifecycle};
 pub use menu::{MenuBar, MenuItem};

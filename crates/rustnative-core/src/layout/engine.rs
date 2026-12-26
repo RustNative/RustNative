@@ -44,6 +44,7 @@ use std::collections::{HashMap, HashSet};
 use super::constraints::{Constraints, ResolvedContainerStyle};
 use super::geometry::{Alignment, EdgeInsets, Overflow, Rect, Size, SizeMode};
 use super::measure::{DefaultIntrinsicMeasurer, IntrinsicMeasurer};
+use super::scroll::{ContentSize, HOST_LENGTH, ScrollOffset, origin_near, place_from};
 use crate::identity::NodeId;
 use crate::node::NodeKind;
 use crate::reconcile::{TreeDiff, TreeNode, TreeOp, TreeSnapshot, only_text_can_move, tally};
@@ -79,17 +80,21 @@ pub struct LayoutResult {
     /// Every node's rectangle, in its native parent's local coordinate
     /// space (children never inherit an ancestor's absolute position; see
     /// the module-level coordinate-space contract this mirrors from the
-    /// original single-file design).
+    /// original single-file design). An item of a virtual list is placed
+    /// from its list's [`Self::origin`].
     pub rects: HashMap<NodeId, Rect>,
     /// Clip regions for containers whose overflow is not `Visible`.
     pub clips: HashMap<NodeId, Rect>,
     /// Each container's *unscrolled* content size — this must never be
     /// affected by the container's current scroll offset, or scrolling
     /// would feed back into its own available range.
-    pub content_sizes: HashMap<NodeId, Size>,
+    pub content_sizes: HashMap<NodeId, ContentSize>,
     /// `content_size - viewport_size` (floored at zero) for every
     /// container, i.e. how far it can scroll along each axis.
-    pub scroll_ranges: HashMap<NodeId, Size>,
+    pub scroll_ranges: HashMap<NodeId, ContentSize>,
+    /// Where each virtual list's items are placed from (see
+    /// [`Self::origin`]).
+    pub origins: HashMap<NodeId, ScrollOffset>,
     /// What each realized virtual-list item actually measured, for a
     /// backend to feed back into that list's [`ExtentCache`] (see
     /// [`MeasuredItem`]).
@@ -117,6 +122,48 @@ impl LayoutResult {
         directions
     }
 
+    /// The place in `id`'s content that its children's rectangles count
+    /// from: the start of the content, except in a virtual list scrolled so
+    /// far that a coordinate from there would not be exact on every host.
+    ///
+    /// A container scrolled to `offset` shows its children moved by
+    /// [`offset.shift(origin)`](ScrollOffset::shift). The origin moves as
+    /// other items are realized, and the children's rectangles with it: a
+    /// child whose list's origin moved has not itself moved.
+    #[must_use]
+    pub fn origin(&self, id: NodeId) -> ScrollOffset {
+        self.origins.get(&id).copied().unwrap_or_default()
+    }
+
+    /// [`Self::origin`] for a host that places
+    /// [`Self::physical_rects`]. A mirrored list counts from the left edge
+    /// of its content, so one that runs sideways keeps its origin there.
+    #[must_use]
+    pub fn physical_origin(
+        &self,
+        snapshot: &TreeSnapshot,
+        base: super::LayoutDirection,
+        id: NodeId,
+    ) -> ScrollOffset {
+        let origin = self.origin(id);
+        if origin.x != 0 && direction_at(snapshot, base, id).is_rtl() {
+            return ScrollOffset::new(0, origin.y);
+        }
+        origin
+    }
+
+    /// The size of the native view that holds `id`'s children, for a host
+    /// that scrolls one inside another and starts it at `origin`: the
+    /// content that follows, which for a long virtual list is only as much
+    /// as leaves room to scroll until the origin moves again.
+    #[must_use]
+    pub fn host_size(&self, id: NodeId, origin: ScrollOffset) -> Size {
+        let content = self.content_sizes.get(&id).copied().unwrap_or_default();
+        let limit = if self.origins.contains_key(&id) { HOST_LENGTH } else { i32::MAX as u64 };
+        let length = |total: u64, from: u64| total.saturating_sub(from).min(limit) as u32;
+        Size::new(length(content.width, origin.x), length(content.height, origin.y))
+    }
+
     /// [`Self::physical_rects`] for one node, without visiting the rest of
     /// the tree: its parent's direction is found by walking up from the
     /// parent (L3-F30).
@@ -127,29 +174,28 @@ impl LayoutResult {
         base: super::LayoutDirection,
         id: NodeId,
     ) -> Option<Rect> {
-        let mut rect = *self.rects.get(&id)?;
+        let rect = *self.rects.get(&id)?;
         let Some(parent) = snapshot.get(id).and_then(|node| node.parent) else {
             return Some(rect);
         };
-        let mut direction = None;
-        let mut current = Some(parent);
-        while let Some(node) = current.and_then(|at| snapshot.get(at)) {
-            if let Some(own) = node.layout.direction {
-                direction = Some(own);
-                break;
-            }
-            current = node.parent;
-        }
-        if direction.unwrap_or(base).is_rtl() {
-            if let Some(parent_rect) = self.rects.get(&parent) {
-                let content_width =
-                    self.content_sizes.get(&parent).map_or(parent_rect.width, |size| {
-                        i32::try_from(size.width).unwrap_or(i32::MAX).max(parent_rect.width)
-                    });
-                rect.x = content_width.saturating_sub(rect.x).saturating_sub(rect.width);
-            }
+        if direction_at(snapshot, base, parent).is_rtl() {
+            return Some(self.mirrored(parent, rect));
         }
         Some(rect)
+    }
+
+    /// `rect`, a child of `parent`, reflected within the width of its
+    /// parent's content.
+    fn mirrored(&self, parent: NodeId, mut rect: Rect) -> Rect {
+        let Some(parent_rect) = self.rects.get(&parent) else { return rect };
+        let content = self.content_sizes.get(&parent).map_or(0, |size| size.width);
+        let width = content.max(parent_rect.size().width.into());
+        // Both are far inside `i64`: offsets stop at 2^53 (`MAX_LENGTH`).
+        let far = self.origin(parent).x as i64 + i64::from(rect.x) + i64::from(rect.width);
+        rect.x = (width as i64 - far)
+            .clamp(i32::MIN.into(), i64::from(i32::MAX - rect.width.max(0)))
+            as i32;
+        rect
     }
 
     /// The rectangles as a host *without* its own mirroring must place
@@ -212,19 +258,28 @@ impl LayoutResult {
             if !directions.get(&parent).is_some_and(|direction| direction.is_rtl()) {
                 continue;
             }
-            let (Some(parent_rect), Some(rect)) =
-                (self.rects.get(&parent), physical.get_mut(&node.id))
-            else {
-                continue;
-            };
-            // Parent-local coordinates: reflect within the parent's width.
-            let content_width = self.content_sizes.get(&parent).map_or(parent_rect.width, |size| {
-                i32::try_from(size.width).unwrap_or(i32::MAX).max(parent_rect.width)
-            });
-            rect.x = content_width.saturating_sub(rect.x).saturating_sub(rect.width);
+            if let Some(rect) = physical.get_mut(&node.id) {
+                *rect = self.mirrored(parent, *rect);
+            }
         }
         physical
     }
+}
+
+/// `id`'s effective layout direction, found by walking up from it.
+fn direction_at(
+    snapshot: &TreeSnapshot,
+    base: super::LayoutDirection,
+    id: NodeId,
+) -> super::LayoutDirection {
+    let mut current = snapshot.get(id);
+    while let Some(node) = current {
+        if let Some(own) = node.layout.direction {
+            return own;
+        }
+        current = node.parent.and_then(|parent| snapshot.get(parent));
+    }
+    base
 }
 
 /// One realized virtual-list item's measured extent along its list's axis.
@@ -616,6 +671,7 @@ impl LayoutCache {
                     self.result.clips.remove(&node.id);
                     self.result.content_sizes.remove(&node.id);
                     self.result.scroll_ranges.remove(&node.id);
+                    self.result.origins.remove(&node.id);
                     self.removed.insert(node.id);
                     self.pending.remove(&node.id);
                 }
@@ -710,6 +766,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             result.clips.remove(&node.id);
             result.content_sizes.remove(&node.id);
             result.scroll_ranges.remove(&node.id);
+            result.origins.remove(&node.id);
         }
         // Rectangles are always expressed in the coordinate space of the
         // node's native parent. Descendants therefore start from (0, 0)
@@ -733,8 +790,8 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 let gutter = self.scroll_gutter(node);
                 let content_rect =
                     Rect::new(0, 0, rect.width.saturating_sub(gutter).max(0), rect.height);
-                let mut content_size = if let Some(grid) = &node.grid {
-                    self.layout_grid(content_rect, &children, grid, result)
+                let mut content_size: ContentSize = if let Some(grid) = &node.grid {
+                    self.layout_grid(content_rect, &children, grid, result).into()
                 } else if let Some(virtualization) = node.virtualization {
                     self.layout_virtual(
                         node,
@@ -745,10 +802,10 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                         result,
                     )
                 } else {
-                    self.layout_column(content_rect, &children, style.into(), result)
+                    self.layout_column(content_rect, &children, style.into(), result).into()
                 };
                 let given_up = rect.width.saturating_sub(content_rect.width).max(0);
-                content_size.width = content_size.width.saturating_add(given_up as u32);
+                content_size.width = content_size.width.saturating_add(given_up as u64);
                 (style.overflow, content_size)
             }
             NodeKind::Row => {
@@ -773,7 +830,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                     );
                     let given_up = rect.width.saturating_sub(beside).max(0);
                     content_size.width = content_size.width.saturating_add(given_up as u32);
-                    content_size
+                    content_size.into()
                 };
                 (style.overflow, content_size)
             }
@@ -791,9 +848,9 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         result.content_sizes.insert(node.id, content_size);
         result.scroll_ranges.insert(
             node.id,
-            Size::new(
-                content_size.width.saturating_sub(rect.size().width),
-                content_size.height.saturating_sub(rect.size().height),
+            ContentSize::new(
+                content_size.width.saturating_sub(rect.size().width.into()),
+                content_size.height.saturating_sub(rect.size().height.into()),
             ),
         );
     }
@@ -816,7 +873,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         style: ResolvedContainerStyle,
     ) -> i32 {
         let gutter = self.measurer.scroll_gutter().max(0);
-        if gutter == 0 || !node.keeps_scroll_gutter(Size::new(0, 1)) {
+        if gutter == 0 || !node.keeps_scroll_gutter(ContentSize::new(0, 1)) {
             return 0;
         }
         let boxes = self.row_boxes(rect, children, style);
@@ -1177,7 +1234,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         style: VirtualListStyle,
         align_items: Alignment,
         result: &mut LayoutResult,
-    ) -> Size {
+    ) -> ContentSize {
         // The backend's cache when it has one for this list and it still
         // describes a list of this length; otherwise what the style states,
         // so a core-only caller (or a list whose item count just changed)
@@ -1192,14 +1249,27 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             }
         };
 
+        // An item that did not say which index it realizes is taken to be at
+        // its position among its realized siblings, which is what a small,
+        // fully realized list looks like.
+        let index_of = |child: &TreeNode| child.item_index.unwrap_or(child.index);
+        // From near the middle item: one kept realized far from the rest (at
+        // either end) does not take the origin with it.
+        let middle = children.get(children.len() / 2);
+        let origin = middle.map_or(0, |child| origin_near(cache.offset_of(index_of(child))));
+        result.origins.insert(
+            node.id,
+            match style.axis {
+                Axis::Vertical => ScrollOffset::new(0, origin),
+                Axis::Horizontal => ScrollOffset::new(origin, 0),
+            },
+        );
+
         let mut cross_end = 0;
         for child in children {
-            // An item that did not say which index it realizes is taken to
-            // be at its position among its realized siblings, which is what
-            // a small, fully realized list looks like.
-            let index = child.item_index.unwrap_or(child.index);
+            let index = index_of(child);
             let margin = child.layout.margin;
-            let main_start = to_i32(cache.offset_of(index));
+            let main_start = place_from(origin, cache.offset_of(index));
             let alignment = child.layout.align_self.unwrap_or(align_items);
             let child_rect = match style.axis {
                 Axis::Vertical => {
@@ -1233,15 +1303,15 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
 
         // Every item, not just the realized ones: this is what the
         // container scrolls over.
-        let total = to_i32(cache.total());
+        let total = cache.total();
         match style.axis {
-            Axis::Vertical => Size::new(
-                cross_end.max(rect.width).max(0) as u32,
-                total.max(rect.height).max(0) as u32,
+            Axis::Vertical => ContentSize::new(
+                cross_end.max(rect.width).max(0) as u64,
+                total.max(rect.size().height.into()),
             ),
-            Axis::Horizontal => Size::new(
-                total.max(rect.width).max(0) as u32,
-                cross_end.max(rect.height).max(0) as u32,
+            Axis::Horizontal => ContentSize::new(
+                total.max(rect.size().width.into()),
+                cross_end.max(rect.height).max(0) as u64,
             ),
         }
     }
@@ -1273,7 +1343,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             // item that would rather be another size is given what is left
             // of the slot after its margin.
             ItemExtent::Fixed(extent) => {
-                clamp(child.layout.constraints, to_i32(extent).saturating_sub(margins).max(0))
+                clamp(child.layout.constraints, SizeMode::px(extent).saturating_sub(margins).max(0))
             }
             ItemExtent::Estimated(_) => {
                 // An item's natural size along the axis — its own `Fixed`
@@ -1604,13 +1674,6 @@ fn aligned_start(
     })
 }
 
-/// Converts an extent or offset from the unsigned representation
-/// [`ExtentCache`] uses into this module's `i32` working type, saturating
-/// rather than wrapping (see the module's note on casts).
-fn to_i32(value: u32) -> i32 {
-    SizeMode::px(value)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1824,6 +1887,62 @@ mod tests {
         }
         assert_eq!(output.content_sizes[&list].height, 2_000_000, "all 100,000 rows, not 5");
         assert!(output.measured_items.is_empty(), "fixed rows are never measured");
+    }
+
+    /// A billion fixed rows of 20 pixels, of which `rows` are realized.
+    fn endless(axis: Axis, rows: impl IntoIterator<Item = usize>) -> TreeSnapshot {
+        let side = LayoutStyle::new().width(SizeMode::Fixed(20)).height(SizeMode::Fixed(20));
+        let rows = rows.into_iter().map(|index| {
+            Node::label_with_layout(format!("row-{index}"), "row", side).with_item_index(index)
+        });
+        let style = VirtualListStyle::new(1_000_000_000, ItemExtent::Fixed(20)).axis(axis);
+        snapshot_of(&Node::column("root", [Node::virtual_list("list", style, rows)]))
+    }
+
+    fn laid_out(snapshot: &TreeSnapshot) -> LayoutResult {
+        let (size, extents) = (Size::new(300, 400), HashMap::new());
+        LayoutEngine::new().layout_result_with(snapshot, size, &DefaultIntrinsicMeasurer, &extents)
+    }
+
+    // L3-F43: past 2^31 pixels every row was at `i32::MAX`.
+    #[test]
+    fn a_row_past_two_to_the_31_pixels_is_drawn_exactly_where_it_is_scrolled_to() {
+        let list = NodeId::from_key("list");
+        for first in [107_374_180_usize, 214_748_365, 999_999_980] {
+            let output = laid_out(&endless(Axis::Vertical, first..first + 20));
+            assert_eq!(output.content_sizes[&list].height, 20_000_000_000);
+            let offset = ScrollOffset::new(0, first as u64 * 20 + 3);
+            let shift = offset.shift(output.origin(list));
+            for row in 0..20_i32 {
+                let key = format!("row-{}", first + row as usize);
+                let rect = output.rects[&NodeId::from_key(&key)];
+                assert_eq!(rect.y + shift.y, row * 20 - 3, "{key}");
+                assert!(rect.y * 4 < 1 << 24, "exact in an `f32` at four times the density");
+            }
+            // A host's own view around them reaches a step further each way,
+            // or to the end.
+            let (view, first) = (output.host_size(list, output.origin(list)), -shift.y);
+            let end = output.origin(list).y + u64::from(view.height);
+            assert!(first >= (1 << 20) - 400 && view.height <= 1 << 22);
+            assert!(end == 20_000_000_000 || end >= offset.y + (1 << 20));
+        }
+    }
+
+    #[test]
+    fn a_row_kept_realized_far_away_does_not_take_the_others_with_it() {
+        let output = laid_out(&endless(Axis::Vertical, [0, 500_000_000, 500_000_001, 500_000_002]));
+        let y = |row: usize| output.rects[&NodeId::from_key(&format!("row-{row}"))].y;
+        assert_eq!(y(500_000_001) - y(500_000_000), 20);
+        assert_eq!(y(0), -(1 << 29), "held far outside any viewport");
+    }
+
+    #[test]
+    fn a_sideways_list_counts_from_its_origin_too() {
+        let output = laid_out(&endless(Axis::Horizontal, 900_000_000..900_000_003));
+        let list = NodeId::from_key("list");
+        let shift = ScrollOffset::new(900_000_000 * 20, 0).shift(output.origin(list));
+        assert_eq!(output.rects[&NodeId::from_key("row-900000002")].x + shift.x, 40);
+        assert_eq!(output.scroll_ranges[&list].height, 0);
     }
 
     #[test]

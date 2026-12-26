@@ -166,6 +166,24 @@ impl Point {
     pub const fn new(x: i32, y: i32) -> Self {
         Self { x, y }
     }
+
+    /// This point moved by `by`, held at the ends of `i32`.
+    #[must_use]
+    pub const fn moved_by(self, by: Self) -> Self {
+        Self::new(self.x.saturating_add(by.x), self.y.saturating_add(by.y))
+    }
+
+    /// This point moved by `by`, held at the ends of `i32`.
+    #[must_use]
+    pub const fn moved_by(self, by: Self) -> Self {
+        Self::new(self.x.saturating_add(by.x), self.y.saturating_add(by.y))
+    }
+
+    /// This point moved by `by`, held at the ends of `i32`.
+    #[must_use]
+    pub const fn moved_by(self, by: Self) -> Self {
+        Self::new(self.x.saturating_add(by.x), self.y.saturating_add(by.y))
+    }
 }
 
 /// How a container handles content that exceeds its bounds.
