@@ -191,7 +191,7 @@ pub struct TuiModel {
     native_values: Values,
     rendered_values: Values,
     widgets: HashMap<NodeId, WidgetState>,
-    scroll: HashMap<NodeId, Point>,
+    scroll: HashMap<NodeId, ScrollOffset>,
     /// Where a component draws its own caret, in the node's coordinates.
     caret_areas: HashMap<NodeId, Rect>,
     rendered_selections: HashMap<NodeId, Option<usize>>,
