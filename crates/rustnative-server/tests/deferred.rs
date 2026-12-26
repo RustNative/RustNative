@@ -8,6 +8,7 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,11 +16,18 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderValue, Request, StatusCode, header};
+use rustnative_core::{Component, Event, Node};
+use rustnative_server::app::{After, Outcome};
 use rustnative_server::auth::token::TokenSigner;
 use rustnative_server::auth::{Authentication, Principal};
 use rustnative_server::config::Secret;
 use rustnative_server::deferred::{Limits, MemoryStore};
-use rustnative_server::{AppService, Response, Security, ServerApp, State, get, post};
+use rustnative_server::{
+    AppService, IntoResponse, Json, Path, Redirect, RequestContext, Response, Security, ServerApp,
+    State, get, post,
+};
+use rustnative_web::{Head, Page};
+use tokio::sync::Notify;
 
 #[derive(Clone)]
 struct Counter(Arc<AtomicU32>);
@@ -29,10 +37,29 @@ async fn apply(State(counter): State<Counter>) -> (StatusCode, String) {
     (StatusCode::CREATED, format!("effect {effect}"))
 }
 
-async fn slow(State(counter): State<Counter>) -> &'static str {
-    counter.0.fetch_add(1, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(800)).await;
-    "applied"
+/// Between a test and the first run of `/held`.
+#[derive(Clone, Default)]
+struct Gate {
+    began: Arc<Notify>,
+    open: Arc<Notify>,
+}
+
+/// With `/held`, whose first run says when it began and answers `first` only
+/// once the test opens the gate; later runs answer "ran again" at once.
+fn holding(counter: &Counter, gate: &Gate, first: StatusCode) -> AppService {
+    let (runs, gate) = (counter.clone(), gate.clone());
+    let held = move || {
+        let (runs, gate) = (runs.clone(), gate.clone());
+        async move {
+            if runs.0.fetch_add(1, Ordering::SeqCst) > 0 {
+                return (StatusCode::OK, "ran again");
+            }
+            gate.began.notify_one();
+            gate.open.notified().await;
+            (first, "the first run")
+        }
+    };
+    unlimited(counter).route("/held", post(held).csrf_exempt().public()).into_service()
 }
 
 /// Fails the first time (`503`, the database is down), then applies.
@@ -68,7 +95,6 @@ fn routes(counter: &Counter) -> ServerApp {
         .route("/personal", get(personal).public())
         .route("/shared", get(shared).public())
         .route("/apply", post(apply).csrf_exempt().public())
-        .route("/slow", post(slow).csrf_exempt().public())
         .route("/flaky", post(flaky).csrf_exempt().public())
 }
 
@@ -145,19 +171,30 @@ async fn a_write_whose_client_left_is_not_run_again() {
     // The client went away while the write ran (its answer lost): the run
     // goes on, a repeat meanwhile is refused unrun, and a repeat after it
     // gets its answer.
-    let counter = Counter(Arc::default());
-    let service = app(&counter);
-    let slow = || to("/slow", "k-1", "", "");
-    let cut = tokio::time::timeout(Duration::from_millis(200), service.handle(slow(), None));
-    assert!(cut.await.is_err(), "the client left");
-    let meanwhile = service.handle(slow(), None).await;
+    let (counter, gate) = (Counter(Arc::default()), Gate::default());
+    let service = holding(&counter, &gate, StatusCode::OK);
+    let held = || to("/held", "k-1", "", "");
+    // Dropped, as a client that leaves drops it, once the run has begun.
+    tokio::select! {
+        early = service.handle(held(), None) => panic!("answered early: {early:?}"),
+        () = gate.began.notified() => {}
+    }
+    let meanwhile = service.handle(held(), None).await;
     assert_eq!(meanwhile.status(), StatusCode::CONFLICT);
     // Not an answer: the client keeps the write and tries again.
     assert!(meanwhile.headers().contains_key(header::RETRY_AFTER));
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let after = service.handle(slow(), None).await;
+    for header in ["x-rn-replayed", "x-rn-first-status"] {
+        assert!(!meanwhile.headers().contains_key(header), "{header}: there is no first answer");
+    }
+    gate.open.notify_one();
+    // Nobody is told when the run ends: ask until it has.
+    let mut after = service.handle(held(), None).await;
+    while after.headers().contains_key(header::RETRY_AFTER) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        after = service.handle(held(), None).await;
+    }
     assert_eq!(after.status(), StatusCode::OK);
-    assert_eq!(after.body(), "applied");
+    assert_eq!(after.body(), "the first run");
     assert_eq!(after.headers()["x-rn-replayed"], "1");
     assert_eq!(counter.0.load(Ordering::SeqCst), 1, "one effect");
 }
@@ -258,7 +295,7 @@ async fn a_key_repeated_with_another_body_is_refused() {
     service.handle(to("/apply", "k-1", "", "pay 10"), None).await;
     let other = service.handle(to("/apply", "k-1", "", "pay 1000"), None).await;
     assert_eq!(other.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let other = service.handle(to("/slow", "k-1", "", "pay 10"), None).await;
+    let other = service.handle(to("/flaky", "k-1", "", "pay 10"), None).await;
     assert_eq!(other.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(counter.0.load(Ordering::SeqCst), 1);
 }
@@ -276,6 +313,153 @@ async fn a_failed_write_is_not_answered_from_the_record() {
     let replay = service.handle(to("/flaky", "k-1", "", ""), None).await;
     assert_eq!(replay.headers()["x-rn-replayed"], "1");
     assert_eq!(counter.0.load(Ordering::SeqCst), 2);
+}
+
+/// Answers as `kind` says: a status, then `-cookie`, `-large` (too large to
+/// keep), `-panics`, or `-made500` and the like, which `made` acts on.
+async fn answers(State(counter): State<Counter>, Path(kind): Path<String>) -> Response {
+    counter.0.fetch_add(1, Ordering::SeqCst);
+    let (status, how) = kind.split_once('-').unwrap_or((kind.as_str(), ""));
+    assert_ne!(how, "panics", "a handler bug");
+    let body = if how == "large" { "x".repeat(70_000) } else { "the answer".to_owned() };
+    let mut response = Response::new(Bytes::from(body));
+    *response.status_mut() = status.parse().unwrap();
+    if how == "cookie" {
+        response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("a=b"));
+    }
+    response
+}
+
+fn answering(counter: &Counter) -> AppService {
+    let made: After = Arc::new(|request: &RequestContext, response: &mut Response| {
+        let status =
+            request.path().split_once("-made").map(|(_, status)| status.parse::<StatusCode>());
+        if let (Some(status), Some(Outcome::Answered)) = (status, request.outcome()) {
+            *response.status_mut() = status.unwrap();
+        }
+    });
+    routes(counter)
+        .after(made)
+        .route("/answers/:kind", post(answers).csrf_exempt().public())
+        .into_service()
+}
+
+// Re-review 2, S1: one `409` stood for a success, a refusal and a failure,
+// and a client took all three for a success. This is the table in
+// `docs/server.md`, row by row.
+#[tokio::test]
+async fn a_repeat_gets_the_first_answer_or_its_status() {
+    const WHOLE: Option<&str> = Some("the answer");
+    // What the first attempt gets, and then what a repeat is told, gets, and
+    // reads (`None`: some text for people).
+    let rows = [
+        ("200", 200, "200", 200, WHOLE),
+        ("200-cookie", 200, "200", 409, None),
+        ("200-large", 200, "200", 409, None),
+        ("303", 303, "303", 409, None),
+        ("422", 422, "422", 422, WHOLE),
+        ("422-cookie", 422, "422", 422, WHOLE),
+        ("422-large", 422, "422", 409, None),
+        ("409", 409, "409", 409, WHOLE),
+        ("409-large", 409, "409", 409, Some("")),
+        ("200-made500", 500, "500", 409, None),
+        ("200-made403", 403, "403", 403, WHOLE),
+        ("200-made429", 429, "429", 429, WHOLE),
+        ("200-panics", 500, "interrupted", 409, None),
+    ];
+    for (kind, first, told, status, body) in rows {
+        let counter = Counter(Arc::default());
+        let service = answering(&counter);
+        let send = || service.handle(to(&format!("/answers/{kind}"), "k-1", "", ""), None);
+        assert_eq!(send().await.status().as_u16(), first, "{kind}: the first answer");
+        // The same however often it is asked.
+        for _ in 0..2 {
+            let repeat = send().await;
+            assert_eq!(repeat.status().as_u16(), status, "{kind}: what a repeat gets");
+            let headers = repeat.headers();
+            assert_eq!(headers["x-rn-replayed"], "1", "{kind}");
+            assert_eq!(headers["x-rn-first-status"], told, "{kind}: what a repeat is told");
+            assert!(!headers.contains_key(header::SET_COOKIE), "{kind}: no cookie");
+            assert!(!headers.contains_key(header::RETRY_AFTER), "{kind}: it is an answer");
+            match body {
+                Some(body) => assert_eq!(repeat.body(), body, "{kind}: what a repeat reads"),
+                None => assert!(!repeat.body().is_empty(), "{kind}: what a person reads"),
+            }
+        }
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1, "{kind}: it ran once");
+    }
+}
+
+// Re-review 2, S1: a kept `429` was all that a client which waits and repeats
+// ever got, so the writes queued behind it never left.
+#[tokio::test]
+async fn a_write_told_to_come_back_later_runs_when_it_does() {
+    for kind in ["408", "425", "429", "503"] {
+        let counter = Counter(Arc::default());
+        let service = answering(&counter);
+        for ran in 1..=2 {
+            let answer = service.handle(to(&format!("/answers/{kind}"), "k", "", ""), None).await;
+            assert_eq!(answer.status().as_str(), kind);
+            assert!(!answer.headers().contains_key("x-rn-replayed"), "{kind}: a new answer");
+            assert_eq!(counter.0.load(Ordering::SeqCst), ran, "{kind}: it runs again");
+        }
+    }
+}
+
+/// A component with a bug: it cannot be made.
+enum Broken {}
+
+impl Component for Broken {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        panic!("a bug in a page")
+    }
+    fn props(&self) -> &() {
+        match *self {}
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        match *self {}
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+// Re-review 3, T2: the handler was done, the crate could make no response of
+// what it returned, and the `500` for that released the key: each retry
+// committed again.
+#[tokio::test]
+async fn a_write_whose_answer_could_not_be_made_does_not_run_again() {
+    async fn json(State(counter): State<Counter>) -> impl IntoResponse {
+        counter.0.fetch_add(1, Ordering::SeqCst);
+        // A JSON object's keys are strings.
+        (StatusCode::CREATED, Json(BTreeMap::from([((1, 2), 3)])))
+    }
+    async fn redirect(State(counter): State<Counter>) -> Redirect {
+        counter.0.fetch_add(1, Ordering::SeqCst);
+        Redirect::see_other("//elsewhere.example")
+    }
+    async fn page(State(counter): State<Counter>) -> Page {
+        counter.0.fetch_add(1, Ordering::SeqCst);
+        Page::new::<Broken>(Head::new("Broken", "A page that does not render."), ())
+    }
+    for kind in ["json", "redirect", "page"] {
+        let counter = Counter(Arc::default());
+        let service = routes(&counter)
+            .route("/json", post(json).csrf_exempt().public())
+            .route("/redirect", post(redirect).csrf_exempt().public())
+            .route("/page", post(page).csrf_exempt().public())
+            .into_service();
+        let send = || service.handle(to(&format!("/{kind}"), "k-1", "", ""), None);
+        let first = send().await;
+        assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR, "{kind}: the first answer");
+        assert!(!first.headers().contains_key("x-rn-replayed"), "{kind}: it is not a repeat");
+        let repeat = send().await;
+        assert_eq!(repeat.status().as_u16(), 409, "{kind}: what a repeat gets");
+        assert_eq!(repeat.headers()["x-rn-replayed"], "1", "{kind}");
+        assert_eq!(repeat.headers()["x-rn-first-status"], "500", "{kind}");
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1, "{kind}: it ran once");
+    }
 }
 
 #[tokio::test]
@@ -347,38 +531,28 @@ async fn a_key_is_not_forgotten_when_many_writes_follow_it() {
     assert_eq!(counter.0.load(Ordering::SeqCst), before, "the replay did not run");
 }
 
-/// Holds its first run, then fails it (`503`); later runs apply.
-async fn held_then_failed(State(counter): State<Counter>) -> (StatusCode, &'static str) {
-    if counter.0.fetch_add(1, Ordering::SeqCst) == 0 {
-        tokio::time::sleep(Duration::from_millis(800)).await;
-        (StatusCode::SERVICE_UNAVAILABLE, "down")
-    } else {
-        (StatusCode::OK, "applied")
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_write_still_running_when_replayed_runs_once_its_first_run_fails() {
     // Re-review R3: the replay arrives while the first run goes on and is
     // told "not yet" (`409`, `Retry-After`); the first run then fails, so
     // the key is released, and the client's retry runs the write.
-    let counter = Counter(Arc::default());
-    let service = routes(&counter)
-        .route("/held", post(held_then_failed).csrf_exempt().public())
-        .into_service();
+    let (counter, gate) = (Counter(Arc::default()), Gate::default());
+    let service = holding(&counter, &gate, StatusCode::SERVICE_UNAVAILABLE);
     let held = || to("/held", "k-1", "", "");
     let first = tokio::spawn({
         let service = service.clone();
         async move { service.handle(held(), None).await.status() }
     });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    gate.began.notified().await;
     let meanwhile = service.handle(held(), None).await;
-    assert_eq!(meanwhile.status(), StatusCode::CONFLICT);
+    assert_eq!(meanwhile.status(), StatusCode::CONFLICT, "a repeat while the first run goes on");
     assert!(meanwhile.headers().contains_key(header::RETRY_AFTER));
+    gate.open.notify_one();
     assert_eq!(first.await.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
     let retry = service.handle(held(), None).await;
     assert_eq!(retry.status(), StatusCode::OK);
-    assert_eq!(retry.body(), "applied");
+    assert_eq!(retry.body(), "ran again");
+    assert_eq!(counter.0.load(Ordering::SeqCst), 2, "the failed run and the retry");
 }
 
 #[tokio::test]

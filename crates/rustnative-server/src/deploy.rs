@@ -25,7 +25,8 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use serde::{Deserialize, Serialize};
 
-use crate::response::{IntoResponse, Response, ServerError};
+use crate::config::Secret;
+use crate::response::{Response, ServerError};
 
 /// What a host allows each request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,7 +164,7 @@ pub trait DeploymentAdapter: Send + Sync {
 pub struct TrafficSplitter {
     status: Arc<Mutex<DeploymentStatus>>,
     limits: Arc<crate::Security>,
-    preview_token: Option<Arc<str>>,
+    preview_token: Option<Secret<String>>,
 }
 
 impl Default for TrafficSplitter {
@@ -205,14 +206,16 @@ impl TrafficSplitter {
     /// `x-preview-token`.
     #[must_use]
     pub fn with_preview_token(mut self, token: impl Into<String>) -> Self {
-        self.preview_token = Some(token.into().into());
+        self.preview_token = Some(Secret::new(token.into()));
         self
     }
 
     /// Whether `presented` is this splitter's preview token.
     fn admits_preview(&self, presented: Option<&[u8]>) -> bool {
         match (&self.preview_token, presented) {
-            (Some(token), Some(presented)) => crate::constant_time_eq(presented, token.as_bytes()),
+            (Some(token), Some(presented)) => {
+                crate::constant_time_eq(presented, token.expose().as_bytes())
+            }
             _ => false,
         }
     }
@@ -251,35 +254,58 @@ impl TrafficSplitter {
     }
 
     /// Forwards `request` to the chosen revision, telling it the client's
-    /// address in `x-forwarded-for` (replacing any the client sent). A
-    /// request naming a revision in `x-revision` without the preview token
+    /// address in `x-forwarded-for`. That replaces what the client sent
+    /// under this name, and every other field that says where a request came
+    /// from (`forwarded`, `x-forwarded-…`, `x-real-ip`) is dropped, so a
+    /// revision may believe them (migration, 2026-12: they were passed on).
+    /// A request naming a revision in `x-revision` without the preview token
     /// is `403`. Neither header reaches the revision.
+    ///
+    /// What is about one connection stays on it, both ways: `connection`,
+    /// the fields it names, and the rest of RFC 9110 section 7.6.1, so an
+    /// upgrade (a `WebSocket`) does not pass. A request whose length is
+    /// stated in two ways is `400`, and such an answer `502`.
     pub async fn forward(&self, mut request: http::Request<Bytes>, client: SocketAddr) -> Response {
-        if let Ok(value) = http::HeaderValue::from_str(&client.ip().to_string()) {
-            request.headers_mut().insert("x-forwarded-for", value);
-        }
         let headers = request.headers_mut();
         let presented = headers.remove("x-preview-token");
         let preview = headers.remove("x-revision");
+        if crate::framing::of(headers).is_none() {
+            return self.refusal(&ServerError::bad_request("The request's length is not clear"));
+        }
+        crate::framing::strip(headers);
+        // The body is whole here: its length is written anew.
+        headers.remove(http::header::CONTENT_LENGTH);
+        let origins: Vec<_> = headers
+            .keys()
+            .filter(|name| {
+                let name = name.as_str();
+                name.starts_with("x-forwarded-") || matches!(name, "forwarded" | "x-real-ip")
+            })
+            .cloned()
+            .collect();
+        for name in origins {
+            headers.remove(name);
+        }
+        if let Ok(value) = http::HeaderValue::from_str(&client.ip().to_string()) {
+            headers.insert("x-forwarded-for", value);
+        }
         let preview = match preview {
             None => None,
             Some(_)
                 if !self.admits_preview(presented.as_ref().map(http::HeaderValue::as_bytes)) =>
             {
-                return ServerError::new(
+                return self.refusal(&ServerError::new(
                     http::StatusCode::FORBIDDEN,
                     "Previewing a revision needs this deployment's preview token",
-                )
-                .into_response();
+                ));
             }
             Some(name) => Some(name.to_str().unwrap_or_default().to_owned()),
         };
         let Some(revision) = self.choose(&client.ip().to_string(), preview.as_deref()) else {
-            return ServerError::new(
+            return self.refusal(&ServerError::new(
                 http::StatusCode::SERVICE_UNAVAILABLE,
                 "No revision is serving",
-            )
-            .into_response();
+            ));
         };
         match forward_to(revision.address, request).await {
             Ok(mut response) => {
@@ -288,8 +314,19 @@ impl TrafficSplitter {
                 }
                 response
             }
-            Err(error) => ServerError::new(http::StatusCode::BAD_GATEWAY, error).into_response(),
+            Err(error) => {
+                let error = format!("revision {}: {error}", revision.name);
+                self.refusal(&ServerError::new(http::StatusCode::BAD_GATEWAY, error))
+            }
         }
+    }
+
+    /// `error` as the splitter's own answer, with the headers an
+    /// application's has.
+    fn refusal(&self, error: &ServerError) -> Response {
+        let mut response = error.render(false);
+        crate::security::secure_headers(response.headers_mut(), &self.limits, "", false);
+        response
     }
 
     /// Serves the proxy on `listener`, until the listener itself fails.
@@ -338,24 +375,33 @@ impl TrafficSplitter {
         peer: SocketAddr,
     ) -> Response {
         let (parts, body) = request.into_parts();
-        let collect = http_body_util::Limited::new(body, self.limits.body_limit).collect();
-        match tokio::time::timeout(self.limits.body_timeout, collect).await {
-            Ok(Ok(body)) => {
-                self.forward(http::Request::from_parts(parts, body.to_bytes()), peer).await
-            }
-            Ok(Err(_)) => {
-                ServerError::new(http::StatusCode::PAYLOAD_TOO_LARGE, "The request is too large")
-                    .into_response()
-            }
-            Err(_) => {
-                ServerError::new(http::StatusCode::REQUEST_TIMEOUT, "The request took too long")
-                    .into_response()
-            }
+        let limits = &self.limits;
+        match crate::app::collect(body, limits.body_limit, Some(limits.body_timeout)).await {
+            Ok(body) => self.forward(http::Request::from_parts(parts, body), peer).await,
+            Err((status, message)) => self.refusal(&ServerError::new(status, message)),
         }
     }
 }
 
+/// The longest answer of a revision passed on: it is held in memory.
+const LONGEST_ANSWER: usize = 64 * 1024 * 1024;
+
+/// How long a revision has for its whole answer. A revision's own handler
+/// deadline ([`crate::Security::handler_timeout`]) ends long before.
+const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// `revision`'s answer to `request`, whole: one that is cut short, too
+/// long, or too late is an error, and its connection is closed (`L9-F23`).
 async fn forward_to(
+    address: SocketAddr,
+    request: http::Request<Bytes>,
+) -> Result<Response, String> {
+    tokio::time::timeout(ANSWER_TIMEOUT, exchange_with(address, request))
+        .await
+        .unwrap_or_else(|_| Err("the revision took too long".to_owned()))
+}
+
+async fn exchange_with(
     address: SocketAddr,
     request: http::Request<Bytes>,
 ) -> Result<Response, String> {
@@ -371,8 +417,16 @@ async fn forward_to(
         .send_request(http::Request::from_parts(parts, Full::new(body)))
         .await
         .map_err(|error| error.to_string())?;
-    let (parts, body) = response.into_parts();
-    let body = body.collect().await.map_err(|error| error.to_string())?.to_bytes();
+    let (mut parts, body) = response.into_parts();
+    if crate::framing::of(&parts.headers).is_none() {
+        return Err("the answer's length is not clear".to_owned());
+    }
+    crate::framing::strip(&mut parts.headers);
+    let body = http_body_util::Limited::new(body, LONGEST_ANSWER)
+        .collect()
+        .await
+        .map_err(|error| error.to_string())?
+        .to_bytes();
     Ok(http::Response::from_parts(parts, body))
 }
 
@@ -488,7 +542,7 @@ struct Promotion {
 fn admit_control(
     request: &crate::RequestContext,
     port: u16,
-    token: &str,
+    token: &Secret<String>,
 ) -> Result<(), ServerError> {
     let host = request.header("host").unwrap_or_default().to_ascii_lowercase();
     if host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}") {
@@ -509,7 +563,7 @@ fn admit_control(
         .header("authorization")
         .and_then(|value| value.strip_prefix("Bearer "))
         .unwrap_or_default();
-    if !crate::constant_time_eq(presented.as_bytes(), token.as_bytes()) {
+    if !crate::constant_time_eq(presented.as_bytes(), token.expose().as_bytes()) {
         return Err(ServerError::new(
             http::StatusCode::UNAUTHORIZED,
             "The control API needs this run's token",
@@ -534,7 +588,7 @@ impl LocalAdapter {
         let (status, deploying, promoting, rolling) =
             (self.clone(), self.clone(), self.clone(), self.clone());
         let target = self.target;
-        let token: String = token.into();
+        let token = Secret::<String>::new(token.into());
         crate::ServerApp::new()
             // The bearer token is the request-forgery defence: there are no
             // cookies to forge with.
@@ -665,6 +719,8 @@ pub mod container {
              VOLUME [\"{data}\"]\n\
              ENV RUSTNATIVE_DATA_DIR={data}\n\
              USER nonroot\n\
+             # The application must listen on 0.0.0.0:{port}. On 127.0.0.1 nothing outside\n\
+             # the container reaches it.\n\
              EXPOSE {port}\n\
              ENTRYPOINT [\"/app/{binary}\"]\n",
             binary = service.binary,
@@ -674,7 +730,8 @@ pub mod container {
     }
 
     /// A Compose file: the root filesystem read-only, the state on a named
-    /// volume.
+    /// volume. It is written beside the Dockerfile in `deploy/`, and the
+    /// image is built from the directory above, where `target/` is.
     #[must_use]
     pub fn compose(service: &Service) -> String {
         let mut environment = String::new();
@@ -686,7 +743,7 @@ pub mod container {
             let _ = writeln!(environment, "      {name}: ${{{name}}}");
         }
         format!(
-            "# Generated by `rustnative deploy export compose`.\nservices:\n  {name}:\n    build: .\n    image: {name}:{version}\n    ports:\n      - \"{port}:{port}\"\n    read_only: true\n    volumes:\n      - {name}-data:{data}\n    environment:\n      RUSTNATIVE_DATA_DIR: {data}\n{environment}volumes:\n  {name}-data: {{}}\n",
+            "# Generated by `rustnative deploy export compose`.\n# The application must listen on 0.0.0.0:{port}, not on 127.0.0.1: give it that\n# address in the environment variable it reads its own from.\nservices:\n  {name}:\n    build: {{ context: .., dockerfile: deploy/Dockerfile }}\n    image: {name}:{version}\n    ports:\n      - \"{port}:{port}\"\n    read_only: true\n    cap_drop: [ALL]\n    security_opt: [\"no-new-privileges:true\"]\n    volumes:\n      - {name}-data:{data}\n    environment:\n      RUSTNATIVE_DATA_DIR: {data}\n{environment}volumes:\n  {name}-data: {{}}\n",
             name = service.name,
             version = service.version,
             port = service.port,
@@ -721,7 +778,9 @@ pub mod container {
             "# Generated by `rustnative deploy export kubernetes`.\n\
              # One replica: the state on its volume belongs to one instance. Move it to a\n\
              # database the instances share before raising `replicas`.\n\
-             apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {name}\nspec:\n  replicas: 1\n  strategy: {{ type: Recreate }}\n  selector:\n    matchLabels: {{ app: {name} }}\n  template:\n    metadata:\n      labels: {{ app: {name} }}\n    spec:\n      securityContext: {{ runAsNonRoot: true, fsGroup: 65532 }}\n      containers:\n        - name: {name}\n          image: {name}:{version}\n          ports: [{{ containerPort: {port} }}]\n          readinessProbe: {{ httpGet: {{ path: /readyz, port: {port} }} }}\n          livenessProbe: {{ httpGet: {{ path: /healthz, port: {port} }} }}\n          securityContext: {{ readOnlyRootFilesystem: true, allowPrivilegeEscalation: false }}\n          volumeMounts:\n            - {{ name: data, mountPath: {data} }}\n          env:\n{environment}      volumes:\n        - name: data\n          persistentVolumeClaim: {{ claimName: {name}-data }}\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: {name}-data\nspec:\n  accessModes: [ReadWriteOnce]\n  resources: {{ requests: {{ storage: 1Gi }} }}\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: {name}\nspec:\n  selector: {{ app: {name} }}\n  ports: [{{ port: 80, targetPort: {port} }}]\n",
+             # The application must listen on 0.0.0.0:{port}, not on 127.0.0.1: give it that\n\
+             # address in the environment variable it reads its own from.\n\
+             apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {name}\nspec:\n  replicas: 1\n  strategy: {{ type: Recreate }}\n  selector:\n    matchLabels: {{ app: {name} }}\n  template:\n    metadata:\n      labels: {{ app: {name} }}\n    spec:\n      automountServiceAccountToken: false\n      securityContext:\n        runAsNonRoot: true\n        fsGroup: 65532\n        seccompProfile: {{ type: RuntimeDefault }}\n      containers:\n        - name: {name}\n          image: {name}:{version}\n          ports: [{{ containerPort: {port} }}]\n          readinessProbe: {{ httpGet: {{ path: /readyz, port: {port} }} }}\n          livenessProbe: {{ httpGet: {{ path: /healthz, port: {port} }} }}\n          securityContext:\n            readOnlyRootFilesystem: true\n            allowPrivilegeEscalation: false\n            capabilities: {{ drop: [ALL] }}\n          volumeMounts:\n            - {{ name: data, mountPath: {data} }}\n          env:\n{environment}      volumes:\n        - name: data\n          persistentVolumeClaim: {{ claimName: {name}-data }}\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: {name}-data\nspec:\n  accessModes: [ReadWriteOnce]\n  resources: {{ requests: {{ storage: 1Gi }} }}\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: {name}\nspec:\n  selector: {{ app: {name} }}\n  ports: [{{ port: 80, targetPort: {port} }}]\n",
             name = service.name,
             version = service.version,
             port = service.port,

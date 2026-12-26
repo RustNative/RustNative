@@ -5,7 +5,8 @@
 //! it opens version 2 with the fixture's stores, writes a call with exactly
 //! the fixture's fields, and reads none the fixture lacks. A change to the
 //! record is a version 3, an upgrade step in `onupgradeneeded`, and a new
-//! fixture.
+//! fixture. Another value of `stale` is not: every version 2 worker leaves a
+//! call alone, and tells the pages of it, for any value that is true.
 
 #![allow(
     clippy::unwrap_used,
@@ -87,4 +88,24 @@ fn rn_sw_v2_is_what_the_worker_opens_writes_and_reads() {
     }
     assert!(read_fields.contains("call.stale"), "{read_fields:?}");
     assert!(call["headers"].as_array().unwrap().iter().any(|pair| pair[0] == "x-rn-owner"));
+}
+
+// U47 re-review 3, T1: a call whose outcome is unknown was not marked, so the
+// next replay sent it again.
+#[test]
+fn a_call_marked_unknown_is_a_version_2_call_that_is_never_sent() {
+    let unknown: Value =
+        serde_json::from_str(include_str!("fixtures/sw/rn-sw-v2-unknown.json")).unwrap();
+    let mut expected = fixture();
+    expected["call"]["stale"] = "unknown".into();
+    assert_eq!(unknown, expected, "the same record, but for the mark");
+
+    assert!(SW_JS.contains(r#"putBack({ ...saved, stale: "unknown" })"#), "the worker marks it");
+    // Any mark that is true keeps the call from being sent, and from being
+    // dropped for its age.
+    let skipped = SW_JS.find("if (saved.stale) continue;").unwrap();
+    let expiry = SW_JS.find("if (!(saved.expires > now))").unwrap();
+    let sent = SW_JS.find("await fetch(saved.url").unwrap();
+    assert!(skipped < expiry && expiry < sent);
+    assert!(SW_JS.contains(r#"saved.stale === "unknown" ? "rn:unknown-calls" : "rn:stale-calls""#));
 }

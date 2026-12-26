@@ -314,7 +314,7 @@ async fn a_dead_runners_lease_expires_and_another_runner_carries_on() {
 async fn fixture_v2_still_loads() {
     let reserved = Arc::new(AtomicU32::new(0));
     let db = Db::memory("workflow-journal-v2", 1).unwrap();
-    db.get().execute_batch(include_str!("fixtures/workflow-journal-v2.sql")).unwrap();
+    db.get().unwrap().execute_batch(include_str!("fixtures/workflow-journal-v2.sql")).unwrap();
     let clock = Arc::new(AtomicU64::new(2000));
     let engine =
         LocalEngine::new(db).unwrap().with_clock(clock).register(Fixture(Arc::clone(&reserved)));
@@ -350,7 +350,7 @@ impl Workflow for Fixture {
 async fn a_version_1_journal_resumes_after_the_migration() {
     let reserved = Arc::new(AtomicU32::new(0));
     let db = Db::memory("workflow-journal-v1", 1).unwrap();
-    db.get().execute_batch(include_str!("fixtures/workflow-journal-v1.sql")).unwrap();
+    db.get().unwrap().execute_batch(include_str!("fixtures/workflow-journal-v1.sql")).unwrap();
     let clock = Arc::new(AtomicU64::new(2000));
     let engine =
         LocalEngine::new(db).unwrap().with_clock(clock).register(Fixture(Arc::clone(&reserved)));
@@ -380,6 +380,7 @@ async fn finished_executions_are_deleted_after_the_retention_window() {
     assert_eq!(engine.status("o0").unwrap(), None);
     let left: i64 = db
         .get()
+        .unwrap()
         .query_row(
             "SELECT (SELECT COUNT(*) FROM _workflows) + (SELECT COUNT(*) FROM _workflow_steps)",
             [],
@@ -473,7 +474,7 @@ async fn execute(ops: &[Op], crash_at: u32, name: &str) -> (Option<Status>, Vec<
     let effects = Arc::new(Mutex::new(Vec::new()));
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let db = Db::memory(name, 1).unwrap();
-    db.get().execute_batch("CREATE TABLE effects (op INTEGER NOT NULL)").unwrap();
+    db.get().unwrap().execute_batch("CREATE TABLE effects (op INTEGER NOT NULL)").unwrap();
     let engine =
         LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register(Program {
             effects: Arc::clone(&effects),
@@ -492,7 +493,7 @@ async fn execute(ops: &[Op], crash_at: u32, name: &str) -> (Option<Status>, Vec<
         clock.fetch_add(7_200_000, Ordering::SeqCst);
     }
     let rows: i64 =
-        db.get().query_row("SELECT COUNT(*) FROM effects", [], |row| row.get(0)).unwrap();
+        db.get().unwrap().query_row("SELECT COUNT(*) FROM effects", [], |row| row.get(0)).unwrap();
     let keys = effects.lock().unwrap().clone();
     (engine.status("p").unwrap(), keys, rows)
 }
@@ -624,6 +625,7 @@ async fn a_runner_that_lost_its_lease_changes_nothing() {
     assert_eq!(counters.refunded.load(Ordering::SeqCst), 0, "the loser undid nothing");
     let steps: i64 = db
         .get()
+        .unwrap()
         .query_row("SELECT COUNT(*) FROM _workflow_steps WHERE workflow = 'o'", [], |row| {
             row.get(0)
         })
@@ -648,6 +650,7 @@ impl Workflow for Contended {
                 runs.fetch_add(1, Ordering::SeqCst);
                 let (id, position) = key.rsplit_once(':').unwrap();
                 db.get()
+                    .unwrap()
                     .execute(
                         "INSERT INTO _workflow_steps (workflow, position, name, result, ok)
                          VALUES (?1, ?2, 'pay', '2', 1)",

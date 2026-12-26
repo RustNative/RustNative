@@ -801,3 +801,87 @@ jobs:
           name: mutants-diff
           path: mutants-*/mutants.out
           if-no-files-found: ignore
+
+  deploy-exports:
+    # Plan task 8.3: what `rustnative deploy export` writes, run by the
+    # programs it is for. The notes server starts from its Compose file with
+    # a read-only root, and a note written before a restart is there after
+    # it. Not blocking until it has been green for a week.
+    name: deployment exports (Compose, Kubernetes, systemd)
+    # Its glibc is no newer than the exported image's (Debian 12).
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    continue-on-error: true
+    env:
+      DEMO: examples/server-demo
+    defaults:
+      run:
+        # Named, so that a step fails where any command of a pipe does.
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: deploy-exports
+      - name: build the server and export its descriptions
+        run: |
+          cargo build --release -p server-demo
+          cargo build -p rustnative-cli
+          cli="$PWD/target/debug/rustnative"
+          (cd "$DEMO" && "$cli" deploy export all)
+          mkdir -p "$DEMO/target/release"
+          cp target/release/server-demo "$DEMO/target/release/"
+      - name: start it from the Compose file
+        run: |
+          # What the operator gives it: an address the published port
+          # reaches, and a key, made for this run, that outlives a restart.
+          cat > "$DEMO/deploy/compose.ci.yml" <<EOF
+          services:
+            server-demo:
+              environment:
+                NOTES_ADDRESS: 0.0.0.0:8080
+                NOTES_SECRET_KEY: $(openssl rand -hex 32)
+          EOF
+          ls "$DEMO/deploy"
+          echo "COMPOSE_FILE=$DEMO/deploy/compose.yaml:$DEMO/deploy/compose.ci.yml" >> "$GITHUB_ENV"
+      - run: docker compose up -d --build
+      - name: write a note, restart, read it back
+        run: |
+          base=http://127.0.0.1:8080
+          healthy() { curl -fsS --retry 30 --retry-delay 1 --retry-all-errors "$base/healthz"; }
+          ask() { curl -fsS -H 'content-type: application/json' "$@"; }
+          healthy
+          # The example's own demonstration account (`database` in its
+          # `src/lib.rs`).
+          token=$(ask -d '{"name":"ada","password":"analytical engine"}' "$base/_fn/auth/sign-in" | jq -r .)
+          ask -H "authorization: Bearer $token" -d '{"title":"kept over a restart"}' "$base/_fn/notes/create"
+          docker compose restart
+          healthy
+          ask -H "authorization: Bearer $token" -d 'null' "$base/_fn/notes/list" | jq -e 'any(.title == "kept over a restart")'
+      - name: the Kubernetes description fits its schemas
+        run: docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary < "$DEMO/deploy/kubernetes.yaml"
+      - name: systemd accepts the unit
+        run: |
+          sudo install -D target/release/server-demo /opt/server-demo/server-demo
+          systemd-analyze verify "./$DEMO/deploy/server-demo.service"
+      - name: ZAP baseline (report only)
+        continue-on-error: true
+        run: |
+          # The image's own user writes the report.
+          mkdir -m 777 zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk" ghcr.io/zaproxy/zaproxy:2.16.1 \
+            zap-baseline.py -t http://127.0.0.1:8080/ -r report.html
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: zap-baseline
+          path: zap/
+          if-no-files-found: ignore
+      - name: the server's log
+        if: failure()
+        run: docker compose logs

@@ -477,11 +477,13 @@ fn browser_sign_in(page: &rustnative_web_testing::Page, origin: &str) {
 /// WebAssembly is `rustnative-server/tests/wasm_browser.rs`.)
 #[test]
 fn the_ui_is_the_same_in_every_mode() {
+    let shapes = Shapes::start();
+    // After the builds: a browser runs under a time limit, which a cold build
+    // would use up.
     let Some(browser) = rustnative_web_testing::Browser::launch().unwrap() else {
         eprintln!("skipped: no Edge or Chrome");
         return;
     };
-    let shapes = Shapes::start();
     // The same state everywhere: ada's notes, as the data service has them.
     let mut jar = sign_in(shapes.server);
     add_and_list(shapes.server, &mut jar, "Milk");

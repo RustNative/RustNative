@@ -466,7 +466,7 @@ pub async fn heartbeat_until<T>(
                             // once per renewal, not once per retry.
                             Err(error) if is_busy(&error) && tokio::time::Instant::now() < deadline => {
                                 if !logged {
-                                    eprintln!("rustnative-server: renewing a lease: {error}; retrying");
+                                    rustnative_core::log::error(&format!("rustnative-server: renewing a lease: {error}; retrying"));
                                     logged = true;
                                 }
                                 std::thread::sleep(Duration::from_millis(20));
@@ -475,7 +475,7 @@ pub async fn heartbeat_until<T>(
                         }
                     };
                     if let Err(error) = &answer {
-                        eprintln!("rustnative-server: renewing a lease: {error}");
+                        rustnative_core::log::error(&format!("rustnative-server: renewing a lease: {error}"));
                     }
                     #[expect(clippy::let_underscore_must_use, reason = "the error was printed above; the receiver may already be gone at shutdown")]
                     let _ = results.send((started, answer));
@@ -536,7 +536,7 @@ impl Jobs {
     /// The table cannot be created.
     pub fn new(db: Db) -> Result<Self, DbError> {
         {
-            let connection = db.get();
+            let connection = db.get()?;
             connection.execute_batch(
                 "CREATE TABLE IF NOT EXISTS _jobs (
                     id INTEGER PRIMARY KEY,
@@ -667,7 +667,7 @@ impl Jobs {
         key: Option<&str>,
         at: u64,
     ) -> Result<bool, DbError> {
-        self.enqueue_on(&self.db.get(), kind, payload, key, at)
+        self.enqueue_on(&*self.db.get()?, kind, payload, key, at)
     }
 
     fn enqueue_on(
@@ -693,7 +693,7 @@ impl Jobs {
     /// workers enqueue a firing once and a busy worker skips none.
     fn enqueue_scheduled(&self, now: u64) -> Result<(), DbError> {
         for (name, kind, schedule, payload) in &self.schedules {
-            let mut connection = self.db.get();
+            let mut connection = self.db.get()?;
             let next = connection.query_row(
                 "SELECT next FROM _job_schedules WHERE name = ?1",
                 [name],
@@ -750,7 +750,7 @@ impl Jobs {
         let lease = crate::random_token(16);
         let lease_secs = self.lease.as_secs().max(1);
         let claimed = {
-            let connection = self.db.get();
+            let connection = self.db.get()?;
             let row = connection.query_row(CLAIM, [as_i64(now)], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -802,17 +802,17 @@ impl Jobs {
                     // lease_secs, at least lease_secs - 1 s of real time.
                     let hold = Duration::from_secs(lease_secs - 1);
                     let Ok(result) = heartbeat(run, hold, renew).await else {
-                        eprintln!(
+                        rustnative_core::log::error(&format!(
                             "rustnative-server: jobs: job {id}: the lease ran out before it could be renewed; stopped it"
-                        );
+                        ));
                         return Ok(true);
                     };
                     match result {
                         Ok(result) => result,
                         Err(payload) if is_cancellation(&*payload) => {
-                            eprintln!(
+                            rustnative_core::log::error(&format!(
                                 "rustnative-server: jobs: job {id}: its offloaded work was dropped; it runs again when its lease expires"
-                            );
+                            ));
                             return Ok(true);
                         }
                         Err(_) => Err("the job panicked".to_owned()),
@@ -822,7 +822,7 @@ impl Jobs {
             }
         };
         let now = as_i64(self.now());
-        let connection = self.db.get();
+        let connection = self.db.get()?;
         match result {
             Ok(()) => {
                 connection.execute(
@@ -866,7 +866,7 @@ impl Jobs {
     pub async fn work_until_idle(&self) -> Result<(), DbError> {
         while self.work_one().await? {}
         let before = self.now().saturating_sub(self.retain.as_secs());
-        self.db.get().execute(
+        self.db.get()?.execute(
             "DELETE FROM _jobs WHERE status = 'done' AND finished_at <= ?1",
             [as_i64(before)],
         )?;
@@ -880,7 +880,7 @@ impl Jobs {
         let mut shutdown = std::pin::pin!(shutdown);
         loop {
             if let Err(error) = self.work_until_idle().await {
-                eprintln!("rustnative-server: jobs: {error}");
+                rustnative_core::log::error(&format!("rustnative-server: jobs: {error}"));
             }
             tokio::select! {
                 () = tokio::time::sleep(interval) => {}
@@ -896,7 +896,7 @@ impl Jobs {
     ///
     /// SQLite refused.
     pub fn inspect(&self) -> Result<Vec<JobRecord>, DbError> {
-        let connection = self.db.get();
+        let connection = self.db.get()?;
         let mut statement = connection.prepare(
             "SELECT id, kind, status, attempts, last_error FROM _jobs ORDER BY id DESC LIMIT 500",
         )?;

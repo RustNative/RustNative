@@ -18,6 +18,7 @@ use tokio::net::TcpStream;
 fn app(security: Security) -> ServerApp {
     ServerApp::new()
         .security(Security { rate_limit: None, ..security })
+        .serve_operations_publicly()
         .route("/ping", get(|| async { "pong" }).public())
         .route(
             "/slow",

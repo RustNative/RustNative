@@ -9,8 +9,9 @@ use rustnative_server::RequestContext;
 use rustnative_server::ServerApp;
 use rustnative_server::admin::Admin;
 use rustnative_server::auth::Policy;
-use rustnative_server::db::Db;
+use rustnative_server::db::rusqlite::OptionalExtension;
 use rustnative_server::db::schema::Schema;
+use rustnative_server::db::{Db, DbError};
 
 use super::auth::Account;
 
@@ -20,26 +21,40 @@ pub struct Admins;
 impl Policy<Account> for Admins {
     const NAME: &'static str = "admins";
     /// Reads the database on every request, not the session's copy, so a
-    /// grant or a demotion counts from the next request.
+    /// grant or a demotion counts from the next request. When it cannot be
+    /// read no one administers, and the log says why.
     ///
     /// ponytail: a blocking SQLite read on the async thread per admin
     /// request; fine for an admin surface, move it into `Db::run` if it
     /// ever serves heavy traffic.
     fn allows(account: &Account, request: &RequestContext) -> bool {
-        request.state::<Db>().is_some_and(|db| {
-            db.get()
+        let Some(db) = request.state::<Db>() else { return false };
+        let admin = db.get().and_then(|connection| {
+            connection
                 .query_row("SELECT admin FROM accounts WHERE id = ?1", [account.id], |row| {
                     row.get::<_, bool>(0)
                 })
-                .unwrap_or(false)
-        })
+                .optional()
+                .map_err(DbError::from)
+        });
+        admin.map_or_else(
+            |error| {
+                eprintln!("admin: who administers cannot be read: {error}");
+                false
+            },
+            Option::unwrap_or_default,
+        )
     }
 }
 
-/// Adds `/admin` over every table in `db`, for [`Admins`]. Call it after
+/// Adds `/admin` over every table in `db`, without the password hashes, for
+/// [`Admins`]. Call it after
 /// the auth kit's `routes`, which sets up the sessions it reads.
-#[must_use]
-pub fn routes(app: ServerApp, db: &Db) -> ServerApp {
-    let schema = Schema::of(&db.get()).unwrap_or_default();
-    app.admin::<Account, Admins>(Admin::new(db.clone(), schema))
+///
+/// # Errors
+///
+/// The database's tables cannot be read.
+pub fn routes(app: ServerApp, db: &Db) -> Result<ServerApp, DbError> {
+    let schema = Schema::of(&*db.get()?)?;
+    Ok(app.admin::<Account, Admins>(Admin::new(db.clone(), schema).hiding(&["password_hash"])))
 }

@@ -30,7 +30,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Seconds since the Unix epoch; `None` for a clock before it, which
 /// verifies nothing rather than everything (`L9-F21`).
-fn now() -> Option<u64> {
+pub(crate) fn now() -> Option<u64> {
     SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|since| since.as_secs())
 }
 
@@ -44,8 +44,8 @@ impl TokenSigner {
     }
 
     /// The key deferred-write owners are digested under (`crate::deferred`).
-    pub(crate) fn owner_key(&self) -> [u8; 32] {
-        crate::deferred::derive_key(self.key.expose())
+    pub(crate) fn owner_key(&self) -> Secret<[u8; 32]> {
+        crate::deferred::derive_key(&self.key)
     }
 
     fn sign(&self, payload: &str) -> Option<Vec<u8>> {

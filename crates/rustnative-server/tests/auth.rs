@@ -9,13 +9,14 @@
 
 use std::time::Duration;
 
+use base64::Engine;
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{DerSignature, SigningKey};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError};
-use rustnative_server::auth::oauth::OAuthClient;
-use rustnative_server::auth::passkey::Passkeys;
+use rustnative_server::auth::oauth::{Callback, OAuthClient, OAuthError, Tokens};
+use rustnative_server::auth::passkey::{Assertion, Credential, PasskeyError, Passkeys};
 use rustnative_server::auth::session::{Session, Sessions};
 use rustnative_server::auth::token::TokenSigner;
 use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Policy, Principal};
@@ -274,23 +275,18 @@ fn auth_data(flags: u8, count: u32) -> Vec<u8> {
     data
 }
 
-#[test]
-fn a_passkey_registers_then_signs_in_once_per_counter() {
-    let key = SigningKey::from_slice(&[3; 32]).unwrap();
-    let point = key.verifying_key().to_encoded_point(false);
-    let passkeys = Passkeys::new("example.com", "https://example.com");
-
-    // Registration: authData with the attested credential and its COSE key
-    // (flags: present, verified, attested).
-    let challenge = passkeys.challenge();
+/// An attestation (`none`) of the credential `cred`, whose COSE key says
+/// `algorithm` of its P-256 `point`: kty, alg, and crv.
+fn attestation(algorithm: [i64; 3], point: &p256::EncodedPoint) -> Vec<u8> {
+    // Flags: present, verified, attested.
     let mut registration = auth_data(0x45, 0);
     registration.extend_from_slice(&[0; 16]); // AAGUID
     registration.extend_from_slice(&[0, 4]);
     registration.extend_from_slice(b"cred");
     let mut cose = cbor_head(5, 5);
-    for (label, value) in [(1, cbor_int(2)), (3, cbor_int(-7)), (-1, cbor_int(1))] {
+    for (label, value) in [1, 3, -1].into_iter().zip(algorithm) {
         cose.extend(cbor_int(label));
-        cose.extend(value);
+        cose.extend(cbor_int(value));
     }
     cose.extend(cbor_int(-2));
     cose.extend(cbor_bytes(point.x().unwrap()));
@@ -304,51 +300,117 @@ fn a_passkey_registers_then_signs_in_once_per_counter() {
     attestation.extend(cbor_head(5, 0));
     attestation.extend(cbor_text("authData"));
     attestation.extend(cbor_bytes(&registration));
+    attestation
+}
 
-    let mut credential = passkeys
-        .register(&client_data("webauthn.create", &challenge), &attestation, &challenge)
-        .unwrap();
-    assert_eq!(credential.id, b"cred");
-    assert!(
-        passkeys
-            .register(&client_data("webauthn.create", "other"), &attestation, &challenge)
-            .is_err()
-    );
+// L9-F13 (sibling): the key type and curve a credential says were not read.
+#[test]
+fn a_passkey_key_that_is_not_es256_on_p256_is_refused() {
+    let key = SigningKey::from_slice(&[3; 32]).unwrap();
+    let point = key.verifying_key().to_encoded_point(false);
+    let passkeys = Passkeys::new("example.com", "https://example.com");
+    let register = |algorithm| {
+        let session = Session::default();
+        let challenge = passkeys.start_registration(&session, b"ada");
+        let client = client_data("webauthn.create", &challenge);
+        passkeys.register(&session, b"ada", &client, &attestation(algorithm, &point)).is_ok()
+    };
+    assert!(register([2, -7, 1]));
+    for (what, algorithm) in
+        [("kty", [1, -7, 1]), ("alg", [2, -257, 1]), ("crv P-384", [2, -7, 2]), ("crv", [2, -7, 8])]
+    {
+        assert!(!register(algorithm), "{what}");
+    }
+}
 
-    // Sign-in.
-    let sign = |flags: u8, count: u32, challenge: &str| {
+// L9-F13: a challenge another server issued fails as a replay does; the
+// message says what to set up.
+#[test]
+fn an_unknown_challenge_s_refusal_names_the_shared_store() {
+    let passkeys = Passkeys::new("example.com", "https://example.com");
+    let session = Session::default();
+    let elsewhere =
+        Passkeys::new("example.com", "https://example.com").start_registration(&session, b"ada");
+    let key = SigningKey::from_slice(&[3; 32]).unwrap();
+    let point = key.verifying_key().to_encoded_point(false);
+    let client = client_data("webauthn.create", &elsewhere);
+    let refused =
+        passkeys.register(&session, b"ada", &client, &attestation([2, -7, 1], &point)).unwrap_err();
+    assert!(refused.to_string().contains("ChallengeStore"), "{refused}");
+}
+
+/// What an authenticator holding `key` answers `challenge` with.
+struct Signed {
+    client: Vec<u8>,
+    data: Vec<u8>,
+    signature: Vec<u8>,
+}
+
+impl Signed {
+    fn new(key: &SigningKey, flags: u8, count: u32, client: Vec<u8>) -> Self {
         let data = auth_data(flags, count);
-        let client = client_data("webauthn.get", challenge);
         let mut signed = data.clone();
         signed.extend_from_slice(&Sha256::digest(&client));
         let signature: DerSignature = key.sign(&signed);
-        (client, data, signature.as_bytes().to_vec())
+        Self { client, data, signature: signature.as_bytes().to_vec() }
+    }
+
+    fn assertion<'a>(&'a self, user_handle: Option<&'a [u8]>) -> Assertion<'a> {
+        Assertion {
+            client_data: &self.client,
+            auth_data: &self.data,
+            signature: &self.signature,
+            user_handle,
+        }
+    }
+}
+
+fn credential(key: &SigningKey) -> Credential {
+    let point = key.verifying_key().to_encoded_point(false);
+    Credential { id: b"synced".to_vec(), public_key: point.as_bytes().to_vec(), sign_count: 0 }
+}
+
+#[test]
+fn a_passkey_registers_then_signs_in_once_per_counter() {
+    let key = SigningKey::from_slice(&[3; 32]).unwrap();
+    let point = key.verifying_key().to_encoded_point(false);
+    let passkeys = Passkeys::new("example.com", "https://example.com");
+    let session = Session::default();
+
+    // Registration: authData with the attested credential and its COSE key.
+    let attestation = attestation([2, -7, 1], &point);
+    let challenge = passkeys.start_registration(&session, b"ada");
+    let client = client_data("webauthn.create", &challenge);
+    let mut credential = passkeys.register(&session, b"ada", &client, &attestation).unwrap();
+    assert_eq!(credential.id, b"cred");
+    drop(passkeys.start_registration(&session, b"ada"));
+    let other = client_data("webauthn.create", "other");
+    assert_eq!(
+        passkeys.register(&session, b"ada", &other, &attestation),
+        Err(PasskeyError("challenge"))
+    );
+
+    let mut sign_in = |flags: u8, count: u32, spoil: bool| {
+        let challenge = passkeys.start_sign_in(&session, Some(b"ada"));
+        let client = client_data("webauthn.get", &challenge);
+        let mut signed = Signed::new(&key, flags, count, client);
+        if spoil {
+            *signed.signature.last_mut().unwrap() ^= 1;
+        }
+        passkeys
+            .verify(&session, b"ada", &mut credential, &signed.assertion(None))
+            .map(|()| credential.sign_count)
     };
-    let challenge = passkeys.challenge();
-    let (client, data, signature) = sign(0x05, 1, &challenge);
-    passkeys.verify(&mut credential, &client, &data, &signature, &challenge).unwrap();
-    assert_eq!(credential.sign_count, 1);
-    assert!(
-        passkeys.verify(&mut credential, &client, &data, &signature, &challenge).is_err(),
-        "a replayed assertion"
+    assert_eq!(sign_in(0x05, 1, false), Ok(1));
+    assert_eq!(
+        sign_in(0x05, 1, false),
+        Err(PasskeyError("counter went backwards: a cloned authenticator"))
     );
-    let challenge = passkeys.challenge();
-    let (client, data, signature) = sign(0x05, 1, &challenge);
-    assert!(
-        passkeys.verify(&mut credential, &client, &data, &signature, &challenge).is_err(),
-        "a counter that did not move"
-    );
-    let challenge = passkeys.challenge();
-    let (client, data, mut signature) = sign(0x05, 2, &challenge);
-    let last = signature.len() - 1;
-    signature[last] ^= 1;
-    assert!(passkeys.verify(&mut credential, &client, &data, &signature, &challenge).is_err());
-    let challenge = passkeys.challenge();
-    let (client, data, signature) = sign(0x01, 3, &challenge);
-    assert!(
-        passkeys.verify(&mut credential, &client, &data, &signature, &challenge).is_err(),
-        "present but not verified"
-    );
+    assert_eq!(sign_in(0x05, 2, true), Err(PasskeyError("signature")));
+    assert_eq!(sign_in(0x01, 3, false), Err(PasskeyError("user not verified")));
+    // Backed up without being eligible to be: no authenticator says so.
+    assert_eq!(sign_in(0x15, 4, false), Err(PasskeyError("backed up, but not eligible to be")));
+    assert_eq!(sign_in(0x1d, 5, false), Ok(5), "a synced passkey");
 }
 
 #[test]
@@ -357,61 +419,369 @@ fn a_synced_passkey_s_assertion_cannot_be_replayed() {
     // server's record of issued challenges stops a replay — however the
     // client kept its session.
     let key = SigningKey::from_slice(&[5; 32]).unwrap();
-    let point = key.verifying_key().to_encoded_point(false);
     let passkeys = Passkeys::new("example.com", "https://example.com");
-    let mut credential = rustnative_server::auth::passkey::Credential {
-        id: b"synced".to_vec(),
-        public_key: point.as_bytes().to_vec(),
-        sign_count: 0,
-    };
-    let challenge = passkeys.challenge();
-    let data = auth_data(0x05, 0);
-    let client = client_data("webauthn.get", &challenge);
-    let mut signed = data.clone();
-    signed.extend_from_slice(&Sha256::digest(&client));
-    let signature: DerSignature = key.sign(&signed);
-    let signature = signature.as_bytes().to_vec();
-    passkeys.verify(&mut credential, &client, &data, &signature, &challenge).unwrap();
-    assert!(passkeys.verify(&mut credential, &client, &data, &signature, &challenge).is_err());
-    assert!(
-        passkeys.verify(&mut credential, &client, &data, &signature, "never-issued").is_err(),
-        "a challenge the server did not issue"
+    let mut credential = credential(&key);
+    let session = Session::default();
+    let challenge = passkeys.start_sign_in(&session, None);
+    // The cookie from before the sign-in, sent again after it.
+    let kept: serde_json::Value = session.get("passkey").unwrap();
+    let signed = Signed::new(&key, 0x05, 0, client_data("webauthn.get", &challenge));
+    let assertion = signed.assertion(Some(b"ada"));
+    passkeys.verify(&session, b"ada", &mut credential, &assertion).unwrap();
+    assert!(session.get::<serde_json::Value>("passkey").is_none(), "used once in the session");
+    session.set("passkey", &kept);
+    let replayed = passkeys.verify(&session, b"ada", &mut credential, &assertion).unwrap_err();
+    assert!(replayed.to_string().contains("already used"), "{replayed}");
+    let never = passkeys.verify(&Session::default(), b"ada", &mut credential, &assertion);
+    assert_eq!(never, Err(PasskeyError("no ceremony was started in this session")));
+}
+
+/// Starts a ceremony, and returns its challenge.
+type Start = fn(&Passkeys, &Session) -> String;
+
+/// What is asked, how it starts, whose the passkey is, the handle sent, and
+/// the answer.
+type Ceremony<'a> = (&'a str, Start, &'a [u8], Option<&'a [u8]>, Result<(), PasskeyError>);
+
+// L9-F13: a challenge was good for any browser, ceremony, and person.
+#[test]
+fn a_passkey_challenge_is_for_one_session_one_ceremony_and_one_person() {
+    let key = SigningKey::from_slice(&[5; 32]).unwrap();
+    let passkeys = Passkeys::new("example.com", "https://example.com");
+    let point = key.verifying_key().to_encoded_point(false);
+    let attestation = attestation([2, -7, 1], &point);
+    let register: Start = |passkeys, session| passkeys.start_registration(session, b"ada");
+    let ada: Start = |passkeys, session| passkeys.start_sign_in(session, Some(b"ada"));
+    let anyone: Start = |passkeys, session| passkeys.start_sign_in(session, None);
+    let someone_elses = Err(PasskeyError("the credential is someone else's"));
+    let cases: [Ceremony<'_>; 8] = [
+        ("as asked", ada, b"ada", None, Ok(())),
+        ("named by the authenticator", anyone, b"ada", Some(b"ada"), Ok(())),
+        ("both", ada, b"ada", Some(b"ada"), Ok(())),
+        (
+            "issued to register",
+            register,
+            b"ada",
+            None,
+            Err(PasskeyError("the challenge was issued for another ceremony")),
+        ),
+        ("another's passkey", ada, b"grace", None, someone_elses.clone()),
+        ("another's handle", ada, b"ada", Some(b"grace"), someone_elses.clone()),
+        ("an owner nobody named", anyone, b"ada", Some(b"grace"), someone_elses),
+        ("nobody", anyone, b"ada", None, Err(PasskeyError("nothing says who is signing in"))),
+    ];
+    for (what, start, owner, handle, expected) in cases {
+        let session = Session::default();
+        let challenge = start(&passkeys, &session);
+        let signed = Signed::new(&key, 0x05, 0, client_data("webauthn.get", &challenge));
+        let verified =
+            passkeys.verify(&session, owner, &mut credential(&key), &signed.assertion(handle));
+        assert_eq!(verified, expected, "{what}");
+    }
+    // Registration, the same way round.
+    let cases: [(&str, Start, &[u8], &'static str); 2] = [
+        ("someone else", register, b"grace", "the registration was started for someone else"),
+        ("issued to sign in", ada, b"ada", "the challenge was issued for another ceremony"),
+    ];
+    for (what, start, user, expected) in cases {
+        let session = Session::default();
+        let client = client_data("webauthn.create", &start(&passkeys, &session));
+        assert_eq!(
+            passkeys.register(&session, user, &client, &attestation),
+            Err(PasskeyError(expected)),
+            "{what}"
+        );
+    }
+    // In a frame of another site.
+    let session = Session::default();
+    let challenge = ada(&passkeys, &session);
+    let framed = format!(
+        r#"{{"type":"webauthn.get","challenge":"{challenge}","origin":"https://example.com","crossOrigin":true}}"#
     );
+    let signed = Signed::new(&key, 0x05, 0, framed.into_bytes());
+    let verified =
+        passkeys.verify(&session, b"ada", &mut credential(&key), &signed.assertion(None));
+    assert_eq!(verified, Err(PasskeyError("origin")));
+}
+
+// L9-F5: whichever answer comes last, a signed-out session stays signed
+// out, through the whole service.
+#[tokio::test]
+async fn an_answer_that_was_under_way_does_not_undo_a_sign_out() {
+    let (started, release) = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    let (begun, go) = (started.clone(), release.clone());
+    let (before, after) =
+        Sessions::new(&Secret::new([7; 32]), Duration::from_secs(3600)).middleware();
+    let service = ServerApp::new()
+        .before(before)
+        .after(after)
+        .before(Authentication::<User>::sessions().middleware())
+        .route("/sign-in", post(sign_in).csrf_exempt().public())
+        .route("/me", get(me).signed_in::<User>())
+        .route(
+            "/sign-out",
+            get(|session: Session| async move {
+                session.clear();
+                "signed out"
+            })
+            .public(),
+        )
+        .route(
+            "/slow",
+            get(move |session: Session| {
+                let (begun, go) = (begun.clone(), go.clone());
+                async move {
+                    begun.notify_one();
+                    go.notified().await;
+                    session.set("theme", &"dark");
+                    "kept"
+                }
+            })
+            .public(),
+        )
+        .into_service();
+    let signed_in =
+        service.handle(Request::post("/sign-in").body(Bytes::new()).unwrap(), None).await;
+    let cookie = session_cookie(&signed_in).unwrap();
+    let slow = {
+        let (service, cookie) = (service.clone(), cookie.clone());
+        tokio::spawn(async move { get_with(&service, "/slow", Some(("cookie", cookie))).await })
+    };
+    started.notified().await;
+    let out = get_with(&service, "/sign-out", Some(("cookie", cookie.clone()))).await;
+    assert_eq!(session_cookie(&out).as_deref(), Some("__Host-session="));
+    release.notify_one();
+    let late = slow.await.unwrap();
+    assert_eq!(late.status(), StatusCode::OK);
+    assert_eq!(session_cookie(&late), None, "it sets no session cookie");
+    let copied = get_with(&service, "/me", Some(("cookie", cookie))).await;
+    assert_eq!(copied.status(), StatusCode::UNAUTHORIZED, "a copy of the old cookie");
 }
 
 // --- Federation -------------------------------------------------------------
 
-struct Provider;
+/// A provider that answers with `answer`, and keeps what it was sent.
+struct Provider {
+    status: u16,
+    answer: serde_json::Value,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl Provider {
+    fn new(status: u16, answer: serde_json::Value) -> Self {
+        Self { status, answer, asked: std::sync::Mutex::default() }
+    }
+}
 
 #[async_trait::async_trait]
 impl HttpService for Provider {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
         let body = String::from_utf8(request.body_bytes().to_vec()).unwrap();
-        assert!(body.contains("code=the-code") && body.contains("code_verifier="), "{body}");
-        Ok(HttpResponse::new(
-            200,
-            Vec::new(),
-            br#"{"access_token":"at","token_type":"Bearer","id_token":"it"}"#.to_vec(),
-        ))
+        self.asked.lock().unwrap().push(body);
+        Ok(HttpResponse::new(self.status, Vec::new(), self.answer.to_string().into_bytes()))
     }
 }
 
-#[tokio::test]
-async fn federation_uses_pkce_and_checks_the_state() {
-    let client = OAuthClient {
-        authorize_url: "https://id.example.com/authorize".into(),
+fn client() -> OAuthClient {
+    OAuthClient {
+        authorize_url: "https://id.example.com/authorize?tenant=a".into(),
         token_url: "https://id.example.com/token".into(),
         client_id: "app".into(),
         redirect_uri: "https://example.com/callback".into(),
         scopes: vec!["openid".into(), "email".into()],
+        issuer: Some("https://id.example.com".into()),
+        sends_iss: false,
+    }
+}
+
+/// A sign-in `client` started: the browser's session, and where it went.
+fn started(client: &OAuthClient) -> (Session, String) {
+    let session = Session::default();
+    let url = client.start(&session).unwrap();
+    (session, url)
+}
+
+/// `name`'s value in the query of `url`.
+fn parameter(url: &str, name: &str) -> Option<String> {
+    let (_, query) = url.split_once('?').unwrap();
+    let mut pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+    let found = pairs.find(|(key, _)| *key == name).map(|(_, value)| value.to_owned());
+    assert!(pairs.all(|(key, _)| key != name), "{name} is given once");
+    found
+}
+
+fn callback(state: Option<String>) -> Callback {
+    Callback { code: Some("the code&x=1".into()), state, ..Callback::default() }
+}
+
+fn identity_token(nonce: &str) -> String {
+    let part = |json: serde_json::Value| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json.to_string())
     };
-    let started = client.start();
-    assert!(
-        started.url.contains("code_challenge_method=S256")
-            && started.url.contains("scope=openid%20email")
-    );
-    assert!(client.finish(&Provider, "the-code", "forged", &started).await.is_err());
-    let tokens =
-        client.finish(&Provider, "the-code", &started.state.clone(), &started).await.unwrap();
-    assert_eq!(tokens.id_token.as_deref(), Some("it"));
+    format!(
+        "{}.{}.c2ln",
+        part(serde_json::json!({ "alg": "RS256" })),
+        part(serde_json::json!({
+            "iss": "https://id.example.com", "aud": "app", "sub": "ada-1",
+            // 2001 to 2100: this test is not about the time.
+            "iat": 1_000_000_000, "exp": 4_102_444_800_u64, "nonce": nonce,
+        }))
+    )
+}
+
+fn answer(id_token: &str) -> serde_json::Value {
+    serde_json::json!({
+        "access_token": "at", "token_type": "Bearer", "refresh_token": "rt", "id_token": id_token,
+    })
+}
+
+// L9-F22
+#[tokio::test]
+async fn federation_uses_pkce_and_checks_the_state() {
+    let client = client();
+    let (session, url) = started(&client);
+    let url = url.as_str();
+    assert!(url.starts_with("https://id.example.com/authorize?tenant=a&"), "{url}");
+    assert_eq!(parameter(url, "code_challenge_method").as_deref(), Some("S256"));
+    assert_eq!(parameter(url, "scope").as_deref(), Some("openid%20email"));
+    let state = parameter(url, "state");
+    let provider = Provider::new(200, answer(&identity_token(&parameter(url, "nonce").unwrap())));
+
+    for forged in [None, Some(String::new()), Some("forged".to_owned())] {
+        let refused = client.finish(&provider, &session, &callback(forged)).await;
+        assert_eq!(refused.unwrap_err(), OAuthError::State);
+    }
+    let elsewhere = client.finish(&provider, &Session::default(), &callback(state.clone())).await;
+    assert_eq!(elsewhere.unwrap_err(), OAuthError::State, "another browser");
+    assert!(provider.asked.lock().unwrap().is_empty(), "a forged callback's code is not sent");
+
+    // The forged ones did not end the sign-in under way.
+    let tokens: Tokens =
+        client.finish(&provider, &session, &callback(state.clone())).await.unwrap();
+    let who = tokens.identity.unwrap();
+    assert_eq!((who.issuer.as_str(), who.subject.as_str()), ("https://id.example.com", "ada-1"));
+    assert_eq!(tokens.access_token.expose(), "at");
+    let again = client.finish(&provider, &session, &callback(state)).await;
+    assert_eq!(again.unwrap_err(), OAuthError::State, "a sign-in finishes once");
+    let asked = provider.asked.lock().unwrap().join("\n");
+    assert!(asked.contains("code=the%20code%26x%3D1&"), "{asked}");
+    // RFC 7636: the verifier sent is the one the challenge was made from.
+    let verifier = asked.split("code_verifier=").nth(1).unwrap();
+    let challenge =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier));
+    assert_eq!(parameter(url, "code_challenge"), Some(challenge));
+}
+
+/// Makes a provider's answer of the good one.
+type Given = fn(serde_json::Value) -> serde_json::Value;
+
+// L9-F22: the raw identity token was handed on, unverified.
+#[tokio::test]
+async fn a_sign_in_without_a_verified_identity_is_refused() {
+    let client = client();
+    let good = |nonce: &str| answer(&identity_token(nonce));
+    let same: Given = |good| good;
+    let cases: [(u16, Given, &str); 7] = [
+        (200, |_| answer("it"), "the identity token: it is not a signed token"),
+        (
+            200,
+            |_| answer(&identity_token("another sign-in's")),
+            "the identity token: it answers another sign-in",
+        ),
+        (
+            200,
+            |mut good| {
+                good.as_object_mut().unwrap().remove("id_token");
+                good
+            },
+            "the identity token: there is none",
+        ),
+        (
+            200,
+            |mut good| {
+                good["token_type"] = "mac".into();
+                good
+            },
+            "not a bearer token",
+        ),
+        (200, |_| serde_json::json!({ "error": "x" }), "not a token answer"),
+        (302, same, "refused: 302"),
+        (400, same, "refused: 400"),
+    ];
+    for (status, given, refused) in cases {
+        let (session, url) = started(&client);
+        let provider = Provider::new(status, given(good(&parameter(&url, "nonce").unwrap())));
+        let right = callback(parameter(&url, "state"));
+        let error = client.finish(&provider, &session, &right).await.unwrap_err();
+        assert!(error.to_string().contains(refused), "{error}");
+    }
+}
+
+// L9-F22 (RFC 9207 §2.4): one provider's code and verifier could be sent to
+// another, and an `iss` that did not fit was not always seen.
+#[tokio::test]
+async fn a_sign_in_finishes_only_with_the_provider_it_was_started_with() {
+    let a = client();
+    let says = OAuthClient { sends_iss: true, ..a.clone() };
+    let plain = OAuthClient { scopes: vec!["files".into()], issuer: None, ..a.clone() };
+    let from = |iss: Option<&str>| iss.map(str::to_owned);
+    let evil = from(Some("https://evil.example"));
+    let mut wrong = Vec::new();
+    for (what, starts, finishes, iss) in [
+        ("another client", &a, OAuthClient { client_id: "b".into(), ..a.clone() }, None),
+        (
+            "another token endpoint",
+            &a,
+            OAuthClient { token_url: "https://b.example/token".into(), ..a.clone() },
+            None,
+        ),
+        ("another issuer", &a, OAuthClient { issuer: evil.clone(), ..a.clone() }, None),
+        ("another iss", &a, a.clone(), evil.clone()),
+        ("no iss where it is always sent", &says, says.clone(), None),
+        ("an iss with nothing to compare", &plain, plain.clone(), evil.clone()),
+    ] {
+        let (session, url) = started(starts);
+        let given = Callback { iss, ..callback(parameter(&url, "state")) };
+        let provider = Provider::new(200, answer("x"));
+        let refused = finishes.finish(&provider, &session, &given).await.unwrap_err();
+        if refused != OAuthError::Issuer || !provider.asked.lock().unwrap().is_empty() {
+            wrong.push(what);
+        }
+    }
+    assert!(wrong.is_empty(), "the code went to a provider all the same: {wrong:?}");
+    // Its own name, where it is sent, passes.
+    let (session, url) = started(&says);
+    let given = Callback { iss: says.issuer.clone(), ..callback(parameter(&url, "state")) };
+    let token = identity_token(&parameter(&url, "nonce").unwrap());
+    assert!(says.finish(&Provider::new(200, answer(&token)), &session, &given).await.is_ok());
+    // The provider's refusal is cut to what a log can hold.
+    let (session, url) = started(&a);
+    let denied = Callback {
+        code: None,
+        error: Some("access_denied\n<b>".into()),
+        ..callback(parameter(&url, "state"))
+    };
+    let refused = a.finish(&Provider::new(200, answer("x")), &session, &denied).await;
+    assert_eq!(refused.unwrap_err(), OAuthError::Denied("access_denied<b>".into()));
+}
+
+#[test]
+fn a_client_set_up_wrongly_starts_no_sign_in() {
+    let good = client();
+    let session = Session::default();
+    for wrong in [
+        OAuthClient { token_url: "http://id.example.com/token".into(), ..good.clone() },
+        OAuthClient { authorize_url: "http://id.example.com/".into(), ..good.clone() },
+        OAuthClient { authorize_url: "https://id.example.com/?state=x".into(), ..good.clone() },
+        OAuthClient { issuer: None, ..good.clone() },
+        OAuthClient { issuer: None, scopes: Vec::new(), sends_iss: true, ..good.clone() },
+    ] {
+        assert!(matches!(wrong.start(&session), Err(OAuthError::Configuration(_))), "{wrong:?}");
+    }
+    good.start(&session).unwrap();
+    let verbose = format!("{session:?}");
+    assert!(verbose.contains("oauth") && !verbose.contains("verifier"), "{verbose}");
 }

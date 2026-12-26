@@ -74,7 +74,7 @@ impl<T: Serialize> IntoResponse for Json<T> {
     fn into_response(self) -> Response {
         match serde_json::to_vec(&self.0) {
             Ok(body) => with_type(StatusCode::OK, "application/json", body),
-            Err(error) => ServerError::internal(error.to_string()).into_response(),
+            Err(error) => ServerError::unanswered(error.to_string()),
         }
     }
 }
@@ -150,36 +150,99 @@ impl IntoResponse for Html {
     }
 }
 
-/// A redirect.
+/// `text` with every byte outside RFC 3986's unreserved set percent-encoded:
+/// one path segment, or one query value.
+pub(crate) fn percent_encode(text: &str) -> String {
+    encode(text, |byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
+}
+
+fn encode(text: &str, plain: impl Fn(u8) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if plain(byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            for digit in [byte >> 4, byte & 15] {
+                out.push(char::from(b"0123456789ABCDEF"[usize::from(digit)]));
+            }
+        }
+    }
+    out
+}
+
+/// A redirect: within this site ([`Self::see_other`], [`Self::temporary`]),
+/// or, said by name, to another ([`Self::external`]).
+///
+/// A redirect within the site takes a path on it (`/notes?saved=x`), so one
+/// built from a request's `next` parameter cannot send the visitor
+/// elsewhere. Any other target (`https://…`, `//host`, `notes`) is answered
+/// with a logged `500` and no `Location` (migration, 2026-12: it was sent
+/// as given; use [`Self::external`] for another site).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Redirect {
     status: StatusCode,
-    location: String,
+    /// The `Location`, or the target refused.
+    location: Result<HeaderValue, String>,
 }
 
 impl Redirect {
-    /// `303 See Other`: after a form post, to a page to `GET`.
+    /// `303 See Other`: after a form post, to a page of this site to `GET`.
     #[must_use]
-    pub fn see_other(location: impl Into<String>) -> Self {
-        Self { status: StatusCode::SEE_OTHER, location: location.into() }
+    pub fn see_other(path: impl Into<String>) -> Self {
+        Self { status: StatusCode::SEE_OTHER, location: local(path.into()) }
     }
 
-    /// `307 Temporary Redirect`: the same method, somewhere else.
+    /// `307 Temporary Redirect`: the same method, at another path here.
     #[must_use]
-    pub fn temporary(location: impl Into<String>) -> Self {
-        Self { status: StatusCode::TEMPORARY_REDIRECT, location: location.into() }
+    pub fn temporary(path: impl Into<String>) -> Self {
+        Self { status: StatusCode::TEMPORARY_REDIRECT, location: local(path.into()) }
     }
+
+    /// `303 See Other` to an absolute `http` or `https` URL, on any site:
+    /// an identity provider's page. The URL must come from the application,
+    /// never from the request.
+    #[must_use]
+    pub fn external(url: impl Into<String>) -> Self {
+        let url = url.into();
+        let absolute = url
+            .split_once("://")
+            .is_some_and(|(scheme, rest)| matches!(scheme, "http" | "https") && !rest.is_empty());
+        let location = if absolute { location(&url) } else { Err(url) };
+        Self { status: StatusCode::SEE_OTHER, location }
+    }
+}
+
+/// `path` as a `Location` on this site. Browsers read `\` as `/` and skip
+/// tabs and line breaks, so those are percent-encoded before the target is
+/// judged by its first two characters.
+fn local(path: String) -> Result<HeaderValue, String> {
+    if path.starts_with('/') && !path.starts_with("//") { location(&path) } else { Err(path) }
+}
+
+fn location(target: &str) -> Result<HeaderValue, String> {
+    let encoded = encode(target, |byte| byte.is_ascii_graphic() && byte != b'\\');
+    HeaderValue::try_from(encoded).map_err(|_| target.to_owned())
 }
 
 impl IntoResponse for Redirect {
     fn into_response(self) -> Response {
-        let mut response = self.status.into_response();
-        if let Ok(value) = HeaderValue::from_str(&self.location) {
-            response.headers_mut().insert(header::LOCATION, value);
+        match self.location {
+            Ok(location) => {
+                let mut response = self.status.into_response();
+                response.headers_mut().insert(header::LOCATION, location);
+                response
+            }
+            Err(target) => ServerError::unanswered(format!(
+                "a redirect to {target:?}, which is not a path here"
+            )),
         }
-        response
     }
 }
+
+/// Marks a response as [`ServerError::unanswered`].
+#[derive(Clone, Copy)]
+pub(crate) struct Unanswered;
 
 /// A failed request, rendered as an error page: JSON for a client that
 /// accepts it, HTML otherwise (see `ServerApp`). A server error's message
@@ -192,6 +255,10 @@ pub struct ServerError {
 
 impl ServerError {
     /// An error with `status` and a message the client may see.
+    ///
+    /// A handler that answers `5xx`, `408`, `425` or `429` must not have
+    /// committed anything: the same write, sent again with its
+    /// `Idempotency-Key`, then runs again ([`crate::deferred`]).
     #[must_use]
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self { status, message: message.into() }
@@ -227,6 +294,14 @@ impl ServerError {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, detail)
     }
 
+    /// The `500` for what a handler returned and this crate could not make a
+    /// response of: the handler is done, and may have committed.
+    pub(crate) fn unanswered(detail: impl Into<String>) -> Response {
+        let mut response = Self::internal(detail).into_response();
+        response.extensions_mut().insert(Unanswered);
+        response
+    }
+
     /// The status.
     #[must_use]
     pub const fn status(&self) -> StatusCode {
@@ -243,7 +318,10 @@ impl ServerError {
     #[must_use]
     pub fn render(&self, json: bool) -> Response {
         if self.status.is_server_error() {
-            eprintln!("rustnative-server: {}: {}", self.status, self.message);
+            rustnative_core::log::error(&format!(
+                "rustnative-server: {}: {}",
+                self.status, self.message
+            ));
         }
         if json {
             let body = serde_json::json!({ "error": self.public_message() }).to_string();

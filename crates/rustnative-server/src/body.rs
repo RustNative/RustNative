@@ -73,14 +73,19 @@ impl http_body::Body for Body {
 pub struct Chunks(mpsc::Sender<Bytes>);
 
 impl Chunks {
-    /// Sends `chunk`; `false` when the client has gone (stop producing).
-    pub fn send(&self, chunk: impl Into<Bytes>) -> bool {
-        self.0.blocking_send(chunk.into()).is_ok()
+    /// Sends `chunk`, waiting while the client is behind; `false` when the
+    /// client has gone (stop producing).
+    ///
+    /// Migration, 2026-12 (`L9-F25`): this was `send_async`; the `send`
+    /// that blocked, and panicked in async code, is gone.
+    pub async fn send(&self, chunk: impl Into<Bytes>) -> bool {
+        self.0.send(chunk.into()).await.is_ok()
     }
 
-    /// Sends `chunk` from async code; `false` when the client has gone.
-    pub async fn send_async(&self, chunk: impl Into<Bytes>) -> bool {
-        self.0.send(chunk.into()).await.is_ok()
+    /// [`Self::send`] from a blocking thread, where it blocks; it panics in
+    /// async code.
+    pub(crate) fn send_blocking(&self, chunk: impl Into<Bytes>) -> bool {
+        self.0.blocking_send(chunk.into()).is_ok()
     }
 }
 

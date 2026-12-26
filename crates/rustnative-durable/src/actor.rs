@@ -133,7 +133,7 @@ impl SqliteBackend {
     ///
     /// The tables cannot be created.
     pub fn new(db: Db) -> Result<Self, DbError> {
-        let connection = db.get();
+        let connection = db.get()?;
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS _actor_storage (actor TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (actor, key));
              CREATE TABLE IF NOT EXISTS _actor_alarms (actor TEXT PRIMARY KEY, at INTEGER NOT NULL);",
@@ -150,13 +150,17 @@ impl SqliteBackend {
         Ok(Self(db))
     }
 
+    fn run(&self, sql: &str, params: impl rusqlite::Params) -> Result<usize, DbError> {
+        Ok(self.0.get()?.execute(sql, params)?)
+    }
+
     /// The alarm set for `at` was handled: delete it, unless the actor set
     /// another meanwhile.
     fn finish_alarm(&self, actor: &str, at: i64) {
         // A row that cannot be deleted keeps its lease and fires again once
         // the lease runs out: delivery stays at least once, and the failure
         // is said rather than dropped.
-        if let Err(error) = self.0.get().execute(
+        if let Err(error) = self.run(
             "DELETE FROM _actor_alarms WHERE actor = ?1 AND at = ?2",
             rusqlite::params![actor, at],
         ) {
@@ -170,7 +174,7 @@ impl SqliteBackend {
     fn release_alarm(&self, actor: &str, at: i64) {
         // A lease that cannot be released runs out on its own, and the
         // alarm is delivered again then rather than now.
-        if let Err(error) = self.0.get().execute(
+        if let Err(error) = self.run(
             "UPDATE _actor_alarms SET lease_until = 0 WHERE actor = ?1 AND at = ?2",
             rusqlite::params![actor, at],
         ) {
@@ -184,7 +188,7 @@ impl SqliteBackend {
 #[cfg(feature = "local")]
 impl Backend for SqliteBackend {
     fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError> {
-        let read = self.0.get().query_row(
+        let read = self.0.get()?.query_row(
             "SELECT value FROM _actor_storage WHERE actor = ?1 AND key = ?2",
             rusqlite::params![actor, key],
             |row| row.get(0),
@@ -198,7 +202,7 @@ impl Backend for SqliteBackend {
 
     fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
         self.0
-            .get()
+            .get()?
             .execute(
                 "INSERT INTO _actor_storage (actor, key, value) VALUES (?1, ?2, ?3)
                  ON CONFLICT (actor, key) DO UPDATE SET value = excluded.value",
@@ -210,7 +214,7 @@ impl Backend for SqliteBackend {
 
     fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
         self.0
-            .get()
+            .get()?
             .execute(
                 "INSERT INTO _actor_alarms (actor, at) VALUES (?1, ?2)
                  ON CONFLICT (actor) DO UPDATE SET at = excluded.at, lease_until = 0",
@@ -442,7 +446,7 @@ impl<A: Actor> LocalActorSystem<A> {
     pub fn fire_alarms(&self) -> Result<usize, DbError> {
         let now = now_ms();
         let due: Vec<(String, i64)> = {
-            let connection = self.db.get();
+            let connection = self.db.get()?;
             let mut statement = connection.prepare(
                 "SELECT actor, at FROM _actor_alarms WHERE at <= ?1 AND lease_until <= ?1",
             )?;
@@ -451,7 +455,7 @@ impl<A: Actor> LocalActorSystem<A> {
         };
         let mut delivered = 0;
         for (actor, at) in due {
-            let claimed = self.db.get().execute(
+            let claimed = self.db.get()?.execute(
                 "UPDATE _actor_alarms SET lease_until = ?4
                  WHERE actor = ?1 AND at = ?2 AND lease_until <= ?3",
                 rusqlite::params![actor, at, now, now.saturating_add(ALARM_LEASE_MS)],

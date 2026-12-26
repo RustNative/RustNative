@@ -1,7 +1,9 @@
-//! What a server reads from a request's text: the first byte picks the
+//! What a server reads from another machine: the first byte picks the
 //! reader — a form body or query string (into a map and into typed
 //! fields), the `Cookie` lines (against a reference reading),
-//! `X-Forwarded-For` behind a trusted proxy, and `traceparent`.
+//! `X-Forwarded-For` behind a trusted proxy, `traceparent`, a chunked
+//! HTTP/1.1 body, a function URL event, a bearer token, and a passkey's
+//! COSE key.
 #![no_main]
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -10,6 +12,9 @@ use http::{HeaderMap, HeaderValue};
 use libfuzzer_sys::fuzz_target;
 use rustnative_observe::trace::SpanContext;
 use rustnative_server::Security;
+use rustnative_server::auth::token::TokenSigner;
+use rustnative_server::config::Secret;
+use rustnative_server::fuzzing::{chunked, cose_key, lambda_event};
 use rustnative_web::request::{MAX_FIELDS, form_pairs, from_pairs};
 
 #[derive(serde::Deserialize)]
@@ -52,7 +57,7 @@ fn cookie<'a>(map: &'a HeaderMap, name: &str) -> Option<&'a str> {
 fuzz_target!(|data: &[u8]| {
     let Some((&pick, rest)) = data.split_first() else { return };
     let text = String::from_utf8_lossy(rest);
-    match pick % 4 {
+    match pick % 8 {
         0 => {
             if let Ok(pairs) = form_pairs(&text) {
                 assert!(pairs.len() <= MAX_FIELDS);
@@ -74,13 +79,32 @@ fuzz_target!(|data: &[u8]| {
             assert!(client.is_some(), "a known peer always yields a client");
             assert!(security.client_address(None, &map).is_none());
         }
-        _ => {
+        3 => {
             if let Some(context) = SpanContext::from_traceparent(&text) {
                 // What is sent on is what was read: the same ids and flag.
                 let sent = context.traceparent();
                 assert!(text.trim().get(2..).is_some_and(|rest| rest.starts_with(&sent[2..53])));
                 assert_eq!(SpanContext::from_traceparent(&sent), Some(context));
             }
+        }
+        4 => {
+            if let Some(length) = chunked(rest) {
+                assert!(length < rest.len(), "more came out than was carried");
+            }
+        }
+        5 => {
+            if let Ok(event) = serde_json::from_slice(rest) {
+                if let Some(length) = lambda_event(&event) {
+                    assert!(length <= rest.len(), "a body longer than its event");
+                }
+            }
+        }
+        6 => {
+            let signer = TokenSigner::new(Secret::new([9; 32]));
+            assert!(signer.verify(&text).is_none(), "a token nobody signed");
+        }
+        _ => {
+            let _ = cose_key(rest);
         }
     }
 });

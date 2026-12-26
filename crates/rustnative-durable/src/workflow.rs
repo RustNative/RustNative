@@ -164,7 +164,7 @@ fn ms(duration: Duration) -> u64 {
 type Entry = (String, String, bool);
 
 fn recorded(db: &Db, id: &str, position: u64) -> Result<Option<Entry>, WorkflowError> {
-    let connection = db.get();
+    let connection = db.get()?;
     let row = connection.query_row(
         "SELECT name, result, ok FROM _workflow_steps WHERE workflow = ?1 AND position = ?2",
         rusqlite::params![id, as_i64(position)],
@@ -265,11 +265,11 @@ impl WorkflowContext {
         match work(format!("{}:{position}", self.id)).await {
             Ok(value) => {
                 let text = Self::encode(&value)?;
-                record(&self.db.get(), self, position, name, &text, true)?;
+                record(&*self.db.get()?, self, position, name, &text, true)?;
                 Ok(value)
             }
             Err(error) => {
-                record(&self.db.get(), self, position, name, &error, false)?;
+                record(&*self.db.get()?, self, position, name, &error, false)?;
                 Err(WorkflowError::Failed(error))
             }
         }
@@ -292,7 +292,7 @@ impl WorkflowContext {
         if let Some(entry) = entry {
             return Self::replayed(entry);
         }
-        let mut connection = self.db.get();
+        let mut connection = self.db.get()?;
         let transaction = connection.transaction()?;
         match work(&transaction) {
             Ok(value) => {
@@ -326,7 +326,7 @@ impl WorkflowContext {
         if let Some(error) = failure {
             return Err(WorkflowError::Failed(format!("`{name}`: {error}")));
         }
-        record(&self.db.get(), self, position, &step, "null", true)
+        record(&*self.db.get()?, self, position, &step, "null", true)
     }
 
     /// Registers how to undo the step just completed. If the workflow fails,
@@ -373,7 +373,7 @@ impl WorkflowContext {
         let wake: u64 =
             self.step("sleep", |_| async move { Ok(now.saturating_add(length)) }).await?;
         if self.now < wake {
-            let written = self.db.get().execute(
+            let written = self.db.get()?.execute(
                 "UPDATE _workflows SET wake_at = ?3 WHERE id = ?1 AND lease = ?2",
                 rusqlite::params![self.id, self.lease, as_i64(wake)],
             )?;
@@ -407,7 +407,7 @@ impl WorkflowContext {
         if let Some(entry) = entry {
             return Self::replayed(entry);
         }
-        let mut connection = self.db.get();
+        let mut connection = self.db.get()?;
         // Immediate, so a signal sent meanwhile either is seen here or
         // makes the execution due after this transaction parks it.
         let transaction =
@@ -455,7 +455,7 @@ impl WorkflowContext {
         oldest: u32,
         newest: u32,
     ) -> Result<u32, WorkflowError> {
-        let connection = self.db.get();
+        let connection = self.db.get()?;
         let marker = connection.query_row(
             "SELECT version FROM _workflow_versions WHERE workflow = ?1 AND change = ?2",
             rusqlite::params![self.id, change],
@@ -563,7 +563,7 @@ impl LocalEngine {
     /// The journal tables cannot be created or migrated.
     pub fn new(db: Db) -> Result<Self, DbError> {
         {
-            let connection = db.get();
+            let connection = db.get()?;
             connection.execute_batch(
                 "CREATE TABLE IF NOT EXISTS _workflows (
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, input TEXT NOT NULL,
@@ -699,7 +699,7 @@ impl LocalEngine {
     ///
     /// SQLite refused.
     pub fn resume(&self, id: &str) -> Result<bool, WorkflowError> {
-        let resumed = self.db.get().execute(
+        let resumed = self.db.get()?.execute(
             "UPDATE _workflows SET status = 'running', output = NULL, crashes = 0, retries = 0,
                 last_error = NULL, wake_at = 0
              WHERE id = ?1 AND status = 'parked'",
@@ -718,7 +718,7 @@ impl LocalEngine {
     fn claim(&self, id: &str) -> Result<Option<(String, u32)>, DbError> {
         let now = self.now();
         let lease = rustnative_server::random_token(16);
-        let connection = self.db.get();
+        let connection = self.db.get()?;
         let claimed = connection.execute(
             "UPDATE _workflows SET lease = ?2, lease_until = ?4, crashes = crashes + 1
              WHERE id = ?1 AND status IN ('running', 'compensating') AND wake_at <= ?3 AND lease_until <= ?3",
@@ -737,7 +737,7 @@ impl LocalEngine {
     /// A status change, if the runner still holds the lease (one of the
     /// statements below, with their parameters).
     fn settle(&self, sql: &str, params: impl rusqlite::Params) -> Result<bool, DbError> {
-        Ok(self.db.get().execute(sql, params)? == 1)
+        Ok(self.db.get()?.execute(sql, params)? == 1)
     }
 
     async fn run_one(&self, id: String, kind: String, input: String) -> Result<(), DbError> {
@@ -829,7 +829,7 @@ impl LocalEngine {
             match context.compensation(&name, undo).await {
                 Ok(()) => {}
                 Err(WorkflowError::Failed(why)) => {
-                    let retries: u32 = self.db.get().query_row(
+                    let retries: u32 = self.db.get()?.query_row(
                         "SELECT retries FROM _workflows WHERE id = ?1",
                         [&id],
                         |row| row.get(0),
@@ -870,7 +870,7 @@ impl LocalEngine {
 
     fn prune(&self) -> Result<(), DbError> {
         let before = as_i64(self.now().saturating_sub(ms(self.retain)));
-        let mut connection = self.db.get();
+        let mut connection = self.db.get()?;
         let expired = connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM _workflows
              WHERE status IN ('completed', 'failed') AND finished_at < ?1)",
@@ -923,7 +923,7 @@ const RETRY: &str = "UPDATE _workflows SET lease = NULL, lease_until = 0, wake_a
 #[async_trait::async_trait]
 impl WorkflowEngine for LocalEngine {
     fn start_raw(&self, kind: &str, id: &str, input: &str) -> Result<(), WorkflowError> {
-        self.db.get().execute(
+        self.db.get()?.execute(
             "INSERT OR IGNORE INTO _workflows (id, kind, input) VALUES (?1, ?2, ?3)",
             rusqlite::params![id, kind, input],
         )?;
@@ -931,7 +931,7 @@ impl WorkflowEngine for LocalEngine {
     }
 
     fn signal_raw(&self, id: &str, name: &str, payload: &str) -> Result<(), WorkflowError> {
-        let mut connection = self.db.get();
+        let mut connection = self.db.get()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         transaction.execute(
@@ -944,7 +944,7 @@ impl WorkflowEngine for LocalEngine {
     }
 
     fn status(&self, id: &str) -> Result<Option<Status>, WorkflowError> {
-        let row = self.db.get().query_row(
+        let row = self.db.get()?.query_row(
             "SELECT status, output, last_error FROM _workflows WHERE id = ?1",
             [id],
             |row| {
@@ -977,15 +977,15 @@ impl WorkflowEngine for LocalEngine {
 
     async fn run_until_idle(&self) {
         let now = as_i64(self.now());
-        let runnable: Result<Vec<(String, String, String)>, rusqlite::Error> = (|| {
-            let connection = self.db.get();
+        let runnable: Result<Vec<(String, String, String)>, DbError> = (|| {
+            let connection = self.db.get()?;
             let mut statement = connection.prepare(
                 "SELECT id, kind, input FROM _workflows
                  WHERE status IN ('running', 'compensating') AND wake_at <= ?1 AND lease_until <= ?1",
             )?;
             let rows =
                 statement.query_map([now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-            rows.collect()
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })();
         let runnable = match runnable {
             Ok(runnable) => runnable,

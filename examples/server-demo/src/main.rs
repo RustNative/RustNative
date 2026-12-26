@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use rustnative_server::config::key;
 use rustnative_server::db::Db;
 use rustnative_server::jobs::Jobs;
 use server_demo::{IndexNote, app, database, settings};
@@ -13,20 +14,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = Db::open(&settings.database, 4)?;
     database(&db)?;
     let jobs = Jobs::new(db.clone())?.register::<IndexNote>();
-    let key = if settings.secret_key.expose().len() == 64 {
-        let hex = settings.secret_key.expose();
-        let mut key = [0u8; 32];
-        for (byte, pair) in key.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
-            *byte = u8::from_str_radix(std::str::from_utf8(pair)?, 16)?;
-        }
-        key
-    } else {
-        eprintln!("notes: no NOTES_SECRET_KEY; sessions will not survive a restart");
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&rustnative_server::random_token(24).into_bytes()[..32]);
-        key
-    };
-    let application = app(&db, &jobs, key);
+    let key = key("NOTES_SECRET_KEY", Some(settings.secret_key.expose()))?;
+    let application = app(&db, &jobs, *key.expose())?;
     println!("notes: configuration from {}", sources.join(", "));
     for line in application.report() {
         println!("notes: {line}");

@@ -274,13 +274,15 @@ async fn a_span_without_an_answer_says_so() {
         .route("/panics", get(panics).public());
     let service = InProcess(app.into_service());
     for (path, status, error) in [
-        ("/refused", 404, "ended before an answer: refused, cancelled or timed out"),
-        ("/panics", 500, "panicked"),
+        // Refused, which is an answer (U47 runs after-middleware on it).
+        ("/refused", 404, None),
+        ("/panics", 500, Some("panicked")),
     ] {
         let answer = service.execute(HttpRequest::get(path)).await.unwrap();
         assert_eq!(answer.status(), status);
         let span = exporter.spans().pop().unwrap();
-        assert_eq!((&*span.name, span.error.as_deref()), (&*format!("GET {path}"), Some(error)));
+        assert_eq!((&*span.name, span.error.as_deref()), (&*format!("GET {path}"), error));
+        assert_eq!(span.attributes["http.response.status_code"], status);
     }
 
     // A client's request, dropped before its answer.
@@ -373,23 +375,34 @@ async fn offloads() -> &'static str {
 }
 
 // U48, with U35's T7: the answer and the span both say that the request was
-// cancelled, and the next panic on that thread is one.
+// cancelled, and the next panic on that thread is one. In a middleware the
+// answer says so, and the span has that answer.
 #[tokio::test]
 async fn a_handler_whose_offloaded_work_was_dropped_is_cancelled_and_did_not_panic() {
     let exporter = MemoryExporter::default();
     let (before, after) = middleware(tracer("server", &exporter), Caller::Untrusted);
     let app = ServerApp::new()
         .before(before)
+        .before(Arc::new(|request: &mut RequestContext| {
+            if request.path() == "/middleware" {
+                let mut work = pin!(dropped_work());
+                let polled = work.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                panic!("the dropped work did not unwind: {}", polled.is_ready());
+            }
+            Ok(())
+        }))
         .after(after)
+        .route("/middleware", get(hello).public())
         .route("/offloads", get(offloads).public())
         .route("/panics", get(panics).public());
     let service = InProcess(app.into_service());
     for (path, status, error) in [
-        ("/offloads", 503, "ended before an answer: refused, cancelled or timed out"),
+        ("/offloads", 503, "ended before an answer: cancelled or timed out"),
+        ("/middleware", 503, "server error"),
         ("/panics", 500, "panicked"),
     ] {
         let answer = service.execute(HttpRequest::get(path)).await.unwrap();
-        assert_eq!(answer.status(), status);
+        assert_eq!(answer.status(), status, "{path}");
         let span = exporter.spans().pop().unwrap();
         assert_eq!((&*span.name, span.error.as_deref()), (&*format!("GET {path}"), Some(error)));
     }

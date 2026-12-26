@@ -4,7 +4,7 @@
 //! embeds its own server.
 
 use bytes::Bytes;
-use rustnative_core::{HttpRequest, HttpResponse, HttpService, Method, ServiceError};
+use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError};
 
 use crate::AppService;
 
@@ -15,15 +15,9 @@ pub struct InProcess(pub AppService);
 #[async_trait::async_trait]
 impl HttpService for InProcess {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
-        let method = match request.method() {
-            Method::Get => http::Method::GET,
-            Method::Post => http::Method::POST,
-            Method::Put => http::Method::PUT,
-            Method::Delete => http::Method::DELETE,
-            Method::Patch => http::Method::PATCH,
-            Method::Head => http::Method::HEAD,
-            _ => http::Method::OPTIONS,
-        };
+        // As it is, not as the nearest method known here (`L9-F25`).
+        let method = http::Method::from_bytes(request.method().as_str().as_bytes())
+            .map_err(|error| ServiceError::new(error.to_string()))?;
         // Only the path and query reach the application.
         let url = request.url();
         let path = url

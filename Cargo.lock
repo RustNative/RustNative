@@ -2637,6 +2637,7 @@ dependencies = [
  "toml",
  "tower-service",
  "web-subtree",
+ "zeroize",
 ]
 
 [[package]]

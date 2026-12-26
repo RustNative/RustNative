@@ -320,6 +320,8 @@ struct Seen {
     runs: AtomicUsize,
     /// Whether the first run, after its hold, fails (`503`) without effect.
     fail_first: std::sync::atomic::AtomicBool,
+    /// Whether the first run panics, after its effect.
+    crash_first: std::sync::atomic::AtomicBool,
 }
 
 async fn sign_in(Path(name): Path<String>, session: Session) -> &'static str {
@@ -363,6 +365,7 @@ fn serve_signed(seen: Arc<Seen>, hold: Duration) -> (String, AppService) {
                         ));
                     }
                     seen.ran.lock().unwrap().push(who);
+                    assert!(!(first && seen.crash_first.load(Ordering::SeqCst)), "a bug");
                     if first {
                         tokio::time::sleep(hold).await;
                     }
@@ -694,6 +697,58 @@ fn a_call_still_running_when_sent_again_runs_once_its_first_run_fails() {
     wait_for("the queue to settle", || queued(&page) == 0);
     pause(Duration::from_millis(1000));
     assert_eq!(*seen.ran.lock().unwrap(), ["alice"], "one effect");
+}
+
+// U47 re-review 2, S1: the worker took the `409` of a call that was cut short
+// for "it ran", and dropped the call without a word. Re-review 3, T1: with no
+// page open it kept the call and sent it again, to a server that might have
+// forgotten it.
+#[test]
+fn a_call_that_may_not_have_taken_effect_is_told_to_the_page() {
+    let _alone = one_at_a_time();
+    let Some(browser) =
+        browser_or_skip("a_call_that_may_not_have_taken_effect_is_told_to_the_page")
+    else {
+        return;
+    };
+    let seen = Arc::new(Seen::default());
+    seen.crash_first.store(true, Ordering::SeqCst);
+    let (origin, _service) = serve_signed(Arc::clone(&seen), Duration::ZERO);
+    let page = browser.page().unwrap();
+    // Every page this tab loads records what it hears, from its start.
+    page.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        serde_json::json!({ "source": "window.unknownCalls = []; \
+            document.addEventListener('rn:unknown-calls', (event) => window.unknownCalls.push(event.detail.body));" }),
+    )
+    .unwrap();
+    controlled_as(&page, &origin, "alice");
+
+    page.set_offline_everywhere(true).unwrap();
+    page.click("#i0-send").unwrap();
+    page.wait_until("document.getElementById('i0-sent').textContent === 'failed'", WAIT).unwrap();
+    wait_for("the queued call", || queued(&page) == 1);
+
+    // The first attempt gets the `500` of the crash; the next, with no page
+    // open, is told that nobody knows.
+    page.set_offline_everywhere(false).unwrap();
+    page.eval("navigator.serviceWorker.controller.postMessage('rn:replay'); true").unwrap();
+    wait_for("the first attempt", || seen.attempts.load(Ordering::SeqCst) == 1);
+    page.goto("about:blank").unwrap();
+    wait_within("the second attempt", Duration::from_secs(40), || {
+        seen.attempts.load(Ordering::SeqCst) == 2
+    });
+    pause(Duration::from_millis(1000));
+
+    // The next page asks for a replay as it starts: it hears of the call, and
+    // the call is not sent a third time.
+    page.goto(&format!("{origin}/")).unwrap();
+    page.wait_until("window.unknownCalls.length > 0", WAIT).unwrap();
+    wait_for("the call to be removed", || queued(&page) == 0);
+    pause(Duration::from_millis(1000));
+    assert_eq!(page.eval("JSON.stringify(window.unknownCalls)").unwrap(), "[\"0\"]", "told once");
+    assert_eq!(seen.attempts.load(Ordering::SeqCst), 2, "and not sent again");
+    assert_eq!(*seen.ran.lock().unwrap(), ["alice"], "it ran once");
 }
 
 // ---------------------------------------------- L7-F9 web runtime ----

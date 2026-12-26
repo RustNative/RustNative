@@ -148,6 +148,14 @@ and run `rustnative generate kit …` again, or make these edits by hand.
   `SELECT name FROM accounts WHERE admin;`. Demote anyone you did not
   choose (`UPDATE accounts SET admin = 0 WHERE name = '…';`) and grant
   your administrator with `rustnative db grant-admin <database> <name>`.
+- **Signed-out sessions** are now ended by the server crate, in the table
+  `_ended_sessions`. `auth::routes` returns a `Result`, and the kit's own
+  `signed_out` table is not used: drop it after the longest session has
+  expired (12 hours). An old kit goes on working with its own.
+- **The admin kit** hides `password_hash`: call
+  `Admin::new(db.clone(), schema).hiding(&["password_hash"])`. Its
+  `admin::routes` returns a `Result`: add `?`. With a database it could not
+  read, it served an admin surface with no tables.
 - **Rotate the session key** passed to `auth::routes` after upgrading.
   Cookies sealed before the upgrade then stop opening, including any that
   carry an old `admin: true` or an id a new account could reuse before the

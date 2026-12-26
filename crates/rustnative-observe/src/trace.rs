@@ -20,7 +20,7 @@ pub(crate) fn now_ns() -> u64 {
 }
 
 /// What a span says that ended while it was still waiting for an answer.
-const UNANSWERED: &str = "ended before an answer: refused, cancelled or timed out";
+const UNANSWERED: &str = "ended before an answer: cancelled or timed out";
 
 /// The most bytes of text an attribute exports. The rest is cut off.
 pub const MAX_TEXT: usize = 1024;

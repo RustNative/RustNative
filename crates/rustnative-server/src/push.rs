@@ -21,8 +21,6 @@
 //! endpoint outside [`WEB_PUSH_PROVIDERS`] unless
 //! [`with_hosts`](Vapid::with_hosts) admits it.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes128Gcm, Nonce};
 use base64::Engine;
@@ -253,13 +251,13 @@ impl Vapid {
     ///
     /// # Errors
     ///
-    /// The key is unusable, or the endpoint is not an `https` URL on one of
-    /// this identity's hosts.
+    /// The key is unusable, the clock is not set, or the endpoint is not an
+    /// `https` URL on one of this identity's hosts.
     pub fn authorization(&self, endpoint: &str) -> Result<String, PushError> {
         let origin = admitted_origin(endpoint, &self.hosts)?;
-        let expires =
-            SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
-                + 12 * 3600;
+        let expires = crate::auth::token::now()
+            .ok_or_else(|| error("the clock is before 1970"))?
+            .saturating_add(12 * 3600);
         let header = B64.encode(br#"{"typ":"JWT","alg":"ES256"}"#);
         let claims = B64.encode(
             serde_json::json!({ "aud": origin, "exp": expires, "sub": self.subject }).to_string(),

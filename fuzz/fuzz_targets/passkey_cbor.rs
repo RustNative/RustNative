@@ -4,6 +4,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use rustnative_server::auth::passkey::Passkeys;
+use rustnative_server::auth::session::Session;
 use sha2::{Digest, Sha256};
 
 /// CBOR for a byte or text string's head: `major` and `length`.
@@ -27,7 +28,8 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let passkeys = Passkeys::new("example.com", "https://example.com");
-    let challenge = passkeys.challenge();
+    let session = Session::default();
+    let challenge = passkeys.start_registration(&session, b"ada");
     let client = serde_json::json!({
         "type": "webauthn.create",
         "challenge": challenge,
@@ -42,5 +44,5 @@ fuzz_target!(|data: &[u8]| {
     object.extend_from_slice(b"authData");
     head(&mut object, 2, auth.len());
     object.extend_from_slice(&auth);
-    let _ = passkeys.register(client.as_bytes(), &object, &challenge);
+    let _ = passkeys.register(&session, b"ada", client.as_bytes(), &object);
 });

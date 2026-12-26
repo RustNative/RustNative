@@ -66,9 +66,40 @@ pub struct RequestContext {
     pub(crate) client: Option<SocketAddr>,
     pub(crate) address: Option<std::net::IpAddr>,
     pub(crate) personal: Personal,
+    pub(crate) outcome: Option<crate::app::Outcome>,
 }
 
 impl RequestContext {
+    /// The same request, for what runs beside or after its handler: the
+    /// body stays with the handler, and what this copy reads is not what
+    /// the handler read.
+    pub(crate) fn copy(&self) -> Self {
+        Self {
+            method: self.method.clone(),
+            path: self.path.clone(),
+            route: Arc::clone(&self.route),
+            query: self.query.clone(),
+            headers: self.headers.clone(),
+            body: Bytes::new(),
+            params: self.params.clone(),
+            param_order: self.param_order.clone(),
+            state: Arc::clone(&self.state),
+            values: self.values.clone(),
+            scope: self.scope.clone(),
+            client: self.client,
+            address: self.address,
+            personal: Personal::default(),
+            outcome: self.outcome,
+        }
+    }
+
+    /// How the request was answered: `Some` in after-middleware, `None`
+    /// before.
+    #[must_use]
+    pub const fn outcome(&self) -> Option<crate::app::Outcome> {
+        self.outcome
+    }
+
     /// The method.
     #[must_use]
     pub fn method(&self) -> &Method {
@@ -83,7 +114,8 @@ impl RequestContext {
 
     /// The pattern of the route that answers (`/notes/:id`): what a log or a
     /// trace names the request by, since a path holds its parameters. Below
-    /// any mount prefix, as [`Self::path`] is.
+    /// any mount prefix, as [`Self::path`] is. Empty when no route answers (a
+    /// `404`, a health page, an asset), which only after-middleware sees.
     #[must_use]
     pub fn route(&self) -> &str {
         &self.route
@@ -176,6 +208,18 @@ impl RequestContext {
         self.header("accept").is_some_and(|accept| {
             accept.contains("application/json") && !accept.contains("text/html")
         })
+    }
+}
+
+/// The path the application is mounted at ([`crate::ServerApp::prefix`]),
+/// without a trailing slash: what a link to one of its own pages begins
+/// with. The same for every visitor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountPrefix(pub String);
+
+impl FromRequest for MountPrefix {
+    fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
+        Ok(request.values.get::<Self>().cloned().unwrap_or_else(|| Self(String::new())))
     }
 }
 

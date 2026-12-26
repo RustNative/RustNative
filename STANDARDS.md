@@ -357,8 +357,7 @@ common case. An option that weakens one of these is named for what it does
 **API-7 — No surprise allocation, blocking, or I/O.** A function that
 blocks, performs I/O, or allocates in proportion to its input says so in its
 name or its docs. A function that panics in some execution context says so.
-`Chunks::send` uses Tokio's `blocking_send`, which panics when called from
-async code (F-36). The UI thread never calls a blocking function (CON-4).
+The UI thread never calls a blocking function (CON-4).
 - *Enforcement:* E5 **[Review]**.
 
 **API-8 — Generic over concrete only when the caller gains.** Each generic
@@ -378,13 +377,14 @@ verifying before trusting, checking the origin before upgrading), the API
 offers one function that performs the whole sequence, and that function is
 what examples and templates use. A safety step left to the caller's memory
 is an API defect.
-- *Why:* the session module documents that sign-in must call
+- *Why:* the session module documented that sign-in must call
   `session.renew()`. Yet the authentication kit every new application is
-  scaffolded from (`crates/rustnative/templates/kits/auth.rs`) and both
-  server examples set the principal without renewing (F-16).
-- *Enforcement:* E1, the one-call API (`Session::sign_in(principal)`),
-  plus E3, a template test that signs in and asserts a new session id
-  **[Owed]**.
+  scaffolded from and both server examples set the principal without
+  renewing.
+- *Enforcement:* E1, the one-call API (`Session::sign_in(principal)`), and
+  a session that renews its id whenever its principal changes, however it
+  is changed: `a_change_of_who_is_signed_in_is_a_new_session`
+  **[Partial]**: other sequences are reviewed.
 
 ---
 
@@ -1116,8 +1116,8 @@ the new one, never a mix or an empty file. There is one such function
 `query!` is checked against the schema at compile time. Identifiers that
 must be interpolated come only from the model, typed (SEC-17).
 - *Enforcement:* E1/E2, the macro and compile-fail doc tests
-  **[Enforced]**, except `RowPolicies`, which takes raw `&str` fragments
-  (F-28) **[Partial]**.
+  **[Enforced]**; `RowPolicies` takes names, and conditions written in the
+  source (`Condition::raw_sql`, a `&'static str`).
 
 **DAT-5 — Data the person owns is portable.** Export and deletion paths
 exist for personal data the framework stores (`PLAN.md` Milestone 63).
@@ -1165,8 +1165,8 @@ threat-model row; their rows are now in `threat-model-server.md` and
 the person opens, deep links, clipboard and drag data, attributes on custom
 elements, environment variables, manifests, and packages are untrusted. Use
 typed, length-checked parsers that reject what they do not understand,
-never truncate it (the passkey CBOR reader silently caps arrays and maps at
-1,024 entries and misreads what follows, F-29). Never evaluate input as
+never truncate it (the passkey CBOR reader refuses an array or map of more
+than 1,024 entries; it once cut one short and misread what followed). Never evaluate input as
 code or markup. Parse risky formats in an isolated worker where the host
 allows it (`IsolatedWorker` on Windows).
 - *Enforcement:* E3, fuzzing (TST-6) **[Owed]**. Isolation tests
@@ -1236,8 +1236,9 @@ Signed fields that become paths are validated anyway (DAT-6).
 **SEC-11 — Operational and debug surfaces are off, local, and
 authenticated.** Inspection is off unless enabled, loopback-only, and
 tokened, and its token is protected as SEC-14 requires. `/healthz` and
-`/metrics` are feature-gated and documented as unauthenticated. Admin,
-deploy, and dev-agent APIs require a credential (NET-1).
+`/readyz` are feature-gated and answer anyone. `/metrics` and
+`/openapi.json` are not served until the application sets
+`ServerApp::operations_token` or opens them by name. Admin, deploy, and dev-agent APIs require a credential (NET-1).
 - *Enforcement:* E3: the inspection server, the dev agent, and the deploy
   control API each refuse a caller without their per-run token, with tests
   (`rustnative-core/tests/inspection.rs`, `rustnative/tests/dev.rs`,
@@ -1292,37 +1293,44 @@ what is placed there, or plant symlinks.
 templates, capability kits, and examples are what applications copy. They
 follow every standard here, model the secure sequence (API-10), and are
 reviewed by an owner of the area they demonstrate.
-- *Enforcement:* E3, template tests (sign-in renews the session, forms
-  carry CSRF tokens), E5 CODEOWNERS on `crates/rustnative/templates/`
-  **[Owed]** (F-16).
+- *Enforcement:* E3, a test in each server example that lists its server
+  functions with their protection
+  (`every_server_function_asks_who_is_calling_and_for_the_forgery_token`)
+  **[Partial]**; template tests (forms carry CSRF tokens) and E5 CODEOWNERS
+  on `crates/rustnative/templates/` **[Owed]**.
 
 **SEC-16 — Unverified data is typed as unverified.** A value whose
 authenticity has not been checked (an identity token, a webhook body, a
 client-supplied claim) reaches application code wrapped in a type such as
 `Unverified<T>`. Only a verifying function unwraps it.
-- *Why:* the OAuth client returns the provider's OpenID Connect `id_token`
-  as a plain `Option<String>`, unverified: no signature, issuer, audience,
-  expiry, or nonce check, and no nonce is sent (F-15). An application that
-  reads identity from it trusts a forgeable token.
-- *Enforcement:* E1 **[Owed]**.
+- *Why:* the OAuth client returned the provider's OpenID Connect `id_token`
+  as a plain `Option<String>`, unverified. An application that read
+  identity from it trusted a forgeable token.
+- *Enforcement:* E1 for identity tokens: `OAuthClient::finish` returns a
+  verified `Identity` or an error, never the raw token
+  (`an_identity_token_that_fails_any_check_is_refused`) **[Partial]**: there
+  is no general `Unverified<T>`.
 
 **SEC-17 — SQL identifiers are typed values from the schema.** An API that
 puts a table or column name into SQL takes a typed identifier produced from
 the schema or model, never a `&str`. Raw SQL fragments in a public API are
 named as such (`raw_sql`) and documented as injection-capable.
-- *Why:* `RowPolicies::select`, `visible`, and `may_read` interpolate
-  caller-supplied `table`, `columns`, and `condition` strings, so the
-  checklist's "SQL is bound parameters, by construction" holds only for
-  the paths that avoid them (F-28).
-- *Enforcement:* E1 **[Owed]**.
+- *Why:* `RowPolicies::select`, `visible`, and `may_read` interpolated
+  caller-supplied `table`, `columns`, and `condition` strings, so a
+  `columns` argument could read past the policy.
+- *Enforcement:* E3: names are still `&str`, but every one is written
+  through `db::ident`, which quotes it (`a_name_is_never_read_as_sql`,
+  `sql_is_built_from_text_only_in_the_data_layer`), and a condition is
+  `Condition::raw_sql`, a `&'static str` **[Partial]**: no typed identifier.
 
 **SEC-18 — Clients never see internal error detail.** A response to a
 client carries a status, a stable error code, and a message written for
 that client. Database errors, file paths, stack traces, and dependency
-messages are logged, not returned. The admin surface returns SQLite's error
-text in `400` bodies (F-28).
-- *Enforcement:* E3, `error_pages_follow_accept_and_hide_internals`
-  **[Partial]**: it covers server errors, not handler-built `400`s.
+messages are logged, not returned.
+- *Enforcement:* E3, `error_pages_follow_accept_and_hide_internals` and,
+  for the admin surface's `400`s,
+  `the_admin_surface_follows_its_prefix_and_records_each_change`
+  **[Partial]**: an application's own `400`s are not covered.
 
 ---
 
@@ -2709,8 +2717,6 @@ A fixed finding leaves the register and its ID is not reused;
 | ID | Severity | Where | Defect | Evidence | Breaks |
 |---|---|---|---|---|---|
 | F-06 | Medium | `rustnative-server/src/security.rs` `RateLimiter` | IPv6 keyed per address; a full table clears every bucket | Read | NET-6 |
-| F-15 | Medium | `rustnative-server/src/auth/oauth.rs` | `id_token` returned unverified, no nonce | Read | SEC-16 |
-| F-16 | Low | `crates/rustnative/templates/kits/auth.rs`, `examples/web-notes`, `examples/server-demo` | Sign-in without `session.renew()`, which the docs require | Read | API-10, SEC-15 |
 | F-17 | Medium | `rustnative-android/src/update.rs` `from_play`, `RnServices.installer` | Play-install check fails open | Read | REL-9, RLS-4, LEG-4 |
 | F-19 | Medium | `rustnative-linux/src/desktop/notifications.rs` | `mem::forget` leaks a D-Bus subscription per notification | Read | MEM-10, RES-6 |
 | F-21 | Medium | `rustnative-update/src/lib.rs` `write_atomically` | Rename without `fsync`; a second, weaker atomic write | Read | DAT-3, ARC-12 |
@@ -2720,14 +2726,11 @@ A fixed finding leaves the register and its ID is not reused;
 | F-25 | Medium | `crates/rustnative/src/package/sign.rs` | PFX password passed on `signtool`'s command line | Read | SEC-9, DOC-7 |
 | F-26 | Medium | `crates/rustnative/src/package/sign.rs` | No RFC 3161 timestamp on signatures | Read | CRY-6 |
 | F-27 | Low | `rustnative-web/src/html.rs`, `rustnative-server/src/response.rs` | HTML escaping implemented twice | Read | ARC-12 |
-| F-28 | Medium | `rustnative-server/src/db/policy.rs`, `admin.rs` | Raw `&str` SQL fragments in a public API; database errors returned to clients | Read | SEC-17, SEC-18, DAT-4 |
-| F-29 | Low | `rustnative-server/src/auth/passkey.rs` `cbor` | Arrays and maps over 1,024 entries silently truncated | Read | SEC-3 |
 | F-30 | Medium | `rustnative-core/src/scheduler/`, `rustnative-observe/src/trace.rs` | Waker and exporter invoked under a lock | Read; clippy `significant_drop_in_scrutinee` | CON-9, OBS-6 |
 | F-31 | Medium | Windows `subclass_proc`, `surface_proc`, `listener_proc`, `notification_host_proc`, `on_exception`; terminal `on_control` | Host callbacks without the panic boundary | Read (all 47 enumerated) | STB-2 |
 | F-33 | Medium | `rustnative-server/src/jobs.rs` | Start-up requeues every running job, including another instance's | Read | REL-8 |
 | F-34 | Low | `rustnative-server/src/jobs.rs` `backoff` | Backoff without jitter | Read | REL-2 |
 | F-35 | Medium | `.github/workflows/ci.yml` | 43 tag-pinned actions, 13 persisted credentials, 2 floating images | `zizmor` | SUP-6 |
-| F-36 | Low | `rustnative-server/src/body.rs` `Chunks::send` | Panics when called from async code | Read | API-7 |
 | F-37 | Medium | `rust-toolchain.toml` | Unpinned toolchain: CI's clippy gate fails on 1.97, passes on 1.99.1 | Reproduced | SUP-11, CI-4 |
 | F-38 | Low | workspace | 220 of 257 public enums exhaustive (`Node`, `NodeKind`); no sealed traits | Count | API-4 |
 | F-39 | Low | workspace | 18 of 40 `RUSTNATIVE_*` variables undocumented | Count | DX-4 |
@@ -2766,7 +2769,7 @@ ordered by how much protection each buys per unit of work.
 | 4 | `#![forbid(unsafe_code)]` in the 18 crates without `unsafe` | MEM-1 | E2 |
 | 5 | Boundary scan for every `extern` function, and the missing boundaries added (F-31) | STB-2 | E3 |
 | 6 | Typed keys; purpose binding; SPKI pins with backups; timestamped signing without argv secrets (F-23, F-24, F-25, F-26) | CRY-2…6, SEC-9 | E1/E3 |
-| 7 | `Unverified<T>`, typed SQL identifiers, client-safe error bodies, and one-call sign-in (F-15, F-16, F-28) | SEC-15…18, API-10 | E1 |
+| 7 | `Unverified<T>` and typed SQL identifiers | SEC-16, SEC-17 | E1 |
 | 8 | One durable atomic write; `PathComponent` (F-21, F-22) | DAT-3, DAT-6, ARC-12 | E1/E3 |
 | 9 | Leases for the job queue; jittered backoff (F-33, F-34) | REL-8, REL-2 | E3 |
 | 10 | Service-contract conformance suites (`HttpService`, `SystemService`) | NAT-7, NET-9, TST-4 | E3 |

@@ -195,7 +195,7 @@ fn server() {
     let db = Db::open(&scratch_database("server"), 4).or_fail("open the database");
     server_demo::database(&db).or_fail("create the schema");
     let jobs = Jobs::new(db.clone()).or_fail("start the jobs").register::<server_demo::IndexNote>();
-    let application = server_demo::app(&db, &jobs, [9; 32]);
+    let application = server_demo::app(&db, &jobs, [9; 32]).or_fail("read the schema");
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).or_fail("listen");
     let address = listener.local_addr().or_fail("read the address");
     runtime.spawn(async move {
@@ -475,7 +475,7 @@ fn sync() {
 
 fn durable() {
     let db = Db::open(&scratch_database("durable"), 1).or_fail("open the database");
-    workflow_crash::schema(&db.get()).or_fail("create the schema");
+    workflow_crash::schema(&db.get().or_fail("get a connection")).or_fail("create the schema");
     let engine = LocalEngine::new(db).or_fail("start the engine").register(workflow_crash::Fulfil);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

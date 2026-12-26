@@ -48,6 +48,7 @@ pub mod db;
 pub mod deferred;
 #[cfg(feature = "serve")]
 pub mod deploy;
+mod framing;
 pub mod functions;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
@@ -76,7 +77,7 @@ pub use app::Upgrade;
 pub use app::{AppService, RouteInfo, ServerApp};
 pub use body::{Body, Chunks, streamed};
 pub use handler::{Guarded, Handler, MethodRouter, Unguarded, delete, get, patch, post, put};
-pub use request::{Form, FromRequest, Path, Query, RequestContext, State};
+pub use request::{Form, FromRequest, MountPrefix, Path, Query, RequestContext, State};
 pub use response::{Html, IntoResponse, Json, Redirect, Response, ServerError};
 pub use scope::RequestScope;
 pub use security::{Cookie, CspNonce, CsrfToken, Security, constant_time_eq, random_token};

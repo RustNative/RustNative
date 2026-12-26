@@ -219,28 +219,54 @@ let replaying = null;
 /// Replays in a row that found no network: the next try waits longer.
 let unreachable = 0;
 
-/// Tells every open page about each call made for an earlier build
-/// (`rn:stale-calls`, its address and body), then removes it. With no page
-/// open the calls wait, marked stale, for the next page: a page asks when
-/// it starts (`rn:replay`). A stale call is never dropped untold, even
-/// past its expiry.
-async function tellStale() {
+/// Tells every open page about the call `saved` (a `type` event, its address
+/// and body), then removes it. With no page open it stays.
+async function tell(type, saved) {
   const pages = await self.clients.matchAll({ type: "window" });
   if (pages.length === 0) return;
+  for (const page of pages) page.postMessage({ type, url: saved.url, body: saved.body });
+  await store("calls", "readwrite", (all) => all.delete(saved.id));
+}
+
+/// Tells the pages about each call that is marked: made for an earlier build
+/// (`stale: true`, `rn:stale-calls`), or with an outcome nobody knows
+/// (`stale: "unknown"`, `rn:unknown-calls`). With no page open the calls
+/// wait, marked, for the next page: a page asks when it starts
+/// (`rn:replay`). A marked call is never sent again, and never dropped for
+/// its age before a page is told.
+async function tellStale() {
   const calls = await store("calls", "readonly", (all) => all.getAll());
   for (const saved of calls.filter((call) => call.stale)) {
-    for (const page of pages) page.postMessage({ type: "rn:stale-calls", url: saved.url, body: saved.body });
-    await store("calls", "readwrite", (all) => all.delete(saved.id));
+    await tell(saved.stale === "unknown" ? "rn:unknown-calls" : "rn:stale-calls", saved);
   }
 }
 
+/// Whether `response` is the server's record of an earlier attempt
+/// (`rustnative_server::deferred`), not a new answer.
+function replayed(response) {
+  return response.headers.has("x-rn-replayed");
+}
+
 /// Whether `response` says the call has not run yet and may later: the
-/// server is busy or failing (`429`, `5xx`; a `5xx` releases the call's
-/// key), or an earlier attempt of it is still running (`409` with
-/// `Retry-After`: that run may yet fail and release the key).
+/// server is busy or failing (`408`, `425`, `429`, `5xx`: the call's key is
+/// free again, or the next attempt is told what became of it), or an
+/// earlier attempt of it is still running (`409` with `Retry-After`: that
+/// run may yet fail and release the key).
 function notYet(response) {
-  return response.status === 429 || response.status >= 500
+  if (replayed(response)) return false;
+  return [408, 425, 429].includes(response.status) || response.status >= 500
     || (response.status === 409 && response.headers.has("retry-after"));
+}
+
+/// Whether `response` says that the call was tried before and nobody knows
+/// whether it took effect: its first answer (`x-rn-first-status`) was a
+/// `5xx`, or it was cut short (`interrupted`), or an older server does not
+/// say. It is not sent again: a server that has forgotten the key by then
+/// would run it a second time.
+function unknown(response) {
+  if (!replayed(response)) return false;
+  return response.status >= 500 || (response.status === 409
+    && !/^[234]\d\d$/.test(response.headers.get("x-rn-first-status") ?? ""));
 }
 
 /// Whether `response` refuses the call as made for another build (`409`
@@ -259,10 +285,11 @@ function later(delay) {
 /// Delivers the queued calls, oldest first, in order. A call is removed
 /// once the server has given it a definite answer: it ran (or had run: a
 /// repeat is answered from the server's record), or it was refused —
-/// queued under another owner, or another `4xx`. A call made for an
-/// earlier build (`stale`) never runs: it is marked stale and the calls
-/// after it go on; it is removed once the pages have been told
-/// (`tellStale`). A call is kept, and tried again after a
+/// queued under another owner, or another `4xx`. A call made for an earlier
+/// build (`stale`) never runs, and one whose outcome is unknown (`unknown`)
+/// may have: each is marked as soon as its answer is read, so that no later
+/// replay sends it, and the calls after it go on; it is removed once the
+/// pages have been told (`tellStale`). A call is kept, and tried again after a
 /// growing delay, when the network is not there or the server answers
 /// "not yet" (`notYet`); while it waits, the calls after it wait too, so
 /// they keep their order. A call is dropped unsent once it has expired.
@@ -300,6 +327,8 @@ function replay() {
         }
         if (await stale(response)) {
           await putBack({ ...saved, stale: true });
+        } else if (unknown(response)) {
+          await putBack({ ...saved, stale: "unknown" });
         } else {
           await store("calls", "readwrite", (all) => all.delete(saved.id));
         }

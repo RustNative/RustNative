@@ -182,7 +182,7 @@ pub fn run(here: &Path, command: &DbCommand) -> Result<()> {
             let mut confirmed =
                 renames.iter().map(|rename| parse_rename(rename)).collect::<Result<Vec<_>>>()?;
             let drops = drops.iter().map(|drop| parse_drop(drop)).collect::<Result<Vec<_>>>()?;
-            let plan = diff(&current, &desired, &confirmed);
+            let plan = diff(&current, &desired, &confirmed).map_err(usage)?;
             // Review 6: a `--drop` that names no column that looks renamed
             // is a typo, not a no-op.
             if let Some((table, column)) = drops.iter().find(|(table, column)| {
@@ -230,7 +230,7 @@ pub fn run(here: &Path, command: &DbCommand) -> Result<()> {
                     _ => return Err(unresolved()),
                 }
             }
-            let plan = diff(&current, &desired, &confirmed);
+            let plan = diff(&current, &desired, &confirmed).map_err(usage)?;
             if plan.is_empty() {
                 println!("db: the model and the migrations agree; nothing to write");
                 return Ok(());

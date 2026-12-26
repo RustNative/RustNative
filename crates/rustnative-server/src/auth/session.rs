@@ -2,8 +2,19 @@
 //! server keeps nothing, a client can neither read nor forge its session,
 //! and the cookie is `Secure; HttpOnly; SameSite=Lax`.
 //!
-//! Two things a stateless cookie cannot do by itself are provided:
+//! What a stateless cookie cannot do by itself is provided:
 //!
+//! - **Sign-out that holds.** A cookie cannot be called back, so the server
+//!   remembers the sessions it ended ([`EndedSessions`]) until their last
+//!   cookie has expired: one that comes back opens as no session, and an
+//!   answer still on its way when the person signed out does not sign them
+//!   in again (`L9-F5`). [`Sessions::new`] remembers them in this process.
+//!   **That covers one instance, until it restarts.** Another instance, or
+//!   this one after a restart, accepts a copy of an ended cookie until it
+//!   expires (the lifetime given to [`Sessions::new`]). Where there are
+//!   several instances, or a copied cookie must stay dead over a restart,
+//!   give them one store with [`Sessions::with_ended`]: `DatabaseEnded`
+//!   (feature `db`), or your own.
 //! - **Key rotation.** [`Sessions::with_previous_keys`] accepts cookies
 //!   sealed with older keys and reseals them with the current one on the
 //!   next response, so a key can be replaced without signing everyone out.
@@ -12,10 +23,32 @@
 //!   asks the application, per request, whether a session is still valid —
 //!   a deleted account, "sign out everywhere", a stolen device — against
 //!   whatever it records, and a revoked cookie opens as no session.
+//!
+//! **A change of who is signed in is a new session.** [`Session::sign_in`],
+//! [`Session::clear`], and any change of the [`PRINCIPAL_KEY`] value end the
+//! session there was and start one with nothing in it but the new
+//! principal: a cart, a "confirmed the password" mark, or a tenant of the
+//! last person is not the next one's. Name what to keep with
+//! [`Session::sign_in_keeping`]. The session a request came with is in
+//! [`Session::ended`] once it has ended, for an application that keeps a
+//! list of them.
+//!
+//! **What ends is decided once, when the request is answered**, by comparing
+//! the session it came with to the one it leaves with, so the order of the
+//! calls does not matter: another person, or none, ends every cookie of the
+//! old session, whatever id it carries; a new id for the same person
+//! ([`Session::renew`]) ends the old id.
+//!
+//! Migration, 2026-12: `sign_in`, `clear`, `renew`, and a change of the
+//! principal kept the other values (`clear` aside) and forgot the old id;
+//! they now drop the values and return the session that ended. Read
+//! [`Session::id`] again after signing in: it is another session's.
+//! A store of ended sessions that cannot be read ([`Sessions::with_ended`])
+//! makes the request an error; it is not taken as nobody being signed in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -24,6 +57,8 @@ use http::{HeaderValue, header};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::PRINCIPAL_KEY;
+use super::token::now;
 use crate::config::Secret;
 use crate::request::{FromRequest, RequestContext};
 use crate::response::{Response, ServerError};
@@ -32,7 +67,7 @@ use crate::security::Cookie;
 /// The session cookie's name.
 pub const COOKIE: &str = "__Host-session";
 
-#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Data {
     values: BTreeMap<String, String>,
     expires: u64,
@@ -42,52 +77,161 @@ struct Data {
     /// When it was first sealed, seconds since the Unix epoch.
     #[serde(default)]
     issued: u64,
+    /// The id it had when this person signed in (or it began): renewing
+    /// changes the id and keeps this, so that signing out ends every cookie
+    /// of the session, whatever id it carries. Empty in one sealed before
+    /// 2026-12, whose id it then is.
+    #[serde(default)]
+    family: String,
+    /// When its family began, seconds since the Unix epoch.
+    #[serde(default)]
+    started: u64,
+}
+
+impl Data {
+    fn info(&self) -> SessionInfo {
+        SessionInfo { id: self.id.clone(), issued: self.issued, values: self.values.clone() }
+    }
+}
+
+/// A session holds what must not be logged (a pending sign-in's secrets),
+/// so it prints its keys, not its values or its id.
+impl std::fmt::Debug for Data {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Data")
+            .field("keys", &self.values.keys())
+            .field("expires", &self.expires)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a request did to its session.
+#[derive(Debug, Clone, Default)]
+struct State {
+    /// The session the request came with, as it was then.
+    opened: Option<Data>,
+    data: Data,
+    /// A value changed: it is sealed anew, and lasts from now.
+    changed: bool,
+    /// Only its key changed: it is sealed anew, and lasts no longer.
+    reseal: bool,
+}
+
+impl State {
+    /// Begins a session that holds `values` in place of the one there was.
+    fn start_over(&mut self, values: BTreeMap<String, String>) {
+        self.data = Data { values, ..Data::default() };
+        self.changed = true;
+    }
+
+    /// The session the request came with, if it has ended, and the name its
+    /// end is recorded under: its family's when another session took its
+    /// place, its id's when it only has a new one.
+    fn ended(&self) -> Option<(&Data, String)> {
+        let opened = self.opened.as_ref()?;
+        if self.data.family != opened.family {
+            Some((opened, format!("family:{}", opened.family)))
+        } else if self.data.id != opened.id {
+            Some((opened, format!("id:{}", opened.id)))
+        } else {
+            None
+        }
+    }
+
+    fn ended_info(&self) -> Option<SessionInfo> {
+        self.ended().map(|(opened, _)| opened.info())
+    }
 }
 
 /// The request's session; cloning shares it.
 #[derive(Debug, Clone, Default)]
-pub struct Session {
-    data: Arc<Mutex<Data>>,
-    changed: Arc<Mutex<bool>>,
-}
+pub struct Session(Arc<Mutex<State>>);
 
 impl Session {
+    /// The session a cookie opened as, if it did.
+    fn opened(opened: Option<(Data, bool)>) -> Self {
+        let (opened, reseal) = opened.unzip();
+        let state = State {
+            data: opened.clone().unwrap_or_default(),
+            opened,
+            changed: false,
+            reseal: reseal.unwrap_or_default(),
+        };
+        Self(Arc::new(Mutex::new(state)))
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The session as it is now, sharing nothing with this one.
+    pub(crate) fn detached(&self) -> Self {
+        Self(Arc::new(Mutex::new(self.state().clone())))
+    }
+
     /// A value, if set and of type `T`.
     #[must_use]
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        let data = self.data.lock().unwrap_or_else(PoisonError::into_inner);
-        serde_json::from_str(data.values.get(key)?).ok()
+        serde_json::from_str(self.state().data.values.get(key)?).ok()
     }
 
-    /// Sets a value.
+    /// Sets a value; one that does not serialize leaves the key unset, not
+    /// at its old value. Setting [`PRINCIPAL_KEY`] to someone else signs
+    /// that person in, as [`Self::sign_in`] does.
     pub fn set<T: Serialize>(&self, key: &str, value: &T) {
-        if let Ok(text) = serde_json::to_string(value) {
-            self.data
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .values
-                .insert(key.to_owned(), text);
-            *self.changed.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        }
+        self.change(key, serde_json::to_string(value).ok());
     }
 
-    /// Removes a value.
+    /// Removes a value. Removing [`PRINCIPAL_KEY`] signs out, as
+    /// [`Self::clear`] does.
     pub fn remove(&self, key: &str) {
-        self.data.lock().unwrap_or_else(PoisonError::into_inner).values.remove(key);
-        *self.changed.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.change(key, None);
     }
 
-    /// Ends the session (signing out).
-    pub fn clear(&self) {
-        self.data.lock().unwrap_or_else(PoisonError::into_inner).values.clear();
-        *self.changed.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    fn change(&self, key: &str, value: Option<String>) {
+        let mut held = self.state();
+        if key == PRINCIPAL_KEY && held.data.values.get(key) != value.as_ref() {
+            held.start_over(value.map(|value| (key.to_owned(), value)).into_iter().collect());
+            return;
+        }
+        match value {
+            Some(value) => drop(held.data.values.insert(key.to_owned(), value)),
+            None => drop(held.data.values.remove(key)),
+        }
+        held.changed = true;
+    }
+
+    /// Signs `principal` in: the one [`crate::auth::Authentication`] finds
+    /// on the next request. This is a new session, holding nothing else
+    /// (`L9-F5`). Returns [`Self::ended`].
+    pub fn sign_in<P: Serialize>(&self, principal: &P) -> Option<SessionInfo> {
+        self.sign_in_keeping(principal, &[])
+    }
+
+    /// [`Self::sign_in`], keeping the values under the keys `keep` (a
+    /// visitor's cart). Keep nothing that says what the last person was
+    /// allowed to do.
+    pub fn sign_in_keeping<P: Serialize>(
+        &self,
+        principal: &P,
+        keep: &[&str],
+    ) -> Option<SessionInfo> {
+        let mut state = self.state();
+        let mut values = state.data.values.clone();
+        values.retain(|key, _| key != PRINCIPAL_KEY && keep.contains(&key.as_str()));
+        if let Ok(principal) = serde_json::to_string(principal) {
+            values.insert(PRINCIPAL_KEY.to_owned(), principal);
+        }
+        state.start_over(values);
+        state.ended_info()
     }
 
     /// The session's id, once it has been issued (empty for a session this
-    /// request started) — what a revocation record names.
+    /// request started, by signing in too) — what a revocation record names.
     #[must_use]
     pub fn id(&self) -> String {
-        self.data.lock().unwrap_or_else(PoisonError::into_inner).id.clone()
+        self.state().data.id.clone()
     }
 
     /// When the session was issued, seconds since the Unix epoch (0 for a
@@ -95,22 +239,141 @@ impl Session {
     /// this time" compares against.
     #[must_use]
     pub fn issued(&self) -> u64 {
-        self.data.lock().unwrap_or_else(PoisonError::into_inner).issued
+        self.state().data.issued
     }
 
-    /// Issues a new id for the session, keeping its values — what an
-    /// application does when the person signs in, so an id observed before
-    /// is not the one that is now signed in.
-    pub fn renew(&self) {
-        let mut data = self.data.lock().unwrap_or_else(PoisonError::into_inner);
-        data.id.clear();
-        data.issued = 0;
-        *self.changed.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    /// The session this request came with, as it was then, if the request
+    /// has ended it by signing in or out or by [`Self::renew`]: what an
+    /// application that lists a person's sessions takes off its list.
+    #[must_use]
+    pub fn ended(&self) -> Option<SessionInfo> {
+        self.state().ended_info()
+    }
+}
+
+#[expect(clippy::must_use_candidate, reason = "called to end a session; few need to know which")]
+impl Session {
+    /// Ends the session (signing out). Returns [`Self::ended`].
+    pub fn clear(&self) -> Option<SessionInfo> {
+        let mut state = self.state();
+        state.start_over(BTreeMap::new());
+        state.ended_info()
+    }
+
+    /// Issues a new id for the session, keeping its values, and ends the
+    /// old id: after a change of what the person may do. Signing in and out
+    /// already does. Returns [`Self::ended`].
+    pub fn renew(&self) -> Option<SessionInfo> {
+        let mut state = self.state();
+        state.data.id.clear();
+        state.data.issued = 0;
+        state.changed = true;
+        state.ended_info()
+    }
+}
+
+/// Remembers which sessions have ended, until no cookie of theirs is left
+/// (see the module documentation). Instances that share sessions must share
+/// one.
+pub trait EndedSessions: Send + Sync {
+    /// Remembers until `until` (seconds since the Unix epoch) that `key`
+    /// has ended.
+    ///
+    /// # Errors
+    ///
+    /// It could not be recorded: the request that signed out answers this
+    /// error, so no one is told they are signed out when they may not be.
+    fn end(&self, key: &str, until: u64) -> Result<(), ServerError>;
+
+    /// Whether `key` has ended.
+    ///
+    /// # Errors
+    ///
+    /// It could not be asked: the request that came with the session answers
+    /// this error, on public routes too, and its cookie stays as it is.
+    /// Nobody is told they are signed out because a store was down.
+    fn has_ended(&self, key: &str) -> Result<bool, ServerError>;
+}
+
+/// The ended sessions of one process: what [`Sessions::new`] uses.
+///
+/// ponytail: one entry for each session ended within one lifetime (about
+/// 100 bytes), swept as it doubles; a server that ends millions a day uses
+/// `DatabaseEnded`.
+#[derive(Debug, Default)]
+pub struct MemoryEnded(Mutex<(HashMap<String, u64>, usize)>);
+
+impl EndedSessions for MemoryEnded {
+    fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (ended, sweep_at) = &mut *held;
+        if ended.len() >= *sweep_at {
+            let now = now().unwrap_or_default();
+            ended.retain(|_, until| *until > now);
+            *sweep_at = (ended.len() * 2).max(1024);
+        }
+        ended.insert(key.to_owned(), until);
+        Ok(())
+    }
+
+    fn has_ended(&self, key: &str) -> Result<bool, ServerError> {
+        Ok(self.0.lock().unwrap_or_else(PoisonError::into_inner).0.contains_key(key))
+    }
+}
+
+/// The ended sessions in a database (table `_ended_sessions`), so they stay
+/// ended over a restart and for every process that opens the file.
+#[cfg(feature = "db")]
+#[derive(Debug, Clone)]
+pub struct DatabaseEnded(crate::db::Db);
+
+#[cfg(feature = "db")]
+impl DatabaseEnded {
+    /// Remembers them in `db`.
+    ///
+    /// # Errors
+    ///
+    /// The table cannot be made.
+    pub fn new(db: crate::db::Db) -> Result<Self, crate::db::DbError> {
+        db.get()?.execute_batch(
+            "CREATE TABLE IF NOT EXISTS _ended_sessions (key TEXT PRIMARY KEY, until INTEGER NOT NULL) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS _ended_sessions_until ON _ended_sessions (until);",
+        )?;
+        Ok(Self(db))
+    }
+}
+
+#[cfg(feature = "db")]
+impl EndedSessions for DatabaseEnded {
+    fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
+        let connection = self.0.get()?;
+        let until = i64::try_from(until).unwrap_or(i64::MAX);
+        let now = i64::try_from(now().unwrap_or_default()).unwrap_or_default();
+        connection
+            .execute(
+                "INSERT INTO _ended_sessions (key, until) VALUES (?1, ?2) \
+                 ON CONFLICT (key) DO UPDATE SET until = max(until, excluded.until)",
+                (key, until),
+            )
+            .and_then(|_| {
+                connection.execute("DELETE FROM _ended_sessions WHERE until <= ?1", [now])
+            })
+            .map_err(crate::db::DbError::from)?;
+        Ok(())
+    }
+
+    fn has_ended(&self, key: &str) -> Result<bool, ServerError> {
+        let connection = self.0.get()?;
+        let found = connection
+            .prepare("SELECT 1 FROM _ended_sessions WHERE key = ?1")
+            .and_then(|mut statement| statement.exists([key]))
+            .map_err(crate::db::DbError::from)?;
+        Ok(found)
     }
 }
 
 /// What a revocation check is told about a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SessionInfo {
     /// Its id.
     pub id: String,
@@ -118,6 +381,17 @@ pub struct SessionInfo {
     pub issued: u64,
     /// Its values, as JSON text by key — for a check keyed by user.
     pub values: BTreeMap<String, String>,
+}
+
+/// Prints the values' keys only, and no id: see [`Session`].
+impl std::fmt::Debug for SessionInfo {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionInfo")
+            .field("issued", &self.issued)
+            .field("keys", &self.values.keys())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Whether a session has been revoked.
@@ -198,10 +472,17 @@ impl Sealer {
 pub struct Sessions {
     sealer: Sealer,
     /// The key deferred-write owners are digested under (`crate::deferred`).
-    owner_key: [u8; 32],
+    owner_key: Secret<[u8; 32]>,
     lifetime: Duration,
+    /// The longest a session lasts, however often it changes.
+    longest: Option<Duration>,
     revoked: Option<Revocation>,
+    ended: Arc<dyn EndedSessions>,
 }
+
+/// The most a browser keeps of a cookie, its name and value together (RFC
+/// 6265bis §5.6); it ignores a larger one and keeps the one it had.
+const COOKIE_LIMIT: usize = 4096;
 
 /// The session cookie's seal purpose: empty, as cookies were sealed before
 /// purposes existed.
@@ -209,14 +490,16 @@ const COOKIE_PURPOSE: &[u8] = b"";
 
 impl Sessions {
     /// Sessions encrypted with `key`, lasting `lifetime` from their last
-    /// change.
+    /// change (with no other end: see [`Self::with_longest`]).
     #[must_use]
     pub fn new(key: &Secret<[u8; 32]>, lifetime: Duration) -> Self {
         Self {
             sealer: Sealer::new(key),
-            owner_key: crate::deferred::derive_key(key.expose()),
+            owner_key: crate::deferred::derive_key(key),
             lifetime,
+            longest: None,
             revoked: None,
+            ended: Arc::new(MemoryEnded::default()),
         }
     }
 
@@ -237,37 +520,69 @@ impl Sessions {
         self
     }
 
-    fn now() -> u64 {
-        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
+    /// Remembers ended sessions in `store` instead of this process: one
+    /// every instance shares, when there are several.
+    #[must_use]
+    pub fn with_ended(mut self, store: Arc<dyn EndedSessions>) -> Self {
+        self.ended = store;
+        self
+    }
+
+    /// Ends each session `longest` after its person signed in, however
+    /// often it changes; they sign in again.
+    #[must_use]
+    pub const fn with_longest(mut self, longest: Duration) -> Self {
+        self.longest = Some(longest);
+        self
+    }
+
+    /// Whether the session `data` is of was signed out or replaced since.
+    fn has_ended(&self, data: &Data) -> Result<bool, ServerError> {
+        for (kind, name) in [("id", &data.id), ("family", &data.family)] {
+            if !name.is_empty() && self.ended.has_ended(&format!("{kind}:{name}"))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// When a session whose family began at `started` ends at the latest.
+    fn last(&self, started: u64) -> u64 {
+        self.longest.map_or(u64::MAX, |longest| started.saturating_add(longest.as_secs()))
     }
 
     /// Decrypts a cookie value: the data, and whether it was sealed with a
     /// previous key (so it should be resealed). `None` for anything forged,
-    /// tampered, expired, or revoked.
-    fn open(&self, sealed: &str) -> Option<(Data, bool)> {
+    /// tampered, expired, ended, or revoked; an error when it cannot be
+    /// known whether it has ended.
+    fn open(&self, sealed: &str) -> Result<Option<(Data, bool)>, ServerError> {
+        let Some((data, rotated)) = self.read(sealed) else { return Ok(None) };
+        if self.has_ended(&data)?
+            || self.revoked.as_ref().is_some_and(|revoked| revoked(&data.info()))
+        {
+            return Ok(None);
+        }
+        Ok(Some((data, rotated)))
+    }
+
+    /// [`Self::open`], from the cookie alone.
+    fn read(&self, sealed: &str) -> Option<(Data, bool)> {
         let (plain, rotated) = self.sealer.open(COOKIE_PURPOSE, sealed)?;
-        let data: Data = serde_json::from_slice(&plain).ok()?;
-        if data.expires <= Self::now() {
-            return None;
+        let mut data: Data = serde_json::from_slice(&plain).ok()?;
+        if data.family.is_empty() {
+            data.family.clone_from(&data.id);
+            data.started = data.issued;
         }
-        if let Some(revoked) = &self.revoked {
-            let info = SessionInfo {
-                id: data.id.clone(),
-                issued: data.issued,
-                values: data.values.clone(),
-            };
-            if revoked(&info) {
-                return None;
-            }
-        }
-        Some((data, rotated))
+        // A clock before 1970 opens nothing rather than everything
+        // (`L9-F21`).
+        (data.expires.min(self.last(data.started)) > now()?).then_some((data, rotated))
     }
 
     /// Whether `sealed` opens as a session (the `session_cookie` fuzz
     /// target's way in).
     #[cfg(feature = "fuzzing")]
     pub(crate) fn opens(&self, sealed: &str) -> bool {
-        self.open(sealed).is_some()
+        self.open(sealed).is_ok_and(|opened| opened.is_some())
     }
 
     /// `plain` sealed as a session cookie is (the `session_cookie` fuzz
@@ -277,52 +592,387 @@ impl Sessions {
         self.sealer.seal(COOKIE_PURPOSE, plain)
     }
 
-    fn seal(&self, data: &Data) -> Option<String> {
-        self.sealer.seal(COOKIE_PURPOSE, &serde_json::to_vec(data).ok()?)
+    /// `data` as it is to be sealed: named, and lasting from now if
+    /// `changed`. `None` without a clock.
+    fn stamped(&self, mut data: Data, changed: bool) -> Option<Data> {
+        let now = now()?;
+        if data.id.is_empty() {
+            data.id = crate::security::random_token(16);
+            data.issued = now;
+        }
+        if data.family.is_empty() {
+            data.family.clone_from(&data.id);
+            data.started = now;
+        }
+        if changed {
+            data.expires = now.saturating_add(self.lifetime.as_secs());
+        }
+        data.expires = data.expires.min(self.last(data.started));
+        Some(data)
     }
 
-    /// The middleware pair: attach the session before routing, write it
-    /// back after the handler if it changed.
+    /// The cookie for `data`; `None` without randomness, or when a browser
+    /// would not keep it.
+    fn seal(&self, data: &Data) -> Option<String> {
+        let sealed = self.sealer.seal(COOKIE_PURPOSE, &serde_json::to_vec(data).ok()?)?;
+        if COOKIE.len() + sealed.len() > COOKIE_LIMIT {
+            rustnative_core::log::error(&format!(
+                "rustnative-server: a session of {} bytes does not fit a cookie ({COOKIE_LIMIT}): it ends; keep an id in it, not the data",
+                sealed.len()
+            ));
+            return None;
+        }
+        Some(sealed)
+    }
+
+    /// The cookie to send for `state`: `Ok(None)` for none.
+    fn answer(&self, state: State) -> Result<Option<Cookie>, ServerError> {
+        if !state.changed && !state.reseal {
+            return Ok(None);
+        }
+        // Ended since this request came, by another that signed out or in:
+        // that one's answer decides what the browser holds. A session this
+        // request itself began has no family yet.
+        if self.has_ended(&state.data)? {
+            return Ok(None);
+        }
+        // Last of what can fail: once the end is recorded, the browser must
+        // get the cookie that takes the old one's place.
+        if let Some((opened, name)) = state.ended() {
+            // Another answer may have sent a cookie of it that lasts from now.
+            let latest = now().map_or(u64::MAX, |now| now.saturating_add(self.lifetime.as_secs()));
+            self.ended.end(&name, latest.max(opened.expires))?;
+        }
+        let removal = Ok(Cookie::removal(COOKIE).ok());
+        if state.data.values.is_empty() {
+            return removal;
+        }
+        let known = !state.data.id.is_empty();
+        let Some(data) = self.stamped(state.data, state.changed) else { return removal };
+        if self.revoked.as_ref().is_some_and(|revoked| revoked(&data.info())) {
+            return if known { Ok(None) } else { removal };
+        }
+        // A session that cannot be sealed ends, rather than leave the
+        // browser the one it had before the change.
+        let Some(sealed) = self.seal(&data) else { return removal };
+        let left = data.expires.saturating_sub(now().unwrap_or(data.expires));
+        // Both are the framework's own name and a base64 seal, so a refusal
+        // here is a bug, not input; it sends no cookie.
+        Ok(Cookie::new(COOKIE, sealed).ok().map(|cookie| cookie.max_age(Duration::from_secs(left))))
+    }
+
+    /// The middleware pair: attach the session before the handler, and send
+    /// it with the answer if it changed. A refused request sends it too, so
+    /// a session that `before` middleware ended is gone from the browser
+    /// after a `401`. What a handler did to it before it panicked or ran out
+    /// of time is dropped, an ended session with it; what `before`
+    /// middleware did is kept.
+    ///
+    /// When the store of ended sessions fails, the answer is its error and
+    /// the browser keeps the cookie it has: the person is as signed in as
+    /// they were, and can try again. That is every request that comes with a
+    /// session, to a public page, to sign in or out: only visitors without
+    /// one are answered until the store is back.
     #[must_use]
     pub fn middleware(self) -> (crate::app::Before, crate::app::After) {
         let reader = self.clone();
         let before: crate::app::Before = Arc::new(move |request: &mut RequestContext| {
-            let (data, rotated) =
-                request.cookie(COOKIE).and_then(|sealed| reader.open(sealed)).unwrap_or_default();
-            request.insert(Session {
-                data: Arc::new(Mutex::new(data)),
-                changed: Arc::new(Mutex::new(rotated)),
-            });
-            request.insert(crate::deferred::OwnerKey(reader.owner_key));
+            let opened = match request.cookie(COOKIE) {
+                Some(sealed) => reader.open(sealed)?,
+                None => None,
+            };
+            request.insert(Session::opened(opened));
+            request.insert(crate::deferred::OwnerKey(reader.owner_key.clone()));
             Ok(())
         });
         let after: crate::app::After =
             Arc::new(move |request: &RequestContext, response: &mut Response| {
                 let Some(session) = request.value::<Session>() else { return };
-                if !*session.changed.lock().unwrap_or_else(PoisonError::into_inner) {
-                    return;
-                }
-                let mut data = session.data.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                let cookie = if data.values.is_empty() {
-                    Cookie::removal(COOKIE)
-                } else {
-                    let now = Self::now();
-                    data.expires = now + self.lifetime.as_secs();
-                    if data.id.is_empty() {
-                        data.id = crate::security::random_token(16);
-                        data.issued = now;
-                    }
-                    let Some(sealed) = self.seal(&data) else { return };
-                    Cookie::new(COOKIE, sealed).map(|cookie| cookie.max_age(self.lifetime))
-                };
-                // Both are the framework's own name and a base64 seal, so
-                // a refusal here is a bug, not input; it sends no cookie.
+                let state = session.state().clone();
+                let cookie = self.answer(state).unwrap_or_else(|error| {
+                    *response = error.render(false);
+                    None
+                });
                 if let Some(value) =
-                    cookie.ok().and_then(|cookie| HeaderValue::from_str(&cookie.to_string()).ok())
+                    cookie.and_then(|cookie| HeaderValue::from_str(&cookie.to_string()).ok())
                 {
                     response.headers_mut().append(header::SET_COOKIE, value);
                 }
             });
         (before, after)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(values: &[(&str, &str)]) -> Session {
+        let values = values.iter().map(|(key, value)| ((*key).to_owned(), format!("\"{value}\"")));
+        let data = Data {
+            values: values.collect(),
+            expires: 0,
+            id: "seen".into(),
+            issued: 1,
+            family: "first".into(),
+            started: 1,
+        };
+        Session::opened(Some((data, false)))
+    }
+
+    /// What a handler does to its session, by name.
+    type Change = (&'static str, fn(&Session));
+
+    // L9-F5: the id a visitor had before signing in stayed the id of the
+    // session that was signed in, unless each sign-in remembered `renew`;
+    // then the old id was lost, and the last person's values stayed.
+    #[test]
+    fn a_change_of_who_is_signed_in_is_a_new_session() {
+        let changes: [Change; 5] = [
+            ("sign_in", |session| drop(session.sign_in(&"Ada"))),
+            ("sign_in again", |session| drop(session.sign_in(&"Grace"))),
+            ("set", |session| session.set(PRINCIPAL_KEY, &"Ada")),
+            ("remove", |session| session.remove(PRINCIPAL_KEY)),
+            ("clear", |session| drop(session.clear())),
+        ];
+        for (name, change) in changes {
+            let session = seen(&[(PRINCIPAL_KEY, "Grace"), ("step_up", "yes")]);
+            change(&session);
+            assert_eq!((session.id().as_str(), session.issued()), ("", 0), "{name}");
+            assert_eq!(session.get::<String>("step_up"), None, "{name}: another's value stayed");
+            assert_eq!(session.ended().unwrap().id, "seen", "{name}: the old id is told");
+        }
+        let session = seen(&[("cart", "tea"), ("step_up", "yes")]);
+        let ended = session.sign_in_keeping(&"Ada", &["cart"]).unwrap();
+        assert_eq!(ended.id, "seen");
+        assert_eq!(session.get::<String>("cart").as_deref(), Some("tea"), "kept by name");
+        assert_eq!(session.get::<String>("step_up"), None, "not named, not kept");
+        // Anything else keeps the session, and its revocation record.
+        let session = seen(&[(PRINCIPAL_KEY, "Ada")]);
+        session.set("theme", &"light");
+        session.set(PRINCIPAL_KEY, &"Ada");
+        assert_eq!(session.id(), "seen");
+        assert_eq!(session.ended(), None);
+        // A new id for the same person keeps the values and the family.
+        assert_eq!(session.renew().unwrap().id, "seen");
+        assert_eq!(session.get::<String>("theme").as_deref(), Some("light"));
+        assert_eq!(session.state().data.family, "first");
+    }
+
+    fn sessions() -> Sessions {
+        Sessions::new(&Secret::new([5; 32]), Duration::from_secs(3600))
+    }
+
+    /// The cookie's value `sessions` answers with for `session`.
+    fn answered(sessions: &Sessions, session: &Session) -> Option<String> {
+        let cookie = sessions.answer(session.state().clone()).unwrap()?.to_string();
+        let value = cookie.split(';').next()?.strip_prefix(COOKIE)?.strip_prefix('=')?;
+        Some(value.to_owned())
+    }
+
+    fn opened(sessions: &Sessions, sealed: &str) -> Option<Session> {
+        let opened = sessions.open(sealed).unwrap()?;
+        Some(Session::opened(Some(opened)))
+    }
+
+    fn signed_in(sessions: &Sessions) -> String {
+        let session = Session::default();
+        session.sign_in(&"Ada");
+        answered(sessions, &session).unwrap()
+    }
+
+    // L9-F5: whichever of two requests of one session answers last, a
+    // signed-out one stays signed out.
+    #[test]
+    fn no_other_answer_brings_back_a_session_that_was_signed_out() {
+        let others: [Change; 3] = [
+            ("sets a value", |session| session.set("theme", &"dark")),
+            ("empties it", |session| session.remove("theme")),
+            ("renews it", |session| drop(session.renew())),
+        ];
+        for (name, other) in others {
+            let sessions = sessions();
+            let cookie = signed_in(&sessions);
+            let [out, late, early] = [(); 3].map(|()| opened(&sessions, &cookie).unwrap());
+            other(&early);
+            let before = answered(&sessions, &early).unwrap();
+            assert!(opened(&sessions, &before).is_some(), "{name}");
+            out.clear();
+            assert_eq!(answered(&sessions, &out).as_deref(), Some(""), "{name}: removed");
+            other(&late);
+            assert_eq!(answered(&sessions, &late), None, "{name}: the late one says nothing");
+            for sealed in [&cookie, &before] {
+                assert!(opened(&sessions, sealed).is_none(), "{name}: a cookie of it still opens");
+            }
+        }
+    }
+
+    // Re-review R3: `renew` before `clear` or `sign_in` ended the old id
+    // only, so the cookie another tab had renewed to stayed signed in.
+    #[test]
+    fn signing_out_ends_every_cookie_of_the_session_whatever_was_called_before() {
+        let orders: [Change; 4] = [
+            ("renew, clear", |session| {
+                session.renew();
+                assert_eq!(session.clear().unwrap().issued, session.ended().unwrap().issued);
+            }),
+            ("clear, renew", |session| {
+                session.clear();
+                session.renew();
+            }),
+            ("renew, sign_in", |session| {
+                session.renew();
+                assert!(session.sign_in(&"Grace").is_some(), "the ended session is told");
+            }),
+            ("sign_in, renew", |session| {
+                session.sign_in(&"Grace");
+                session.renew();
+            }),
+        ];
+        for (name, calls) in orders {
+            let sessions = sessions();
+            let cookie = signed_in(&sessions);
+            let [one, other] = [(); 2].map(|()| opened(&sessions, &cookie).unwrap());
+            one.renew();
+            let renewed = answered(&sessions, &one).unwrap();
+            calls(&other);
+            answered(&sessions, &other);
+            for sealed in [&cookie, &renewed] {
+                assert!(opened(&sessions, sealed).is_none(), "{name}: the old session still opens");
+            }
+        }
+    }
+
+    // L9-F5: a store that cannot record the sign-out is an error, not a
+    // sign-out that may not hold.
+    #[test]
+    fn a_sign_out_that_cannot_be_recorded_is_an_error() {
+        struct Down;
+        impl EndedSessions for Down {
+            fn end(&self, _: &str, _: u64) -> Result<(), ServerError> {
+                Err(ServerError::internal("down"))
+            }
+            fn has_ended(&self, _: &str) -> Result<bool, ServerError> {
+                Err(ServerError::internal("down"))
+            }
+        }
+        let cookie = signed_in(&sessions());
+        let session = opened(&sessions(), &cookie).unwrap();
+        session.clear();
+        let down = sessions().with_ended(Arc::new(Down));
+        assert!(down.answer(session.state().clone()).is_err());
+        // Re-review R9: it opened as no session, and so as signed out.
+        assert!(down.open(&cookie).is_err(), "one that cannot be asked about is an error");
+    }
+
+    // Re-review 2, S2: the old id was ended before the store was asked about
+    // the family, so an error between the two signed the person out.
+    #[test]
+    fn a_renewal_the_store_fails_half_way_leaves_the_session_as_it_was() {
+        #[derive(Default)]
+        struct Half(MemoryEnded, std::sync::atomic::AtomicBool);
+        impl EndedSessions for Half {
+            fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
+                self.0.end(key, until)
+            }
+            fn has_ended(&self, key: &str) -> Result<bool, ServerError> {
+                if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(ServerError::internal("down"));
+                }
+                self.0.has_ended(key)
+            }
+        }
+        let store = Arc::new(Half::default());
+        let sessions = sessions().with_ended(Arc::clone(&store) as _);
+        let cookie = signed_in(&sessions);
+        let session = opened(&sessions, &cookie).unwrap();
+        session.renew();
+        store.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(sessions.answer(session.state().clone()).is_err());
+        store.1.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(opened(&sessions, &cookie).is_some(), "signed out by a renewal that failed");
+    }
+
+    #[cfg(feature = "db")]
+    #[test]
+    fn a_session_ended_in_the_database_stays_ended_for_another_instance() {
+        let db = crate::db::Db::memory("ended-sessions", 1).unwrap();
+        let instance = || sessions().with_ended(Arc::new(DatabaseEnded::new(db.clone()).unwrap()));
+        let (one, other) = (instance(), instance());
+        let cookie = signed_in(&one);
+        let session = opened(&other, &cookie).unwrap();
+        session.clear();
+        answered(&one, &session);
+        assert!(opened(&other, &cookie).is_none());
+    }
+
+    #[test]
+    fn a_session_too_large_for_a_cookie_ends() {
+        let sessions = sessions();
+        let session = opened(&sessions, &signed_in(&sessions)).unwrap();
+        session.set("notes", &"x".repeat(4000));
+        assert_eq!(answered(&sessions, &session).as_deref(), Some(""), "removed, not ignored");
+    }
+
+    #[test]
+    fn a_session_lasts_no_longer_than_its_longest() {
+        let sessions = sessions().with_longest(Duration::from_secs(60));
+        let session = opened(&sessions, &signed_in(&sessions)).unwrap();
+        let now = now().unwrap();
+        session.state().data.started = now - 30;
+        session.set("theme", &"dark");
+        session.renew();
+        let sealed = answered(&sessions, &session).unwrap();
+        let (data, _) = sessions.open(&sealed).unwrap().unwrap();
+        assert!(data.expires <= now + 31, "{}", data.expires - now);
+        let old = opened(&sessions, &sealed).unwrap();
+        old.state().data.started = now - 61;
+        let sealed = sessions.seal(&old.state().data).unwrap();
+        assert!(sessions.open(&sealed).unwrap().is_none());
+    }
+
+    // A replaced key resealed the session as if it had just been used.
+    #[test]
+    fn a_session_sealed_anew_for_its_key_lasts_no_longer() {
+        let before = sessions();
+        let session = opened(&before, &signed_in(&before)).unwrap();
+        session.state().data.expires -= 1000;
+        let sealed = before.seal(&session.state().data).unwrap();
+        let after = Sessions::new(&Secret::new([6; 32]), Duration::from_secs(3600))
+            .with_previous_keys(&[Secret::new([5; 32])]);
+        let opened = opened(&after, &sealed).unwrap();
+        let resealed = answered(&after, &opened).unwrap();
+        let expires = session.state().data.expires;
+        assert_eq!(after.open(&resealed).unwrap().unwrap().0.expires, expires);
+    }
+
+    struct Unwritable;
+
+    impl Serialize for Unwritable {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("no"))
+        }
+    }
+
+    // L9-F5 (sibling): the previous person stayed signed in.
+    #[test]
+    fn a_principal_that_does_not_serialize_signs_no_one_in() {
+        let session = seen(&[(PRINCIPAL_KEY, "Grace")]);
+        session.sign_in(&Unwritable);
+        assert_eq!(session.get::<String>(PRINCIPAL_KEY), None);
+    }
+
+    #[test]
+    fn a_printed_session_shows_no_value_and_no_id() {
+        let session = seen(&[("oauth", "the-verifier")]);
+        let info = SessionInfo {
+            id: "seen".into(),
+            issued: 1,
+            values: BTreeMap::from([("oauth".into(), "the-verifier".into())]),
+        };
+        for text in [format!("{session:?}"), format!("{info:?}")] {
+            assert!(text.contains("oauth"), "{text}");
+            assert!(!text.contains("the-verifier") && !text.contains("seen"), "{text}");
+        }
     }
 }

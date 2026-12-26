@@ -25,7 +25,7 @@ fn server(name: &str) -> (InProcess, Jobs) {
     let db = Db::memory(name, 2).unwrap();
     database(&db).unwrap();
     let jobs = Jobs::new(db.clone()).unwrap().register::<IndexNote>();
-    (InProcess(app(&db, &jobs, [4; 32]).into_service()), jobs)
+    (InProcess(app(&db, &jobs, [4; 32]).unwrap().into_service()), jobs)
 }
 
 async fn token(http: &InProcess, name: &str, password: &str) -> Result<String, ServerFnError> {
@@ -141,9 +141,12 @@ async fn the_browser_gets_the_same_view_as_a_page() {
 
 #[tokio::test]
 async fn the_published_api_contract_holds() {
-    let (http, _) = server("notes-contract");
-    let response = http.execute(HttpRequest::get(format!("{BASE}/openapi.json"))).await.unwrap();
-    let current: serde_json::Value = serde_json::from_slice(response.body_bytes()).unwrap();
+    let db = Db::memory("notes-contract", 2).unwrap();
+    database(&db).unwrap();
+    let jobs = Jobs::new(db.clone()).unwrap().register::<IndexNote>();
+    let app = app(&db, &jobs, [4; 32]).unwrap();
+    let current = app.openapi_document("Notes", "1.0.0");
+    let http = InProcess(app.into_service());
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/api/v1.json");
     if std::env::var("RUSTNATIVE_BLESS").is_ok_and(|value| value == "1") {
         std::fs::write(path, serde_json::to_string_pretty(&current).unwrap()).unwrap();
@@ -153,8 +156,105 @@ async fn the_published_api_contract_holds() {
     let breaks = breaking_changes(&published, &current);
     assert!(breaks.is_empty(), "this change breaks clients of v1: {breaks:#?}");
 
-    for path in ["/healthz", "/readyz", "/metrics", "/sitemap.xml"] {
+    for (path, status) in [
+        ("/healthz", 200),
+        ("/readyz", 200),
+        ("/sitemap.xml", 200),
+        // L9-F41: no operations token, so not served.
+        ("/metrics", 404),
+        ("/openapi.json", 404),
+    ] {
         let response = http.execute(HttpRequest::get(format!("{BASE}{path}"))).await.unwrap();
-        assert_eq!(response.status(), 200, "{path}");
+        assert_eq!(response.status(), status, "{path}");
     }
+}
+
+/// `path`, asked as a browser would: `headers`, and a JSON body.
+async fn posted(http: &InProcess, path: &str, headers: &[(&str, &str)]) -> u16 {
+    let request = headers
+        .iter()
+        .fold(http::Request::post(path), |request, (name, value)| request.header(*name, *value));
+    http.0.handle(request.body(Bytes::from_static(b"null")).unwrap(), None).await.status().as_u16()
+}
+
+// U47 re-review R11: it was made, with an admin surface of no tables.
+#[test]
+fn no_application_is_made_over_a_database_that_cannot_be_read() {
+    let db = Db::memory("notes-fails", 1).unwrap();
+    database(&db).unwrap();
+    let jobs = Jobs::new(db.clone()).unwrap().register::<IndexNote>();
+    // Every connection there may be is in use.
+    let held: Vec<_> = std::iter::from_fn(|| db.get().ok()).collect();
+    assert!(app(&db, &jobs, [4; 32]).is_err(), "an admin surface with no tables");
+    drop(held);
+
+    // There is a connection, and another one's open change of the schema
+    // keeps it from reading the tables.
+    let db = Db::memory("notes-locked", 2).unwrap();
+    database(&db).unwrap();
+    let jobs = Jobs::new(db.clone()).unwrap().register::<IndexNote>();
+    let writer = db.get().unwrap();
+    writer.execute_batch("BEGIN; CREATE TABLE held (x)").unwrap();
+    assert!(db.get().is_ok(), "there is a connection");
+    assert!(app(&db, &jobs, [4; 32]).is_err(), "an admin surface over tables no one read");
+    drop(writer);
+    assert!(app(&db, &jobs, [4; 32]).is_ok());
+}
+
+// Task 8.1 E4: every server function and component of this application is
+// listed here. One is added with its protection, or this fails.
+#[tokio::test]
+async fn every_server_function_asks_who_is_calling_and_for_the_forgery_token() {
+    let db = Db::memory("notes-functions", 2).unwrap();
+    database(&db).unwrap();
+    let jobs = Jobs::new(db.clone()).unwrap().register::<IndexNote>();
+    let app = app(&db, &jobs, [4; 32]).unwrap();
+    let mut functions: Vec<(String, &str)> = app
+        .routes()
+        .into_iter()
+        .filter(|route| ["/_fn/", "/_component/"].iter().any(|at| route.pattern.starts_with(at)))
+        .map(|route| (route.pattern, route.access))
+        .collect();
+    functions.sort();
+    let http = InProcess(app.into_service());
+
+    // Ada's session, as her browser holds it.
+    let token = "a-forgery-token-of-this-test";
+    let csrf = format!("__Host-csrf={token}");
+    let form = format!("name=ada&password=analytical+engine&_csrf={token}");
+    let request = http::Request::post("/sign-in").header("cookie", &csrf).body(Bytes::from(form));
+    let signed_in = http.0.handle(request.unwrap(), None).await;
+    let session = signed_in.headers().get_all("set-cookie").iter();
+    let session = session
+        .filter_map(|value| value.to_str().unwrap().split(';').next())
+        .find(|cookie| cookie.starts_with("__Host-session="))
+        .unwrap();
+    let browser = format!("{csrf}; {session}");
+
+    let json = ("content-type", "application/json");
+    let mut seen = Vec::new();
+    for (path, access) in &functions {
+        let nobody =
+            posted(&http, path, &[json, ("cookie", csrf.as_str()), ("x-csrf-token", token)]).await;
+        let forged = posted(&http, path, &[json, ("cookie", browser.as_str())]).await;
+        // What another site's page can send without asking first.
+        let plain =
+            posted(&http, path, &[("content-type", "text/plain"), ("cookie", browser.as_str())])
+                .await;
+        assert!(matches!(plain, 403 | 415), "{path}: {plain}");
+        assert_eq!(nobody == 401, *access != "public", "{path}: {nobody}");
+        seen.push((path.as_str(), nobody == 401, forged == 403));
+    }
+    assert_eq!(
+        seen,
+        [
+            // (path, needs someone signed in, needs the forgery token).
+            // These two are `csrf_exempt`: the one reads, the other makes a
+            // token from a password; neither changes anything.
+            ("/_component/note-summary", true, false),
+            ("/_fn/auth/sign-in", false, false),
+            ("/_fn/notes/create", true, true),
+            ("/_fn/notes/list", true, true),
+        ]
+    );
 }

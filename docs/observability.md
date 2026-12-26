@@ -48,9 +48,8 @@ it writes nothing, not even to standard output.
   - A span the tracer records is always marked as sampled, also under a
     caller's that is not.
   - A span whose request got no answer is a failure and says so: a panic, a
-    timeout, a cancelled request, or a refusal by a later middleware, a
-    gate or the CSRF check. So a signed-out visitor at a gated page counts
-    as an error for now. An answer with an error status from a server is a
+    timeout, a cancelled request. A refusal by a later middleware, a gate or
+    the CSRF check is an answer. One with a status of 500 or more is a
     failure on the server's span, not on the client's.
 - **Exporters.**
   - `StdoutExporter` and `FileExporter` write one JSON object per line.

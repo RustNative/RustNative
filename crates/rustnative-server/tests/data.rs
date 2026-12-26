@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use rustnative_server::RequestScope;
 use rustnative_server::db::migrate::{Migration, Migrations};
-use rustnative_server::db::policy::RowPolicies;
+use rustnative_server::db::policy::{Condition, RowPolicies};
 use rustnative_server::db::schema::{PossibleRename, Schema, diff, squash};
-use rustnative_server::db::{Db, DbError};
+use rustnative_server::db::{Db, DbError, Query, param};
 use rustnative_server::jobs::{Job, JobContext, Jobs, Schedule};
 use serde::{Deserialize, Serialize};
 
@@ -35,14 +35,14 @@ fn migrations() -> Migrations {
 
 fn database(name: &str) -> Db {
     let db = Db::memory(name, 2).unwrap();
-    migrations().apply(&mut db.get()).unwrap();
+    migrations().apply(&mut db.get().unwrap()).unwrap();
     db
 }
 
 #[test]
 fn migrations_apply_roll_back_and_dry_run() {
     let db = Db::memory("migrate", 1).unwrap();
-    let mut connection = db.get();
+    let mut connection = db.get().unwrap();
     let all = migrations();
     let pending: Vec<_> =
         all.pending(&connection).unwrap().into_iter().map(|m| m.name.clone()).collect();
@@ -60,7 +60,7 @@ fn migrations_apply_roll_back_and_dry_run() {
 #[test]
 fn rollback_to_a_name_not_applied_reverses_nothing() {
     let db = database("rollback-typo");
-    let mut connection = db.get();
+    let mut connection = db.get().unwrap();
     let all = migrations();
     assert!(all.rollback(&mut connection, Some("0001_user")).is_err(), "a typo is refused");
     assert_eq!(Migrations::applied(&connection).unwrap(), ["0001_users", "0002_notes"]);
@@ -78,7 +78,7 @@ fn rollback_to_a_name_not_applied_reverses_nothing() {
 #[test]
 fn a_rollback_that_fails_part_way_reverses_nothing() {
     let db = database("rollback-atomic");
-    let mut connection = db.get();
+    let mut connection = db.get().unwrap();
     let mut broken = migrations();
     broken.0[0].down = "DROP TABLE no_such_table;".into();
     assert!(broken.rollback(&mut connection, None).is_err());
@@ -124,7 +124,7 @@ fn the_next_migration_comes_from_the_model() {
         [tables.users]
         columns = [
           { name = "id", type = "INTEGER", primary_key = true },
-          { name = "display_name", type = "TEXT", not_null = true, default = "''" },
+          { name = "display_name", type = "TEXT", not_null = true },
           { name = "email", type = "TEXT" },
         ]
         [tables.tags]
@@ -132,7 +132,7 @@ fn the_next_migration_comes_from_the_model() {
         "#,
     )
     .unwrap();
-    let plan = diff(&current, &desired, &[]);
+    let plan = diff(&current, &desired, &[]).unwrap();
     assert_eq!(
         plan.possible_renames,
         [PossibleRename { table: "users".into(), from: "name".into(), to: "display_name".into() }],
@@ -140,7 +140,7 @@ fn the_next_migration_comes_from_the_model() {
     );
     assert!(plan.up.contains("CREATE TABLE tags") && plan.up.contains("DROP TABLE notes"));
 
-    let plan = diff(&current, &desired, &plan.possible_renames);
+    let plan = diff(&current, &desired, &plan.possible_renames).unwrap();
     assert!(plan.up.contains("RENAME COLUMN name TO display_name"), "{}", plan.up);
     assert!(!plan.up.contains("DROP COLUMN name"));
 
@@ -152,7 +152,7 @@ fn the_next_migration_comes_from_the_model() {
         down: plan.down.clone(),
     });
     let db = Db::memory("generated", 1).unwrap();
-    let mut connection = db.get();
+    let mut connection = db.get().unwrap();
     with_next.apply(&mut connection).unwrap();
     assert_eq!(
         Schema::of(&connection).unwrap().tables.keys().collect::<Vec<_>>(),
@@ -175,7 +175,7 @@ struct Reader {
 #[test]
 fn row_policies_hold_for_queries_and_single_rows() {
     let db = database("policies");
-    let connection = db.get();
+    let connection = db.get().unwrap();
     connection
         .execute_batch(
             "INSERT INTO notes (owner, title) VALUES (1, 'mine'), (2, 'theirs'), (1, 'also mine');",
@@ -183,9 +183,9 @@ fn row_policies_hold_for_queries_and_single_rows() {
         .unwrap();
     let policies = RowPolicies::<Reader>::new().table("notes", |reader| {
         if reader.admin {
-            ("1 = 1".into(), vec![])
+            Condition::everything()
         } else {
-            ("owner = ?".into(), vec![reader.id.into()])
+            Condition::raw_sql("owner = ?", [reader.id.into()])
         }
     });
     let titles = |reader: &Reader| {
@@ -270,7 +270,7 @@ async fn jobs_are_durable_idempotent_and_retried() {
     jobs.work_until_idle().await.unwrap();
     let flaky = jobs.inspect().unwrap().into_iter().find(|job| job.kind == "flaky").unwrap();
     assert_eq!((flaky.status.as_str(), flaky.attempts), ("queued", 1), "backing off");
-    db.get().execute("UPDATE _jobs SET run_at = 0 WHERE kind = 'flaky'", []).unwrap();
+    db.get().unwrap().execute("UPDATE _jobs SET run_at = 0 WHERE kind = 'flaky'", []).unwrap();
     jobs.work_until_idle().await.unwrap();
     let flaky = jobs.inspect().unwrap().into_iter().find(|job| job.kind == "flaky").unwrap();
     assert_eq!(flaky.status, "dead");
@@ -294,4 +294,475 @@ fn schedules_fire_on_their_minutes() {
     let nightly = Schedule::parse("30 2 * * *").unwrap();
     assert_eq!(nightly.next_after(at) % 86_400, 2 * 3600 + 30 * 60);
     assert!(Schedule::parse("61 * * * *").is_err());
+}
+
+/// A database file of this process's own, removed with its WAL when
+/// dropped.
+struct File(std::path::PathBuf);
+
+impl File {
+    fn new(name: &str) -> Self {
+        let file = Self(std::env::temp_dir().join(format!("rn-{name}-{}.db", std::process::id())));
+        file.remove();
+        file
+    }
+
+    fn open(&self, size: usize) -> Db {
+        Db::open(self.0.to_str().unwrap(), size).unwrap()
+    }
+
+    fn remove(&self) {
+        for suffix in ["", "-wal", "-shm"] {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort cleanup: the path may already be gone"
+            )]
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
+        }
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+/// `work`'s answer, or a failure when it has none within ten seconds: a
+/// deadlock, which no timer on the blocked thread could report. After a
+/// failure its thread stays blocked, until the test process ends.
+fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let value = work();
+        #[expect(clippy::let_underscore_must_use, reason = "the test may have given up waiting")]
+        let _ = done.send(value);
+    });
+    answer
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("it finished, without a deadlock")
+}
+
+// Review M8: a row was answered before the statement ended, and a deferred
+// constraint is checked at its end; the failure was never read.
+#[test]
+fn a_row_that_was_not_stored_is_not_answered() {
+    let db = Db::memory("returning", 1).unwrap();
+    let connection = db.get().unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE now (parent INTEGER REFERENCES parent);
+             CREATE TABLE later (parent INTEGER REFERENCES parent DEFERRABLE INITIALLY DEFERRED);",
+        )
+        .unwrap();
+    let read = |row: &rusqlite::Row<'_>| row.get::<_, i64>(0);
+    for sql in [
+        "INSERT INTO now VALUES (?1) RETURNING parent",
+        "INSERT INTO later VALUES (?1) RETURNING parent",
+    ] {
+        let answered = Query::new(sql, [param(&7)], read).fetch_optional(&connection);
+        assert!(answered.is_err(), "{sql} answered {answered:?}, and stored nothing");
+    }
+    connection.execute("INSERT INTO parent VALUES (7)", []).unwrap();
+    let stored = Query::new("INSERT INTO later VALUES (?1) RETURNING parent", [param(&7)], read);
+    assert_eq!(stored.fetch_optional(&connection).unwrap(), Some(7));
+}
+
+// Review M9: the next caller's writes went into the last one's transaction.
+#[test]
+fn a_connection_left_in_a_transaction_is_rolled_back() {
+    let file = File::new("left-open");
+    let db = file.open(1);
+    migrations().apply(&mut db.get().unwrap()).unwrap();
+    db.get()
+        .unwrap()
+        .execute_batch("BEGIN IMMEDIATE; INSERT INTO users (name) VALUES ('Ada');")
+        .unwrap();
+    let connection = db.get().unwrap();
+    assert!(connection.is_autocommit(), "the transaction was still open");
+    let users: i64 =
+        connection.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0)).unwrap();
+    assert_eq!(users, 0, "what was not committed is gone");
+}
+
+// Review M10: nothing bounded how many were opened.
+#[test]
+fn a_connection_past_the_most_there_may_be_is_an_error() {
+    let db = Db::memory("ceiling", 1).unwrap();
+    let held: Vec<_> = (0..200).map_while(|_| db.get().ok()).collect();
+    assert_eq!(held.len(), 65);
+    let refused = db.get().map(drop).unwrap_err().to_string();
+    assert!(refused.contains("65 database connections are in use"), "{refused}");
+    drop(held);
+    assert!(db.get().is_ok());
+}
+
+// Review M11: each connection of `:memory:` had an empty database.
+#[test]
+fn an_unnamed_memory_database_is_one_for_each_db() {
+    let db = Db::open(":memory:", 2).unwrap();
+    let (one, two) = (db.get().unwrap(), db.get().unwrap());
+    one.execute_batch("CREATE TABLE t (id INTEGER)").unwrap();
+    assert!(two.prepare("SELECT id FROM t").is_ok(), "the second connection has the table");
+    let other = Db::open(":memory:", 1).unwrap();
+    assert!(other.get().unwrap().prepare("SELECT id FROM t").is_err());
+    for path in ["", "file::memory:", "file:x?mode=memory"] {
+        let refused = Db::open(path, 1).unwrap_err().to_string();
+        assert!(refused.contains("Db::memory"), "{path:?}: {refused}");
+    }
+}
+
+// L9-F40: `get` waited for a connection the caller itself held.
+#[test]
+fn a_connection_is_had_while_the_only_pooled_one_is_held() {
+    let file = File::new("nested-get");
+    let db = file.open(1);
+    migrations().apply(&mut db.get().unwrap()).unwrap();
+    let seen = within(move || {
+        let mut held = db.get().unwrap();
+        let transaction = held.transaction().unwrap();
+        transaction.execute("INSERT INTO users (name) VALUES ('Ada')", []).unwrap();
+        let count = |db: &Db| -> i64 {
+            db.get().unwrap().query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0)).unwrap()
+        };
+        let inside = count(&db);
+        transaction.commit().unwrap();
+        (inside, count(&db))
+    });
+    assert_eq!(seen, (0, 1), "the second connection sees what was committed");
+}
+
+// L9-F40: `get` on an async worker parked the thread that had to run the
+// task holding the connection.
+#[test]
+fn getting_a_connection_never_blocks_the_async_worker() {
+    let file = File::new("async-get");
+    let db = file.open(1);
+    within(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async move {
+            let holder = tokio::spawn({
+                let db = db.clone();
+                async move {
+                    let held = db.get().unwrap();
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    held.query_row("SELECT 1", [], |row| row.get::<_, i64>(0)).unwrap()
+                }
+            });
+            tokio::task::yield_now().await;
+            let one = |db: &Db| {
+                db.get().unwrap().query_row("SELECT 1", [], |row| row.get::<_, i64>(0)).unwrap()
+            };
+            assert_eq!(one(&db), 1);
+            // Nor do the pool's own threads wait for each other.
+            let inner = db.clone();
+            assert_eq!(db.run(move |_| Ok(one(&inner))).await.unwrap(), 1);
+            assert_eq!(holder.await.unwrap(), 1);
+        });
+    });
+}
+
+// Task 8.3 E6, L9-F13: every connection, those past the pool's size too.
+#[test]
+fn every_connection_is_in_wal_mode_and_waits_for_a_writer() {
+    let file = File::new("pragmas");
+    let db = file.open(1);
+    let (pooled, extra) = (db.get().unwrap(), db.get().unwrap());
+    for connection in [&pooled, &extra] {
+        let pragma = |name: &str| {
+            connection
+                .query_row(&format!("PRAGMA {name}"), [], |row| {
+                    row.get::<_, rusqlite::types::Value>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(pragma("journal_mode"), "wal".to_owned().into());
+        assert_eq!(pragma("busy_timeout"), 5000.into());
+        assert_eq!(pragma("foreign_keys"), 1.into());
+    }
+}
+
+struct Unwritable;
+
+impl rusqlite::ToSql for Unwritable {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Err(rusqlite::Error::ToSqlConversionFailure("no such value".into()))
+    }
+}
+
+// L9-F40: a value SQLite cannot hold was written as NULL.
+#[test]
+fn a_parameter_that_does_not_convert_is_an_error_not_null() {
+    let db = Db::memory("params", 1).unwrap();
+    let read = |row: &rusqlite::Row<'_>| row.get::<_, Option<String>>(0);
+    let connection = db.get().unwrap();
+    let good = Query::new("SELECT ?1", [param("text")], read);
+    assert_eq!(good.fetch_optional(&connection).unwrap(), Some(Some("text".to_owned())));
+    let bad = Query::new("SELECT ?1", [param(&Unwritable)], read);
+    for refused in [
+        bad.fetch_optional(&connection).map(|_| ()),
+        bad.fetch_all(&connection).map(|_| ()),
+        bad.execute(&connection).map(|_| ()),
+    ] {
+        let error = refused.unwrap_err();
+        assert!(
+            matches!(&error, DbError::Refused(text) if text.contains("no such value")),
+            "{error}"
+        );
+    }
+}
+
+// L9-F40: every row was read, and kept, to return one.
+#[test]
+fn fetching_one_row_reads_one_row() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static READS: AtomicU32 = AtomicU32::new(0);
+
+    let db = Db::memory("one-row", 1).unwrap();
+    let query = Query::new("SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3", [], |row| {
+        READS.fetch_add(1, Ordering::SeqCst);
+        row.get::<_, i64>(0)
+    });
+    assert_eq!(query.fetch_optional(&db.get().unwrap()).unwrap(), Some(1));
+    assert_eq!(READS.load(Ordering::SeqCst), 1);
+}
+
+// L9-F24: an applied migration that was edited was skipped in silence.
+#[test]
+fn an_edited_applied_migration_is_refused() {
+    let db = database("edited");
+    let mut connection = db.get().unwrap();
+    let mut edited = migrations();
+    edited.0[1].up = "CREATE TABLE notes (id INTEGER PRIMARY KEY);".into();
+    edited.0.push(Migration {
+        name: "0003_tags".into(),
+        up: "CREATE TABLE tags (id INTEGER PRIMARY KEY);".into(),
+        down: "DROP TABLE tags;".into(),
+    });
+    let refused = edited.apply(&mut connection).unwrap_err().to_string();
+    assert!(refused.contains("0002_notes"), "{refused}");
+    assert!(edited.pending(&connection).is_err(), "the dry run says so too");
+    assert_eq!(Migrations::applied(&connection).unwrap().len(), 2, "nothing was applied");
+    // The line ends of a checkout are not an edit.
+    let mut windows = migrations();
+    windows.0[0].up = "CREATE TABLE a (\n  id INTEGER\n);".into();
+    let other = Db::memory("line-ends", 1).unwrap();
+    windows.apply(&mut other.get().unwrap()).unwrap();
+    windows.0[0].up = windows.0[0].up.replace('\n', "\r\n");
+    assert_eq!(windows.apply(&mut other.get().unwrap()).unwrap(), [""; 0]);
+}
+
+// L9-F24: a squash keeps a database that applied what it replaces current.
+#[test]
+fn a_squash_in_place_of_the_first_migration_is_not_an_edit() {
+    let db = database("squash-in-place");
+    let squashed = Migrations(vec![squash(&migrations(), "0001_users").unwrap()]);
+    assert_eq!(squashed.apply(&mut db.get().unwrap()).unwrap(), [""; 0]);
+    let fresh = Db::memory("squash-fresh", 1).unwrap();
+    assert_eq!(squashed.apply(&mut fresh.get().unwrap()).unwrap(), ["0001_users"]);
+    assert_eq!(Schema::of(&fresh.get().unwrap()).unwrap(), Schema::of(&db.get().unwrap()).unwrap());
+    // Squashed again, it still stands for the first text.
+    let again = Migrations(vec![squash(&squashed, "0001_users").unwrap()]);
+    assert_eq!(again.apply(&mut db.get().unwrap()).unwrap(), [""; 0]);
+    assert_eq!(again.apply(&mut fresh.get().unwrap()).unwrap(), [""; 0]);
+}
+
+/// Every object of a database but the record of migrations, as SQLite
+/// describes it.
+fn described(connection: &rusqlite::Connection) -> Vec<(String, String, Option<String>)> {
+    let mut statement = connection
+        .prepare(
+            "SELECT type, name, sql FROM sqlite_schema \
+             WHERE tbl_name NOT IN ('_migrations', 'sqlite_sequence') ORDER BY type, name",
+        )
+        .unwrap();
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+fn history(steps: &[&str]) -> Migrations {
+    let made = steps.iter().enumerate().map(|(index, up)| Migration {
+        name: format!("{:04}", index + 1),
+        up: (*up).to_owned(),
+        down: String::new(),
+    });
+    Migrations(made.collect())
+}
+
+// L9-F24 (review H2): a squash kept columns only, and marked the databases
+// that had the rest as having applied it.
+#[test]
+fn a_squash_keeps_the_whole_schema() {
+    let long = history(&[
+        "CREATE TABLE teams (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);",
+        "CREATE TABLE members (
+             team INTEGER NOT NULL REFERENCES teams ON DELETE CASCADE,
+             person TEXT NOT NULL CHECK (person <> ''),
+             PRIMARY KEY (person, team));
+         CREATE INDEX members_by_team ON members (team) WHERE person <> 'root';",
+        "CREATE VIEW crowded AS SELECT team FROM members GROUP BY team HAVING COUNT(*) > 9;
+         CREATE TRIGGER named AFTER INSERT ON teams BEGIN
+             UPDATE teams SET name = trim(name) WHERE id = NEW.id; END;",
+        "ALTER TABLE members ADD COLUMN role TEXT DEFAULT 'reader';
+         ALTER TABLE teams RENAME TO groups;",
+    ]);
+    let old = Db::memory("squash-long", 1).unwrap();
+    long.apply(&mut old.get().unwrap()).unwrap();
+    let short = Migrations(vec![squash(&long, "0004").unwrap()]);
+    let new = Db::memory("squash-short", 1).unwrap();
+    let mut new = new.get().unwrap();
+    short.apply(&mut new).unwrap();
+    assert_eq!(described(&new), described(&old.get().unwrap()));
+    assert_eq!(described(&new).len(), 7, "{:?}", described(&new));
+
+    new.execute_batch("INSERT INTO groups (name) VALUES (' a '); INSERT INTO members VALUES (1, 'ada', 'reader');")
+        .unwrap();
+    for (refused, why) in [
+        ("INSERT INTO groups (name) VALUES ('a')", "UNIQUE"),
+        ("INSERT INTO members VALUES (9, 'ada', 'reader')", "FOREIGN KEY"),
+        ("INSERT INTO members VALUES (1, '', 'reader')", "CHECK"),
+    ] {
+        let error = new.execute(refused, []).unwrap_err().to_string();
+        assert!(error.contains(why), "{refused}: {error}");
+    }
+    short.rollback(&mut new, None).unwrap();
+    assert_eq!(described(&new), []);
+}
+
+#[test]
+fn a_squash_that_would_lose_something_is_refused_by_name() {
+    let table = "CREATE TABLE roles (name TEXT);";
+    for (then, named) in [
+        ("INSERT INTO roles VALUES ('admin');", "leave rows in roles"),
+        ("PRAGMA user_version = 7;", "user_version"),
+        // Re-review R8: ids given once were given again.
+        (
+            "CREATE TABLE bills (id INTEGER PRIMARY KEY AUTOINCREMENT);
+             INSERT INTO bills DEFAULT VALUES; DELETE FROM bills;",
+            "the AUTOINCREMENT counter of bills",
+        ),
+    ] {
+        let refused = squash(&history(&[table, then]), "0002").unwrap_err().to_string();
+        assert!(
+            refused.starts_with("nothing was squashed") && refused.contains(named),
+            "{refused}"
+        );
+    }
+    let emptied = history(&[table, "INSERT INTO roles VALUES ('x'); DELETE FROM roles;"]);
+    assert!(squash(&emptied, "0002").is_ok());
+    let unmoved = history(&["CREATE TABLE bills (id INTEGER PRIMARY KEY AUTOINCREMENT);"]);
+    assert!(squash(&unmoved, "0002").is_ok(), "a counter that has not moved is made again");
+}
+
+#[test]
+fn two_starting_at_once_apply_each_migration_once() {
+    let file = File::new("apply-race");
+    drop(file.open(1));
+    let path = file.0.to_str().unwrap().to_owned();
+    let start = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let runs: Vec<_> = (0..4)
+        .map(|_| {
+            let (path, start) = (path.clone(), start.clone());
+            std::thread::spawn(move || {
+                let db = Db::open(&path, 1).unwrap();
+                start.wait();
+                migrations().apply(&mut db.get().unwrap()).unwrap().len()
+            })
+        })
+        .collect();
+    let applied: usize = runs.into_iter().map(|run| run.join().unwrap()).sum();
+    assert_eq!(applied, 2);
+}
+
+// L9-F24: two `PRIMARY KEY` columns were written as two keys, which SQLite
+// refuses; and a changed column was left out of the plan in silence.
+#[test]
+fn a_composite_key_is_one_key_and_a_changed_column_is_refused() {
+    let model =
+        |columns: &str| Schema::parse(&format!("[tables.t]\ncolumns = [{columns}]")).unwrap();
+    let two = model(
+        r#"{ name = "a", type = "INTEGER", primary_key = true }, { name = "b", type = "TEXT", primary_key = true, not_null = true }"#,
+    );
+    let plan = diff(&Schema::default(), &two, &[]).unwrap();
+    let connection = rusqlite::Connection::open_in_memory().unwrap();
+    connection.execute_batch(&plan.up).unwrap();
+    assert_eq!(Schema::of(&connection).unwrap(), two);
+
+    // Review H2: the key's own order was read as a yes or no.
+    let mut turned = two.clone();
+    turned.tables.get_mut("t").unwrap().key_order = vec!["b".into(), "a".into()];
+    let plan = diff(&Schema::default(), &turned, &[]).unwrap();
+    assert!(plan.up.contains("PRIMARY KEY (b, a)"), "{}", plan.up);
+    connection.execute_batch(&format!("DROP TABLE t; {}", plan.up)).unwrap();
+    assert_eq!(Schema::of(&connection).unwrap(), turned);
+    let refused = diff(&two, &turned, &[]).unwrap_err();
+    assert_eq!(refused.changes, ["t: primary_key (a, b) → (b, a)"]);
+    let wrong = "[tables.t]\nkey_order = [\"b\"]\ncolumns = [{ name = \"a\", type = \"TEXT\", primary_key = true }]";
+    assert!(Schema::parse(wrong).unwrap_err().to_string().contains("tables.t: key_order"));
+
+    let was = model(
+        r#"{ name = "id", type = "INTEGER", primary_key = true }, { name = "n", type = "TEXT" }"#,
+    );
+    for (now, says) in [
+        (r#"{ name = "n", type = "INTEGER" }"#, "t.n: type TEXT → INTEGER"),
+        (r#"{ name = "n", type = "TEXT", not_null = true }"#, "t.n: not_null false → true"),
+        (r#"{ name = "n", type = "TEXT", default = "''" }"#, "t.n: default none → ''"),
+        (r#"{ name = "n", type = "TEXT", primary_key = true }"#, "t.n: primary_key false → true"),
+    ] {
+        // An addition beside the change is not written either.
+        let now = model(&format!(
+            r#"{{ name = "id", type = "INTEGER", primary_key = true }}, {now}, {{ name = "added", type = "TEXT" }}"#
+        ));
+        let refused = diff(&was, &now, &[]).unwrap_err();
+        assert_eq!(refused.changes, [says]);
+        let text = refused.to_string();
+        assert!(text.contains("by hand") && text.contains("nothing was written"), "{text}");
+    }
+}
+
+// L9-F13: names went into SQL as text.
+#[test]
+fn a_name_is_never_read_as_sql() {
+    let hostile = "x); DROP TABLE kept; --";
+    let model = format!(
+        "[tables.order]\ncolumns = [{{ name = \"group\", type = \"TEXT\" }}]\n\
+         [tables.\"{hostile}\"]\ncolumns = [{{ name = \"it's a \\\"name\\\"\", type = \"TEXT\" }}]\n\
+         [tables.kept]\ncolumns = [{{ name = \"id\", type = \"INTEGER\" }}]"
+    );
+    let model = Schema::parse(&model).unwrap();
+    let plan = diff(&Schema::default(), &model, &[]).unwrap();
+    let connection = rusqlite::Connection::open_in_memory().unwrap();
+    connection.execute_batch(&plan.up).unwrap();
+    assert_eq!(Schema::of(&connection).unwrap(), model);
+    connection.execute_batch(&plan.down).unwrap();
+    assert_eq!(Schema::of(&connection).unwrap(), Schema::default());
+}
+
+// L9-F17: the columns were SQL, so they could read past the policy.
+#[test]
+fn a_policy_s_columns_are_names_not_sql() {
+    let db = database("policy-columns");
+    let connection = db.get().unwrap();
+    connection
+        .execute_batch("INSERT INTO notes (owner, title) VALUES (1, 'mine'), (2, 'theirs');")
+        .unwrap();
+    let policies = RowPolicies::<i64>::new()
+        .table("notes", |id| Condition::raw_sql("owner = ?", [(*id).into()]));
+    for column in [
+        "(SELECT group_concat(title) FROM notes)",
+        "title FROM notes --",
+        "title FROM notes UNION SELECT title",
+        "no_such_column",
+    ] {
+        assert!(policies.visible(&connection, &1, "notes", column).is_err(), "{column}");
+    }
+    let (sql, params) = policies.select(&1, "notes", &["title", "owner"]).unwrap();
+    let mut statement = connection.prepare(&sql).unwrap();
+    let rows: Vec<String> = statement
+        .query_map(rusqlite::params_from_iter(params), |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(rows, ["mine"]);
 }

@@ -53,7 +53,9 @@ behave identically.
   404 for the module. The equivalence test caught this.
 - Sessions are sealed in a cookie with one key (`NOTES_SECRET_KEY` in the
   example). Any instance of any shape reads them; nothing is kept in an
-  instance.
+  instance. A release build without the key does not start; a debug build
+  makes one for the run, which in these shapes is one instance or one
+  request, so set the key to sign in.
 - Configuration and secrets come from the environment per invocation. In the
   edge shape the host sets them (`serve wagi --env NAME=VALUE`).
 - **Images** that pages register while rendering (`ImageStore`) have the

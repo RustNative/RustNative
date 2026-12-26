@@ -3602,11 +3602,11 @@ function serviceWorker() {
   // A call queued for an earlier build never runs: the worker tells the
   // open pages once (`rn:stale-calls`, its address and body in `detail`),
   // or, with none open, this page when it starts and asks for the queue
-  // (below), so the page may tell the person.
+  // (below), so the page may tell the person. So too for a call that may or
+  // may not have taken effect (`rn:unknown-calls`).
   navigator.serviceWorker.addEventListener("message", (event) => {
-    if (event.data && event.data.type === "rn:stale-calls") {
-      document.dispatchEvent(new CustomEvent("rn:stale-calls", { detail: { url: event.data.url, body: event.data.body } }));
-    }
+    const { type, url, body } = event.data ?? {};
+    if (type === "rn:stale-calls" || type === "rn:unknown-calls") document.dispatchEvent(new CustomEvent(type, { detail: { url, body } }));
   });
   const replay = () => { if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage("rn:replay"); };
   window.addEventListener("online", replay);

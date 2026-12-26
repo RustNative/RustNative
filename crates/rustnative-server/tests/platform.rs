@@ -61,6 +61,203 @@ impl ServerFn for Sum {
     type Output = i64;
 }
 
+/// A document with one operation, `POST /notes`.
+fn one_operation(request: &serde_json::Value, answer: &serde_json::Value) -> serde_json::Value {
+    let content = |schema: &serde_json::Value| serde_json::json!({ "application/json": { "schema": schema } });
+    serde_json::json!({ "paths": { "/notes": { "post": {
+        "operationId": "notes.create",
+        "requestBody": { "content": content(request) },
+        "responses": { "200": { "content": content(answer) } },
+    } } } })
+}
+
+// L9-F25: only the top level of the answer was compared.
+#[test]
+fn a_break_inside_a_nested_type_is_found() {
+    let text = serde_json::json!({ "type": "string" });
+    let number = serde_json::json!({ "type": "integer" });
+    let wrap = |inner: &serde_json::Value, required: &[&str]| {
+        serde_json::json!({ "type": "object", "title": "Outer", "required": ["a"], "properties": {
+            "a": { "type": "array", "items": {
+                "type": "object", "title": "Inner", "required": required, "properties": { "b": inner },
+            } },
+        } })
+    };
+    let old = wrap(&text, &["b"]);
+    let document = one_operation(&old, &old);
+    assert_eq!(breaking_changes(&document, &document), [] as [&str; 0]);
+    // Another type breaks both ways round.
+    for changed in
+        [one_operation(&wrap(&number, &["b"]), &old), one_operation(&old, &wrap(&number, &["b"]))]
+    {
+        let breaks = breaking_changes(&document, &changed);
+        assert!(breaks.len() == 1 && breaks[0].contains("changed type"), "{breaks:?}");
+    }
+    // Asking for less, or answering with more, breaks no one; the other way
+    // round does.
+    let loose = wrap(&text, &[]);
+    assert_eq!(breaking_changes(&document, &one_operation(&loose, &old)), [] as [&str; 0]);
+    assert_eq!(
+        breaking_changes(&one_operation(&loose, &loose), &one_operation(&loose, &old)),
+        [] as [&str; 0]
+    );
+    assert_eq!(breaking_changes(&document, &one_operation(&old, &loose)).len(), 1);
+    assert_eq!(breaking_changes(&one_operation(&loose, &old), &document).len(), 1);
+}
+
+// L9-F25 (review M19): each keyword the framework or an application writes,
+// a schema that says less with it and one that says more. Asking for less is
+// a break, and so is answering with more.
+#[test]
+fn every_keyword_is_compared() {
+    use serde_json::json;
+
+    let string = || json!({ "type": "string" });
+    let any = || json!({});
+    let rows = [
+        ("type", json!({ "type": "number" }), json!({ "type": "integer" })),
+        ("type", any(), string()),
+        ("type list", json!({ "type": ["string", "null"] }), string()),
+        ("anyOf", json!({ "anyOf": [string(), { "type": "null" }] }), string()),
+        ("oneOf", json!({ "oneOf": [string(), { "type": "null" }] }), string()),
+        (
+            "beside anyOf",
+            json!({ "anyOf": [string()] }),
+            json!({ "anyOf": [string()], "enum": ["a"] }),
+        ),
+        (
+            "enum",
+            json!({ "type": "string", "enum": ["a", "b"] }),
+            json!({ "type": "string", "enum": ["a"] }),
+        ),
+        ("enum", string(), json!({ "type": "string", "enum": ["a"] })),
+        ("const", json!({ "enum": ["a", "b"] }), json!({ "const": "a" })),
+        (
+            "items",
+            json!({ "type": "array", "items": any() }),
+            json!({ "type": "array", "items": string() }),
+        ),
+        (
+            "prefixItems",
+            json!({ "type": "array", "prefixItems": [any(), any()] }),
+            json!({ "type": "array", "prefixItems": [any(), string()] }),
+        ),
+        (
+            "properties",
+            json!({ "type": "object", "properties": { "a": any() } }),
+            json!({ "type": "object", "properties": { "a": string() } }),
+        ),
+        (
+            "required",
+            json!({ "type": "object", "properties": { "a": string() } }),
+            json!({ "type": "object", "properties": { "a": string() }, "required": ["a"] }),
+        ),
+        (
+            "additionalProperties",
+            json!({ "type": "object", "additionalProperties": { "type": "number" } }),
+            json!({ "type": "object", "additionalProperties": { "type": "integer" } }),
+        ),
+    ];
+    for (keyword, loose, strict) in &rows {
+        let change = |old: &serde_json::Value, new: &serde_json::Value| {
+            let asked =
+                breaking_changes(&one_operation(old, &string()), &one_operation(new, &string()));
+            let told =
+                breaking_changes(&one_operation(&string(), old), &one_operation(&string(), new));
+            (asked.len(), told.len())
+        };
+        assert_eq!(change(loose, loose), (0, 0), "{keyword}");
+        assert_eq!(change(strict, strict), (0, 0), "{keyword}");
+        assert_eq!(change(loose, strict), (1, 0), "{keyword} says more");
+        assert_eq!(change(strict, loose), (0, 1), "{keyword} says less");
+    }
+    // One that is not understood is a break whichever way it goes, and what
+    // only describes is none.
+    let long = json!({ "type": "string", "minLength": 3 });
+    let named = json!({ "type": "string", "title": "Name", "description": "A name" });
+    for (one, two, breaks) in
+        [(string(), long.clone(), 2), (long, string(), 2), (string(), named, 0)]
+    {
+        let found = breaking_changes(&one_operation(&one, &one), &one_operation(&two, &two));
+        assert_eq!(found.len(), breaks, "{found:?}");
+    }
+    // A request that refuses unknown fields refuses one it had.
+    let had =
+        json!({ "type": "object", "properties": { "a": string() }, "additionalProperties": false });
+    let none = json!({ "type": "object", "properties": {}, "additionalProperties": false });
+    let found = breaking_changes(&one_operation(&had, &any()), &one_operation(&none, &any()));
+    assert_eq!(found, ["POST /notes: request field `a` was removed"]);
+}
+
+// L9-F25 (review M19)
+#[test]
+fn an_operation_that_now_asks_who_calls_is_a_break() {
+    let text = serde_json::json!({ "type": "string" });
+    let with = |access: &str| {
+        let mut document = one_operation(&text, &text);
+        document["paths"]["/notes"]["post"]["x-access"] = access.into();
+        document
+    };
+    let found = breaking_changes(&with("public"), &with("signed in"));
+    assert!(found.len() == 1 && found[0].contains("who may call it"), "{found:?}");
+    assert_eq!(breaking_changes(&with("signed in"), &with("public")), [] as [&str; 0]);
+}
+
+// Review L8: a file that does not compile, or whose `Record` was the
+// application's.
+#[test]
+fn a_generated_client_takes_no_name_that_means_something_else() {
+    let titled = |title: &str| serde_json::json!({ "type": "object", "title": title, "properties": { "a": { "type": "string" } } });
+    let mut document = one_operation(&titled("Record"), &titled("Promise"));
+    let post = document["paths"]["/notes"]["post"].clone();
+    for (path, id) in [("/a", "a-b"), ("/b", "a_b"), ("/c", "delete"), ("/d", "2fa")] {
+        document["paths"][path]["post"] = post.clone();
+        document["paths"][path]["post"]["operationId"] = id.into();
+    }
+    let client = typescript_client(&document);
+    for expected in [
+        "export interface _Record {",
+        "export interface _Promise {",
+        "input: _Record, headers: Record<string, string>",
+        "Promise<_Promise>",
+        "function a_b(",
+        "function a_b2(",
+        "function _delete(",
+        "function _2fa(",
+        // U47 re-review 2, S1: an answer without a JSON body threw a parse
+        // error, and none said what the headers do.
+        "response.json().catch(() => null)",
+        "{ response })",
+    ] {
+        assert!(client.contains(expected), "{expected}: {client}");
+    }
+}
+
+// L9-F25: two shapes of one title were one TypeScript interface, and an
+// operation id with an empty or a non-ASCII part panicked.
+#[test]
+fn a_generated_client_keeps_two_shapes_of_one_title_apart() {
+    let shape = |field: &str| {
+        serde_json::json!({ "type": "object", "title": "Note", "required": [field], "properties": {
+            field: { "type": "string" },
+        } })
+    };
+    let mut document = one_operation(&shape("title"), &shape("content-type"));
+    let client = typescript_client(&document);
+    assert!(client.contains("export interface Note {\n  title: string;\n}"), "{client}");
+    assert!(
+        client.contains("export interface Note2 {\n  \"content-type\": string;\n}"),
+        "{client}"
+    );
+    assert!(client.contains("input: Note, ") && client.contains("Promise<Note2>"), "{client}");
+    let same = typescript_client(&one_operation(&shape("title"), &shape("title")));
+    assert_eq!(same.matches("export interface").count(), 1, "{same}");
+    for id in ["notes.", "..", "notes.\u{e9}crire"] {
+        document["paths"]["/notes"]["post"]["operationId"] = id.into();
+        assert!(typescript_client(&document).contains("export async function"), "{id}");
+    }
+}
+
 struct Greeting;
 impl ServerComponentDef for Greeting {
     const NAME: &'static str = "greeting";
@@ -70,6 +267,7 @@ impl ServerComponentDef for Greeting {
 fn app() -> ServerApp {
     ServerApp::new()
         .openapi("Math", "1.0.0")
+        .serve_operations_publicly()
         .function::<Sum>(
             server_fn::<Sum, _, _>(|add: Add| async move {
                 if add.b == 0 && add.a == 0 {
@@ -173,7 +371,7 @@ fn client_names_survive_non_ascii_and_empty_id_segments() {
     }});
     let client = typescript_client(&document);
     assert!(client.contains("export async function notesÉlan("), "{client}");
-    assert!(client.contains("export async function notes€uro("), "{client}");
+    assert!(client.contains("export async function notes_uro("), "{client}");
 }
 
 #[test]
@@ -285,15 +483,350 @@ impl Policy<Staff> for Admins {
     }
 }
 
+/// An admin surface over `model` at `/app/admin`, and a way to ask it, as
+/// an administrator.
+struct Desk {
+    db: Db,
+    service: rustnative_server::AppService,
+    signer: TokenSigner,
+}
+
+impl Desk {
+    fn new(name: &str, model: &str) -> Self {
+        let db = Db::memory(name, 1).unwrap();
+        db.get().unwrap().execute_batch(model).unwrap();
+        let schema = Schema::of(&db.get().unwrap()).unwrap();
+        let admin = Admin::new(db.clone(), schema);
+        Self::serving(db, admin)
+    }
+
+    fn serving(db: Db, admin: Admin) -> Self {
+        let signer = TokenSigner::new(Secret::new([1; 32]));
+        let service = ServerApp::new()
+            .prefix("/app")
+            .before(Authentication::<Staff>::sessions().tokens(signer.clone()).middleware())
+            .admin::<Staff, Admins>(admin)
+            .into_service();
+        Self { db, service, signer }
+    }
+
+    async fn ask(&self, method: &str, path: &str, body: &str) -> (StatusCode, String, String) {
+        let who = serde_json::to_string(&Staff { admin: true }).unwrap();
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("/app/admin/{path}"))
+            .header(
+                "authorization",
+                format!("Bearer {}", self.signer.issue(who, Duration::from_secs(60))),
+            )
+            .body(Bytes::from(body.to_owned()))
+            .unwrap();
+        let response = self.service.handle(request, None).await;
+        let location = response.headers().get("location");
+        let location = location.map_or_else(String::new, |at| at.to_str().unwrap().to_owned());
+        (response.status(), location, String::from_utf8(response.body().to_vec()).unwrap())
+    }
+
+    /// (action, table, row, columns) of each record, and that each names
+    /// who and when.
+    fn audit(&self) -> Vec<(String, String, String, String)> {
+        let connection = self.db.get().unwrap();
+        let mut statement = connection
+            .prepare("SELECT action, table_name, row_id, columns, principal, at FROM _admin_audit ORDER BY id")
+            .unwrap();
+        let rows = statement.query_map([], |row| {
+            assert_eq!(row.get::<_, String>(4)?, r#"{"admin":true}"#);
+            assert!(row.get::<_, i64>(5)? > 1_600_000_000);
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        });
+        rows.unwrap().map(Result::unwrap).collect()
+    }
+}
+
+fn record(action: &str, table: &str, row: &str, columns: &str) -> (String, String, String, String) {
+    (action.to_owned(), table.to_owned(), row.to_owned(), columns.to_owned())
+}
+
+// L9-F41: links and redirects left the prefix; there was no record of who
+// changed what.
+#[tokio::test]
+async fn the_admin_surface_follows_its_prefix_and_records_each_change() {
+    let desk = Desk::new(
+        "admin-prefix",
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL UNIQUE, secret TEXT);",
+    );
+    let (status, location, _) = desk.ask("POST", "notes/new", "title=one&secret=hunter2").await;
+    assert_eq!((status, location.as_str()), (StatusCode::SEE_OTHER, "/app/admin/notes"));
+    let (_, _, list) = desk.ask("GET", "notes", "").await;
+    assert!(list.contains("href=\"/app/admin/notes/1\""), "{list}");
+    assert!(list.contains("href=\"/app/admin/notes/new\""), "{list}");
+    assert!(!list.contains("\"/admin"), "{list}");
+    desk.ask("POST", "notes/1", "title=two").await;
+
+    // What is refused, or changes nothing, leaves no record.
+    desk.ask("POST", "notes/new", "title=other").await;
+    let (status, _, page) = desk.ask("POST", "notes/new", "title=other").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!page.contains("UNIQUE") && !page.contains("notes.title"), "SQLite's text: {page}");
+    for (method, path) in [("POST", "notes/99"), ("POST", "notes/99/delete"), ("GET", "notes/99")] {
+        let (status, ..) = desk.ask(method, path, "title=x").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    desk.ask("POST", "notes/1/delete", "").await;
+    assert_eq!(
+        desk.audit(),
+        [
+            record("create", "notes", "1", "title, secret"),
+            record("update", "notes", "1", "title"),
+            record("create", "notes", "2", "title"),
+            record("delete", "notes", "1", ""),
+        ]
+    );
+    // The framework's own tables, the record among them, are not served.
+    let schema = Schema::of(&desk.db.get().unwrap()).unwrap();
+    assert!(schema.tables.contains_key("_admin_audit"));
+    let desk = Desk::new(
+        "admin-hidden",
+        "CREATE TABLE _admin_audit (id INTEGER PRIMARY KEY, at INTEGER);",
+    );
+    assert_eq!(desk.ask("GET", "_admin_audit", "").await.0, StatusCode::NOT_FOUND);
+}
+
+// L9-F41: rows past the first 200 could not be reached.
+#[tokio::test]
+async fn the_admin_surface_pages_through_a_long_table() {
+    let desk = Desk::new(
+        "admin-pages",
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 401)
+         INSERT INTO notes SELECT i, 'note ' || i || '.' FROM n;",
+    );
+    let next = |number: u32| format!("href=\"/app/admin/notes?page={number}\"");
+    let (_, _, first) = desk.ask("GET", "notes", "").await;
+    assert!(first.contains("note 200.") && !first.contains("note 201."), "{first}");
+    assert!(first.contains(&next(1)) && !first.contains("Previous"), "{first}");
+    let (_, _, second) = desk.ask("GET", "notes?page=1", "").await;
+    assert!(second.contains("note 201.") && second.contains("note 400."), "{second}");
+    assert!(second.contains(&next(0)) && second.contains(&next(2)), "{second}");
+    let (_, _, last) = desk.ask("GET", "notes?page=2", "").await;
+    assert!(last.contains("note 401.") && !last.contains("Next"), "{last}");
+    assert_eq!(desk.ask("GET", "notes?page=4294967295", "").await.0, StatusCode::OK);
+    assert_eq!(desk.ask("GET", "notes?page=-1", "").await.0, StatusCode::BAD_REQUEST);
+}
+
+// L9-F41 (sibling): one column of a composite key names many rows, so an
+// edit or a deletion of one changed them all.
+#[tokio::test]
+async fn a_row_with_a_composite_key_is_changed_alone() {
+    let desk = Desk::new(
+        "admin-composite",
+        "CREATE TABLE grants (user INTEGER, role TEXT, note TEXT, PRIMARY KEY (user, role));
+         INSERT INTO grants VALUES (1, 'reader', 'a'), (1, 'writer', 'b');",
+    );
+    assert_eq!(desk.ask("POST", "grants/2", "note=changed").await.0, StatusCode::SEE_OTHER);
+    desk.ask("POST", "grants/1/delete", "").await;
+    let left: Vec<(String, String)> = {
+        let connection = desk.db.get().unwrap();
+        let mut statement = connection.prepare("SELECT role, note FROM grants").unwrap();
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(left, [("writer".to_owned(), "changed".to_owned())]);
+}
+
+// Review M12: a form sent back what it showed in place of a value, and that
+// was stored.
+#[tokio::test]
+async fn saving_a_form_writes_only_what_was_changed_in_it() {
+    let desk = Desk::new(
+        "admin-unchanged",
+        "CREATE TABLE files (id INTEGER PRIMARY KEY, name TEXT, note TEXT, data BLOB, odd);
+         INSERT INTO files VALUES (1, 'a', 'two' || char(10) || 'lines', x'00ff10', x'01');",
+    );
+    let (_, _, form) = desk.ask("GET", "files/1", "").await;
+    assert!(form.contains("(3 bytes)") && form.contains("(1 bytes)"), "{form}");
+    assert!(!form.contains("name=\"data\"") && !form.contains("name=\"odd\""), "{form}");
+    // As a browser sends it: without the line end, and, from an older page,
+    // with the sizes.
+    let sent = "name=b&note=twolines&data=%283+bytes%29&odd=%281+bytes%29";
+    assert_eq!(desk.ask("POST", "files/1", sent).await.0, StatusCode::SEE_OTHER);
+    let kept: (String, String, Vec<u8>, Vec<u8>) = desk
+        .db
+        .get()
+        .unwrap()
+        .query_row("SELECT name, note, data, odd FROM files", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap();
+    assert_eq!(kept, ("b".into(), "two\nlines".into(), vec![0, 255, 16], vec![1]));
+    assert_eq!(desk.ask("POST", "files/1", "name=b").await.0, StatusCode::SEE_OTHER);
+    assert_eq!(desk.audit(), [record("update", "files", "1", "name")], "one change, one record");
+}
+
+// Re-review R6: a form opened before someone else's change was saved over it.
+#[tokio::test]
+async fn a_form_older_than_the_row_changes_nothing() {
+    let desk = Desk::new(
+        "admin-stale",
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT, body TEXT);
+         INSERT INTO notes VALUES (1, 'a', 'b');",
+    );
+    let shown = |form: &str| {
+        let rest = form.split("name=\"_shown\" value=\"").nth(1).expect("the digest").to_owned();
+        rest.split('"').next().unwrap().to_owned()
+    };
+    let (_, _, form) = desk.ask("GET", "notes/1", "").await;
+    let (_, _, new) = desk.ask("GET", "notes/new", "").await;
+    assert!(!new.contains("_shown"), "a new row has shown nothing");
+    let old = shown(&form);
+    let theirs = format!("title=theirs&body=b&_shown={old}");
+    assert_eq!(desk.ask("POST", "notes/1", &theirs).await.0, StatusCode::SEE_OTHER);
+    let mine = format!("title=a&body=mine&_shown={old}");
+    let (status, _, page) = desk.ask("POST", "notes/1", &mine).await;
+    assert_eq!(status, StatusCode::CONFLICT, "saved over a change it never showed");
+    assert!(page.contains("has changed since"), "{page}");
+    assert_eq!(desk.audit(), [record("update", "notes", "1", "title")]);
+
+    let (_, _, form) = desk.ask("GET", "notes/1", "").await;
+    let mine = format!("title=theirs&body=mine&_shown={}", shown(&form));
+    assert_eq!(desk.ask("POST", "notes/1", &mine).await.0, StatusCode::SEE_OTHER);
+}
+
+// Re-review 2, S7: a column with the name of a hidden field got its value.
+#[tokio::test]
+async fn a_column_named_as_a_field_of_the_forms_is_never_written() {
+    let desk = Desk::new(
+        "admin-own-fields",
+        "CREATE TABLE seen (id INTEGER PRIMARY KEY, title TEXT, _shown TEXT);
+         INSERT INTO seen VALUES (1, 'a', 'mine');
+         CREATE TABLE forged (id INTEGER PRIMARY KEY, title TEXT, _csrf TEXT);
+         INSERT INTO forged VALUES (1, 'a', 'mine');",
+    );
+    for (table, column) in [("seen", "_shown"), ("forged", "_csrf")] {
+        let row = format!("{table}/1");
+        for (method, body) in [("GET", ""), ("POST", "title=b&_shown=x")] {
+            let (status, _, page) = desk.ask(method, &row, body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {table}");
+            assert!(page.contains("unless that column is hidden"), "{page}");
+        }
+        let schema = Schema::of(&desk.db.get().unwrap()).unwrap();
+        let hidden = Admin::new(desk.db.clone(), schema).hiding(&[column]);
+        let hidden = Desk::serving(desk.db.clone(), hidden);
+        assert_eq!(hidden.ask("POST", &row, "title=b").await.0, StatusCode::SEE_OTHER, "{table}");
+        let kept: (String, String) = desk
+            .db
+            .get()
+            .unwrap()
+            .query_row(&format!("SELECT title, {column} FROM {table}"), [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(kept, ("b".to_owned(), "mine".to_owned()), "{table}");
+    }
+}
+
+// Review M13: a new row was recorded under its row id, and any row under
+// whatever the address said.
+#[tokio::test]
+async fn the_audit_names_the_row_by_its_real_key() {
+    let desk = Desk::new(
+        "admin-keys",
+        "CREATE TABLE tags (slug TEXT PRIMARY KEY NOT NULL, note TEXT);
+         CREATE TABLE plain (slug TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
+         CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT);
+         INSERT INTO notes VALUES (1, 'a');",
+    );
+    desk.ask("POST", "tags/new", "slug=red&note=x").await;
+    desk.ask("POST", "plain/new", "slug=blue").await;
+    desk.ask("POST", "tags/red", "slug=green&note=x").await;
+    desk.ask("POST", "tags/green/delete", "").await;
+    desk.ask("POST", "notes/01/delete", "").await;
+    assert_eq!(
+        desk.audit(),
+        [
+            record("create", "tags", "red", "slug, note"),
+            record("create", "plain", "blue", "slug"),
+            record("update", "tags", "red", "slug"),
+            record("update", "tags", "green", "slug"),
+            record("delete", "tags", "green", ""),
+            record("delete", "notes", "1", ""),
+        ]
+    );
+}
+
+// L9-F41 (review L9): a key such as `new` or `a/b` had no address of its own.
+#[tokio::test]
+async fn every_row_has_an_address_or_its_table_is_refused() {
+    let desk = Desk::new(
+        "admin-addresses",
+        "CREATE TABLE tags (slug TEXT PRIMARY KEY NOT NULL, note TEXT, password_hash TEXT);
+         INSERT INTO tags VALUES ('new', 'n0', 'h'), ('a/b', 'n1', 'h'), ('~x', 'n2', 'h'), ('é', 'n3', 'h');
+         CREATE TABLE pairs (a INTEGER, b INTEGER, PRIMARY KEY (a, b)) WITHOUT ROWID;
+         CREATE TABLE odd (rowid INTEGER, b INTEGER);
+         CREATE TABLE loose (k PRIMARY KEY, note TEXT);
+         INSERT INTO loose VALUES (1, 'n0'), ('1', 'n1'), (x'31', 'n2');
+         CREATE TABLE bare (k PRIMARY KEY, note TEXT) WITHOUT ROWID;
+         CREATE TABLE gaps (k TEXT PRIMARY KEY, note TEXT);
+         INSERT INTO gaps VALUES (NULL, 'n0'), ('', 'n1'), (x'31', 'n2'), ('(1 bytes)', 'n3');",
+    );
+    // Re-review R7: a key of no type was compared to text, so its rows opened
+    // as nothing; one of `NULL` or bytes opened another row, or none.
+    for (table, notes) in [("tags", "0123"), ("loose", "012"), ("gaps", "13")] {
+        let (_, _, list) = desk.ask("GET", table, "").await;
+        let new = format!("{table}/new");
+        let links = list
+            .split("href=\"/app/admin/")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .filter(|link| **link != *new);
+        let mut found = Vec::new();
+        for link in links {
+            let (status, _, form) = desk.ask("GET", link, "").await;
+            assert_eq!(status, StatusCode::OK, "{link}");
+            let note = form
+                .split("name=\"note\" type=\"text\" value=\"n")
+                .nth(1)
+                .unwrap_or_else(|| panic!("{link}: {form}"));
+            found.extend(note.chars().next());
+        }
+        found.sort_unstable();
+        assert_eq!(found.iter().collect::<String>(), notes, "{table}: each row opens as itself");
+    }
+    for table in ["pairs", "odd", "bare"] {
+        assert_eq!(desk.ask("GET", table, "").await.0, StatusCode::BAD_REQUEST, "{table}");
+    }
+
+    let schema = Schema::of(&desk.db.get().unwrap()).unwrap();
+    let hidden = Admin::new(desk.db.clone(), schema).hiding(&["password_hash", "slug"]);
+    let desk = Desk::serving(desk.db, hidden);
+    let (_, _, list) = desk.ask("GET", "tags", "").await;
+    assert!(!list.contains("password_hash") && !list.contains(">h<"), "{list}");
+    assert!(list.contains("a/b"), "a key is not hidden: {list}");
+    desk.ask("POST", "tags/~YS9i", "note=n9&password_hash=mine").await;
+    assert_eq!(desk.audit(), [record("update", "tags", "a/b", "note")]);
+}
+
+#[tokio::test]
+async fn admin_audit_v1_is_still_appended_to() {
+    let desk =
+        Desk::new("formats-admin-audit-v1", include_str!("fixtures/formats/admin-audit-v1.sql"));
+    desk.ask("POST", "notes/new", "title=new").await;
+    assert_eq!(
+        desk.audit(),
+        [record("update", "notes", "7", "title, stars"), record("create", "notes", "1", "title")]
+    );
+}
+
 #[tokio::test]
 async fn the_admin_surface_is_generated_and_guarded() {
     let db = Db::memory("admin", 1).unwrap();
     db.get()
+        .unwrap()
         .execute_batch(
             "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL, stars INTEGER);",
         )
         .unwrap();
-    let schema = Schema::of(&db.get()).unwrap();
+    let schema = Schema::of(&db.get().unwrap()).unwrap();
     let signer = TokenSigner::new(Secret::new([1; 32]));
     let (before, after) =
         Sessions::new(&Secret::new([2; 32]), Duration::from_secs(60)).middleware();
@@ -344,12 +877,15 @@ async fn the_admin_surface_is_generated_and_guarded() {
     service
         .handle(send("POST", "/admin/notes/1", bearer(true), "title=renamed&stars="), None)
         .await;
-    let title: String =
-        db.get().query_row("SELECT title FROM notes WHERE id = 1", [], |row| row.get(0)).unwrap();
+    let title: String = db
+        .get()
+        .unwrap()
+        .query_row("SELECT title FROM notes WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
     assert_eq!(title, "renamed");
     service.handle(send("POST", "/admin/notes/1/delete", bearer(true), ""), None).await;
     let count: i64 =
-        db.get().query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0)).unwrap();
+        db.get().unwrap().query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0)).unwrap();
     assert_eq!(count, 0);
 
     let mut inspect = send("POST", "/__inspect", bearer(true), r#"{"request":"jobs"}"#);

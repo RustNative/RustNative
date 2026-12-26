@@ -46,6 +46,7 @@ figure. A job's `timeout-minutes` caps it whatever the estimate says.
 | terminal tests (macOS) | ~5 | estimate |
 | coverage | ~20 | estimate: an instrumented workspace test run |
 | mutants on changed lines | 0–90 | depends on the diff; capped at 90 |
+| deployment exports (U47) | ~20 | estimate: a release build of the notes server, an image build, and a ZAP baseline |
 | public API snapshots (U26) | ~30 | estimate: `cargo install cargo-public-api` and 29 nightly rustdoc builds |
 
 Wall clock is the slowest job: about 25 minutes, inside the hour. The jobs run

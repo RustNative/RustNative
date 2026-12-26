@@ -32,6 +32,32 @@ precache = ["/about"]
 | A page | Network first; the last copy when there is no network, then the offline page (`/_rn/offline`). |
 | A server call (`POST /_fn/…`) with no network | Kept in IndexedDB and answered `503` (`x-rn-queued: 1`), so the client logic learns it did not go through; delivered, oldest first and each once, through Background Sync where the browser has it, and whenever a page sees the network come back. |
 
+Two kinds of queued call are not delivered, and the page hears of each as an
+event on `document` with `detail: { url, body }`:
+
+- `rn:stale-calls`: a new build refused it, and it will never run.
+- `rn:unknown-calls`: it may or may not have taken effect. An attempt was cut
+  short, or its success left as an error, and the server does not run it again
+  (`docs/server.md`, "Writes that are sent again"). Ask the person to look
+  before they send it again. Migration, 2026-12: such a call was dropped as
+  delivered.
+
+With no page open, either kind waits for the next page that starts, however
+late, unless somebody else signs in first: that drops the queue.
+
+The worker marks a call as soon as it reads such an answer, and never sends a
+marked call again. Until then it asks by sending the call, which is safe for
+as long as the server remembers the call's key. If the browser stops the
+worker before the mark is written, the next replay asks once more and is told
+the same. A server that has forgotten the key by then runs the call again: one
+that restarted without a shared `ServerApp::deferred_store`, or whose store
+was full.
+
+A page that was open before the update to a build with `rn:unknown-calls`
+still runs the old runtime, which ignores the message. If the new worker
+tells only such a page, the call is removed and nobody hears of it. This ends
+when the page reloads.
+
 ## Updates
 
 The worker is versioned by the build (`ServerApp::version`, or the runtime's

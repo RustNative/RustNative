@@ -7,10 +7,15 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs, reason = "tests")]
 
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+/// How long the browser may run from each edit on: a rebuild, for which a page
+/// waits up to ten minutes, and what is looked at after it.
+const REBUILD: Duration = Duration::from_secs(660);
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
@@ -18,8 +23,25 @@ fn workspace() -> PathBuf {
 
 struct Process(Child);
 
+impl Process {
+    /// Starts `command`, on Unix in a process group of its own.
+    fn start(command: &mut Command) -> Self {
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(command, 0);
+        Self(command.spawn().unwrap())
+    }
+}
+
 impl Drop for Process {
     fn drop(&mut self) {
+        // Its whole group, with the server and the build that `dev` started:
+        // before the wait below, which gives the number back.
+        #[cfg(unix)]
+        {
+            let kill = format!("kill -9 -{}", self.0.id());
+            #[expect(clippy::let_underscore_must_use, reason = "the group may already be gone")]
+            let _ = Command::new("sh").args(["-c", &kill]).status();
+        }
         #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
         let _ = self.0.kill();
         #[expect(
@@ -47,12 +69,19 @@ fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
+/// Whether the application answers, and not `dev` in its place (`503`, while it
+/// builds) or nothing.
+fn is_up(port: u16) -> bool {
+    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else { return false };
+    write!(stream, "GET / HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut status = [0; 12];
+    stream.read_exact(&mut status).is_ok() && status.ends_with(b" 200")
+}
+
 #[test]
 fn a_new_web_application_develops_in_the_browser() {
-    let Some(browser) = rustnative_web_testing::Browser::launch().unwrap() else {
-        eprintln!("skipped: no Edge or Chrome");
-        return;
-    };
     let parent = std::env::temp_dir().join(format!("rn-new-web-{}", std::process::id()));
     #[expect(
         clippy::let_underscore_must_use,
@@ -86,26 +115,34 @@ fn a_new_web_application_develops_in_the_browser() {
     let config = project.join("rustnative.toml");
     let text = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, text.replace("127.0.0.1:3000", &format!("127.0.0.1:{port}"))).unwrap();
-    let _dev = Process(
+    let mut dev = Process::start(
         Command::new(env!("CARGO_BIN_EXE_rustnative"))
             .current_dir(&project)
             .args(["dev", "web"])
             .env("CARGO_TARGET_DIR", &target)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap(),
+            .stdout(Stdio::null()),
     );
-    let started = Instant::now();
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(started.elapsed() < Duration::from_secs(60), "dev never listened");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let built = (0..1200).any(|_| {
+        assert!(dev.0.try_wait().unwrap().is_none(), "dev ended");
+        is_up(port) || {
+            std::thread::sleep(Duration::from_millis(500));
+            false
+        }
+    });
+    assert!(built, "dev never built the application");
+
+    // After the builds: a browser runs under a time limit, which a cold build
+    // would use up.
+    let Some(browser) = rustnative_web_testing::Browser::launch().unwrap() else {
+        eprintln!("skipped: no Edge or Chrome");
+        return;
+    };
 
     let page = browser.page().unwrap();
-    // The proxy answers "building" (and refreshes) until the server is up.
+    // A page being replaced has no root element for a moment: hence the `?.`.
     page.goto(&format!("http://localhost:{port}/")).unwrap();
     page.wait_until(
-        "document.documentElement.hasAttribute('data-rn-ready')",
+        "document.documentElement?.hasAttribute('data-rn-ready')",
         Duration::from_secs(600),
     )
     .unwrap();
@@ -116,6 +153,7 @@ fn a_new_web_application_develops_in_the_browser() {
     )
     .unwrap();
 
+    browser.set_hard_limit(REBUILD).unwrap();
     // An edit: rebuilt, restarted, and the page reloads, keeping the count.
     let lib = project.join("src/lib.rs");
     let source = std::fs::read_to_string(&lib).unwrap();
@@ -126,11 +164,12 @@ fn a_new_web_application_develops_in_the_browser() {
     )
     .unwrap();
     page.wait_until(
-        "document.documentElement.hasAttribute('data-rn-ready') && document.getElementById('i0-count').textContent === 'Clicked 1 times'",
+        "document.documentElement?.hasAttribute('data-rn-ready') && document.getElementById('i0-count').textContent === 'Clicked 1 times'",
         Duration::from_secs(20),
     )
     .unwrap();
 
+    browser.set_hard_limit(REBUILD).unwrap();
     // A broken build: its errors over the page.
     let edited = std::fs::read_to_string(&lib).unwrap();
     std::fs::write(&lib, edited.replace("pub struct Home;", "pub struct Home")).unwrap();
@@ -139,10 +178,11 @@ fn a_new_web_application_develops_in_the_browser() {
         Duration::from_secs(600),
     )
     .unwrap();
+    browser.set_hard_limit(REBUILD).unwrap();
     // Fixed: the page reloads without them.
     std::fs::write(&lib, edited).unwrap();
     page.wait_until(
-        "!document.getElementById('rn-dev-overlay') && document.documentElement.hasAttribute('data-rn-ready')",
+        "!document.getElementById('rn-dev-overlay') && document.documentElement?.hasAttribute('data-rn-ready')",
         Duration::from_secs(600),
     )
     .unwrap();

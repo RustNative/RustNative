@@ -5,8 +5,10 @@
 //! every platform authenticator supports) with `none` attestation (what
 //! passkeys send):
 //!
-//! 1. [`Passkeys::challenge`] issues a challenge and records it in the
-//!    server's [`ChallengeStore`]; send it to the browser or app.
+//! 1. [`Passkeys::start_registration`] or [`Passkeys::start_sign_in`]
+//!    issues a challenge, records it in the server's [`ChallengeStore`],
+//!    and keeps in the browser's [`Session`] what it is for; send it to the
+//!    browser or app.
 //! 2. Registration: [`Passkeys::register`] consumes the challenge, checks
 //!    the client data (type, challenge, origin), the relying party, user
 //!    presence and — unless turned off — user verification, and returns
@@ -15,6 +17,21 @@
 //!    same, then the signature over `authenticatorData ||
 //!    SHA-256(clientDataJSON)` with the stored key, and that the signature
 //!    counter moved forward (a cloned authenticator is refused).
+//!
+//! **A challenge is for one thing.** It is taken from the session of the
+//! browser that finishes the ceremony, never from what the browser sends;
+//! one issued to register a passkey signs no one in, and one issued for a
+//! person finishes for no other. At sign-in the credential's owner is
+//! checked too (`WebAuthn` §7.2, step 6): whom the ceremony was started
+//! for, or whom the authenticator names, must be the owner.
+//!
+//! Migration, 2026-12 (`L9-F13`): `challenge()` and the `challenge: &str`
+//! arguments are gone. Start with `start_registration(&session, user)` or
+//! `start_sign_in(&session, user)`; `register` takes the session and the
+//! user; `verify` takes the session, the credential's owner, and an
+//! [`Assertion`] with the `userHandle` the browser sent. The user is the
+//! handle you create passkeys with (`user.id`), as bytes. A ceremony in a
+//! cross-origin frame is refused.
 //!
 //! **Why the server remembers challenges.** Sessions here are encrypted
 //! cookies the client holds ([`crate::auth::session`]), so a challenge kept
@@ -26,7 +43,7 @@
 //! [`ChallengeStore`] the instances share (a database table) when there are
 //! several.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -35,6 +52,8 @@ use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use super::session::Session;
 
 /// A registered credential, to store with its user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,24 +90,83 @@ pub trait ChallengeStore: Send + Sync {
 }
 
 /// Challenges remembered in this process — right for one server instance.
+/// Behind a load balancer the ceremony's second request can reach another
+/// instance, which refuses it; share a store there
+/// ([`Passkeys::with_challenge_store`]).
+///
+/// It remembers 100,000 at most; one more forgets the oldest, whose
+/// ceremony then has to start again, so that starting many, which needs no
+/// account, cannot use up the server's memory.
 #[derive(Debug, Default)]
 pub struct MemoryChallenges {
-    issued: Mutex<HashMap<String, Instant>>,
+    issued: Mutex<Issued>,
+}
+
+#[derive(Debug, Default)]
+struct Issued {
+    expires: HashMap<String, Instant>,
+    /// The same challenges, and used ones, oldest first.
+    order: VecDeque<(Instant, String)>,
+}
+
+const CHALLENGES: usize = 100_000;
+
+impl Issued {
+    fn add(&mut self, challenge: &str, now: Instant, lifetime: Duration, most: usize) {
+        while let Some((expires, _)) = self.order.front() {
+            if *expires > now && self.order.len() < most {
+                break;
+            }
+            if let Some((_, oldest)) = self.order.pop_front() {
+                self.expires.remove(&oldest);
+            }
+        }
+        self.order.push_back((now + lifetime, challenge.to_owned()));
+        self.expires.insert(challenge.to_owned(), now + lifetime);
+    }
 }
 
 impl ChallengeStore for MemoryChallenges {
     fn issue(&self, challenge: &str, lifetime: Duration) {
-        let now = Instant::now();
         let mut issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);
-        // Abandoned ceremonies expire; drop them as new ones start.
-        issued.retain(|_, expires| *expires > now);
-        issued.insert(challenge.to_owned(), now + lifetime);
+        issued.add(challenge, Instant::now(), lifetime, CHALLENGES);
     }
 
     fn take(&self, challenge: &str) -> bool {
         let mut issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);
-        issued.remove(challenge).is_some_and(|expires| expires > Instant::now())
+        issued.expires.remove(challenge).is_some_and(|expires| expires > Instant::now())
     }
+}
+
+/// The session key a started ceremony is kept under.
+const PENDING: &str = "passkey";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Purpose {
+    Register,
+    SignIn,
+}
+
+/// A started ceremony.
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    challenge: String,
+    purpose: Purpose,
+    /// Whom it is for; `None` until the authenticator says.
+    user: Option<Vec<u8>>,
+}
+
+/// What the browser returns from `navigator.credentials.get`, decoded.
+#[derive(Debug, Clone, Copy)]
+pub struct Assertion<'a> {
+    /// `response.clientDataJSON`.
+    pub client_data: &'a [u8],
+    /// `response.authenticatorData`.
+    pub auth_data: &'a [u8],
+    /// `response.signature`.
+    pub signature: &'a [u8],
+    /// `response.userHandle`, when there is one.
+    pub user_handle: Option<&'a [u8]>,
 }
 
 /// The relying party: its id (a domain), the origin pages come from, and
@@ -120,10 +198,17 @@ struct ClientData {
     kind: String,
     challenge: String,
     origin: String,
+    #[serde(rename = "crossOrigin", default)]
+    cross_origin: bool,
 }
+
+/// The longest credential id (`WebAuthn` §7.1).
+const CREDENTIAL_ID: usize = 1023;
 
 const USER_PRESENT: u8 = 0x01;
 const USER_VERIFIED: u8 = 0x04;
+const BACKUP_ELIGIBLE: u8 = 0x08;
+const BACKED_UP: u8 = 0x10;
 const ATTESTED: u8 = 0x40;
 
 fn fail<T>(reason: &'static str) -> Result<T, PasskeyError> {
@@ -163,39 +248,74 @@ impl Passkeys {
         self
     }
 
-    /// A fresh challenge, base64url, recorded as issued; send it to the
-    /// browser or app. It is accepted by one ceremony, within its lifetime.
-    #[must_use]
-    pub fn challenge(&self) -> String {
+    fn start(&self, session: &Session, purpose: Purpose, user: Option<&[u8]>) -> String {
         let challenge = crate::security::random_token(32);
         self.challenges.issue(&challenge, self.lifetime);
+        let user = user.map(<[u8]>::to_vec);
+        session.set(PENDING, &Pending { challenge: challenge.clone(), purpose, user });
         challenge
     }
 
-    fn check_client(
+    /// Starts registering a passkey for `user` (the handle your passkeys
+    /// are created with, `user.id`), who must be the person signed in.
+    /// Returns the challenge, base64url, to send to the browser. One
+    /// [`Self::register`] in this session accepts it, within its lifetime.
+    #[must_use]
+    pub fn start_registration(&self, session: &Session, user: &[u8]) -> String {
+        self.start(session, Purpose::Register, Some(user))
+    }
+
+    /// Starts a sign-in: of `user`, when they said who they are (a passkey
+    /// after a password must), or of whoever the authenticator names.
+    /// Returns the challenge, base64url, to send to the browser. One
+    /// [`Self::verify`] in this session accepts it, within its lifetime.
+    #[must_use]
+    pub fn start_sign_in(&self, session: &Session, user: Option<&[u8]>) -> String {
+        self.start(session, Purpose::SignIn, user)
+    }
+
+    /// Ends the ceremony `session` started, which must have been for
+    /// `purpose`, and checks the client data against it. Returns whom it
+    /// was for.
+    fn finish(
         &self,
+        session: &Session,
+        purpose: Purpose,
         client_data: &[u8],
-        kind: &str,
-        challenge: &str,
-    ) -> Result<(), PasskeyError> {
+    ) -> Result<Option<Vec<u8>>, PasskeyError> {
+        let pending: Pending =
+            session.get(PENDING).ok_or(PasskeyError("no ceremony was started in this session"))?;
+        // Spent now, whatever happens next: a replayed or repeated ceremony
+        // fails here, whatever cookie comes with it.
+        session.remove(PENDING);
+        if !self.challenges.take(&pending.challenge) {
+            return fail(
+                "challenge not issued here, already used, or expired (several instances must \
+                 share one ChallengeStore)",
+            );
+        }
+        if pending.purpose != purpose {
+            return fail("the challenge was issued for another ceremony");
+        }
         let data: ClientData =
             serde_json::from_slice(client_data).map_err(|_| PasskeyError("client data"))?;
+        let kind = match purpose {
+            Purpose::Register => "webauthn.create",
+            Purpose::SignIn => "webauthn.get",
+        };
         if data.kind != kind {
             return fail("wrong ceremony");
         }
-        if !crate::security::constant_time_eq(data.challenge.as_bytes(), challenge.as_bytes()) {
+        if !crate::security::constant_time_eq(
+            data.challenge.as_bytes(),
+            pending.challenge.as_bytes(),
+        ) {
             return fail("challenge");
         }
-        if data.origin != self.origin {
+        if data.origin != self.origin || data.cross_origin {
             return fail("origin");
         }
-        // Consumed once the client data agrees, and before anything else is
-        // checked: whatever happens next, this challenge is spent, so a
-        // replayed ceremony fails here.
-        if !self.challenges.take(challenge) {
-            return fail("challenge not issued, already used, or expired");
-        }
-        Ok(())
+        Ok(pending.user)
     }
 
     fn check_authenticator(&self, auth_data: &[u8]) -> Result<(u8, u32), PasskeyError> {
@@ -213,24 +333,36 @@ impl Passkeys {
         if self.user_verification && flags & USER_VERIFIED == 0 {
             return fail("user not verified");
         }
+        if flags & BACKED_UP != 0 && flags & BACKUP_ELIGIBLE == 0 {
+            return fail("backed up, but not eligible to be");
+        }
         let count =
             u32::from_be_bytes([auth_data[33], auth_data[34], auth_data[35], auth_data[36]]);
         Ok((flags, count))
     }
 
-    /// Checks a registration (`clientDataJSON`, `attestationObject`)
-    /// against `challenge`, and returns the credential to store.
+    /// Checks a registration (`clientDataJSON`, `attestationObject`) that
+    /// `session` started for `user`, and returns the credential to store
+    /// with them.
+    ///
+    /// **Store its id as unique, and fail the registration when it is stored
+    /// already** (`WebAuthn` §7.1, step 22): a sign-in looks the credential
+    /// up by its id, and one id with two owners signs in as the wrong one.
+    /// What is stored is yours, so this cannot check it.
     ///
     /// # Errors
     ///
     /// Anything that does not check out.
     pub fn register(
         &self,
+        session: &Session,
+        user: &[u8],
         client_data: &[u8],
         attestation_object: &[u8],
-        challenge: &str,
     ) -> Result<Credential, PasskeyError> {
-        self.check_client(client_data, "webauthn.create", challenge)?;
+        if self.finish(session, Purpose::Register, client_data)?.as_deref() != Some(user) {
+            return fail("the registration was started for someone else");
+        }
         let (object, _) = cbor::read(attestation_object).ok_or(PasskeyError("attestation"))?;
         let auth_data = object
             .get_text("authData")
@@ -241,40 +373,40 @@ impl Passkeys {
             return fail("no credential");
         }
         let id_length = usize::from(u16::from_be_bytes([auth_data[53], auth_data[54]]));
+        if id_length > CREDENTIAL_ID {
+            return fail("credential id");
+        }
         let id_end = 55 + id_length;
         let id = auth_data.get(55..id_end).ok_or(PasskeyError("credential id"))?.to_vec();
-        let (key, _) = cbor::read(&auth_data[id_end..]).ok_or(PasskeyError("public key"))?;
-        // COSE: kty 2 (EC2), alg -7 (ES256), crv 1 (P-256), x -2, y -3.
-        if key.get_int(1).and_then(cbor::Value::int) != Some(2)
-            || key.get_int(3).and_then(cbor::Value::int) != Some(-7)
-        {
-            return fail("only ES256 credentials");
-        }
-        let x = key.get_int(-2).and_then(cbor::Value::bytes).ok_or(PasskeyError("x"))?;
-        let y = key.get_int(-3).and_then(cbor::Value::bytes).ok_or(PasskeyError("y"))?;
-        let mut public_key = vec![0x04];
-        public_key.extend_from_slice(x);
-        public_key.extend_from_slice(y);
-        VerifyingKey::from_sec1_bytes(&public_key).map_err(|_| PasskeyError("public key"))?;
+        let public_key = cose_key(&auth_data[id_end..])?;
         Ok(Credential { id, public_key, sign_count })
     }
 
-    /// Checks a sign-in assertion against `challenge` and the stored
-    /// `credential`, whose counter it advances.
+    /// Checks the sign-in that `session` started, with the stored
+    /// `credential` whose id the browser sent and whose counter this
+    /// advances. `owner` is the user handle of the account the credential
+    /// is stored with: who is signed in when this succeeds.
     ///
     /// # Errors
     ///
-    /// Anything that does not check out, including a counter that did not
-    /// move forward.
+    /// Anything that does not check out, including a credential that is
+    /// not the person's the sign-in was started for, and a counter that did
+    /// not move forward.
     pub fn verify(
         &self,
+        session: &Session,
+        owner: &[u8],
         credential: &mut Credential,
-        client_data: &[u8],
-        auth_data: &[u8],
-        signature: &[u8],
-        challenge: &str,
+        assertion: &Assertion<'_>,
     ) -> Result<(), PasskeyError> {
-        self.check_client(client_data, "webauthn.get", challenge)?;
+        let Assertion { client_data, auth_data, signature, user_handle } = *assertion;
+        let expected = self.finish(session, Purpose::SignIn, client_data)?;
+        if expected.is_none() && user_handle.is_none() {
+            return fail("nothing says who is signing in");
+        }
+        if [expected.as_deref(), user_handle].into_iter().flatten().any(|user| user != owner) {
+            return fail("the credential is someone else's");
+        }
         let (_, sign_count) = self.check_authenticator(auth_data)?;
         let key = VerifyingKey::from_sec1_bytes(&credential.public_key)
             .map_err(|_| PasskeyError("stored key"))?;
@@ -299,6 +431,27 @@ impl Passkeys {
             .decode(text.trim_end_matches('='))
             .map_err(|_| PasskeyError("base64"))
     }
+}
+
+/// The COSE key at the start of `input`, as an uncompressed SEC1 point:
+/// kty 2 (EC2), alg -7 (ES256), crv 1 (P-256), x -2, y -3.
+pub(crate) fn cose_key(input: &[u8]) -> Result<Vec<u8>, PasskeyError> {
+    let (key, _) = cbor::read(input).ok_or(PasskeyError("public key"))?;
+    let is = |label: i64, value: i64| key.get_int(label).and_then(cbor::Value::int) == Some(value);
+    if !is(1, 2) || !is(3, -7) || !is(-1, 1) {
+        return fail("only ES256 credentials");
+    }
+    let mut public_key = vec![0x04];
+    for (label, name) in [(-2, "x"), (-3, "y")] {
+        let coordinate = key
+            .get_int(label)
+            .and_then(cbor::Value::bytes)
+            .filter(|bytes| bytes.len() == 32)
+            .ok_or(PasskeyError(name))?;
+        public_key.extend_from_slice(coordinate);
+    }
+    VerifyingKey::from_sec1_bytes(&public_key).map_err(|_| PasskeyError("public key"))?;
+    Ok(public_key)
 }
 
 /// The subset of CBOR `WebAuthn` uses.
@@ -362,6 +515,11 @@ pub(crate) mod cbor {
         let (argument, extra) = argument(&input[1..], info)?;
         let mut at = 1 + extra;
         let length = usize::try_from(argument).ok()?;
+        // More items than any ceremony has is refused, not cut short: what
+        // was left would be read as something else.
+        if matches!(major, 4 | 5) && length > 1024 {
+            return None;
+        }
         let value = match major {
             0 => Value::Int(i64::try_from(argument).ok()?),
             1 => Value::Int(-1 - i64::try_from(argument).ok()?),
@@ -377,7 +535,7 @@ pub(crate) mod cbor {
             }
             4 => {
                 let mut items = Vec::new();
-                for _ in 0..length.min(1024) {
+                for _ in 0..length {
                     let (item, used) = read_depth(&input[at..], depth + 1)?;
                     at += used;
                     items.push(item);
@@ -386,7 +544,7 @@ pub(crate) mod cbor {
             }
             5 => {
                 let mut entries = Vec::new();
-                for _ in 0..length.min(1024) {
+                for _ in 0..length {
                     let (key, used) = read_depth(&input[at..], depth + 1)?;
                     at += used;
                     let (value, used) = read_depth(&input[at..], depth + 1)?;
@@ -398,5 +556,39 @@ pub(crate) mod cbor {
             _ => Value::Other,
         };
         Some((value, at))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Issued, cbor};
+    use std::time::{Duration, Instant};
+
+    // Anyone can start a ceremony, so what is remembered is bounded.
+    #[test]
+    fn challenges_past_the_most_forget_the_oldest() {
+        let (mut issued, now, life) = (Issued::default(), Instant::now(), Duration::from_secs(9));
+        for name in ["a", "b", "c", "d"] {
+            issued.add(name, now, life, 3);
+        }
+        assert_eq!((issued.expires.len(), issued.order.len()), (3, 3));
+        assert!(!issued.expires.contains_key("a"));
+        issued.add("e", now + life, life, 3);
+        assert_eq!((issued.expires.len(), issued.order.len()), (1, 1), "the expired ones went");
+    }
+
+    // L9-F13 (sibling): entry 1,025 was read as whatever came next.
+    #[test]
+    fn a_cbor_array_or_map_too_long_is_refused_not_cut_short() {
+        // The low bits, 25, say that a two-byte count follows.
+        for (first, items) in [(0x99u8, 1), (0xb9, 2)] {
+            for (count, reads) in [(1024u16, true), (1025, false)] {
+                let mut bytes = vec![first];
+                bytes.extend_from_slice(&count.to_be_bytes());
+                bytes.resize(3 + usize::from(count) * items, 0);
+                let used = cbor::read(&bytes).map(|(_, used)| used);
+                assert_eq!(used, reads.then_some(bytes.len()), "{first:#x} {count}");
+            }
+        }
     }
 }

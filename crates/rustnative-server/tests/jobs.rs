@@ -24,6 +24,7 @@ use rustnative_core::{
 use rustnative_server::db::Db;
 use rustnative_server::jobs::{Job, JobContext, Jobs, Schedule};
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
 
 static SLOW_RUNS: AtomicU32 = AtomicU32::new(0);
 
@@ -402,7 +403,7 @@ impl Job for HoldsTheConnection {
     const KIND: &'static str = "holds-the-connection";
     async fn run(&self, context: &JobContext) -> Result<(), String> {
         HOLDER_RUNS.fetch_add(1, Ordering::SeqCst);
-        let connection = context.db.get();
+        let connection = context.db.get().unwrap();
         tokio::time::sleep(Duration::from_secs(10)).await;
         drop(connection);
         Ok(())
@@ -511,6 +512,9 @@ fn steady_clock() -> Arc<AtomicU64> {
 
 static PATIENT_RUNS: AtomicU32 = AtomicU32::new(0);
 
+/// One permit for every time a renewal was told that the database is busy.
+static RENEWAL_BUSY: Semaphore = Semaphore::const_new(0);
+
 #[derive(Serialize, Deserialize)]
 struct Patient;
 
@@ -528,11 +532,21 @@ impl Job for Patient {
 // several renewal periods, but for less than the lease, only delays the
 // renewal (retried while the database is busy); the job is not taken by a
 // second worker polling meanwhile.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+//
+// The runtime's clock is paused: left alone, it moves only when nothing
+// runs, a renewal on the blocking pool included, so a disk that stalls costs
+// the lease nothing. The lock is released once a renewal has met it.
+#[tokio::test(start_paused = true)]
 async fn a_renewal_waits_out_a_write_transaction_shorter_than_the_lease() {
     let (path, clean) = file_database("busy-renewal");
     let clock = steady_clock();
-    let first = Jobs::new(Db::open(&path, 2).unwrap())
+    let db = Db::open(&path, 2).unwrap();
+    let told_busy = |_: i32| {
+        RENEWAL_BUSY.add_permits(1);
+        false // Not waited for here: the renewal is to try again.
+    };
+    db.reserved(|renewals| renewals.busy_handler(Some(told_busy))).unwrap();
+    let first = Jobs::new(db)
         .unwrap()
         .with_clock(Arc::clone(&clock))
         .lease(Duration::from_secs(6))
@@ -543,20 +557,27 @@ async fn a_renewal_waits_out_a_write_transaction_shorter_than_the_lease() {
         .with_clock(Arc::clone(&clock))
         .lease(Duration::from_secs(6))
         .register::<Patient>();
+    let began = tokio::time::Instant::now();
     let working = tokio::spawn(async move { first.work_until_idle().await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let blocking = hold_a_write_transaction(&path, Duration::from_secs(3));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while tokio::time::Instant::now() < deadline {
-        // Busy while the transaction is held: the poll fails, and is retried.
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the run is only driven to idle here; its outcome is asserted after"
-        )]
-        let _ = second.work_until_idle().await;
+    while PATIENT_RUNS.load(Ordering::SeqCst) == 0 && !working.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    let elsewhere = rustnative_server::db::rusqlite::Connection::open(&path).unwrap();
+    elsewhere.execute_batch("BEGIN IMMEDIATE; UPDATE _jobs SET kind = kind WHERE 0;").unwrap();
+    // The first renewal is due after 1.25 s, the second after 2.5 s.
+    RENEWAL_BUSY.acquire_many(3).await.unwrap().forget();
+    let met = began.elapsed();
+    assert!(met < Duration::from_secs(2), "one renewal tries until it is let in: {met:?}");
+    // Across the next two periods, and short of the 4.375 s at which the
+    // worker would give the job up.
+    tokio::time::advance(Duration::from_millis(2750)).await;
+    assert!(!second.work_one().await.unwrap(), "the job is still the first worker's");
+    elsewhere.execute_batch("COMMIT").unwrap();
+    // Past the 6 s that the claim alone holds for, and the job's 8 s.
+    while began.elapsed() < Duration::from_secs(10) {
+        second.work_until_idle().await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    blocking.await.unwrap();
     working.await.unwrap().unwrap();
     assert_eq!(PATIENT_RUNS.load(Ordering::SeqCst), 1, "the second worker never took it");
     clean();

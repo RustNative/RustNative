@@ -25,8 +25,8 @@ use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, Node,
 };
 use rustnative_server::auth::session::{Session, Sessions};
-use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Principal};
-use rustnative_server::config::Secret;
+use rustnative_server::auth::{Authentication, Principal};
+use rustnative_server::config::{ConfigError, Secret, key};
 use rustnative_server::functions::server_fn_with;
 use rustnative_server::{
     Form, IntoResponse, Redirect, Response, ServerApp, ServerError, State, get, post,
@@ -234,7 +234,7 @@ impl Data {
     pub fn sign_in(&self, credentials: &Credentials) -> Result<Option<User>, ServerError> {
         match self {
             #[cfg(feature = "server")]
-            Self::Local(local) => Ok(local.sign_in(credentials)),
+            Self::Local(local) => local.sign_in(credentials),
             Self::Remote { base, key } => {
                 match Self::remote(
                     base,
@@ -425,7 +425,7 @@ async fn sign_in(
 ) -> Result<Redirect, ServerError> {
     Ok(match data.sign_in(&credentials)? {
         Some(user) => {
-            session.set(PRINCIPAL_KEY, &user);
+            session.sign_in(&user);
             Redirect::see_other("/")
         }
         None => Redirect::see_other("/?failed=1"),
@@ -460,24 +460,15 @@ pub fn app(data: Data, key: [u8; 32]) -> ServerApp {
 
 /// The session key named by `NOTES_SECRET_KEY` (64 hex digits), so every
 /// instance of every shape reads the same sessions.
-#[must_use]
-pub fn key_from_env() -> [u8; 32] {
-    key_from_hex(&std::env::var("NOTES_SECRET_KEY").unwrap_or_default())
-}
-
-/// 64 hex digits as a key; anything else (a non-hex or non-ASCII digit
-/// included) reads as zero.
-fn key_from_hex(hex: &str) -> [u8; 32] {
-    let mut key = [0u8; 32];
-    if hex.len() == 64 {
-        for (byte, pair) in key.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
-            *byte = std::str::from_utf8(pair)
-                .ok()
-                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                .unwrap_or(0);
-        }
-    }
-    key
+///
+/// # Errors
+///
+/// It is malformed, or missing from a release build
+/// ([`rustnative_server::config::key`]).
+pub fn key_from_env() -> Result<[u8; 32], ConfigError> {
+    let value = std::env::var_os("NOTES_SECRET_KEY");
+    let value = value.as_deref().map(std::ffi::OsStr::to_string_lossy);
+    key("NOTES_SECRET_KEY", value.as_deref()).map(|key| *key.expose())
 }
 
 /// The static export: the notes page with `notes`, its island calling the
@@ -494,6 +485,7 @@ pub fn site(notes: Vec<Note>) -> rustnative_web::export::Site {
 pub mod local {
     use http::HeaderMap;
     use rustnative_server::auth::password;
+    use rustnative_server::db::rusqlite::OptionalExtension;
     use rustnative_server::db::{Db, DbError};
     use rustnative_server::jobs::{Job, JobContext, Jobs};
     use rustnative_server::{Json, Query, ServerApp, ServerError, constant_time_eq, get, post};
@@ -548,7 +540,7 @@ pub mod local {
         /// SQLite refused.
         pub fn open(path: &str) -> Result<Self, DbError> {
             let db = Db::open(path, 4)?;
-            let connection = db.get();
+            let connection = db.get()?;
             connection.execute_batch(
                 "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, title TEXT NOT NULL, indexed INTEGER NOT NULL DEFAULT 0);",
@@ -569,22 +561,27 @@ pub mod local {
             Ok(Self { db, jobs })
         }
 
-        pub(crate) fn sign_in(&self, credentials: &Credentials) -> Option<User> {
-            let connection = self.db.get();
-            let row: Option<(i64, String, String)> = connection
+        pub(crate) fn sign_in(
+            &self,
+            credentials: &Credentials,
+        ) -> Result<Option<User>, ServerError> {
+            let row: Option<(i64, String, String)> = self
+                .db
+                .get()?
                 .query_row(
                     "SELECT id, name, password_hash FROM users WHERE name = ?1",
                     [&credentials.name],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
-                .ok();
-            row.and_then(|(id, name, hash)| {
+                .optional()
+                .map_err(internal)?;
+            Ok(row.and_then(|(id, name, hash)| {
                 password::verify(&credentials.password, &hash).then_some(User { id, name })
-            })
+            }))
         }
 
         pub(crate) fn notes(&self, owner: i64) -> Result<Vec<Note>, ServerError> {
-            let connection = self.db.get();
+            let connection = self.db.get()?;
             let mut statement = connection
                 .prepare("SELECT id, title, indexed FROM notes WHERE owner = ?1 ORDER BY id")
                 .map_err(internal)?;
@@ -601,7 +598,7 @@ pub mod local {
         }
 
         pub(crate) fn add(&self, owner: i64, title: &str) -> Result<Note, ServerError> {
-            let connection = self.db.get();
+            let connection = self.db.get()?;
             connection
                 .execute("INSERT INTO notes (owner, title) VALUES (?1, ?2)", (owner, title))
                 .map_err(internal)?;
@@ -645,7 +642,7 @@ pub mod local {
                 let (local, key) = (sign.clone(), sign_key.clone());
                 async move {
                     check(&headers, &key)?;
-                    local.sign_in(&credentials).map(Json).ok_or_else(ServerError::unauthorized)
+                    local.sign_in(&credentials)?.map(Json).ok_or_else(ServerError::unauthorized)
                 }
             })
             .csrf_exempt()
@@ -670,20 +667,5 @@ pub mod local {
             .csrf_exempt()
             .public(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::key_from_hex;
-
-    #[test]
-    fn a_key_with_a_non_ascii_digit_reads_as_zero_not_a_panic() {
-        // 64 bytes, with a two-byte `é` straddling the first pair boundary.
-        let hex = format!("a{}{}", "é", "0".repeat(61));
-        assert_eq!(hex.len(), 64);
-        let key = key_from_hex(&hex);
-        assert_eq!(key[0], 0);
-        assert_eq!(key_from_hex(&"ab".repeat(32)), [0xab; 32]);
     }
 }

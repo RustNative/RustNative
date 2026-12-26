@@ -48,7 +48,7 @@ impl Job for Mail {
 #[tokio::test]
 async fn jobs_v2_still_run_and_migrations_still_apply_once() {
     let db = Db::memory("formats-jobs-v2", 2).unwrap();
-    db.get().execute_batch(include_str!("fixtures/formats/jobs-v2.sql")).unwrap();
+    db.get().unwrap().execute_batch(include_str!("fixtures/formats/jobs-v2.sql")).unwrap();
     let clock = Arc::new(AtomicU64::new(2_000));
     let jobs = Jobs::new(db.clone()).unwrap().with_clock(clock).register::<Mail>();
     jobs.work_until_idle().await.unwrap();
@@ -68,9 +68,28 @@ async fn jobs_v2_still_run_and_migrations_still_apply_once() {
         note("0001_create_notes", "notes_again"),
         note("0002_create_tags", "tags"),
     ]);
-    let mut connection = db.get();
+    let mut connection = db.get().unwrap();
     assert_eq!(Migrations::applied(&connection).unwrap(), ["0001_create_notes"]);
     assert_eq!(migrations.apply(&mut connection).unwrap(), ["0002_create_tags"]);
+}
+
+// L9-F24: a database that recorded checksums is still current with the
+// migration it ran, and refuses another text under that name.
+#[test]
+fn migrations_v2_still_verify_what_ran() {
+    let db = Db::memory("formats-migrations-v2", 1).unwrap();
+    let mut connection = db.get().unwrap();
+    connection.execute_batch(include_str!("fixtures/formats/migrations-v2.sql")).unwrap();
+    let with = |up: &str| {
+        Migrations(vec![Migration {
+            name: "0001_create_notes".into(),
+            up: up.into(),
+            down: "DROP TABLE notes".into(),
+        }])
+    };
+    let ran = with("CREATE TABLE notes (id INTEGER PRIMARY KEY)");
+    assert_eq!(ran.apply(&mut connection).unwrap(), [] as [&str; 0]);
+    assert!(with("CREATE TABLE notes (id TEXT)").apply(&mut connection).is_err());
 }
 
 #[derive(Debug, Serialize, Deserialize)]

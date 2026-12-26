@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustnative_server::RequestContext;
-use rustnative_server::app::{After, Before};
+use rustnative_server::app::{After, Before, Outcome};
 
 use crate::conventions::{HTTP_METHOD, HTTP_ROUTE, HTTP_STATUS, verb};
 use crate::trace::{ActiveSpan, SpanContext, SpanKind, Tracer};
@@ -35,9 +35,10 @@ impl rustnative_server::FromRequest for RequestSpan {
 struct Open(Arc<Mutex<Option<ActiveSpan>>>);
 
 /// Writes how a request ended into its span: an answer, with its status, is
-/// a failure from 500 on. An `interrupted` request (its handler panicked,
-/// took too long or was cancelled) keeps the text its span began with,
-/// whatever status the server then made up for it.
+/// a failure from 500 on. An `interrupted` request is one whatever its
+/// status: the server says `500` in place of a handler that panicked, and
+/// `503` for one that took too long or was cancelled, whose span keeps the
+/// text it began with.
 fn conclude(span: &ActiveSpan, status: u16, interrupted: bool) {
     span.set(HTTP_STATUS, status);
     if !interrupted {
@@ -45,19 +46,19 @@ fn conclude(span: &ActiveSpan, status: u16, interrupted: bool) {
         if status >= 500 {
             span.fail("server error");
         }
+    } else if status == 500 {
+        span.fail("panicked");
     }
 }
 
 /// The middleware pair that traces requests with `tracer`, continuing the
 /// traces of a trusted `caller`.
 ///
-/// A request that ends before a handler's answer has a span that says so,
-/// without a status, and counts as a failure: one a later middleware, a gate
-/// or the CSRF check refused, one that took too long or was cancelled, and
-/// one whose handler panicked. Register the pair first for its span to cover the others.
-/// Requests that reach no route have no span. A deferred write sent again
-/// and answered from its first run has such a span too: its handler did not
-/// run, and nothing tells the pair of the answer.
+/// A request whose handler panicked, took too long or was cancelled has a
+/// span that says so and counts as a failure. One that a later middleware, a
+/// gate or the CSRF check refused, and a deferred write answered from its
+/// first run, have an answer like any other. Register the pair first for its
+/// span to cover the others. Requests that reach no route have no span.
 #[must_use]
 pub fn middleware(tracer: Tracer, caller: Caller) -> (Before, After) {
     let before: Before = Arc::new(move |request: &mut RequestContext| {
@@ -88,8 +89,8 @@ pub fn middleware(tracer: Tracer, caller: Caller) -> (Before, After) {
                 // exporters (CON-9).
                 let span = open.lock().unwrap_or_else(PoisonError::into_inner).take();
                 if let Some(span) = span {
-                    // The server runs this for a handler's answer only.
-                    conclude(&span, response.status().as_u16(), false);
+                    let interrupted = request.outcome() == Some(Outcome::Interrupted);
+                    conclude(&span, response.status().as_u16(), interrupted);
                 }
             }
         });
@@ -112,6 +113,7 @@ mod tests {
             (200, false, None),
             (403, false, None),
             (500, false, Some("server error")),
+            (500, true, Some("panicked")),
             (503, true, Some("ended before an answer")),
         ] {
             let span = tracer.start(SpanKind::Server, None, String::new);

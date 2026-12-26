@@ -50,8 +50,52 @@ impl Actor for Counter {
     }
 }
 
+/// Reads with a connection of its own, still held while it stores.
+struct Holder(Db);
+
+static HOLDERS_DB: std::sync::OnceLock<Db> = std::sync::OnceLock::new();
+
+#[async_trait::async_trait]
+impl Actor for Holder {
+    type Message = ();
+    type Reply = i64;
+
+    fn start(_: &str, _: &Storage) -> Result<Self, StorageError> {
+        Ok(Self(HOLDERS_DB.get().expect("the test set it").clone()))
+    }
+
+    async fn handle(&mut self, (): (), context: &ActorContext) -> i64 {
+        let held = self.0.get().unwrap();
+        let one = held.query_row("SELECT 1", [], |row| row.get(0)).unwrap();
+        context.storage().put("count", &one).unwrap();
+        one
+    }
+}
+
+// L9-F40: with one pooled connection, an actor's storage waited for the
+// connection the actor itself held. On a thread, for a deadlock blocks the
+// timer that would report it.
+#[test]
+fn an_actor_holding_the_only_connection_can_still_store() {
+    let (done, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let db = HOLDERS_DB.get_or_init(|| Db::memory("actors-holder", 1).unwrap()).clone();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let reply = runtime.block_on(async {
+            let system =
+                LocalActorSystem::<Holder>::new(db.clone(), Duration::from_secs(5)).unwrap();
+            system.ask("a", ()).await
+        });
+        done.send((reply, stored(&db, "a"))).unwrap();
+    });
+    let (reply, stored) =
+        answered.recv_timeout(Duration::from_secs(10)).expect("it answered, without a deadlock");
+    assert_eq!((reply, stored.as_deref()), (Ok(1), Some("1")));
+}
+
 fn stored(db: &Db, actor: &str) -> Option<String> {
     db.get()
+        .unwrap()
         .query_row(
             "SELECT value FROM _actor_storage WHERE actor = ?1 AND key = 'count'",
             [actor],
@@ -67,6 +111,7 @@ async fn an_undecodable_value_is_an_error_not_an_empty_state() {
     let db = Db::memory("actors-undecodable", 2).unwrap();
     let system = LocalActorSystem::<Counter>::new(db.clone(), Duration::from_secs(1)).unwrap();
     db.get()
+        .unwrap()
         .execute(
             "INSERT INTO _actor_storage (actor, key, value) VALUES ('a', 'count', '\"many\"')",
             [],
@@ -92,6 +137,7 @@ async fn an_interrupted_alarm_fires_again_and_a_reset_one_is_kept() {
     assert_eq!(ALARMS.load(Ordering::SeqCst), 2);
     let at: i64 = db
         .get()
+        .unwrap()
         .query_row("SELECT at FROM _actor_alarms WHERE actor = 'a'", [], |row| row.get(0))
         .unwrap();
     assert!(at > 0, "the alarm set while handling is kept");

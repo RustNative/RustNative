@@ -47,6 +47,8 @@ p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
 hkdf = "0.12"
 hmac = "0.12"
 sha2 = "0.10"
+# `config::Secret` clears itself; already in the tree through aes-gcm.
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 hyper = { version = "1", features = ["client", "server", "http1"] }
@@ -58,6 +60,8 @@ rustnative-web-testing.workspace = true
 rustnative-sync = { path = "../rustnative-sync", features = ["server"] }
 # WebAssembly subtrees, built for the browser by the test.
 web-subtree = { path = "../../examples/web-subtree" }
+# A paused clock, for the tests of what a lease outlasts.
+tokio = { workspace = true, features = ["test-util"] }
 aes-gcm = "0.10"
 hkdf = "0.12"
 

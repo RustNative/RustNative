@@ -79,7 +79,10 @@ impl Browser {
 
 /// What `rustnative db grant-admin` and a demotion on `/admin` do.
 fn set_admin(db: &Db, name: &str, admin: bool) {
-    db.get().execute("UPDATE accounts SET admin = ?1 WHERE name = ?2", (admin, name)).unwrap();
+    db.get()
+        .unwrap()
+        .execute("UPDATE accounts SET admin = ?1 WHERE name = ?2", (admin, name))
+        .unwrap();
 }
 
 async fn sign_up(service: &AppService, name: &str, password: &str) -> Browser {
@@ -105,8 +108,8 @@ fn server(name: &str) -> (AppService, Db) {
         price: "$5".into(),
         subscription: true,
     }]);
-    let app = auth::routes(ServerApp::new(), &db, [7; 32]);
-    let app = admin::routes(app, &db);
+    let app = auth::routes(ServerApp::new(), &db, [7; 32]).unwrap();
+    let app = admin::routes(app, &db).unwrap();
     let app = commerce::routes(app, &db, store);
     (app.into_service(), db)
 }
@@ -213,10 +216,13 @@ async fn a_deleted_account_is_signed_out_and_its_id_is_never_reused() {
     let first = id_of(&me);
     assert_eq!(ada.send("POST", "/store/checkout", Some(serde_json::json!("pro"))).await.0, 200);
 
-    db.get().execute("DELETE FROM accounts WHERE name = 'ada'", []).unwrap();
+    db.get().unwrap().execute("DELETE FROM accounts WHERE name = 'ada'", []).unwrap();
     assert_eq!(ada.send("GET", "/auth/me", None).await.0, 401, "the deleted account's cookie ends");
-    let entitlements: i64 =
-        db.get().query_row("SELECT count(*) FROM entitlements", [], |row| row.get(0)).unwrap();
+    let entitlements: i64 = db
+        .get()
+        .unwrap()
+        .query_row("SELECT count(*) FROM entitlements", [], |row| row.get(0))
+        .unwrap();
     assert_eq!(entitlements, 0, "its entitlements go with it");
 
     let mut next = Browser::new(service.clone()).await;
@@ -231,6 +237,66 @@ async fn a_deleted_account_is_signed_out_and_its_id_is_never_reused() {
     assert_ne!(id_of(&body), first, "a deleted id is not reused");
     assert_eq!(next.send("GET", "/store/owned", None).await.1, "[]");
     assert_eq!(ada.send("GET", "/store/owned", None).await.0, 401);
+}
+
+// U47 re-review R11: a database that failed was read as "signed out" and as
+// "no such account".
+#[tokio::test]
+async fn a_failing_database_is_an_error_not_a_sign_out_or_an_unknown_name() {
+    let (service, db) = server("kit-failing");
+    let mut ada = sign_up(&service, "ada", "analytical engine").await;
+    let mut other = Browser::new(service.clone()).await;
+    let alter = |sql: &str| db.get().unwrap().execute_batch(sql).unwrap();
+
+    alter("ALTER TABLE accounts RENAME TO gone");
+    assert_eq!(ada.send("GET", "/auth/me", None).await.0, 500, "told of a sign-out");
+    let credentials = serde_json::json!({ "name": "ada", "password": "analytical engine" });
+    let (status, _) = other.send("POST", "/auth/sign-in", Some(credentials.clone())).await;
+    assert_eq!(status, 500, "told of an unknown name");
+
+    alter("ALTER TABLE gone RENAME TO accounts");
+    assert_eq!(ada.send("GET", "/auth/me", None).await.0, 200, "the session stayed");
+    assert_eq!(other.send("POST", "/auth/sign-in", Some(credentials)).await.0, 200);
+}
+
+// U47 re-review R11: who administers cannot be read, so no one does.
+#[tokio::test]
+async fn no_one_administers_while_the_database_cannot_say_who_does() {
+    let (service, db) = server("kit-admin-unread");
+    let mut ada = sign_up(&service, "ada", "analytical engine").await;
+    set_admin(&db, "ada", true);
+    // Only the policy reads this column: the session is still good.
+    let alter = |sql: &str| db.get().unwrap().execute_batch(sql).unwrap();
+    alter("ALTER TABLE accounts RENAME COLUMN admin TO unread");
+    assert_eq!(ada.send("GET", "/auth/me", None).await.0, 200, "still signed in");
+    assert_eq!(ada.send("GET", "/admin", None).await.0, 403, "an error let them in");
+    alter("ALTER TABLE accounts RENAME COLUMN unread TO admin");
+    assert_eq!(ada.send("GET", "/admin", None).await.0, 200);
+}
+
+// U47 re-review R11: it was served, with no tables.
+#[test]
+fn no_admin_surface_is_made_over_a_database_that_cannot_be_read() {
+    let db = Db::memory("kit-admin-fails", 1).unwrap();
+    auth::migrate(&db).unwrap();
+    let app = auth::routes(ServerApp::new(), &db, [7; 32]).unwrap();
+    // Every connection there may be is in use.
+    let held: Vec<_> = std::iter::from_fn(|| db.get().ok()).collect();
+    assert!(admin::routes(app, &db).is_err(), "an admin surface with no tables");
+    drop(held);
+
+    // There is a connection, and another one's open change of the schema
+    // keeps it from reading the tables.
+    let db = Db::memory("kit-admin-locked", 2).unwrap();
+    auth::migrate(&db).unwrap();
+    let app = || auth::routes(ServerApp::new(), &db, [7; 32]).unwrap();
+    let (first, second) = (app(), app());
+    let writer = db.get().unwrap();
+    writer.execute_batch("BEGIN; CREATE TABLE held (x)").unwrap();
+    assert!(db.get().is_ok(), "there is a connection");
+    assert!(admin::routes(first, &db).is_err(), "an admin surface over tables no one read");
+    drop(writer);
+    assert!(admin::routes(second, &db).is_ok());
 }
 
 // L10-F6 (review 5): signing in as someone else revokes the session that

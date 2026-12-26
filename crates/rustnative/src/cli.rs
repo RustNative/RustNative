@@ -466,6 +466,7 @@ impl Cli {
                     memory_mb,
                     timeout: std::time::Duration::from_secs(timeout),
                     requests,
+                    env: Vec::new(),
                 },
             ),
             Command::Serve {

@@ -26,7 +26,7 @@ fn server(name: &str) -> (rustnative_server::AppService, Jobs) {
     let db = Db::memory(name, 2).unwrap();
     database(&db).unwrap();
     let jobs = Jobs::new(db.clone()).unwrap().register::<IndexNote>();
-    (app(&db, &jobs, [6; 32]).into_service(), jobs)
+    (app(&db, &jobs, [6; 32]).unwrap().into_service(), jobs)
 }
 
 fn text(app: &HeadlessApp, key: &str) -> String {

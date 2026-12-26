@@ -21,11 +21,26 @@ use crate::response::ServerError;
 /// If the operating system has no randomness to give, which no request
 /// should be answered without.
 #[must_use]
-#[allow(clippy::expect_used, reason = "a server without randomness must not answer")]
 pub fn random_token(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
-    getrandom::getrandom(&mut buffer).expect("the operating system's random source");
+    fill_random(&mut buffer);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buffer)
+}
+
+/// Fills `buffer` with random bytes, or panics, as [`random_token`] does.
+#[allow(clippy::expect_used, reason = "a server without randomness must not answer")]
+pub(crate) fn fill_random(buffer: &mut [u8]) {
+    getrandom::getrandom(buffer).expect("the operating system's random source");
+}
+
+/// `bytes` in lowercase hexadecimal.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut hex, byte| {
+        #[expect(clippy::let_underscore_must_use, reason = "writing into a `String` cannot fail")]
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
 }
 
 /// The security settings; [`Security::default`] is the strict set.
@@ -54,12 +69,19 @@ pub struct Security {
     /// nginx — is). A request arriving from one of these is keyed by the
     /// nearest address in its `X-Forwarded-For` that is not itself a
     /// trusted proxy; from anywhere else, by its peer address, so a client
-    /// cannot choose its own rate-limit bucket. Add the load balancer's
-    /// addresses when the server runs behind one.
+    /// cannot choose its own rate-limit bucket. An entry may carry a port
+    /// (`203.0.113.7:4711`, `[2001:db8::1]:4711`). One that is no address
+    /// (`unknown`) ends the search, and the request is keyed by its peer
+    /// address: what stands before it is the client's to choose (migration,
+    /// 2026-12: it was skipped). Add the load balancer's addresses when the
+    /// server runs behind one.
     pub trusted_proxies: Vec<std::net::IpAddr>,
     /// The most connections the application's own listener serves at once
     /// (default 1024); one more is closed as it arrives. A connection
-    /// upgraded to a WebSocket leaves the count: its handler bounds those.
+    /// upgraded to a WebSocket leaves the count: its handler bounds those. So
+    /// does one whose client goes away, though its handler runs on for up to
+    /// [`Self::handler_timeout`]: the rate limit bounds how many a client
+    /// leaves behind.
     pub max_connections: usize,
     /// How long a client has to send a request's headers, on the
     /// application's own listener and the deploy proxy (default 30 s): one
@@ -86,7 +108,8 @@ pub struct Security {
     /// start.
     pub handler_timeout: Duration,
     /// How long the application's own listener waits, once told to stop,
-    /// for the requests in flight to finish (default 10 s).
+    /// for the requests in flight to finish, those whose client has gone away
+    /// included (default 10 s).
     pub shutdown_grace: Duration,
 }
 
@@ -127,21 +150,27 @@ impl Security {
         if !self.trusted_proxies.contains(&peer) {
             return Some(peer);
         }
-        let forwarded = headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .filter_map(|part| part.trim().parse::<std::net::IpAddr>().ok())
-            .collect::<Vec<_>>();
-        Some(
-            forwarded
-                .into_iter()
-                .rev()
-                .find(|address| !self.trusted_proxies.contains(address))
-                .unwrap_or(peer),
-        )
+        // From the server's end: each trusted proxy adds the address it was
+        // spoken to from, and only what trusted ones added is true.
+        for value in headers.get_all("x-forwarded-for").iter().rev() {
+            for entry in value.as_bytes().rsplit(|byte| *byte == b',') {
+                let Some(address) = forwarded_address(entry) else { return Some(peer) };
+                if !self.trusted_proxies.contains(&address) {
+                    return Some(address);
+                }
+            }
+        }
+        Some(peer)
     }
+}
+
+/// The address an `X-Forwarded-For` entry gives, with or without a port.
+fn forwarded_address(entry: &[u8]) -> Option<std::net::IpAddr> {
+    let entry = std::str::from_utf8(entry).ok()?.trim();
+    let bare = entry.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).unwrap_or(entry);
+    bare.parse()
+        .ok()
+        .or_else(|| entry.parse::<std::net::SocketAddr>().ok().map(|with_port| with_port.ip()))
 }
 
 /// The rate-limit bucket `address` counts against: an IPv4 address alone,
@@ -472,6 +501,30 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", HeaderValue::from_static(value));
         headers
+    }
+
+    // Review M7: an entry that cannot be read was skipped, and what the
+    // client wrote before it was its address.
+    #[test]
+    fn an_unreadable_forwarded_entry_ends_the_trusted_chain() {
+        let security = Security::default();
+        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+        for (chain, client) in [
+            ("198.51.100.1, 203.0.113.7:4711", "203.0.113.7"),
+            ("198.51.100.1, [2001:db8::1]:4711", "2001:db8::1"),
+            ("198.51.100.1, [2001:db8::1]", "2001:db8::1"),
+            ("198.51.100.1, 203.0.113.7:4711, 127.0.0.1:80", "203.0.113.7"),
+            ("198.51.100.1, unknown", "127.0.0.1"),
+            ("198.51.100.1, unknown, 127.0.0.1", "127.0.0.1"),
+            ("198.51.100.1,", "127.0.0.1"),
+            ("198.51.100.1, _hidden, 203.0.113.7", "203.0.113.7"),
+        ] {
+            let found = security.client_address(Some(peer), &forwarded(chain)).unwrap();
+            assert_eq!(found.to_string(), client, "{chain}");
+        }
+        let mut several = forwarded("203.0.113.7");
+        several.append("x-forwarded-for", HeaderValue::from_bytes(b"\xff").unwrap());
+        assert_eq!(security.client_address(Some(peer), &several), Some(peer));
     }
 
     #[test]

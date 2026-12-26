@@ -31,6 +31,10 @@ use crate::request::FromRequest;
 use crate::response::{Json, ServerError};
 
 /// A route answering `F` with `handler`.
+///
+/// A `handler` that returns an error of `5xx`, `408`, `425` or `429` must not
+/// have committed anything: the same call, sent again with its
+/// `Idempotency-Key`, then runs again ([`crate::deferred`]).
 pub fn server_fn<F, H, Fut>(handler: H) -> MethodRouter
 where
     F: ServerFn,
@@ -44,7 +48,8 @@ where
 }
 
 /// A route answering `F` with `handler`, which also takes an extractor —
-/// the principal, the database, the scope.
+/// the principal, the database, the scope. What [`server_fn`] says of errors
+/// holds here too.
 pub fn server_fn_with<F, E, H, Fut>(handler: H) -> MethodRouter
 where
     F: ServerFn,

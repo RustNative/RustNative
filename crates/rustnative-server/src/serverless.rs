@@ -18,6 +18,7 @@
 //! read through `rustnative_web::request(&context).limits()`.
 
 use std::future::Future;
+use std::time::Duration;
 
 use bytes::Bytes;
 pub use rustnative_web::HostLimits;
@@ -33,12 +34,16 @@ use crate::{AppService, ServerApp};
 /// # Panics
 ///
 /// The runtime could not be made (never on a supported target).
-#[allow(clippy::expect_used, reason = "a single-threaded runtime always builds")]
 pub fn block_on<F: Future>(future: F) -> F::Output {
+    runtime().block_on(future)
+}
+
+#[allow(clippy::expect_used, reason = "a single-threaded runtime always builds")]
+fn runtime() -> tokio::runtime::Runtime {
     let mut builder = tokio::runtime::Builder::new_current_thread();
     #[cfg(feature = "serve")]
     builder.enable_io();
-    builder.enable_time().build().expect("the invocation's runtime").block_on(future)
+    builder.enable_time().build().expect("the invocation's runtime")
 }
 
 /// The client address a serverless host reported for a request (the
@@ -48,27 +53,63 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Peer(pub std::net::SocketAddr);
 
+/// How much of `deadline` a request may take: some is kept to say that it
+/// took too long, before the host ends the process and says nothing.
+fn working_time(deadline: Duration) -> Duration {
+    deadline.saturating_sub((deadline / 4).min(Duration::from_secs(1)))
+}
+
 /// Answers one request: what both shapes do with the request they decoded.
 /// A streamed page is answered whole — neither shape streams — and a body
 /// past the host's [`HostLimits::response_bytes`] is a `500` rather than a
 /// reply the host would refuse, collected only up to that size (`L9-F23`).
 /// The client is the request's [`Peer`] extension, when the host reported
-/// one.
+/// one. A request whose length is stated in two ways is a `400`, and what is
+/// about one connection is taken out of the request and of the answer.
+/// After-middleware sees every request once; an answer that is replaced here
+/// because it is too large, or its stream too slow, was seen as it was.
+///
+/// A request that is not answered shortly before the host's
+/// [`HostLimits::deadline`] is a `503`. Its [`crate::RequestScope`] ends
+/// then: the handler is dropped where it waits, what it spawned in the scope
+/// is cancelled, a transaction tied to the scope is rolled back, and
+/// [`crate::RequestScope::is_cancelled`] says so to work that asks.
+/// **Not stopped:** a handler that blocks this thread instead of waiting (a
+/// long computation, a blocking read) — nothing else runs until it is done —
+/// and work already on the blocking pool (`Db::run`), which goes on until it
+/// ends or the host stops the process, and is not waited for.
 #[must_use]
 pub fn answer(
     service: &AppService,
     mut request: http::Request<Bytes>,
     limits: HostLimits,
 ) -> crate::Response {
+    let started = std::time::Instant::now();
     let most = limits.response_bytes.and_then(|bytes| usize::try_from(bytes).ok());
     let most = most.unwrap_or(usize::MAX);
+    let deadline = limits.deadline;
+    let clear = crate::framing::of(request.headers()).is_some();
+    let head = request.method() == http::Method::HEAD;
+    crate::framing::strip(request.headers_mut());
+    // The host decoded the body: the length is the one it has now.
+    if request.headers().contains_key(http::header::CONTENT_LENGTH) {
+        let length = request.body().len().into();
+        request.headers_mut().insert(http::header::CONTENT_LENGTH, length);
+    }
     request.extensions_mut().insert(limits);
     let client = request.extensions().get::<Peer>().map(|peer| peer.0);
+    let request = request.map(|body| {
+        clear
+            .then_some(body)
+            .ok_or_else(|| crate::ServerError::bad_request("The request's length is not clear"))
+    });
+    let allowed = deadline.map(working_time);
     let too_large = || {
-        crate::ServerError::internal("the response is larger than the host allows").render(false)
+        service
+            .refusal(&crate::ServerError::internal("the response is larger than the host allows"))
     };
-    block_on(async {
-        let response = service.handle(request, client).await;
+    let work = async {
+        let response = service.handle_within(request, client, allowed).await;
         let stream = response.extensions().get::<Streaming>().and_then(Streaming::take);
         let Some(mut chunks) = stream else {
             return if response.body().len() > most { too_large() } else { response };
@@ -81,7 +122,30 @@ pub fn answer(
             body.extend_from_slice(&chunk);
         }
         response.map(|_| Bytes::from(body))
-    })
+    };
+    let mut response = if let (Some(deadline), Some(allowed)) = (deadline, allowed) {
+        let runtime = runtime();
+        // The handler has `allowed`; a little more, and a stream that goes
+        // on is cut off here.
+        let last = allowed + deadline.saturating_sub(allowed) / 2;
+        let answered = runtime.block_on(async { tokio::time::timeout(last, work).await });
+        // Not longer than there is: dropping the runtime would wait for the
+        // blocking pool however long it takes.
+        runtime.shutdown_timeout(last.saturating_sub(started.elapsed()));
+        answered.unwrap_or_else(|_| {
+            service.refusal(&crate::ServerError::new(
+                http::StatusCode::SERVICE_UNAVAILABLE,
+                "The request took too long",
+            ))
+        })
+    } else {
+        block_on(work)
+    };
+    crate::framing::strip(response.headers_mut());
+    if head {
+        crate::app::without_body(&mut response);
+    }
+    response
 }
 
 /// Runs `app` in the serverless shape the environment names: a function
@@ -101,6 +165,227 @@ pub fn run(app: ServerApp) -> std::process::ExitCode {
     std::process::ExitCode::FAILURE
 }
 
+/// Reading an HTTP/1.1 answer off a plain socket that closes after it: the
+/// function runtime's API and [`outbound`]. An answer that is cut short,
+/// malformed, longer than allowed, or late is an error, never a shorter
+/// answer (`L9-F23`).
+mod wire {
+    use std::io::{Error, ErrorKind, Read, Result};
+    use std::net::TcpStream;
+    use std::time::Instant;
+
+    use crate::framing::{self, Framing};
+
+    /// Headers, names lowercased.
+    pub(super) type Headers = Vec<(String, String)>;
+
+    /// Reads the answer to a `method` request: at most `most` bytes, by
+    /// `deadline` when there is one.
+    pub(super) fn read(
+        stream: &mut TcpStream,
+        method: &str,
+        most: usize,
+        deadline: Option<Instant>,
+    ) -> Result<(u16, Headers, Vec<u8>)> {
+        let mut answer = Vec::new();
+        let mut buffer = [0; 8 * 1024];
+        loop {
+            if let Some(deadline) = deadline {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(Error::new(ErrorKind::TimedOut, "the answer took too long"));
+                }
+                stream.set_read_timeout(Some(left))?;
+            }
+            let read = match stream.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            if answer.len() + read > most {
+                return Err(Error::other("the answer is too large"));
+            }
+            answer.extend_from_slice(&buffer[..read]);
+        }
+        parse(&answer, method).ok_or_else(|| {
+            Error::new(ErrorKind::InvalidData, "the answer is malformed or cut short")
+        })
+    }
+
+    /// A whole answer: its status, headers, and decoded body, past the
+    /// interim answers (`1xx`) before it. A head two readers could read two
+    /// ways is no answer.
+    pub(super) fn parse(mut answer: &[u8], method: &str) -> Option<(u16, Headers, Vec<u8>)> {
+        loop {
+            let split = answer.windows(4).position(|window| window == b"\r\n\r\n")?;
+            let (status, headers) = head(&String::from_utf8_lossy(&answer[..split]))?;
+            let body = &answer[split + 4..];
+            // RFC 9110 section 15.2: these come before the answer, any
+            // number of them. After a 101 what follows is not HTTP.
+            if matches!(status, 100 | 102..=199) {
+                answer = body;
+                continue;
+            }
+            let values = |name: &'static str| {
+                let named = headers.iter().filter(move |(key, _)| key == name);
+                named.map(|(_, value)| value.as_bytes())
+            };
+            let framing = framing::stated(values("content-length"), values("transfer-encoding"))?;
+            // RFC 9112 section 6.3, in its order.
+            let body = if method == "HEAD" || matches!(status, 101 | 204 | 304) {
+                Vec::new()
+            } else {
+                match framing {
+                    Framing::Chunked => unchunk(body)?,
+                    Framing::Length(length) => body.get(..length)?.to_vec(),
+                    Framing::Unsaid => body.to_vec(),
+                }
+            };
+            return Some((status, headers, body));
+        }
+    }
+
+    /// The status and the headers of an answer's head.
+    fn head(head: &str) -> Option<(u16, Headers)> {
+        // RFC 9110 section 5.5: these in a value are dangerous, since
+        // another reader may end the line at them.
+        if head.split("\r\n").any(|line| line.contains(['\r', '\n', '\0'])) {
+            return None;
+        }
+        let mut lines = head.split("\r\n");
+        let status = lines
+            .next()?
+            .strip_prefix("HTTP/1.")?
+            .split(' ')
+            .nth(1)
+            .filter(|code| code.len() == 3)?
+            .parse::<u16>()
+            .ok()
+            .filter(|status| (100..600).contains(status))?;
+        let headers = lines
+            .map(|line| {
+                let (name, value) = line.split_once(':')?;
+                // RFC 9112 section 5.1: no space before the colon, and no
+                // line that goes on with the one before.
+                let name = http::HeaderName::from_bytes(name.as_bytes()).ok()?;
+                Some((name.as_str().to_owned(), value.trim().to_owned()))
+            })
+            .collect::<Option<_>>()?;
+        Some((status, headers))
+    }
+
+    /// A chunked body, decoded; `None` when it is malformed or ends before
+    /// its last chunk and the empty line after it.
+    pub(crate) fn unchunk(mut body: &[u8]) -> Option<Vec<u8>> {
+        fn line<'a>(body: &mut &'a [u8]) -> Option<&'a [u8]> {
+            let end = body.windows(2).position(|window| window == b"\r\n")?;
+            let line = &body[..end];
+            *body = &body[end + 2..];
+            Some(line)
+        }
+        let mut out = Vec::new();
+        loop {
+            let size = std::str::from_utf8(line(&mut body)?).ok()?.split(';').next()?.trim();
+            if size.is_empty() || !size.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            let size = usize::from_str_radix(size, 16).ok()?;
+            if size == 0 {
+                // The trailers, which no one here reads.
+                while !line(&mut body)?.is_empty() {}
+                return Some(out);
+            }
+            out.extend_from_slice(body.get(..size)?);
+            body = body[size..].strip_prefix(b"\r\n")?;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{parse, unchunk};
+
+        // L9-F23: a body cut short was returned as a whole, shorter one.
+        #[test]
+        fn a_malformed_or_truncated_chunked_body_is_refused() {
+            assert_eq!(unchunk(b"3\r\nabc\r\n0\r\n\r\n").as_deref(), Some(&b"abc"[..]));
+            assert_eq!(
+                unchunk(b"3;x=y\r\nabc\r\n1\r\nd\r\n0\r\nTrailer: 1\r\n\r\n").as_deref(),
+                Some(&b"abcd"[..])
+            );
+            for broken in [
+                &b""[..],
+                b"3\r\nabc\r\n",
+                b"3\r\nabc\r\n0\r\n",
+                b"3\r\nab",
+                b"3\r\nabcd\r\n0\r\n\r\n",
+                b"+3\r\nabc\r\n0\r\n\r\n",
+                b"x\r\nabc\r\n0\r\n\r\n",
+                b"\r\nabc\r\n0\r\n\r\n",
+                b"ffffffffffffffff\r\nabc\r\n0\r\n\r\n",
+                b"fffffffffffffffff\r\nabc\r\n0\r\n\r\n",
+            ] {
+                assert_eq!(unchunk(broken), None, "{}", String::from_utf8_lossy(broken));
+            }
+        }
+
+        // Re-review R13
+        #[test]
+        fn a_stray_line_end_or_nul_in_a_head_is_refused() {
+            for stray in ['\r', '\n', '\0'] {
+                for head in [
+                    format!("HTTP/1.1 200 OK\r\nx-a: one{stray}x-b: two\r\n\r\n"),
+                    format!("HTTP/1.1 200 O{stray}K\r\nx-a: one\r\n\r\n"),
+                    format!("HTTP/1.1 200 OK\r\nx-a: one{stray}\r\n\r\n"),
+                ] {
+                    assert!(parse(head.as_bytes(), "GET").is_none(), "{head:?}");
+                }
+            }
+        }
+
+        // L9-F23
+        #[test]
+        fn an_answer_shorter_than_it_says_is_refused() {
+            let whole = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc";
+            let (status, headers, body) = parse(whole, "GET").unwrap();
+            assert_eq!((status, body.as_slice()), (200, &b"abc"[..]));
+            assert_eq!(headers, [("content-length".to_owned(), "3".to_owned())]);
+            assert!(parse(&whole[..whole.len() - 1], "GET").is_none());
+            assert_eq!(parse(&whole[..whole.len() - 3], "HEAD").unwrap().2, b"");
+            for broken in [
+                &b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n"[..],
+                b"HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\nabc",
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\nabc",
+                b"HTTP/1.1 OK\r\n\r\n",
+                b"hello\r\n\r\n",
+                // Review M15: the first of two was believed.
+                b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 5\r\n\r\nabcde",
+                b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+                b"HTTP/1.1 200 OK\r\nContent-Length : 3\r\n\r\nabc",
+                b"HTTP/1.1 200 OK\r\nX: a\r\n Content-Length: 3\r\n\r\nabc",
+                b"HTTP/1.1 100 Continue\r\n\r\n",
+            ] {
+                assert!(parse(broken, "GET").is_none(), "{}", String::from_utf8_lossy(broken));
+            }
+        }
+
+        // Review M15: an interim answer was the answer.
+        #[test]
+        fn the_answer_is_the_one_after_the_interim_ones() {
+            let answer =
+                b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n\
+                HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+            let (status, headers, body) = parse(answer, "GET").unwrap();
+            assert_eq!((status, body.as_slice(), headers.len()), (200, &b"ok"[..], 1));
+            let switched = b"HTTP/1.1 101 Switching Protocols\r\n\r\nraw";
+            assert_eq!(parse(switched, "GET").unwrap().0, 101);
+        }
+    }
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) use wire::unchunk;
+
 /// Whether `bytes` is text a JSON string can carry as it is.
 fn is_text(bytes: &[u8], content_type: Option<&str>) -> bool {
     let textual = content_type.is_none_or(|kind| {
@@ -115,14 +400,15 @@ fn is_text(bytes: &[u8], content_type: Option<&str>) -> bool {
 
 /// A function runtime's API (AWS Lambda's): the invocation loop.
 pub mod lambda {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpStream;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use base64::Engine;
     use bytes::Bytes;
     use serde_json::{Map, Value, json};
 
+    use super::wire::{self, Headers};
     use super::{HostLimits, answer, is_text};
     use crate::AppService;
 
@@ -130,15 +416,19 @@ pub mod lambda {
     /// event, and the time left; the reply.
     pub type EventHook = Box<dyn Fn(Value, Duration) -> Value>;
 
-    /// A response's headers, names lowercased.
-    type Headers = Vec<(String, String)>;
+    /// The longest event read: the 6 MiB a function may be sent, and room
+    /// for its escapes and headers.
+    const LONGEST_EVENT: usize = 16 * 1024 * 1024;
 
-    /// One HTTP exchange with the runtime API at `api` (`host:port`).
+    /// One HTTP exchange with the runtime API at `api` (`host:port`),
+    /// waiting for its answer until `deadline`; an answer that is not a
+    /// success is an error.
     fn exchange(
         api: &str,
         method: &str,
         path: &str,
         body: &[u8],
+        deadline: Option<Instant>,
     ) -> std::io::Result<(Headers, Vec<u8>)> {
         let mut stream = TcpStream::connect(api)?;
         write!(
@@ -147,20 +437,17 @@ pub mod lambda {
             body.len()
         )?;
         stream.write_all(body)?;
-        let mut response = Vec::new();
-        stream.read_to_end(&mut response)?;
-        let split = response
-            .windows(4)
-            .position(|window| window == b"\r\n\r\n")
-            .map_or(response.len(), |at| at + 4);
-        let head = String::from_utf8_lossy(&response[..split]).into_owned();
-        let headers = head
-            .lines()
-            .skip(1)
-            .filter_map(|line| line.split_once(':'))
-            .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
-            .collect();
-        Ok((headers, response[split..].to_vec()))
+        let (status, headers, body) = wire::read(&mut stream, method, LONGEST_EVENT, deadline)?;
+        if !(200..300).contains(&status) {
+            return Err(std::io::Error::other(format!("the runtime API answered {status}")));
+        }
+        Ok((headers, body))
+    }
+
+    /// Sends the runtime API `body`, which it takes promptly.
+    fn post(api: &str, path: &str, body: &str) -> std::io::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        exchange(api, "POST", path, body.as_bytes(), Some(deadline)).map(drop)
     }
 
     /// The longest an invocation may run (15 minutes).
@@ -173,7 +460,7 @@ pub mod lambda {
     }
 
     /// An API Gateway v2 (or function URL) event as a request.
-    fn request(event: &Value) -> Option<http::Request<Bytes>> {
+    pub(crate) fn request(event: &Value) -> Option<http::Request<Bytes>> {
         let http = event.pointer("/requestContext/http")?;
         let method = http.get("method")?.as_str()?;
         let path = event.get("rawPath").and_then(Value::as_str).unwrap_or("/");
@@ -244,9 +531,15 @@ pub mod lambda {
         })
     }
 
-    /// The reply to an HTTP event that is not a valid request.
-    fn bad_request() -> Value {
-        reply(&crate::ServerError::bad_request("The request could not be read").render(false))
+    /// `response` as the text the host is sent, which is what its limit is
+    /// on: base64 and escapes make it longer than the body was.
+    fn reply_text(service: &AppService, response: &crate::Response, limits: &HostLimits) -> String {
+        let text = reply(response).to_string();
+        if limits.response_bytes.is_none_or(|most| text.len() as u64 <= most) {
+            return text;
+        }
+        let error = crate::ServerError::internal("the reply is larger than the host allows");
+        reply(&service.refusal(&error)).to_string()
     }
 
     /// What this function's host allows each invocation.
@@ -286,13 +579,15 @@ pub mod lambda {
     ///
     /// # Errors
     ///
-    /// The runtime API could not be reached.
+    /// The runtime API could not be reached, or did not take the reply.
     pub fn next(
         api: &str,
         service: &AppService,
         events: Option<&EventHook>,
     ) -> std::io::Result<()> {
-        let (headers, body) = exchange(api, "GET", "/2018-06-01/runtime/invocation/next", &[])?;
+        // No deadline: this waits, frozen by the host, for an event.
+        let (headers, body) =
+            exchange(api, "GET", "/2018-06-01/runtime/invocation/next", &[], None)?;
         let header = |name: &str| {
             headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone())
         };
@@ -304,11 +599,14 @@ pub mod lambda {
         let deadline = header("lambda-runtime-deadline-ms")
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or_else(|| now_ms().saturating_add(LONGEST_MS));
-        let remaining = Duration::from_millis(deadline.saturating_sub(now_ms()));
+        // Nor does a wrong clock, here or there, give more than that
+        // (`L9-F21`).
+        let remaining = deadline.saturating_sub(now_ms()).min(LONGEST_MS);
+        let remaining = Duration::from_millis(remaining);
         let fail = |kind: &str, message: &str| {
             let error = json!({ "errorType": kind, "errorMessage": message });
             let path = format!("/2018-06-01/runtime/invocation/{id}/error");
-            exchange(api, "POST", &path, error.to_string().as_bytes()).map(|_| ())
+            post(api, &path, &error.to_string())
         };
         if remaining.is_zero() {
             return fail(
@@ -316,20 +614,29 @@ pub mod lambda {
                 "the invocation's deadline had passed before it started",
             );
         }
-        let event: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let Ok(event) = serde_json::from_slice::<Value>(&body) else {
+            return fail("InvalidEvent", "the event is not JSON");
+        };
         let reply = if let Some(request) = request(&event) {
-            reply(&answer(service, request, limits(remaining)))
+            let limits = limits(remaining);
+            let response = answer(service, request, limits.clone());
+            reply_text(service, &response, &limits)
         } else if event.pointer("/requestContext/http").is_some() {
             // An HTTP event that does not decode (a body that is not the
             // base64 it says it is): the client's mistake (`L9-F23`).
-            bad_request()
+            let error = crate::ServerError::bad_request("The request could not be read");
+            reply(&service.refusal(&error)).to_string()
         } else if let Some(hook) = events {
-            hook(event, remaining)
+            let text = hook(event, remaining).to_string();
+            if limits(remaining).response_bytes.is_some_and(|most| text.len() as u64 > most) {
+                return fail("ResponseTooLarge", "the reply is larger than the host allows");
+            }
+            text
         } else {
             return fail("UnknownEvent", "not an HTTP event, and no event handler");
         };
         let path = format!("/2018-06-01/runtime/invocation/{id}/response");
-        exchange(api, "POST", &path, reply.to_string().as_bytes()).map(|_| ())
+        post(api, &path, &reply)
     }
 
     #[cfg(test)]
@@ -367,6 +674,7 @@ pub mod lambda {
 
 /// WAGI: one request per module run, in CGI's shape over WASI.
 pub mod wagi {
+    use std::collections::BTreeMap;
     use std::io::{Read, Write};
     use std::time::Duration;
 
@@ -379,11 +687,28 @@ pub mod wagi {
         std::env::var(name).ok().filter(|value| !value.is_empty())
     }
 
-    /// The request the CGI variables and standard input describe.
+    /// The request the CGI variables and standard input describe. Every
+    /// `HTTP_*` variable is a request header to CGI, so an operator must
+    /// not give the module a setting of its own under such a name; the one
+    /// that commonly exists, `HTTP_PROXY`, is never read as a header
+    /// (`L9-F23`).
     #[must_use]
     pub fn request(body: Vec<u8>) -> Option<http::Request<Bytes>> {
+        let vars = std::env::vars_os().filter_map(|(name, value)| {
+            Some((name.into_string().ok()?, value.into_string().ok()?))
+        });
+        request_from(&vars.collect(), body)
+    }
+
+    /// [`request`], from the variables `vars`.
+    fn request_from(
+        vars: &BTreeMap<String, String>,
+        body: Vec<u8>,
+    ) -> Option<http::Request<Bytes>> {
+        let var = |name: &str| vars.get(name).filter(|value| !value.is_empty());
         let method = var("REQUEST_METHOD")?;
         let path = var("PATH_INFO")
+            .cloned()
             .or_else(|| var("X_RELATIVE_PATH").map(|path| format!("/{path}")))
             .unwrap_or_else(|| "/".into());
         let uri = match var("QUERY_STRING") {
@@ -391,7 +716,12 @@ pub mod wagi {
             None => path,
         };
         let mut builder = http::Request::builder().method(method.as_str()).uri(uri);
-        for (name, value) in std::env::vars() {
+        for (name, value) in vars {
+            // A client's `Proxy:` header and the host's own proxy setting
+            // share this name; it is neither's header.
+            if name == "HTTP_PROXY" {
+                continue;
+            }
             if let Some(header) = name.strip_prefix("HTTP_") {
                 builder = builder.header(header.replace('_', "-").to_ascii_lowercase(), value);
             }
@@ -424,17 +754,17 @@ pub mod wagi {
     #[must_use]
     pub fn run(service: &AppService) -> std::process::ExitCode {
         let mut body = Vec::new();
-        if std::io::stdin().read_to_end(&mut body).is_err() {
-            print!(
-                "Status: 400 Bad Request\r\ncontent-type: text/plain\r\n\r\nunreadable request body"
-            );
-            return std::process::ExitCode::FAILURE;
-        }
-        let Some(request) = request(body) else {
-            print!("Status: 400 Bad Request\r\ncontent-type: text/plain\r\n\r\nnot a CGI request");
-            return std::process::ExitCode::FAILURE;
+        // One byte past the limit is enough for `answer` to refuse it.
+        let most = u64::try_from(service.body_limit()).unwrap_or(u64::MAX).saturating_add(1);
+        let read = std::io::stdin().take(most).read_to_end(&mut body);
+        let request = read.ok().and_then(|_| request(body));
+        let understood = request.is_some();
+        let response = match request {
+            Some(request) => answer(service, request, limits()),
+            None => {
+                service.refusal(&crate::ServerError::bad_request("The request could not be read"))
+            }
         };
-        let response = answer(service, request, limits());
         let mut out = std::io::stdout().lock();
         let written = (|| -> std::io::Result<()> {
             write!(out, "Status: {}\r\n", response.status())?;
@@ -449,10 +779,33 @@ pub mod wagi {
         })();
         // The CGI host reads stdout; if it is gone, the exit status is the
         // only thing left to tell it with.
-        if written.is_err() {
+        if written.is_err() || !understood {
             return std::process::ExitCode::FAILURE;
         }
         std::process::ExitCode::SUCCESS
+    }
+
+    #[cfg(test)]
+    mod tests {
+        // L9-F23
+        #[test]
+        fn a_proxy_setting_is_not_a_request_header() {
+            let vars = [
+                ("REQUEST_METHOD", "GET"),
+                ("PATH_INFO", "/notes"),
+                ("QUERY_STRING", "a=1"),
+                ("HTTP_ACCEPT_LANGUAGE", "ar"),
+                ("HTTP_PROXY", "http://user:secret@proxy.internal"),
+                ("REMOTE_ADDR", "192.0.2.7"),
+            ];
+            let vars = vars.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+            let request = super::request_from(&vars, Vec::new()).unwrap();
+            assert_eq!(request.uri(), "/notes?a=1");
+            assert_eq!(request.headers()["accept-language"], "ar");
+            assert_eq!(request.headers().len(), 1, "{:?}", request.headers());
+            let peer = request.extensions().get::<crate::serverless::Peer>().unwrap();
+            assert_eq!(peer.0.ip().to_string(), "192.0.2.7");
+        }
     }
 }
 
@@ -483,10 +836,13 @@ pub mod outbound {
     ///
     /// # Errors
     ///
-    /// It could not be sent, or no answer came; or the method, the URL, or
+    /// It could not be sent, or no whole answer came: natively, one within
+    /// 30 seconds and 16 MiB; or the method, the URL, or
     /// a header could break the request head (a line break, a space, or a
     /// control character: `L9-F23`, `U26`), checked as `HttpRequest` checks
-    /// them.
+    /// them; or a header is one that says where the request ends or is about
+    /// the connection (`content-length`, `transfer-encoding`, `host`,
+    /// `connection`, and the like), which are written here.
     pub fn send(
         method: &str,
         url: &str,
@@ -500,6 +856,11 @@ pub mod outbound {
         for (name, value) in headers {
             rustnative_core::services::check_header(name, value)
                 .map_err(|error| error.to_string())?;
+            if crate::framing::is_the_writer_s(name) {
+                return Err(format!(
+                    "the header {name} is written here, from the URL and the body"
+                ));
+            }
         }
         let request = json!({
             "method": method,
@@ -552,18 +913,58 @@ pub mod outbound {
 
     #[cfg(not(target_os = "wasi"))]
     fn transport(request: &Value) -> Result<Value, String> {
-        use std::io::{Read, Write};
+        exchange(request).map_err(|error| error.to_string())
+    }
+
+    /// Where an `http://` URL is: the authority as `Host` names it, that
+    /// with its port, and the request target.
+    #[cfg(not(target_os = "wasi"))]
+    fn target(url: &str) -> Option<(&str, String, String)> {
+        let rest = url.strip_prefix("http://")?;
+        let rest = rest.split('#').next()?;
+        let (authority, target) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+        // A name and a password in a URL are not sent to be read as a host.
+        if authority.is_empty() || authority.contains('@') {
+            return None;
+        }
+        let port = authority.rsplit(']').next()?.split_once(':').map(|(_, port)| port);
+        let address = match port {
+            None => format!("{authority}:80"),
+            Some("") => format!("{authority}80"),
+            Some(_) => authority.to_owned(),
+        };
+        let slash = if target.starts_with('/') { "" } else { "/" };
+        Some((authority, address, format!("{slash}{target}")))
+    }
+
+    #[cfg(not(target_os = "wasi"))]
+    fn exchange(request: &Value) -> std::io::Result<Value> {
+        use std::io::{Error, ErrorKind, Write};
+        use std::net::{TcpStream, ToSocketAddrs};
+        use std::time::{Duration, Instant};
         let url = request["url"].as_str().unwrap_or_default();
-        let rest =
-            url.strip_prefix("http://").ok_or_else(|| format!("only http:// here: {url}"))?;
-        let (authority, path) =
-            rest.split_once('/').map_or((rest, "/".to_owned()), |(a, p)| (a, format!("/{p}")));
-        let mut stream =
-            std::net::TcpStream::connect(authority).map_err(|error| error.to_string())?;
+        let (authority, address, path) = target(url)
+            .ok_or_else(|| Error::other("only http://host here, with no name or password"))?;
+        // ponytail: resolving the name is the system resolver's own time.
+        let addresses: Vec<_> = address.to_socket_addrs()?.collect();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let left = || {
+            let left = deadline.saturating_duration_since(Instant::now());
+            // A zero timeout is an error of its own to the socket calls.
+            if left.is_zero() { Err(Error::from(ErrorKind::TimedOut)) } else { Ok(left) }
+        };
+        let mut connected = Err(Error::other("the host has no address"));
+        for address in &addresses {
+            connected = TcpStream::connect_timeout(address, left()?);
+            if connected.is_ok() {
+                break;
+            }
+        }
+        let mut stream = connected?;
+        let method = request["method"].as_str().unwrap_or("GET");
         let body = request["body"].as_str().unwrap_or_default();
         let mut head = format!(
-            "{} {path} HTTP/1.1\r\nhost: {authority}\r\nconnection: close\r\ncontent-length: {}\r\n",
-            request["method"].as_str().unwrap_or("GET"),
+            "{method} {path} HTTP/1.1\r\nhost: {authority}\r\nconnection: close\r\ncontent-length: {}\r\n",
             body.len()
         );
         for pair in request["headers"].as_array().into_iter().flatten() {
@@ -575,60 +976,69 @@ pub mod outbound {
             }
         }
         head.push_str("\r\n");
-        stream.write_all(head.as_bytes()).map_err(|error| error.to_string())?;
-        stream.write_all(body.as_bytes()).map_err(|error| error.to_string())?;
-        let mut response = Vec::new();
-        stream.read_to_end(&mut response).map_err(|error| error.to_string())?;
-        let split =
-            response.windows(4).position(|window| window == b"\r\n\r\n").ok_or("no response")?;
-        let head = String::from_utf8_lossy(&response[..split]).into_owned();
-        let status =
-            head.split_whitespace().nth(1).and_then(|code| code.parse::<u16>().ok()).unwrap_or(0);
-        let headers: Vec<[String; 2]> = head
-            .lines()
-            .skip(1)
-            .filter_map(|line| line.split_once(':'))
-            .map(|(name, value)| [name.trim().to_ascii_lowercase(), value.trim().to_owned()])
-            .collect();
-        let mut body = response[split + 4..].to_vec();
-        if headers
-            .iter()
-            .any(|[name, value]| name == "transfer-encoding" && value.contains("chunked"))
-        {
-            body = unchunk(&body);
-        }
+        stream.set_write_timeout(Some(left()?))?;
+        stream.write_all(head.as_bytes())?;
+        stream.write_all(body.as_bytes())?;
+        let (status, headers, body) =
+            super::wire::read(&mut stream, method, 16 * 1024 * 1024, Some(deadline))?;
         Ok(json!({ "status": status, "headers": headers, "body": String::from_utf8_lossy(&body) }))
-    }
-
-    #[cfg(not(target_os = "wasi"))]
-    fn unchunk(mut body: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        while let Some(line_end) = body.windows(2).position(|window| window == b"\r\n") {
-            let size = std::str::from_utf8(&body[..line_end])
-                .ok()
-                .and_then(|line| {
-                    usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).ok()
-                })
-                .unwrap_or(0);
-            let start = line_end + 2;
-            // Subtracted, not added: an untrusted size near `usize::MAX`
-            // must not wrap past the check (`L9-F23`).
-            if size == 0 || size > body.len() - start {
-                break;
-            }
-            out.extend_from_slice(&body[start..start + size]);
-            body = &body[(start + size + 2).min(body.len())..];
-        }
-        out
     }
 
     #[cfg(test)]
     mod tests {
+        // L9-F23: an answer cut short was returned as the whole of it.
         #[test]
-        fn a_chunk_size_past_the_body_ends_the_body() {
-            // L9-F23
-            assert_eq!(super::unchunk(b"ffffffffffffffff\r\nabc\r\n0\r\n\r\n"), b"");
-            assert_eq!(super::unchunk(b"3\r\nabc\r\n0\r\n\r\n"), b"abc");
+        fn a_truncated_answer_is_an_error() {
+            use std::io::{Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                for answer in [
+                    "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok",
+                    "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nok",
+                ] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let mut byte = [0];
+                        stream.read_exact(&mut byte).unwrap();
+                        request.push(byte[0]);
+                    }
+                    stream.write_all(answer.as_bytes()).unwrap();
+                }
+            });
+            assert_eq!(super::send("GET", &url, &[], "").unwrap().body, "ok");
+            assert!(super::send("GET", &url, &[], "").is_err_and(|e| e.contains("cut short")));
+            server.join().unwrap();
+        }
+
+        // Review L11: a URL without a port named no address, and one with
+        // only a query named it as its host.
+        #[test]
+        fn a_url_names_its_host_port_and_target() {
+            for (url, host, address, path) in [
+                ("http://data", "data", "data:80", "/"),
+                ("http://data:/x", "data:", "data:80", "/x"),
+                ("http://data:81/x?y=1#z", "data:81", "data:81", "/x?y=1"),
+                ("http://data?x=1", "data", "data:80", "/?x=1"),
+                ("http://[::1]/", "[::1]", "[::1]:80", "/"),
+                ("http://[::1]:81/", "[::1]:81", "[::1]:81", "/"),
+            ] {
+                let expected = Some((host, address.to_owned(), path.to_owned()));
+                assert_eq!(super::target(url), expected, "{url}");
+            }
+            for url in ["https://data/", "http://", "http:///x", "http://ada:pw@data/"] {
+                assert_eq!(super::target(url), None, "{url}");
+            }
+        }
+
+        // Review M16: a second length was written beside the framework's.
+        #[test]
+        fn a_header_that_frames_the_request_is_refused() {
+            for name in ["Content-Length", "transfer-encoding", "Host", "Connection", "TE"] {
+                let refused = super::send("POST", "http://127.0.0.1:9/", &[(name, "0")], "x");
+                assert!(refused.is_err_and(|error| error.contains("is written here")), "{name}");
+            }
         }
 
         #[test]

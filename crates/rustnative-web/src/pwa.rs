@@ -19,9 +19,9 @@
 //!   another person's session; and an expiry of a day. At most 100 calls
 //!   wait; past that a call is answered `503` and not queued. A queued
 //!   call is removed once the server answers it definitely (it ran, or is
-//!   refused); it is kept and tried again, after a growing delay, on `429`,
-//!   `5xx`, and a `409` saying an earlier attempt still runs (it may yet
-//!   fail), and the calls after it wait, to keep their order (a live call
+//!   refused); it is kept and tried again, after a growing delay, on `408`,
+//!   `425`, `429`, `5xx`, and a `409` saying an earlier attempt still runs
+//!   (it may yet fail), and the calls after it wait, to keep their order (a live call
 //!   answered "still running" is queued the same way). A call made
 //!   for an earlier build (a version `409`) never runs: the calls after it
 //!   go on, and it is kept, marked stale, until a page has been told (see
@@ -36,12 +36,20 @@
 //!   such a call will never run: an application that queues calls offline
 //!   should listen for it (`document.addEventListener("rn:stale-calls",
 //!   …)`) and tell the person, or make the call again;
+//! - **`rn:unknown-calls`** is the same event for a queued call that may or
+//!   may not have taken effect: an earlier attempt was cut short, or its
+//!   success left as an error, and the server does not run it again (`409`,
+//!   `x-rn-first-status`: `interrupted` or a `5xx`). It is not delivered
+//!   and not refused: ask the person to look, not to send it again unseen.
+//!   The worker does not send it again, and with no page open keeps it,
+//!   marked, for the next page that starts;
 //! - the worker's scope is the application's own addresses (its prefix,
 //!   when it is mounted below one);
 //! - persistent islands keep their state per owner, and the state of other
 //!   owners is removed when a page loads.
 //!
-//! Migration (2026-12): [`Pwa::manifest`] and [`Pwa::head`] take the
+//! Migration (2026-12): a queued call whose outcome is unknown was dropped
+//! as delivered; listen for `rn:unknown-calls`. [`Pwa::manifest`] and [`Pwa::head`] take the
 //! application's base. Calls queued by an earlier worker (no key, owner, or
 //! expiry) are dropped unsent when the new worker first opens its queue,
 //! and island state kept before it was kept per owner

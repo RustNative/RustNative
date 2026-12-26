@@ -39,6 +39,103 @@ ServerApp::new()
   `.authorized::<P, Policy>()`. A route without one does not compile.
 - Error pages are HTML or JSON, depending on the request's `Accept`.
 
+## Middleware
+
+`before` middleware runs in the order it was added, before the handler and
+the route's policy. It attaches values, and may refuse.
+
+`after` middleware runs once on every answer, in the order it was added, just
+before the answer leaves: the handler's, a refusal, the health and metrics
+pages, an asset, the `500` for a panic, the `503` for a handler that took too
+long. `RequestContext::outcome()` says which. An error stays an error: a
+status that `after` sets to anything else is put back. A success may be made
+an error. An asset may be kept by a shared cache, so set no person's cookie
+on one.
+
+Middleware that panics makes the answer a `500`, and the headers that the
+middleware before it had set are lost, a session cookie included. The answer
+to a `HEAD` request has no body, a refusal's included.
+
+A client that goes away does not end its request: the handler runs on, and
+`after` sees the outcome. The metrics count the request, and `serve` waits
+for it when it shuts down, up to `Security::shutdown_grace`. On the
+application's own listener it runs to its deadline
+(`Security::handler_timeout`) at most. Mounted in another server
+(`AppService::handle`) there is no deadline but that server's. Its connection
+is free as soon as the client leaves, so `Security::max_connections` does not
+bound the handlers at work: the rate limit and the deadline together do.
+
+### Writes that are sent again
+
+A write with an `Idempotency-Key` runs once. The key is settled by the answer
+that leaves, not by what the handler returned. A repeat gets that answer if it
+can be given again, and `409` if not. Both are marked `x-rn-replayed`, and
+both say in `x-rn-first-status` how the first one left:
+
+| The first attempt | A repeat gets | `x-rn-first-status` |
+|---|---|---|
+| a success | the same status and body | its status, `200` |
+| a success that set a cookie (a sign-in), or whose body was not kept | `409` | its status, `200` |
+| a redirect | `409`: its address is not kept | its status, `303` |
+| a refusal (`4xx`) | the same status and body, without a cookie it set | its status, `422` |
+| a refusal whose body was not kept | `409` | its status, `422` |
+| the application's own `409` | the same `409` and body; an empty body if it was not kept | `409` |
+| a success that `after` made a `4xx` | that `4xx` and its body | its status, `403`: a client reads a refusal, as it did the first time, though the write took effect |
+| a success that `after` made a `5xx` (the session could not be ended) | `409` | `500` |
+| a return value that no response could be made of (JSON that does not serialize, a `Redirect` that is refused, a page that does not render): `500` | `409` | `500` |
+| a handler that panicked or ran out of time | `409` | `interrupted` |
+| a handler that answered `5xx`, `408`, `425` or `429` | the write runs again | none: it is a new answer |
+| still running | `409` with `Retry-After`, not marked | none: there is no first answer yet |
+
+A body is not kept when it is streamed, larger than 64 KiB, or dropped for the
+store's budget. The text of these `409`s is for people. A client decides by
+the headers:
+
+| A repeat (`x-rn-replayed`) whose first status is | Means |
+|---|---|
+| `2xx`, `3xx` | the write is done |
+| `409` | a conflict; the body, if there is one, is the server's version |
+| another `4xx`, `408`, `425` and `429` too | the write was refused |
+| `5xx`, `interrupted` | unknown: it may have taken effect, and is not run again under this key |
+| missing (an older server), on a `409` | unknown |
+
+So nobody is told a second time of a sign-out that did not hold: the repeat
+says `500`, they are still signed in, and sign out again with a new key.
+
+- A handler that answers `5xx`, `408`, `425` or `429` must not have committed
+  anything. The server cannot see that it did, and runs the write again.
+  Middleware that changes a success to a `4xx` tells the client that nothing
+  happened: make it a `5xx` if the write stands.
+- The service worker tells the page of a queued call whose outcome is unknown
+  (`rn:unknown-calls`, `docs/web/offline.md`).
+- A server function called with the browser runtime or
+  `rustnative_core::server_fn::call`, and `rustnative_data::Endpoint::call`,
+  return an error for a `409`: the value they were to return is not there.
+  The error of a generated TypeScript client has the `response`, with its
+  headers.
+- A `DeferredStore` of your own must let the claim of a process that died
+  lapse, as `interrupted`, or a client waits behind it for as long as the key
+  is kept. `MemoryStore` dies with its process.
+
+What a handler did to its session before it panicked or ran out of time is
+dropped. What `before` middleware did is kept, on refusals too, so the
+cookie of a session that it ended is removed with the `401`.
+
+The function and edge shapes replace an answer that is larger than the host
+allows, or streams for too long, after `after` has seen it. An upgraded
+connection's answer is the upgrade handler's own.
+
+Migration, 2026-12: `after` ran only when a handler had answered. It may now
+see a request that no `before` saw (one for no route, or over the rate
+limit), so read what `before` attached as a value that may be missing:
+
+```rust
+let after: After = Arc::new(|request, response| {
+    let Some(Tenant(name)) = request.value::<Tenant>() else { return };
+    …
+});
+```
+
 ## Security
 
 Secure by default. See `docs/server/security-checklist.md`, which lists
@@ -48,11 +145,11 @@ each protection and the test that holds it.
 
 | Piece | What it is |
 |---|---|
-| `Sessions` | Sessions in an AES-256-GCM sealed cookie |
+| `Sessions` | Sessions in an AES-256-GCM sealed cookie. `Session::sign_in(&principal)` signs a person in, in a new session: nothing of the last one stays but what `sign_in_keeping` names. A session that ended stays ended for this process until it restarts; give several instances one store (`with_ended`, `DatabaseEnded`). When the store cannot be read, the answer to every request that comes with a session is its error, on public routes, sign-in and sign-out too; the browser keeps its cookie, and visitors without a session are answered. When it cannot be written, so is the answer to signing in or out |
 | `password::hash` / `verify` | Argon2id |
 | `TokenSigner` | HMAC-signed bearer tokens, for native clients |
-| `Passkeys` | WebAuthn registration and sign-in, ES256 with `none` attestation (`C52-2`) |
-| `OAuthClient` | Authorization code with PKCE, over the core `HttpService` |
+| `Passkeys` | WebAuthn registration and sign-in, ES256 with `none` attestation (`C52-2`). A challenge is for one session, one ceremony, and one person, once. Store each credential's id as unique, and refuse a registration whose id is stored already: the application holds them, so `register` cannot check it |
+| `OAuthClient` | Authorization code with PKCE, over the core `HttpService`; with the `openid` scope, who signed in, verified (`Tokens::identity`). `start` keeps what `finish` checks in the session. Public clients only: it sends no client secret. With several providers, give each its own `redirect_uri` and callback route, unless every one of them has `sends_iss`; this is not checked |
 | `Authentication::<P>` | Finds the principal from the session or a token |
 | `Policy<P>` | A named rule that routes and the admin surface require |
 
@@ -60,12 +157,12 @@ each protection and the test that holds it.
 
 | Piece | What it is |
 |---|---|
-| `Db` | A SQLite connection pool (bundled SQLite). `run` moves work to the blocking pool. |
-| `Db::transaction(scope, …)` | Commits only while the request is still live |
-| `query!("SELECT …", args)` | Checked against `migrations/*.up.sql` at compile time. The row type is inferred. |
-| `Migrations` | Up and down migrations, applied in their own transactions, with `pending` as the dry run |
+| `Db` | A SQLite connection pool (bundled SQLite), in WAL mode. `run` moves work to the blocking pool, at most the pool's size at once. `get` never waits: with every pooled connection in use it opens one more, and returns an error if SQLite cannot. |
+| `Db::transaction(scope, …)` | Commits only while the request is still live. Takes the write lock at its start. One process's transactions queue in order, for as long as their requests live, and hold up no read |
+| `query!("SELECT …", args)` | Checked against `migrations/*.up.sql` at compile time. The row type is inferred. The crate needs a `build.rs` that watches `migrations` |
+| `Migrations` | Up and down migrations, applied in their own transactions, with `pending` as the dry run. An applied migration edited since is refused |
 | `schema::diff`, `squash` | The next migration from `schema.toml`, with rename detection (`C38`) |
-| `RowPolicies` | Row-level read policies with a fixture harness (`C39`) |
+| `RowPolicies` | Row-level read policies with a fixture harness (`C39`). Tables and columns are names, quoted as names; a `Condition`'s SQL is written in the source |
 
 The CLI commands:
 
@@ -93,6 +190,14 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   the question, or pass `--rename table.from:to` or `--drop table.column`.
   With `--no-prompt` (or with no answer on standard input), an unanswered
   one is an error. A `--drop` that names no such column is an error too.
+- `diff` refuses a change to an existing column's type, `NOT NULL`,
+  default, or primary key, which SQLite cannot make in place. It names each
+  one, writes nothing (not the additions beside it either), and exits with
+  an error: write that migration by hand, then run `diff` again.
+- `squash` makes the whole schema again, in the text the migrations gave it:
+  constraints, indexes, views, and triggers. It refuses a history that
+  leaves rows in a table, has moved an `AUTOINCREMENT` counter, or sets
+  `user_version`, and names what it found.
 - `squash` takes no name. The squashed migration keeps the newest
   migration's name, so a database already at the newest has nothing to
   apply. Bring any database that is behind up to date before squashing.
@@ -105,6 +210,140 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
 - `db migrate` on a path that does not exist used to create the database.
   Add `--create` where a new database is meant.
 - `db squash <name>` is now `db squash`.
+- `db diff` used to leave a changed column out of the migration without a
+  word. It now fails and writes nothing.
+- `db migrate` used to skip an applied migration whose text had changed. It
+  now fails: put the applied text back, and make the change in a new
+  migration. A database from before records the checksums of what is in
+  `migrations/` on its next `migrate`.
+
+**Migration notes** for code written before 2026-12:
+
+- `query!`: add a `build.rs` with
+  `println!("cargo:rerun-if-changed=migrations");`. A column that an outer
+  join or an aggregate can leave `NULL` is now an `Option`. A column named
+  as a keyword is a raw identifier (`row.r#type`).
+- `param` and `Query::new` take and return a `Result` for each parameter: a
+  value SQLite cannot hold is an error, not `NULL`.
+- `Db::get` returns a `Result`: add `?`. A handler that returns the error
+  answers `500`.
+  When every pooled connection is in use it opens another, up to 64 past the
+  pool's size, and is an error beyond that. It used to wait, so a pool's
+  size was a limit on what ran at once; it still is for `Db::run`.
+- `Db::open(":memory:", n)` is one database for its `n` connections. Each had
+  its own. An empty path, and a `file:` address in memory, are refused: name
+  a database in memory with `Db::memory`.
+- `add_missing_columns` takes `&'static str` definitions.
+- `schema::Table` has a `key_order`, for a key whose columns are in another
+  order than the table's. Write `..Table::default()` where you make one.
+- `/metrics` and `/openapi.json` are `404` until the application calls
+  `ServerApp::operations_token(token)` or, to serve them to anyone,
+  `ServerApp::serve_operations_publicly()`. They answered anyone.
+- A session key: read it with `config::key("APP_KEY", value)`. A release
+  build does not start without one.
+- `Db::transaction` takes the write lock at its start. Use `Db::run` to only
+  read.
+- `Db::transaction`s of one `Db` run one at a time, in order. A caller waits
+  as long as its request lives, where it failed with "database is locked"
+  after 5 seconds. One whose request has ended does not run its work, which
+  ran and was rolled back. One awaited inside another's work on the same
+  database is refused.
+- `DbError::Cancelled` reads "the request ended; nothing was written".
+- `RowPolicies`: a rule returns a `Condition`
+  (`Condition::raw_sql("owner = ?", [id.into()])`), and `select` takes
+  column names (`&["id", "title"]`).
+- `schema::diff` returns a `Result`, and `Schema::parse` a `SchemaError`.
+- `OAuthClient::start(&session)` returns the address and keeps the pending
+  sign-in in the session; `finish(http, &session, &callback)` takes it from
+  there, once, and only for the provider it was started with. Set
+  `sends_iss` for a provider that says it sends `iss` (RFC 9207), and its
+  absence is refused. `Tokens::identity` replaces `id_token`. A session that
+  is not sent back (another browser, a blocked cookie) cannot finish.
+  Several providers at one `redirect_uri` are safe from a mix-up only if every
+  one has `sends_iss`; otherwise give each its own (RFC 9700, section 4.4).
+- `Passkeys`: `start_registration(&session, user)` and
+  `start_sign_in(&session, user)` replace the one that gave a bare challenge,
+  and `register` and `verify` take the session and the person the passkey
+  belongs to.
+- `Session::sign_in`, `clear`, `renew`, and any change of the principal end
+  the session there was. Its values are gone: name what to keep with
+  `sign_in_keeping(&principal, &["cart"])`. The id is another one, so read
+  `session.id()` again after signing in; the old one is in what they return,
+  and in `Session::ended`, an `Option`: the session the request came with, if
+  it has ended.
+- `EndedSessions`: an error of `has_ended` is the answer to the request, on
+  public routes too, and the cookie stays. It is not taken as nobody being signed in.
+- A write repeated with its `Idempotency-Key` gets `409` instead of the first
+  answer when that one set a cookie on a success, was a redirect, or had been
+  made a `5xx` by `after`. Decide by `x-rn-first-status`, not by the body's
+  text: it is on every answer marked `x-rn-replayed`. A handler's `408`, `425`
+  or `429` is no longer kept: the write runs again.
+- `deferred::Claim` has `Interrupted`, which a `DeferredStore` answers for a
+  run settled as `Outcome::Interrupted`.
+- `AppService::serve` waits, within the grace, for handlers whose client has
+  gone away, and `/metrics` counts them.
+- The admin surface answers `400` for a table with a column named `_shown` or
+  `_csrf` that is not hidden.
+- A session that no longer fits a cookie (4096 bytes) ends, and the log says
+  so; the browser kept the cookie from before the change.
+- `Redirect::see_other` and `temporary` take a path on this site. Use
+  `Redirect::external` for another.
+- `Secret<T>` needs `T: Zeroize`, has no `==` (use `constant_time_eq`), and
+  in a settings type's defaults counts as missing, not as `[redacted]`.
+- `Chunks::send` is async (it was `send_async`).
+- `TrafficSplitter` passes on neither the fields about one connection
+  (`Connection`, what it names, `Upgrade`, …) nor what a client says of where
+  it came from (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`); it writes
+  `X-Forwarded-For` itself. A request or an answer whose length is stated
+  twice is refused.
+- In a function or on an edge host, a request that is not answered shortly
+  before the host's deadline is a `503`, and its `RequestScope` ends. A
+  handler that blocks its thread is not stopped, nor is work already on the
+  blocking pool. The host's response limit is held to the reply as it is
+  sent, base64 and escapes included.
+- `serverless::outbound::send` refuses the headers it writes itself
+  (`content-length`, `transfer-encoding`, `host`, `connection`, …), and a URL
+  with a name or password in it.
+- `breaking_changes` also compares map values, listed values, tuples, and who
+  may call an operation, and names any keyword it does not know that differs.
+- The TypeScript client's names: a title or an operation id that means
+  something in TypeScript (`Record`, `delete`) gets a `_` before it, and two
+  ids that are one name (`a-b`, `a_b`) are numbered.
+- `query!`: an `INTEGER PRIMARY KEY DESC` column, and a nullable column named
+  `rowid`, are `Option`s. A build script that only names `migrations` in a
+  comment does not count as watching it.
+- `X-Forwarded-For`: an entry that is no address (`unknown`) ends the search,
+  and the peer's address is used. An entry may carry a port.
+- A setting that holds the text `[redacted]` anywhere is refused, in an array
+  as well. `Config` prints its keys and no value.
+- `ServerApp::admin::<P, _>` needs `P: Serialize`, for the audit record.
+- `/readyz` says `not ready` without naming the check, which is logged.
+
+## The admin surface
+
+`ServerApp::admin::<P, Policy>(Admin::new(db, schema))` serves list,
+create, edit, and delete for each table of the model under `/admin` (below
+`ServerApp::prefix`), 200 rows to a page. The framework's own tables (`_…`)
+are not served. Each change is recorded in `_admin_audit`, in the
+transaction that makes it: when, who, the table, the row's key, and the
+names of the columns written, not their values. What the database does by
+itself is not recorded: rows that a foreign key's `ON DELETE` or `ON UPDATE`
+removes or changes in other tables, and what a trigger writes.
+
+- Saving a form writes only what was changed in it. A `BLOB` is shown as its
+  size and cannot be edited.
+- A form carries a digest of the row it showed. If the row has changed since,
+  saving is a `409` and writes nothing. A request without the digest
+  (`_shown`), from a script, is not checked.
+- A table with a column named `_shown` or `_csrf`, as the forms' own fields
+  are, answers `400` unless `Admin::hiding` leaves that column out.
+- `Admin::hiding(&["password_hash"])` leaves columns out of every table. The
+  admin kit hides that one; an application that calls `Admin::new` names its
+  own.
+- A row is named by its key, or by its row id if the key is several columns,
+  or a column declared without a type. A table that then has no row id
+  answers `400`. A row whose key is `NULL` or a `BLOB` is listed without a
+  link.
 
 ## Jobs
 
@@ -137,9 +376,11 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
 
 - Server functions carry `ApiSchema` types. `openapi()` serves an
   OpenAPI 3.1 document at `/openapi.json`.
-- `breaking_changes(published, current)` is the contract check. The notes
+- `breaking_changes(published, current)` is the contract check, at every
+  depth of the request and the answer. The notes
   server's test fails the build if `api/v1.json` would break.
-- `typescript_client` generates a typed client for other languages.
+- `typescript_client` generates a typed client for other languages. What it
+  throws for an error status has the `response`.
 
 ## Web output
 
@@ -160,10 +401,17 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
 
 - **Configuration.** `Config` layers defaults, a TOML file, the
   environment, and a secrets directory, then validates the result into the
-  application's own type. There is no global. `Secret<T>` never prints.
+  application's own type. There is no global. `Secret<T>` never prints, and
+  is overwritten when it is dropped.
+  `config::key(name, value)` reads a 32-byte key (64 hexadecimal digits).
+  A missing key stops a release build, with how to make one, and is random
+  for the run in a debug build. A malformed key stops both.
 - **Health and metrics.** `/healthz`, `/readyz` (with `readiness` checks),
   and `/metrics` in Prometheus text. The `health` and `metrics` features
-  control them.
+  control them. `/metrics` and `/openapi.json` are not served until
+  `ServerApp::operations_token` names the bearer token they need, or
+  `ServerApp::serve_operations_publicly` opens them to anyone; debug and
+  release builds are alike.
 - **Traces and logs.** `rustnative_observe::server::middleware` makes each
   request a span. Give its tracer `Telemetry::granted()`: the default waits
   for a person's consent and writes nothing, to standard output either

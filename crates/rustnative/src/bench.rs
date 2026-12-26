@@ -842,11 +842,16 @@ fn serverless(root: &Path) -> Result<BTreeMap<String, f64>> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(io("bind a port"))?;
     let port = listener.local_addr().map_err(io("read the port"))?.port();
     let repeats = 5;
+    // A release build does not start without its session key; nothing here
+    // signs in, so a fixed one does.
+    let key = ("NOTES_SECRET_KEY".to_owned(), "5a".repeat(32));
+    let function_env = vec![key.clone()];
     let emulator = std::thread::spawn(move || {
         let options = crate::emulate::lambda::LambdaOptions {
             // The cold request, the warm ones, and one that closes it after
             // the memory is read.
             requests: Some(2 + repeats),
+            env: function_env,
             ..crate::emulate::lambda::LambdaOptions::default()
         };
         crate::emulate::lambda::serve_on(&listener, &binary, options)
@@ -872,7 +877,10 @@ fn serverless(root: &Path) -> Result<BTreeMap<String, f64>> {
     let started = Instant::now();
     let host = crate::emulate::wagi::Host::new(
         &module_path,
-        crate::emulate::wagi::WagiOptions::default(),
+        crate::emulate::wagi::WagiOptions {
+            env: vec![key],
+            ..crate::emulate::wagi::WagiOptions::default()
+        },
     )?;
     let request = crate::emulate::HttpRequest {
         method: "GET".into(),

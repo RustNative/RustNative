@@ -126,7 +126,7 @@ async fn a_live_item_past_its_lease_is_not_taken(queue: &dyn Queue, runs_for: Du
 
 fn a_claim_does_not_scan_finished_history(queue: &dyn Queue) {
     queue.fill_history(10_000);
-    let connection = queue.db().get();
+    let connection = queue.db().get().unwrap();
     let mut statement =
         connection.prepare(&format!("EXPLAIN QUERY PLAN {}", queue.claim())).unwrap();
     let parameters = std::iter::repeat_n(0, statement.parameter_count());
@@ -205,6 +205,7 @@ impl Queue for Events {
     fn push_undecodable(&self, id: &str) {
         self.db
             .get()
+            .unwrap()
             .execute("INSERT INTO _events (id, envelope) VALUES (?1, 'not an envelope')", [id])
             .unwrap();
     }
@@ -229,7 +230,7 @@ impl Queue for Events {
         rustnative_durable::events::CLAIM
     }
     fn fill_history(&self, count: usize) {
-        let connection = self.db.get();
+        let connection = self.db.get().unwrap();
         for index in 0..count {
             connection
                 .execute(
@@ -240,7 +241,11 @@ impl Queue for Events {
         }
     }
     fn rows(&self) -> i64 {
-        self.db.get().query_row("SELECT COUNT(*) FROM _events", [], |row| row.get(0)).unwrap()
+        self.db
+            .get()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM _events", [], |row| row.get(0))
+            .unwrap()
     }
     fn db(&self) -> &Db {
         &self.db
@@ -348,6 +353,7 @@ impl Queue for JobQueue {
     fn push_undecodable(&self, id: &str) {
         self.db
             .get()
+            .unwrap()
             .execute(
                 "INSERT INTO _jobs (kind, payload, idempotency_key, max_attempts, run_at)
                  VALUES ('work', 'not a job', ?1, 3, 0)",
@@ -359,7 +365,11 @@ impl Queue for JobQueue {
         self.jobs.work_until_idle().await.unwrap();
     }
     fn expedite(&self) {
-        self.db.get().execute("UPDATE _jobs SET run_at = 0 WHERE status = 'queued'", []).unwrap();
+        self.db
+            .get()
+            .unwrap()
+            .execute("UPDATE _jobs SET run_at = 0 WHERE status = 'queued'", [])
+            .unwrap();
     }
     fn ran(&self) -> Vec<String> {
         RAN.lock()
@@ -372,6 +382,7 @@ impl Queue for JobQueue {
     fn dead(&self, id: &str) -> Option<String> {
         self.db
             .get()
+            .unwrap()
             .query_row(
                 "SELECT last_error FROM _jobs WHERE idempotency_key = ?1 AND status = 'dead'",
                 [id],
@@ -383,7 +394,7 @@ impl Queue for JobQueue {
         rustnative_server::jobs::CLAIM
     }
     fn fill_history(&self, count: usize) {
-        let connection = self.db.get();
+        let connection = self.db.get().unwrap();
         for _ in 0..count {
             connection
                 .execute(
@@ -395,7 +406,11 @@ impl Queue for JobQueue {
         }
     }
     fn rows(&self) -> i64 {
-        self.db.get().query_row("SELECT COUNT(*) FROM _jobs", [], |row| row.get(0)).unwrap()
+        self.db
+            .get()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM _jobs", [], |row| row.get(0))
+            .unwrap()
     }
     fn db(&self) -> &Db {
         &self.db
@@ -498,7 +513,7 @@ async fn a_lost_lease_ends_the_run_before_the_next_batch() {
     // `first` failed before, so it runs in a batch of its own, ahead of
     // the batch that holds `second`.
     let db = Db::open(&path, 1).unwrap();
-    db.get().execute("UPDATE _events SET attempts = 1 WHERE id = 'first'", []).unwrap();
+    db.get().unwrap().execute("UPDATE _events SET attempts = 1 WHERE id = 'first'", []).unwrap();
     let running = tokio::spawn({
         let runner = runner.clone();
         async move { runner.run_batch().await }

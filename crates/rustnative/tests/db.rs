@@ -27,7 +27,7 @@ fn migrations_come_from_the_model() {
     .unwrap();
     std::fs::write(
         project.join("migrations/0001_users.up.sql"),
-        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '');",
     )
     .unwrap();
     std::fs::write(project.join("migrations/0001_users.down.sql"), "DROP TABLE users;").unwrap();
@@ -87,7 +87,7 @@ fn project(name: &str) -> (std::path::PathBuf, impl Fn(&[&str]) -> (bool, String
     .unwrap();
     std::fs::write(
         project.join("migrations/0001_users.up.sql"),
-        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '');",
     )
     .unwrap();
     std::fs::write(project.join("migrations/0001_users.down.sql"), "DROP TABLE users;").unwrap();
@@ -208,6 +208,33 @@ fn a_possible_rename_is_never_dropped_unasked() {
     assert!(ok, "{text}");
     let up = std::fs::read_to_string(project.join("migrations/0003_rename.up.sql")).unwrap();
     assert!(up.contains("DROP COLUMN name"), "{up}");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(project);
+}
+
+// L9-F24: SQLite cannot change a column in place, so the whole diff is
+// refused, naming each change; the additions beside it are not written.
+#[test]
+fn a_changed_column_refuses_the_whole_diff() {
+    let (project, run) = project("changed");
+    std::fs::write(
+        project.join("schema.toml"),
+        "[tables.users]\ncolumns = [\n  { name = \"id\", type = \"INTEGER\", primary_key = true },\n  \
+         { name = \"name\", type = \"BLOB\", default = \"'x'\" },\n  \
+         { name = \"email\", type = \"TEXT\" },\n]\n\
+         [tables.notes]\ncolumns = [\n  { name = \"id\", type = \"INTEGER\", primary_key = true },\n  \
+         { name = \"title\", type = \"TEXT\", not_null = true },\n]\n",
+    )
+    .unwrap();
+    let (ok, text) = run(&["db", "diff", "change", "--no-prompt"]);
+    assert!(!ok, "{text}");
+    for said in ["users.name: type", "users.name: not_null", "users.name: default", "by hand"] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    assert_eq!(std::fs::read_dir(project.join("migrations")).unwrap().count(), 4);
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup: the path may already be gone"

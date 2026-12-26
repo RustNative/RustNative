@@ -12,20 +12,8 @@ use live_counter::CounterApp;
 use rustnative_core::{Application, Component, Platform, Size, Window};
 use rustnative_host::HostPlatform;
 use rustnative_server::auth::session::Sealer;
-use rustnative_server::config::Secret;
+use rustnative_server::config::key;
 use rustnative_sync::live::{LiveClient, LiveServer, RemoteView};
-
-/// The 32-byte key `hex` spells, if it spells one.
-fn key(hex: &str) -> Option<[u8; 32]> {
-    let mut key = [0u8; 32];
-    if hex.len() != 64 {
-        return None;
-    }
-    for (byte, pair) in key.iter_mut().zip(hex.as_bytes().chunks(2)) {
-        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-    }
-    Some(key)
-}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args().skip(1);
@@ -34,8 +22,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let port = arguments.next().unwrap_or_else(|| "8095".into());
         return runtime.block_on(async {
             let server = LiveServer::new(CounterApp, Duration::from_secs(30));
-            if let Some(key) = std::env::var("LIVE_COUNTER_KEY").ok().as_deref().and_then(key) {
-                server.seal_snapshots(Sealer::new(&Secret::new(key)), Duration::from_secs(120));
+            // Unset, a restart starts over; set wrongly, the server says so.
+            if let Some(value) = std::env::var_os("LIVE_COUNTER_KEY") {
+                let key = key("LIVE_COUNTER_KEY", Some(&value.to_string_lossy()))?;
+                server.seal_snapshots(Sealer::new(&key), Duration::from_secs(120));
             }
             let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await?;
             server.serve(listener).await;

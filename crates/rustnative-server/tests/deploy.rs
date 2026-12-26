@@ -478,6 +478,13 @@ fn container_descriptions_ask_only_for_what_is_declared() {
     assert!(!kubernetes.contains(":latest"));
     let compose = container::compose(&service);
     assert!(compose.contains("read_only: true") && compose.contains("notes-data:/data"));
+    assert!(kubernetes.contains("capabilities: { drop: [ALL] }"));
+    assert!(kubernetes.contains("seccompProfile: { type: RuntimeDefault }"));
+    assert!(kubernetes.contains("automountServiceAccountToken: false"));
+    assert!(compose.contains("cap_drop: [ALL]") && compose.contains("no-new-privileges:true"));
+    for description in [&dockerfile, &kubernetes, &compose] {
+        assert!(description.contains("must listen on 0.0.0.0:8080"), "{description}");
+    }
     let systemd = container::systemd(&service);
     assert!(systemd.contains("DynamicUser=yes") && systemd.contains("StateDirectory=notes"));
 }
@@ -578,6 +585,129 @@ async fn the_splitter_refuses_oversized_and_slow_bodies_and_keeps_serving() {
         send(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n".to_vec()).await;
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.contains("x-served-by: r1"), "{response}");
+}
+
+// L9-F23 (a guard; the client library already refused this): a revision that
+// dies mid-answer is never passed on as a short, whole answer.
+#[tokio::test]
+async fn an_answer_a_revision_cuts_short_is_a_bad_gateway() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 1024];
+        assert!(stream.read(&mut request).await.unwrap() > 0);
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart").await.unwrap();
+    });
+    let adapter = LocalAdapter::default();
+    adapter.deploy(Revision { name: "dying".into(), address }).await.unwrap();
+    adapter.promote("dying", 100).await.unwrap();
+    let request = Request::builder().uri("/").body(Bytes::new()).unwrap();
+    let response = adapter.splitter().forward(request, client(1)).await;
+    assert_eq!(response.status(), http::StatusCode::BAD_GATEWAY);
+    assert!(!response.body().starts_with(b"part"));
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+}
+
+/// One exchange through a splitter over a revision that answers `answer`
+/// and nothing else: the head the revision was sent, and what came back.
+async fn through_the_splitter(
+    request: Request<Bytes>,
+    answer: &'static str,
+) -> (String, rustnative_server::Response) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let revision = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+        // To close with bytes unread is to reset the connection, answer and
+        // all (on Windows).
+        let length = head.lines().find_map(|line| line.strip_prefix("content-length: "));
+        let mut body = vec![0; length.map_or(0, |length| length.parse().unwrap())];
+        stream.read_exact(&mut body).await.unwrap();
+        stream.write_all(answer.as_bytes()).await.unwrap();
+        head
+    });
+    let adapter = LocalAdapter::default();
+    adapter.deploy(Revision { name: "raw".into(), address }).await.unwrap();
+    adapter.promote("raw", 100).await.unwrap();
+    let response = adapter.splitter().forward(request, client(1)).await;
+    // A refused request never reaches it.
+    let head = tokio::time::timeout(Duration::from_millis(500), revision).await;
+    (head.map(Result::unwrap).unwrap_or_default(), response)
+}
+
+// L9-F23 (review M14): the splitter passed on what was about its own
+// connections, and what a client said of where it came from.
+#[tokio::test]
+async fn the_splitter_passes_on_nothing_about_one_connection() {
+    let mut request = Request::builder().method("POST").uri("/");
+    for (name, value) in [
+        ("host", "app.example"),
+        ("connection", "keep-alive, x-hop"),
+        ("x-hop", "1"),
+        ("te", "trailers"),
+        ("upgrade", "websocket"),
+        ("proxy-authorization", "Basic eDp5"),
+        ("forwarded", "for=203.0.113.9"),
+        ("x-forwarded-for", "203.0.113.9"),
+        ("x-forwarded-host", "evil.example"),
+        ("x-forwarded-proto", "https"),
+        ("x-real-ip", "203.0.113.9"),
+        ("accept", "text/html"),
+    ] {
+        request = request.header(name, value);
+    }
+    let answer = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: x-own\r\nx-own: 1\r\n\
+                  keep-alive: timeout=5\r\nx-kept: 1\r\n\r\nok";
+    let (head, response) =
+        through_the_splitter(request.body(Bytes::from_static(b"abc")).unwrap(), answer).await;
+    let mut names: Vec<&str> = head
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, _)| name)
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["accept", "content-length", "host", "x-forwarded-for"], "{head}");
+    assert!(head.contains("x-forwarded-for: 10.0.0.1\r\n"), "{head}");
+    assert!(head.contains("content-length: 3\r\n"), "{head}");
+    assert_eq!(response.body().as_ref(), b"ok");
+    let headers = response.headers();
+    for gone in ["connection", "x-own", "keep-alive"] {
+        assert!(!headers.contains_key(gone), "{gone}: {headers:?}");
+    }
+    assert!(headers.contains_key("x-kept"));
+}
+
+// L9-F23 (review M15)
+#[tokio::test]
+async fn a_message_with_two_lengths_does_not_pass_the_splitter() {
+    let fine = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+    let twice = Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("content-length", "3")
+        .header("transfer-encoding", "chunked")
+        .body(Bytes::from_static(b"abc"))
+        .unwrap();
+    let (head, response) = through_the_splitter(twice, fine).await;
+    assert_eq!((head.as_str(), response.status()), ("", http::StatusCode::BAD_REQUEST));
+
+    let request = || Request::builder().uri("/").body(Bytes::new()).unwrap();
+    let twice = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\ncontent-length: 3\r\n\r\nok!";
+    let (_, response) = through_the_splitter(request(), twice).await;
+    assert_eq!(response.status(), http::StatusCode::BAD_GATEWAY);
+    let (_, response) = through_the_splitter(request(), fine).await;
+    assert_eq!(response.status(), http::StatusCode::OK);
 }
 
 // L9-F43 guard for the splitter: quiet keep-alive connections, each after

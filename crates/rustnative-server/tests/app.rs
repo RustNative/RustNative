@@ -259,6 +259,7 @@ async fn health_metrics_and_the_report() {
     let flag = Arc::clone(&ready);
     let app = ServerApp::new()
         .route("/users/:id", get(user).public())
+        .serve_operations_publicly()
         .readiness("database", move || flag.load(Ordering::SeqCst) == 1);
     assert!(app.report().iter().any(|line| line.starts_with("rate limit: 120 per 60s")));
     let service = app.into_service();
@@ -266,7 +267,8 @@ async fn health_metrics_and_the_report() {
     assert_eq!(send(&service, get("/healthz")).await.status(), StatusCode::OK);
     let not_ready = send(&service, get("/readyz")).await;
     assert_eq!(not_ready.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert!(text(&not_ready).contains("database"));
+    // L9-F41: which check fails is for the log, not for anyone who asks.
+    assert!(!text(&not_ready).contains("database"), "{}", text(&not_ready));
     ready.store(1, Ordering::SeqCst);
     assert_eq!(send(&service, get("/readyz")).await.status(), StatusCode::OK);
     let _ = send(&service, get("/users/1")).await;
@@ -423,4 +425,189 @@ async fn a_cached_route_never_replays_a_personalised_answer() {
     send(&service, request("GET", "/notes").body(Bytes::new()).unwrap()).await;
     let again = send(&service, request("GET", "/notes").body(Bytes::new()).unwrap()).await;
     assert_eq!(again.headers()["x-cache"], "hit");
+}
+
+fn get_request(uri: &str, headers: &[(&str, &str)]) -> Request<Bytes> {
+    let request = headers
+        .iter()
+        .fold(request("GET", uri), |request, (name, value)| request.header(*name, *value));
+    request.body(Bytes::new()).unwrap()
+}
+
+// L9-F41
+#[tokio::test]
+async fn an_operations_token_closes_the_counters_and_the_schema() {
+    use rustnative_server::config::Secret;
+
+    let app = || ServerApp::new().openapi("App", "1.0.0").route("/count", get(user).public());
+    // Neither set: not served, in any build. Asked for by name: to anyone.
+    for (service, expected) in [
+        (app().into_service(), StatusCode::NOT_FOUND),
+        (app().serve_operations_publicly().into_service(), StatusCode::OK),
+    ] {
+        for path in ["/metrics", "/openapi.json"] {
+            let answer = send(&service, get_request(path, &[])).await;
+            assert_eq!(answer.status(), expected, "{path}");
+        }
+    }
+
+    let token = "a-token-made-for-this-test";
+    let closed = app().operations_token(Secret::new(token.to_owned())).into_service();
+    let bearer = format!("Bearer {token}");
+    for path in ["/metrics", "/openapi.json"] {
+        for wrong in [None, Some("Bearer "), Some("Bearer another"), Some(token)] {
+            let headers = wrong.map(|value| ("authorization", value));
+            let refused = send(&closed, get_request(path, headers.as_slice())).await;
+            assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{path} {wrong:?}");
+            // Review L10: a 401 says how to authenticate (RFC 9110, 15.5.2).
+            let how = refused.headers().get("www-authenticate");
+            assert!(how.is_some_and(|how| how.as_bytes().starts_with(b"Bearer ")), "{how:?}");
+        }
+        let answered =
+            send(&closed, get_request(path, &[("authorization", bearer.as_str())])).await;
+        assert_eq!(answered.status(), StatusCode::OK, "{path}");
+    }
+    let health = send(&closed, get_request("/healthz", &[])).await;
+    assert_eq!(health.status(), StatusCode::OK, "the platform's probe has no token");
+
+    let unset = app().operations_token(Secret::new(String::new())).into_service();
+    let refused = send(&unset, get_request("/metrics", &[("authorization", "Bearer ")])).await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "an empty token admits no one");
+}
+
+/// A body that breaks off, as when its client goes away.
+struct Broken;
+
+impl http_body::Body for Broken {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, std::io::Error>>> {
+        std::task::Poll::Ready(Some(Err(std::io::ErrorKind::ConnectionReset.into())))
+    }
+}
+
+// L9-F41: a client that left was answered, and counted, as `413`; and what
+// is refused before a route is found carried no security headers.
+#[tokio::test]
+async fn a_broken_body_is_a_bad_request_and_every_refusal_has_the_headers() {
+    use tower_service::Service;
+
+    let mut service = app(&counter());
+    let broken = service.call(request("POST", "/hook").body(Broken).unwrap()).await.unwrap();
+    let large = http_body_util::Full::new(Bytes::from(vec![b'x'; 1024 * 1024 + 1]));
+    let large = service.call(request("POST", "/hook").body(large).unwrap()).await.unwrap();
+    assert_eq!(broken.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let not_ready = ServerApp::new().readiness("database", || false).into_service();
+    let not_ready = send(&not_ready, get_request("/readyz", &[])).await;
+    let metrics = send(&service, get_request("/metrics", &[])).await;
+    let missing = send(&service, get_request("/no-such-page", &[])).await;
+    for headers in [
+        broken.headers(),
+        large.headers(),
+        not_ready.headers(),
+        metrics.headers(),
+        missing.headers(),
+    ] {
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        assert_eq!(headers["x-frame-options"], "DENY");
+        assert!(headers.contains_key("content-security-policy"));
+    }
+}
+
+// L9-F22: `//evil.example` left the site, and a target that is no header
+// value was a redirect with no `Location`.
+#[test]
+fn a_redirect_stays_on_this_site_unless_it_says_external() {
+    use rustnative_server::{IntoResponse, Redirect};
+
+    let to = |redirect: Redirect| {
+        let response = redirect.into_response();
+        let location = response.headers().get("location").map(|at| at.to_str().unwrap().to_owned());
+        (response.status(), location)
+    };
+    let here = |path: &str| (StatusCode::SEE_OTHER, Some(path.to_owned()));
+    assert_eq!(to(Redirect::see_other("/notes?page=2#a")), here("/notes?page=2#a"));
+    assert_eq!(to(Redirect::see_other("/caf\u{e9}")), here("/caf%C3%A9"));
+    // Browsers read `\` as `/`, and skip tabs and line ends.
+    assert_eq!(to(Redirect::see_other("/\\evil.example")), here("/%5Cevil.example"));
+    assert_eq!(to(Redirect::see_other("/\t/evil.example")), here("/%09/evil.example"));
+    assert_eq!(to(Redirect::see_other("/a\r\nx: y")), here("/a%0D%0Ax:%20y"));
+    for elsewhere in ["//evil.example", "https://evil.example/", "notes", "", "javascript:alert(1)"]
+    {
+        for redirect in [Redirect::see_other(elsewhere), Redirect::temporary(elsewhere)] {
+            assert_eq!(to(redirect), (StatusCode::INTERNAL_SERVER_ERROR, None), "{elsewhere:?}");
+        }
+    }
+    assert_eq!(to(Redirect::external("https://id.example/a?b")), here("https://id.example/a?b"));
+    assert_eq!(to(Redirect::external("javascript:alert(1)")).1, None);
+}
+
+// L9-F25: it was spawned, and nothing would ever cancel it.
+#[tokio::test]
+async fn work_spawned_after_the_request_ended_never_starts() {
+    let scope = RequestScope::default();
+    let ran = Arc::new(AtomicU32::new(0));
+    let work = |ran: &Arc<AtomicU32>| {
+        let ran = Arc::clone(ran);
+        async move {
+            ran.fetch_add(1, Ordering::SeqCst);
+        }
+    };
+    scope.spawn(work(&ran));
+    tokio::task::yield_now().await;
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    scope.cancel();
+    assert!(scope.is_cancelled());
+    scope.spawn(work(&ran));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+}
+
+// L9-F25: `send` blocked, which panics in async code.
+#[tokio::test]
+async fn a_handler_streams_chunks_from_async_code() {
+    use http_body_util::BodyExt;
+    use tower_service::Service;
+
+    async fn count_up() -> rustnative_server::Response {
+        let (response, chunks) = rustnative_server::streamed(http::Response::new(Bytes::new()));
+        tokio::spawn(async move {
+            for number in 0..100 {
+                assert!(chunks.send(format!("{number} ")).await);
+            }
+        });
+        response
+    }
+    let mut service = ServerApp::new().route("/stream", get(count_up).public()).into_service();
+    let request = request("GET", "/stream").body(http_body_util::Empty::<Bytes>::new()).unwrap();
+    let body = service.call(request).await.unwrap().into_body().collect().await.unwrap();
+    let text = String::from_utf8(body.to_bytes().to_vec()).unwrap();
+    assert_eq!(text.split_whitespace().count(), 100, "{text}");
+}
+
+// L9-F25: an unknown method reached the application as `OPTIONS`.
+#[tokio::test]
+async fn the_in_process_client_keeps_the_method() {
+    use rustnative_core::{HttpRequest, HttpService, Method};
+    use rustnative_server::local::InProcess;
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = Arc::clone(&seen);
+    let http = InProcess(
+        ServerApp::new()
+            .after(Arc::new(move |request: &rustnative_server::RequestContext, _: &mut _| {
+                record.lock().unwrap().push(request.method().to_string());
+            }))
+            .into_service(),
+    );
+    for verb in ["PURGE", "OPTIONS", "HEAD"] {
+        let method = Method::parse(verb).unwrap();
+        http.execute(HttpRequest::new(method, "https://example.com/users/1")).await.unwrap();
+    }
+    assert_eq!(*seen.lock().unwrap(), ["PURGE", "OPTIONS", "HEAD"]);
 }

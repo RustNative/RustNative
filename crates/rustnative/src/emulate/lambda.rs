@@ -29,7 +29,7 @@ use super::{HttpRequest, io, read_request, write_error, write_response};
 use crate::error::Result;
 
 /// How the emulated function is configured.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct LambdaOptions {
     /// The memory size reported to the function, in megabytes.
     pub memory_mb: u64,
@@ -37,11 +37,14 @@ pub struct LambdaOptions {
     pub timeout: Duration,
     /// Stop after this many front requests (for tests).
     pub requests: Option<usize>,
+    /// Configuration for the function, beside this process's environment,
+    /// which it inherits.
+    pub env: Vec<(String, String)>,
 }
 
 impl Default for LambdaOptions {
     fn default() -> Self {
-        Self { memory_mb: 128, timeout: Duration::from_secs(10), requests: None }
+        Self { memory_mb: 128, timeout: Duration::from_secs(10), requests: None, env: Vec::new() }
     }
 }
 
@@ -290,6 +293,7 @@ impl Instance {
             .env("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", self.options.memory_mb.to_string())
             .env("AWS_LAMBDA_FUNCTION_TIMEOUT", self.options.timeout.as_secs().max(1).to_string())
             .env("AWS_LAMBDA_FUNCTION_NAME", "rustnative")
+            .envs(self.options.env.iter().map(|(name, value)| (name, value)))
             .spawn()
         {
             Ok(child) => self.child = Some(child),
@@ -343,6 +347,7 @@ pub fn serve_on(front: &TcpListener, binary: &Path, options: LambdaOptions) -> R
             std::thread::spawn(move || runtime.answer(stream));
         }
     });
+    let (timeout, requests) = (options.timeout, options.requests);
     let instance =
         Arc::new(Mutex::new(Instance { binary: binary.to_owned(), api, options, child: None }));
     let mut served = 0;
@@ -351,11 +356,10 @@ pub fn serve_on(front: &TcpListener, binary: &Path, options: LambdaOptions) -> R
         let Ok(stream) = stream else { continue };
         let runtime = Arc::clone(&runtime);
         let instance = Arc::clone(&instance);
-        let timeout = options.timeout;
         workers
             .push(std::thread::spawn(move || front_request(stream, &runtime, &instance, timeout)));
         served += 1;
-        if options.requests.is_some_and(|limit| served >= limit) {
+        if requests.is_some_and(|limit| served >= limit) {
             break;
         }
     }

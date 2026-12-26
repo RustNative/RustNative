@@ -5,5 +5,11 @@
 
 fn main() -> std::process::ExitCode {
     let data = web_notes::Data::from_env();
-    rustnative_server::serverless::run(web_notes::app(data, web_notes::key_from_env()))
+    match web_notes::key_from_env() {
+        Ok(key) => rustnative_server::serverless::run(web_notes::app(data, key)),
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }

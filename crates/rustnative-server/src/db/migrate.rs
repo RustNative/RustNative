@@ -4,10 +4,17 @@
 //! `0001_create_users.up.sql` and `0001_create_users.down.sql`, applied in
 //! name order. Applied migrations are recorded in `_migrations`, each in
 //! its own transaction, so a failed one leaves the database as it was.
+//!
+//! The record holds the SHA-256 of the `up` that ran (with `\n` line ends,
+//! so a checkout's line endings do not matter). An applied migration that
+//! was edited since is refused rather than ignored: the database is not
+//! what the files say it is. A record from before 2026-12 has no checksum;
+//! the next [`Migrations::apply`] records the file's.
 
 use std::path::Path;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
+use sha2::{Digest, Sha256};
 
 use super::DbError;
 
@@ -22,6 +29,17 @@ pub struct Migration {
     pub down: String,
 }
 
+/// The checksum of a migration's `up`.
+pub(crate) fn checksum(up: &str) -> String {
+    crate::security::hex(&Sha256::digest(up.replace("\r\n", "\n")))
+}
+
+/// The checksums `up` says it replaces (`-- replaces <checksum>`), which a
+/// squash writes at its head.
+pub(crate) fn replaced(up: &str) -> impl Iterator<Item = &str> {
+    up.lines().map_while(|line| line.strip_prefix("-- replaces ")).map(str::trim)
+}
+
 /// An ordered set of migrations.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Migrations(pub Vec<Migration>);
@@ -33,10 +51,14 @@ impl Migrations {
     ///
     /// The directory or a file cannot be read, or an `up` has no `down`.
     pub fn from_dir(directory: impl AsRef<Path>) -> std::io::Result<Self> {
-        let mut names = std::fs::read_dir(directory.as_ref())?
-            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .filter_map(|name| name.strip_suffix(".up.sql").map(str::to_owned))
-            .collect::<Vec<_>>();
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(directory.as_ref())? {
+            let name = entry?.file_name();
+            names.extend(
+                name.to_str().and_then(|name| name.strip_suffix(".up.sql")).map(str::to_owned),
+            );
+        }
+        // By name, not by file name: `query!` orders them the same way.
         names.sort();
         let read = |name: &str, kind: &str| {
             std::fs::read_to_string(directory.as_ref().join(format!("{name}.{kind}.sql")))
@@ -50,8 +72,33 @@ impl Migrations {
 
     fn ensure_table(connection: &Connection) -> Result<(), DbError> {
         connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY NOT NULL, applied_at INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY NOT NULL, applied_at INTEGER NOT NULL, checksum TEXT)",
         )?;
+        super::add_missing_columns(connection, "_migrations", &[("checksum", "TEXT")])?;
+        Ok(())
+    }
+
+    /// Refuses a database that applied something else under one of these
+    /// names (`L9-F24`).
+    fn verify(&self, connection: &Connection) -> Result<(), DbError> {
+        let mut statement =
+            connection.prepare("SELECT checksum FROM _migrations WHERE name = ?1")?;
+        for migration in &self.0 {
+            let mut rows = statement.query([&migration.name])?;
+            let Some(ran) = rows.next()?.map(|row| row.get::<_, Option<String>>(0)).transpose()?
+            else {
+                continue;
+            };
+            if ran.is_some_and(|ran| {
+                ran != checksum(&migration.up) && !replaced(&migration.up).any(|old| old == ran)
+            }) {
+                return Err(DbError::Refused(format!(
+                    "{} was edited after this database applied it; put the applied text back and \
+                     make the change in a new migration (nothing was applied)",
+                    migration.name
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -73,9 +120,10 @@ impl Migrations {
     ///
     /// # Errors
     ///
-    /// SQLite refused.
+    /// SQLite refused, or an applied migration was edited since.
     pub fn pending(&self, connection: &Connection) -> Result<Vec<&Migration>, DbError> {
         let applied = Self::applied(connection)?;
+        self.verify(connection)?;
         Ok(self.0.iter().filter(|migration| !applied.contains(&migration.name)).collect())
     }
 
@@ -83,16 +131,29 @@ impl Migrations {
     ///
     /// # Errors
     ///
-    /// A migration failed (it and the ones after it are not applied).
+    /// A migration failed (it and the ones after it are not applied), or
+    /// an applied one was edited since (nothing is applied).
     pub fn apply(&self, connection: &mut Connection) -> Result<Vec<String>, DbError> {
         let pending = self.pending(connection)?.into_iter().cloned().collect::<Vec<_>>();
+        for migration in &self.0 {
+            connection.execute(
+                "UPDATE _migrations SET checksum = ?2 WHERE name = ?1 AND checksum IS NULL",
+                [&migration.name, &checksum(&migration.up)],
+            )?;
+        }
         let mut done = Vec::new();
         for migration in pending {
-            let transaction = connection.transaction()?;
+            // Immediate, then asked again: another process may have applied
+            // it since `pending` was read.
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if Self::applied(&transaction)?.contains(&migration.name) {
+                continue;
+            }
             transaction.execute_batch(&migration.up)?;
             transaction.execute(
-                "INSERT INTO _migrations (name, applied_at) VALUES (?1, strftime('%s','now'))",
-                [&migration.name],
+                "INSERT INTO _migrations (name, applied_at, checksum) VALUES (?1, strftime('%s','now'), ?2)",
+                [&migration.name, &checksum(&migration.up)],
             )?;
             transaction.commit()?;
             done.push(migration.name);
@@ -113,13 +174,11 @@ impl Migrations {
         connection: &mut Connection,
         target: Option<&str>,
     ) -> Result<Vec<String>, DbError> {
-        let refused =
-            |reason: String| DbError::Sqlite(rusqlite::Error::InvalidParameterName(reason));
+        let refused = DbError::Refused;
         Self::ensure_table(connection)?;
         // Immediate: the plan is read under the same write lock that
         // carries it out, so a concurrent `apply` cannot change it between.
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let applied = Self::applied(&transaction)?;
         // L10-F9: the whole plan is checked before any of it runs, so a
         // mistyped target reverses nothing rather than everything.

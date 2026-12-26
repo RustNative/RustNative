@@ -37,7 +37,7 @@ impl Store {
 ///
 /// The database refused.
 pub fn migrate(db: &Db) -> Result<(), DbError> {
-    db.get().execute_batch(
+    db.get()?.execute_batch(
         "CREATE TABLE IF NOT EXISTS entitlements (
             account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
             product TEXT NOT NULL,
@@ -89,7 +89,7 @@ async fn owned(
     Principal(account): Principal<Account>,
     State(db): State<Db>,
 ) -> Result<Json<Vec<String>>, ServerError> {
-    let connection = db.get();
+    let connection = db.get()?;
     let mut statement = connection
         .prepare("SELECT product FROM entitlements WHERE account = ?1 ORDER BY rowid")
         .map_err(|error| ServerError::internal(error.to_string()))?;

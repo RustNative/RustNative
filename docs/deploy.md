@@ -76,11 +76,19 @@ rustnative deploy export kubernetes   # Deployment + PersistentVolumeClaim + Ser
 rustnative deploy export systemd      # the system read-only to the service, its state in StateDirectory
 ```
 
-- **Output.** The descriptions are written to `deploy/`.
+- **Output.** The descriptions are written to `deploy/`. The image is built
+  from the project's directory (`docker build -f deploy/Dockerfile .`),
+  where `target/release/` holds the binary; the Compose file says so.
 - **Least privilege.** Each description asks only for what the
   application declared: the port, the environment variables in
   `rustnative.toml` `[resources]`, a read-only root file system, and a
   non-root user.
+- **The session key.** Nothing exported holds a secret. An application that
+  reads its key with `rustnative_server::config::key` does not start in a
+  release build until the operator sets it: in Compose an override file, in
+  Kubernetes a secret, under systemd `/etc/<name>/environment`.
+- **`/metrics` and `/openapi.json`** are not served unless the application
+  opens them (`ServerApp::operations_token`); the probes are.
 - **One writable place.** The application's state — the SQLite database,
   the durable job queue, workflows, actors (`db` is a default feature) —
   lives in one directory each description makes writable: `/data` on a
@@ -99,7 +107,8 @@ rustnative deploy export systemd      # the system read-only to the service, its
   one that must deduplicate across restarts (a deploy is when clients come
   back and replay), needs a shared store given to
   `ServerApp::deferred_store`. Without one, a write replayed to another
-  instance, or after a restart, runs again. **Several instances also need
+  instance, or after a restart, runs again. Such a store must let the claim
+  of a process that died lapse (`DeferredStore::claim`). **Several instances also need
   the same `ServerApp::owner_key` on each** (from a secret, like the
   session key) unless every write comes with the framework's sessions or
   bearer tokens: without one each instance keys owners with its own random
@@ -121,6 +130,9 @@ rustnative deploy export systemd      # the system read-only to the service, its
   address and they all share one bucket (as they share one rate limit).
 - **Pinned images.** Images are tagged with `rustnative.toml`'s version,
   never `latest`, so a revision is what its name says.
+- **The address.** The application must listen on `0.0.0.0:<port>` in a
+  container. Give it that address in the environment variable it reads its
+  own from; on `127.0.0.1` the published port reaches nothing.
 - **Building the image.** This needs Docker. `rustnative deploy export
   container --build` runs `docker build` when Docker is installed, and
   says so when it is not.

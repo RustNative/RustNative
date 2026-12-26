@@ -15,24 +15,141 @@ use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, header};
 use http_body_util::{BodyExt, Limited};
 use rustnative_core::Route;
-use rustnative_core::panic::{catch_async, is_cancellation, panic_message};
+use rustnative_core::panic::{catch, catch_async, is_cancellation, panic_message};
 
 use crate::body::{Body, into_body};
+use crate::config::Secret;
 use crate::handler::{Guarded, MethodRouter};
 use crate::request::{RequestContext, TypeMap};
 use crate::response::{IntoResponse, Response, ServerError};
 use crate::scope::{RequestScope, ScopeGuard};
 use crate::security::{
-    CSRF_COOKIE, Cookie, CspNonce, CsrfToken, RateLimiter, Security, check_csrf, random_token,
-    secure_headers,
+    CSRF_COOKIE, Cookie, CspNonce, CsrfToken, RateLimiter, Security, check_csrf, constant_time_eq,
+    random_token, secure_headers,
 };
 
-/// Runs before routing: may attach values (a session, a principal) or
-/// refuse the request.
+/// Runs on each request for a route, before its handler: may attach values
+/// (a session, a principal) or refuse the request.
 pub type Before = Arc<dyn Fn(&mut RequestContext) -> Result<(), ServerError> + Send + Sync>;
 
-/// Runs after the handler: may change the response (set a cookie).
+/// Runs on every answer, once, just before it leaves: the handler's, a
+/// refusal, the health and metrics pages, an asset, a `500` for a panic, a
+/// `503` for a handler that took too long. It may change the response (add a
+/// header, set a cookie). [`RequestContext::outcome`] says how the request
+/// was answered.
+///
+/// It may see a request that no [`Before`] saw (one for no route, or over
+/// the rate limit), so a value `Before` attaches may be missing:
+///
+/// ```
+/// use std::sync::Arc;
+/// use rustnative_server::app::After;
+///
+/// #[derive(Clone)]
+/// struct Tenant(String);
+///
+/// let after: After = Arc::new(|request, response| {
+///     let Some(Tenant(name)) = request.value::<Tenant>() else { return };
+///     if let Ok(name) = name.parse() {
+///         response.headers_mut().insert("x-tenant", name);
+///     }
+/// });
+/// # drop(after);
+/// ```
+///
+/// An answer that is an error (`4xx` or `5xx`) stays one: a status set to
+/// anything else is put back. A success may be made an error. After an
+/// [`Outcome::Interrupted`] request the handler may still be running, so do
+/// not act on what it can still write through a value they share.
+///
+/// Middleware that panics makes the answer a `500`, and what the middleware
+/// before it had put on the answer is lost with it, a session cookie
+/// included. A deferred write is settled by what leaves here, not by what
+/// its handler returned (`crate::deferred`).
+///
+/// Migration, 2026-12: it ran only after a handler had answered.
 pub type After = Arc<dyn Fn(&RequestContext, &mut Response) + Send + Sync>;
+
+/// How a request was answered, for [`After`] middleware
+/// ([`RequestContext::outcome`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Outcome {
+    /// By its handler (whatever the status), the cache, or a page of the
+    /// server's own (health, metrics, an asset).
+    Answered,
+    /// By a refusal; no handler ran.
+    Refused,
+    /// With the stored answer of the same deferred write
+    /// (`crate::deferred`); no handler ran.
+    Replayed,
+    /// In place of the handler: by a `500` when it panicked, by a `503` when
+    /// it took too long or the work it offloaded was dropped.
+    Interrupted,
+}
+
+/// How an answer leaves (see [`AppService::leave`]).
+struct Exit {
+    outcome: Outcome,
+    /// The page's script nonce; empty when no page was made.
+    nonce: String,
+    /// The forgery token to hand out.
+    csrf: Option<String>,
+    /// Name the owner of deferred writes on it.
+    owner: bool,
+    /// The deferred write's key had been forgotten.
+    forgot: bool,
+    /// It keeps the headers it has (an asset).
+    own_headers: bool,
+    /// The deferred write it answers, to settle by what leaves.
+    settle: Option<crate::deferred::Settle>,
+}
+
+impl Exit {
+    const fn plain(outcome: Outcome) -> Self {
+        Self {
+            outcome,
+            nonce: String::new(),
+            csrf: None,
+            owner: false,
+            forgot: false,
+            own_headers: false,
+            settle: None,
+        }
+    }
+}
+
+/// The request as it was before its handler began, kept outside the task
+/// that answers it. Whoever takes it sends the answer through
+/// [`AppService::leave`], so an answer leaves once.
+type Kept = std::sync::Mutex<Option<RequestContext>>;
+
+fn take(kept: &Kept) -> Option<RequestContext> {
+    kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+}
+
+/// Runs a middleware; one that panics is a `500`, and one whose offloaded
+/// work was dropped is a `503`.
+fn caught(work: impl FnOnce() -> Result<(), ServerError>) -> Result<(), ServerError> {
+    catch(false, work).unwrap_or_else(|payload| {
+        Err(if is_cancellation(&*payload) {
+            ServerError::new(StatusCode::SERVICE_UNAVAILABLE, panic_message(&*payload))
+        } else {
+            ServerError::internal("a middleware panicked")
+        })
+    })
+}
+
+/// Makes `response` the answer to a `HEAD` request, which has no body
+/// whatever its status is (RFC 9110 section 9.3.2).
+pub(crate) fn without_body(response: &mut Response) {
+    *response.body_mut() = Bytes::new();
+    response.extensions_mut().remove::<crate::body::Streaming>();
+}
+
+fn is_error(status: StatusCode) -> bool {
+    status.is_client_error() || status.is_server_error()
+}
 
 #[cfg(feature = "serve")]
 /// Answers a request that asks to switch protocols (a WebSocket): the
@@ -57,10 +174,20 @@ pub struct RouteInfo {
     pub access: &'static str,
 }
 
+/// Who may read `/metrics` and `/openapi.json`.
+enum Operations {
+    /// No one: they are not served.
+    Closed,
+    /// Whoever presents the token.
+    Token(Secret<String>),
+    /// Anyone.
+    Public,
+}
+
 /// A server application; see the crate documentation.
 pub struct ServerApp {
     routes: Vec<(Route, Arc<str>, MethodRouter<Guarded>)>,
-    state: TypeMap,
+    state: Arc<TypeMap>,
     security: Security,
     prefix: String,
     before: Vec<Before>,
@@ -69,13 +196,14 @@ pub struct ServerApp {
     report: Vec<String>,
     operations: Vec<crate::openapi::Operation>,
     openapi: Option<(String, String)>,
+    operations_access: Operations,
     extra: Vec<(String, Arc<dyn Fn() -> Response + Send + Sync>)>,
     cache: crate::cache::ResponseCache,
     #[cfg(feature = "serve")]
     upgrades: Vec<(String, Upgrade)>,
     pub(crate) web: Arc<crate::web::WebAssets>,
     deferred: Option<Arc<dyn crate::deferred::DeferredStore>>,
-    owner_key: Option<[u8; 32]>,
+    owner_key: Option<Secret<[u8; 32]>>,
 }
 
 impl Default for ServerApp {
@@ -90,7 +218,7 @@ impl ServerApp {
     pub fn new() -> Self {
         Self {
             routes: Vec::new(),
-            state: TypeMap::default(),
+            state: Arc::default(),
             security: Security::default(),
             prefix: String::new(),
             before: Vec::new(),
@@ -99,6 +227,7 @@ impl ServerApp {
             report: Vec::new(),
             operations: Vec::new(),
             openapi: None,
+            operations_access: Operations::Closed,
             extra: Vec::new(),
             cache: crate::cache::ResponseCache::new(),
             deferred: None,
@@ -159,7 +288,29 @@ impl ServerApp {
         self
     }
 
-    /// Serves the API schema at `/openapi.json`.
+    /// Serves `/metrics` and `/openapi.json` to requests that present `token`
+    /// (`Authorization: Bearer …`, what Prometheus sends for a scrape's
+    /// `authorization`), and answers `401` to any other. Without this or
+    /// [`Self::serve_operations_publicly`] both are `404` (`L9-F41`;
+    /// migration, 2026-12: they answered anyone).
+    #[must_use]
+    pub fn operations_token(mut self, token: Secret<String>) -> Self {
+        self.operations_access = Operations::Token(token);
+        self
+    }
+
+    /// Serves `/metrics` and `/openapi.json` to anyone who reaches the port,
+    /// in place of an [`Self::operations_token`]: for an API that publishes
+    /// its schema, or a port only the operator reaches.
+    #[must_use]
+    pub fn serve_operations_publicly(mut self) -> Self {
+        self.operations_access = Operations::Public;
+        self
+    }
+
+    /// Makes the API schema, served at `/openapi.json` as
+    /// [`Self::operations_token`] or [`Self::serve_operations_publicly`]
+    /// says.
     #[must_use]
     pub fn openapi(mut self, title: &str, version: &str) -> Self {
         self.openapi = Some((title.to_owned(), version.to_owned()));
@@ -202,7 +353,7 @@ impl ServerApp {
     /// Registers application state, which handlers take as `State<T>`.
     #[must_use]
     pub fn state<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
-        self.state.insert(value);
+        Arc::make_mut(&mut self.state).insert(value);
         self
     }
 
@@ -244,19 +395,20 @@ impl ServerApp {
     /// the service makes a random key when it starts, so every owner
     /// changes on a restart.
     #[must_use]
-    pub fn owner_key(mut self, key: &crate::config::Secret<[u8; 32]>) -> Self {
-        self.owner_key = Some(crate::deferred::derive_key(key.expose()));
+    pub fn owner_key(mut self, key: &Secret<[u8; 32]>) -> Self {
+        self.owner_key = Some(crate::deferred::derive_key(key));
         self
     }
 
-    /// Adds middleware that runs before routing.
+    /// Adds middleware that runs before the handler (see [`Before`]).
     #[must_use]
     pub fn before(mut self, middleware: Before) -> Self {
         self.before.push(middleware);
         self
     }
 
-    /// Adds middleware that runs after the handler.
+    /// Adds middleware that runs on every answer, in the order added (see
+    /// [`After`]).
     #[must_use]
     pub fn after(mut self, middleware: After) -> Self {
         self.after.push(middleware);
@@ -323,7 +475,12 @@ impl ServerApp {
             ),
             format!(
                 "metrics: {}",
-                if cfg!(feature = "metrics") { "/metrics (feature `metrics`)" } else { "off (feature `metrics` not enabled)" }
+                match self.operations_access {
+                    _ if !cfg!(feature = "metrics") => "off (feature `metrics` not enabled)",
+                    Operations::Closed => "off (no `operations_token`)",
+                    Operations::Token(_) => "/metrics, with the operations token",
+                    Operations::Public => "/metrics, to anyone (`serve_operations_publicly`)",
+                }
             ),
             format!("routes: {}", self.routes.len()),
         ];
@@ -339,14 +496,10 @@ impl ServerApp {
                 as Arc<dyn crate::deferred::DeferredStore>
         });
         let owner_key_configured = self.owner_key.is_some();
-        let owner_key = self.owner_key.unwrap_or_else(|| {
+        let owner_key = self.owner_key.clone().unwrap_or_else(|| {
             let mut key = [0; 32];
-            if getrandom::getrandom(&mut key).is_err() {
-                // No randomness: every owner digest still differs by who is
-                // signed in; only its secrecy is lost.
-                key = crate::deferred::derive_key(&[0; 32]);
-            }
-            key
+            crate::security::fill_random(&mut key);
+            Secret::new(key)
         });
         AppService(Arc::new(Inner {
             app: self,
@@ -357,6 +510,7 @@ impl ServerApp {
             requests: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             micros: AtomicU64::new(0),
+            at_work: tokio::sync::watch::channel(0).0,
         }))
     }
 }
@@ -365,13 +519,32 @@ pub(crate) struct Inner {
     pub(crate) app: ServerApp,
     limiter: RateLimiter,
     deferred: Arc<dyn crate::deferred::DeferredStore>,
-    owner_key: [u8; 32],
+    owner_key: Secret<[u8; 32]>,
     /// Whether the warning that owners fall back to this process's random
     /// key has been given (or is not needed: a key was configured).
     owner_key_warned: AtomicBool,
     requests: AtomicU64,
     errors: AtomicU64,
     micros: AtomicU64,
+    /// How many requests are being answered, those whose client has left
+    /// included ([`AtWork`]).
+    at_work: tokio::sync::watch::Sender<usize>,
+}
+
+/// One request being answered, until this is dropped.
+struct AtWork(Arc<Inner>);
+
+impl AtWork {
+    fn new(inner: &Arc<Inner>) -> Self {
+        inner.at_work.send_modify(|count| *count += 1);
+        Self(Arc::clone(inner))
+    }
+}
+
+impl Drop for AtWork {
+    fn drop(&mut self) {
+        self.0.at_work.send_modify(|count| *count -= 1);
+    }
 }
 
 /// A running application: a `tower::Service` over `http` requests.
@@ -379,6 +552,20 @@ pub(crate) struct Inner {
 pub struct AppService(pub(crate) Arc<Inner>);
 
 impl AppService {
+    /// The longest request body the application takes.
+    pub(crate) fn body_limit(&self) -> usize {
+        self.0.app.security.body_limit
+    }
+
+    /// `error` in place of an answer that has already left
+    /// [`Self::handle`], or where there is no request to answer: with the
+    /// headers every answer has, and no after-middleware.
+    pub(crate) fn refusal(&self, error: &ServerError) -> Response {
+        let mut response = error.render(false);
+        secure_headers(response.headers_mut(), &self.0.app.security, "", false);
+        response
+    }
+
     /// Answers `request`, whose body is already read. `client` is the
     /// peer's address when known (it keys the rate limit).
     pub async fn handle(
@@ -386,19 +573,30 @@ impl AppService {
         request: http::Request<Bytes>,
         client: Option<SocketAddr>,
     ) -> Response {
-        self.handle_within(request, client, None).await
+        self.handle_within(request.map(Ok), client, None).await
     }
 
-    /// [`Self::handle`] with the handler's `deadline`: every path that
-    /// answers a request comes through here, so the metrics count it.
-    async fn handle_within(
+    /// [`Self::handle`] with the handler's `deadline`, and the refusal for a
+    /// body that could not be read: every path that answers a request comes
+    /// through here, so the metrics count it.
+    pub(crate) async fn handle_within(
         &self,
-        request: http::Request<Bytes>,
+        request: http::Request<Result<Bytes, ServerError>>,
         client: Option<SocketAddr>,
         deadline: Option<std::time::Duration>,
     ) -> Response {
         let started = Instant::now();
-        let response = self.contained(request, client, deadline).await;
+        let head = request.method() == Method::HEAD;
+        let mut response = self.contained(request, client, deadline, started).await;
+        if head {
+            without_body(&mut response);
+        }
+        response
+    }
+
+    /// Counts a request that came at `started` and got `response`, whether or
+    /// not its client is still there to read it.
+    fn count(&self, started: Instant, response: &Response) {
         let inner = &self.0;
         inner.requests.fetch_add(1, Ordering::Relaxed);
         if response.status().is_server_error() {
@@ -406,73 +604,213 @@ impl AppService {
         }
         let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         inner.micros.fetch_add(micros, Ordering::Relaxed);
-        response
     }
 
-    /// [`Self::answer`] on a task of its own when there is a runtime, so a
-    /// panicking handler is a `500` rather than a reset connection, and,
-    /// with `deadline`, a handler slower than it is a `503` and is
-    /// cancelled (`L9-F8`).
+    /// Reads what `request` says about itself and has it answered: when there
+    /// is a runtime, on a task of its own ([`Self::supervised`]), so a client
+    /// that goes away takes neither the deadline nor after-middleware with
+    /// it, and is counted.
     async fn contained(
         &self,
-        request: http::Request<Bytes>,
+        request: http::Request<Result<Bytes, ServerError>>,
         client: Option<SocketAddr>,
         deadline: Option<std::time::Duration>,
+        started: Instant,
     ) -> Response {
+        let app = &self.0.app;
+        let (mut parts, body) = request.into_parts();
+        let path = parts.uri.path();
+        let below = match path.strip_prefix(app.prefix.as_str()) {
+            Some("") => Some("/"),
+            Some(below) if below.starts_with('/') => Some(below),
+            _ => None,
+        };
+        let body = body.and_then(|body| below.map(|_| body).ok_or_else(ServerError::not_found));
+        let address = app.security.client_address(client.map(|peer| peer.ip()), &parts.headers);
+        let mut context = RequestContext {
+            path: below.unwrap_or(path).to_owned(),
+            route: Arc::default(),
+            query: parts.uri.query().unwrap_or_default().to_owned(),
+            method: parts.method,
+            headers: parts.headers,
+            body: Bytes::new(),
+            params: rustnative_core::RouteParams::default(),
+            param_order: Vec::new(),
+            state: Arc::clone(&app.state),
+            values: TypeMap::default(),
+            scope: RequestScope::default(),
+            client,
+            address,
+            personal: crate::request::Personal::default(),
+            outcome: None,
+        };
+        if let Some(limits) = parts.extensions.remove::<rustnative_web::HostLimits>() {
+            context.insert(limits);
+        }
         if tokio::runtime::Handle::try_current().is_err() {
-            return self.answer(request, client).await;
+            let kept = Kept::new(Some(context.copy()));
+            let response = self.answer(context, body, &kept).await;
+            self.count(started, &response);
+            return response;
         }
         let service = self.clone();
-        let task = tokio::spawn(catch_async(async move { service.answer(request, client).await }));
-        let abort = task.abort_handle();
+        let at_work = AtWork::new(&self.0);
+        let task = tokio::spawn(catch_async(async move {
+            let _at_work = at_work;
+            let response = service.supervised(context, body, deadline).await;
+            service.count(started, &response);
+            response
+        }));
+        task.await.ok().and_then(Result::ok).unwrap_or_else(|| {
+            let response = self.refusal(&ServerError::internal("the answer was not made"));
+            self.count(started, &response);
+            response
+        })
+    }
+
+    /// [`Self::answer`] on a task of its own, so a panicking handler is a
+    /// `500` rather than a reset connection, and, with `deadline`, a handler
+    /// slower than it is a `503` and is cancelled (`L9-F8`).
+    async fn supervised(
+        &self,
+        context: RequestContext,
+        body: Result<Bytes, ServerError>,
+        deadline: Option<std::time::Duration>,
+    ) -> Response {
+        let kept = Arc::new(Kept::new(Some(context.copy())));
+        let (service, theirs) = (self.clone(), Arc::clone(&kept));
+        let mut task =
+            tokio::spawn(catch_async(async move { service.answer(context, body, &theirs).await }));
         let joined = match deadline {
-            Some(deadline) => tokio::time::timeout(deadline, task).await.ok(),
-            None => Some(task.await),
+            Some(deadline) => tokio::time::timeout(deadline, &mut task).await.ok(),
+            None => Some((&mut task).await),
         };
-        let mut response = match joined {
+        let context = take(&kept);
+        let error = match joined {
             Some(Ok(Ok(response))) => return response,
             // Its offloaded work was dropped: cancelled, as below.
             Some(Ok(Err(payload))) if is_cancellation(&*payload) => {
                 ServerError::new(StatusCode::SERVICE_UNAVAILABLE, panic_message(&*payload))
-                    .render(false)
             }
-            Some(_) => ServerError::internal("the handler panicked").render(false),
+            Some(_) => ServerError::internal("the handler panicked"),
             None => {
-                abort.abort();
+                // The answer was made in time and is on its way out: it is
+                // not answered a second time, but not waited for without
+                // end either.
+                if context.is_none() {
+                    let wait = deadline.unwrap_or_default();
+                    if let Ok(Ok(Ok(response))) = tokio::time::timeout(wait, &mut task).await {
+                        return response;
+                    }
+                }
+                task.abort();
                 ServerError::new(StatusCode::SERVICE_UNAVAILABLE, "The request took too long")
-                    .render(false)
             }
         };
-        secure_headers(response.headers_mut(), &self.0.app.security, "", false);
+        let Some(mut context) = context else { return self.refusal(&error) };
+        self.leave(&mut context, error.render(false), Exit::plain(Outcome::Interrupted))
+    }
+
+    /// Answers the request `context` describes.
+    async fn answer(
+        &self,
+        mut context: RequestContext,
+        body: Result<Bytes, ServerError>,
+        kept: &Kept,
+    ) -> Response {
+        let mut exit = Exit::plain(Outcome::Refused);
+        let response = self.pipeline(&mut context, body, kept, &mut exit).await;
+        if take(kept).is_none() {
+            // Too late: a `503` was sent, and nobody reads this one. A
+            // deferred write counts as cut short, unless it failed.
+            return response;
+        }
+        self.leave(&mut context, response, exit)
+    }
+
+    /// The one way out: every answer passes here once. After-middleware in
+    /// the order it was added, then what the server itself says on it.
+    fn leave(&self, context: &mut RequestContext, mut response: Response, exit: Exit) -> Response {
+        let app = &self.0.app;
+        context.outcome = Some(exit.outcome);
+        let mut own_headers = exit.own_headers;
+        for middleware in &app.after {
+            let status = response.status();
+            let ran = caught(|| {
+                middleware(context, &mut response);
+                Ok(())
+            });
+            if let Err(error) = ran {
+                response = error.render(false);
+                own_headers = false;
+            } else if is_error(status) && !is_error(response.status()) {
+                *response.status_mut() = status;
+            }
+        }
+        if let Some(settle) = exit.settle {
+            settle.left(&response);
+        }
+        if exit.owner {
+            // Only on answers no shared cache keeps: a cached answer must
+            // not name one person's owner to another (whose worker would
+            // then drop their queued writes).
+            let shared = matches!(context.method, Method::GET | Method::HEAD)
+                && !response
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| {
+                        value.split(',').any(|directive| {
+                            let name = directive.split('=').next().unwrap_or_default().trim();
+                            name.eq_ignore_ascii_case("no-store")
+                                || name.eq_ignore_ascii_case("private")
+                        })
+                    });
+            // The owner now: signing in or out changed it.
+            let owner = crate::deferred::owner(context, &self.0.owner_key);
+            if let (false, Ok(value)) = (shared, HeaderValue::from_str(&owner)) {
+                response.headers_mut().insert(crate::deferred::OWNER, value);
+            }
+        }
+        if exit.forgot {
+            response.headers_mut().insert(crate::deferred::FORGOT, HeaderValue::from_static("1"));
+        }
+        if !own_headers {
+            let wasm = response.extensions().get::<crate::security::WasmPage>().is_some();
+            secure_headers(response.headers_mut(), &app.security, &exit.nonce, wasm);
+        }
+        if let Some(csrf) = exit.csrf {
+            let cookie = Cookie::new(CSRF_COOKIE, csrf).map(|c| c.readable_by_script().strict());
+            if let Some(value) =
+                cookie.ok().and_then(|cookie| HeaderValue::from_str(&cookie.to_string()).ok())
+            {
+                response.headers_mut().append(header::SET_COOKIE, value);
+            }
+        }
         response
     }
 
+    /// Makes the answer, up to where it leaves; `exit` says how it does.
     #[allow(clippy::too_many_lines, reason = "the request pipeline, one step after another")]
-    async fn answer(&self, request: http::Request<Bytes>, client: Option<SocketAddr>) -> Response {
+    async fn pipeline(
+        &self,
+        context: &mut RequestContext,
+        body: Result<Bytes, ServerError>,
+        kept: &Kept,
+        exit: &mut Exit,
+    ) -> Response {
         let app = &self.0.app;
-        let (parts, body) = request.into_parts();
         let wants_json =
-            parts.headers.get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(
+            context.headers.get(header::ACCEPT).and_then(|value| value.to_str().ok()).is_some_and(
                 |accept| accept.contains("application/json") && !accept.contains("text/html"),
             );
-        // Every early answer carries the security headers too (`L9-F41`).
-        let early = |mut response: Response| {
-            secure_headers(response.headers_mut(), &app.security, "", false);
-            response
+        let fail = |error: ServerError| error.render(wants_json);
+        let body = match body {
+            Ok(body) => body,
+            Err(error) => return fail(error),
         };
-        let fail = |error: ServerError| early(error.render(wants_json));
-
-        let Some(path) = parts.uri.path().strip_prefix(app.prefix.as_str()) else {
-            return fail(ServerError::not_found());
-        };
-        let path = if path.is_empty() { "/".to_owned() } else { path.to_owned() };
-        if !path.starts_with('/') {
-            return fail(ServerError::not_found());
-        }
-
-        let address = app.security.client_address(client.map(|peer| peer.ip()), &parts.headers);
         if let Some(limit) = app.security.rate_limit {
-            let key = address.map_or_else(
+            let key = context.address.map_or_else(
                 || "unknown".to_owned(),
                 |address| crate::security::client_bucket(address).to_string(),
             );
@@ -492,32 +830,36 @@ impl AppService {
             ));
         }
 
-        if let Some(response) = self.operational(&path) {
-            return early(response);
+        if let Some(response) = self.operational(&context.path, &context.headers) {
+            if response.status() != StatusCode::UNAUTHORIZED {
+                exit.outcome = Outcome::Answered;
+            }
+            return response;
         }
         // An asset keeps the headers it was built with: a worker script
         // takes its policy from its own response, and the page's
         // policy is the one it must run under.
-        if let Some(response) = app.web.asset(&path, &app.prefix) {
+        if let Some(response) = app.web.asset(&context.path, &app.prefix) {
+            exit.outcome = Outcome::Answered;
+            exit.own_headers = true;
             return response;
         }
         // A server call from a page of another build: the page reloads
         // rather than speak an old wire format.
-        if path.starts_with("/_fn/") {
+        if context.path.starts_with("/_fn/") {
             let ours =
                 app.web.version.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-            let theirs = parts.headers.get("x-rn-fn-version").and_then(|value| value.to_str().ok());
+            let theirs =
+                context.headers.get("x-rn-fn-version").and_then(|value| value.to_str().ok());
             if let (Some(ours), Some(theirs)) = (ours, theirs) {
                 if ours != theirs {
-                    let mut response = (
+                    return (
                         StatusCode::CONFLICT,
                         crate::response::Json(
                             serde_json::json!({ "error": "version", "version": ours }),
                         ),
                     )
                         .into_response();
-                    secure_headers(response.headers_mut(), &app.security, "", false);
-                    return response;
                 }
             }
         }
@@ -525,7 +867,7 @@ impl AppService {
         let Some((params, order, pattern, router)) =
             app.routes.iter().find_map(|(route, pattern, router)| {
                 Some((
-                    route.matches(&path)?,
+                    route.matches(&context.path)?,
                     route.parameter_names().into_iter().map(str::to_owned).collect(),
                     pattern,
                     router,
@@ -534,7 +876,7 @@ impl AppService {
         else {
             return fail(ServerError::not_found());
         };
-        let Some(handler) = router.handler(&parts.method) else {
+        let Some(handler) = router.handler(&context.method) else {
             let mut response =
                 fail(ServerError::new(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"));
             let allow =
@@ -545,96 +887,66 @@ impl AppService {
             return response;
         };
 
-        let scope = RequestScope::default();
-        let mut context = RequestContext {
-            method: parts.method.clone(),
-            path,
-            route: Arc::clone(pattern),
-            query: parts.uri.query().unwrap_or_default().to_owned(),
-            headers: parts.headers,
-            body,
-            params,
-            param_order: order,
-            state: Arc::new(app.state.clone()),
-            values: TypeMap::default(),
-            scope: scope.clone(),
-            client,
-            address,
-            personal: crate::request::Personal::default(),
-        };
+        context.route = Arc::clone(pattern);
+        context.params = params;
+        context.param_order = order;
+        context.body = body;
         let existing = context.cookie_unnoted(CSRF_COOKIE).map(str::to_owned);
         let issued = existing.is_none();
         let csrf = existing.unwrap_or_else(|| random_token(24));
         let nonce = random_token(16);
         context.insert(CsrfToken(csrf.clone()));
         context.insert(CspNonce(nonce.clone()));
-        if let Some(limits) = parts.extensions.get::<rustnative_web::HostLimits>() {
-            context.insert(limits.clone());
-        }
+        context.insert(crate::request::MountPrefix(app.prefix.clone()));
 
         for middleware in &app.before {
-            if let Err(error) = middleware(&mut context) {
+            if let Err(error) = caught(|| middleware(context)) {
                 return fail(error);
+            }
+        }
+        // What `before` middleware did, for the answer to a request whose
+        // handler does not finish: apart from the handler, which may still
+        // be writing to its session then.
+        if let Some(kept) = &mut *kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            kept.route = Arc::clone(&context.route);
+            kept.params = context.params.clone();
+            kept.param_order.clone_from(&context.param_order);
+            kept.values = context.values.clone();
+            if let Some(session) = context
+                .values
+                .get::<crate::auth::session::Session>()
+                .map(crate::auth::session::Session::detached)
+            {
+                kept.values.insert(session);
             }
         }
         // Deferred writes (`crate::deferred`): every answer no shared cache
         // keeps names its owner, and a write queued under another owner is
         // refused before anything runs (`L7-F6`, `L8-F8`).
         let owner_key = &self.0.owner_key;
-        let owner = crate::deferred::owner(&context, owner_key);
-        // Only on answers no shared cache keeps: a cached answer must not
-        // name one person's owner to another (whose worker would then drop
-        // their queued writes).
-        let with_owner = |mut response: Response, owner: &str| {
-            let shared = matches!(parts.method, Method::GET | Method::HEAD)
-                && !response
-                    .headers()
-                    .get(header::CACHE_CONTROL)
-                    .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| {
-                        value.split(',').any(|directive| {
-                            let name = directive.split('=').next().unwrap_or_default().trim();
-                            name.eq_ignore_ascii_case("no-store")
-                                || name.eq_ignore_ascii_case("private")
-                        })
-                    });
-            if !shared {
-                if let Ok(value) = HeaderValue::from_str(owner) {
-                    response.headers_mut().insert(crate::deferred::OWNER, value);
-                }
-            }
-            response
-        };
+        let owner = crate::deferred::owner(context, owner_key);
         if context
             .headers
             .get(crate::deferred::OWNER)
             .is_some_and(|theirs| theirs.as_bytes() != owner.as_bytes())
         {
-            return with_owner(
-                fail(ServerError::new(
-                    StatusCode::FORBIDDEN,
-                    "owner: this write was queued by someone else",
-                )),
-                &owner,
-            );
+            exit.owner = true;
+            return fail(ServerError::new(
+                StatusCode::FORBIDDEN,
+                "owner: this write was queued by someone else",
+            ));
         }
         if let Some(gate) = &router.gate {
-            if let Err(error) = gate(&mut context) {
+            if let Err(error) = caught(|| gate(context)) {
                 return fail(error);
             }
         }
         if app.security.csrf && !router.csrf_exempt {
-            if let Err(error) = check_csrf(&context) {
+            if let Err(error) = check_csrf(context) {
                 return fail(error);
             }
         }
         // A write repeating an idempotency key runs once (`L7-F6`, `L8-F8`).
-        let mut settle = crate::deferred::Settle {
-            store: self.0.deferred.as_ref(),
-            owner: owner.clone(),
-            key: None,
-        };
-        let mut forgot = false;
         if context.method != Method::GET && context.method != Method::HEAD {
             if let Some(key) = context.headers.get(crate::deferred::IDEMPOTENCY_KEY) {
                 let Some(key) = key.to_str().ok().filter(|key| !key.is_empty() && key.len() <= 128)
@@ -653,26 +965,37 @@ impl AppService {
                 if context.value::<crate::deferred::OwnerKey>().is_none()
                     && !self.0.owner_key_warned.swap(true, Ordering::Relaxed)
                 {
-                    eprintln!(
+                    rustnative_core::log::error(
                         "rustnative-server: deferred writes: no ServerApp::owner_key is configured, \
                          and neither sessions nor bearer tokens key this write's owner, so owners \
                          are keyed by a random key made for this process; a service run as \
                          several instances must configure the same owner_key on each \
-                         (rustnative_server::deferred)"
+                         (rustnative_server::deferred)",
                     );
                 }
-                let bucket = crate::deferred::bucket(&context, &owner);
+                let bucket = crate::deferred::bucket(context, &owner);
                 let claim = self.0.deferred.claim(&owner, &bucket, key, fingerprint);
-                forgot = matches!(claim, crate::deferred::Claim::Run { forgot: true });
-                if let Some(mut response) = crate::deferred::answer(claim) {
-                    secure_headers(response.headers_mut(), &app.security, "", false);
-                    return with_owner(response, &owner);
+                let forgot = matches!(claim, crate::deferred::Claim::Run { forgot: true });
+                let replayed = matches!(
+                    claim,
+                    crate::deferred::Claim::Answered(_) | crate::deferred::Claim::Interrupted
+                );
+                if let Some(response) = crate::deferred::answer(claim) {
+                    if replayed {
+                        exit.outcome = Outcome::Replayed;
+                    }
+                    exit.owner = true;
+                    return response;
                 }
-                settle.key = Some(key.to_owned());
+                exit.forgot = forgot;
+                exit.settle = Some(crate::deferred::Settle::new(
+                    Arc::clone(&self.0.deferred),
+                    owner.clone(),
+                    key.to_owned(),
+                ));
             }
         }
 
-        let head = context.method == Method::HEAD;
         // Cached public GETs: the handler's output is reused as it was.
         let cache_key = (context.method == Method::GET && router.access == "public")
             .then_some(router.cache)
@@ -680,46 +1003,28 @@ impl AppService {
             .map(|(tags, ttl)| {
                 (crate::cache::key(&context.path, &context.query, &context.headers), tags, ttl)
             });
-        let after_context = RequestContext {
-            method: context.method.clone(),
-            path: context.path.clone(),
-            route: Arc::clone(&context.route),
-            query: context.query.clone(),
-            headers: context.headers.clone(),
-            body: Bytes::new(),
-            params: context.params.clone(),
-            param_order: context.param_order.clone(),
-            state: Arc::clone(&context.state),
-            values: context.values.clone(),
-            scope: scope.clone(),
-            client,
-            address,
-            personal: crate::request::Personal::default(),
-        };
-        let guard = ScopeGuard(scope);
+        // `context` stays for the answer; the handler gets the request.
+        let after_context = context.copy();
+        let mut handed = std::mem::replace(context, after_context);
+        let guard = ScopeGuard(context.scope.clone());
         let cached = cache_key.as_ref().and_then(|(key, _, _)| app.cache.get(key));
         let hit = cached.is_some();
-        let request = crate::web::request_info(&after_context, &nonce, &csrf, &owner);
+        let request = crate::web::request_info(context, &nonce, &csrf, &owner);
         let explain = app.web.explain.load(Ordering::Relaxed)
-            && after_context.query.split('&').any(|pair| pair == "_rn_explain");
+            && context.query.split('&').any(|pair| pair == "_rn_explain");
         // What the handler reads decides whether its output may be shared;
         // what the middleware before it read does not.
         let personal = crate::request::Personal::default();
-        context.personal = personal.clone();
+        handed.personal = personal.clone();
         let mut response = if let Some(response) = cached {
             response
         } else {
-            let response = handler(context).await;
+            let response = handler(handed).await;
             if explain {
                 crate::web::explain(&app.web, &app.prefix, response, request)
             } else {
-                let shared = (!personal.read()).then(|| {
-                    crate::cache::key(
-                        &after_context.path,
-                        &after_context.query,
-                        &after_context.headers,
-                    )
-                });
+                let shared = (!personal.read())
+                    .then(|| crate::cache::key(&context.path, &context.query, &context.headers));
                 crate::web::render_pending(&app.web, &app.prefix, response, request, shared).await
             }
         };
@@ -734,40 +1039,50 @@ impl AppService {
                 .insert("x-cache", HeaderValue::from_static(if hit { "hit" } else { "miss" }));
         }
 
+        let unanswered = response.extensions().get::<crate::response::Unanswered>().is_some();
         if let Some(error) = response.extensions().get::<ServerError>().cloned() {
             response = error.render(wants_json);
         }
-        settle.answered(&response, streaming);
-        for middleware in &app.after {
-            middleware(&after_context, &mut response);
+        if let Some(settle) = &mut exit.settle {
+            settle.handled(&response, unanswered);
         }
-        // The owner after the handler: signing in or out changes it.
-        let mut response = with_owner(response, &crate::deferred::owner(&after_context, owner_key));
-        if forgot {
-            response.headers_mut().insert(crate::deferred::FORGOT, HeaderValue::from_static("1"));
-        }
-        let wasm = response.extensions().get::<crate::security::WasmPage>().is_some();
-        secure_headers(response.headers_mut(), &app.security, &nonce, wasm);
-        if issued {
-            let cookie = Cookie::new(CSRF_COOKIE, csrf).map(|c| c.readable_by_script().strict());
-            if let Some(value) =
-                cookie.ok().and_then(|cookie| HeaderValue::from_str(&cookie.to_string()).ok())
-            {
-                response.headers_mut().append(header::SET_COOKIE, value);
-            }
-        }
-        if head {
-            *response.body_mut() = Bytes::new();
-            response.extensions_mut().remove::<crate::body::Streaming>();
-        }
+        exit.outcome = Outcome::Answered;
+        exit.owner = true;
+        exit.nonce = nonce;
+        exit.csrf = issued.then_some(csrf);
         response
     }
 
     /// `/healthz`, `/readyz`, and `/metrics`.
-    fn operational(&self, path: &str) -> Option<Response> {
+    fn operational(&self, path: &str, headers: &http::HeaderMap) -> Option<Response> {
         let inner = &self.0;
         if let Some((_, build)) = inner.app.extra.iter().find(|(candidate, _)| candidate == path) {
             return Some(build());
+        }
+        if matches!(path, "/openapi.json" | "/metrics") {
+            match &inner.app.operations_access {
+                Operations::Closed => return None,
+                Operations::Public => {}
+                Operations::Token(token) => {
+                    let presented = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.strip_prefix("Bearer "))
+                        .unwrap_or_default();
+                    // An empty token is a setting that is missing, not a
+                    // password.
+                    if token.expose().is_empty()
+                        || !constant_time_eq(presented.as_bytes(), token.expose().as_bytes())
+                    {
+                        let mut response = ServerError::unauthorized().render(false);
+                        response.headers_mut().insert(
+                            header::WWW_AUTHENTICATE,
+                            HeaderValue::from_static("Bearer realm=\"operations\""),
+                        );
+                        return Some(response);
+                    }
+                }
+            }
         }
         if path == "/openapi.json" {
             if let Some((title, version)) = &inner.app.openapi {
@@ -778,19 +1093,19 @@ impl AppService {
         match path {
             "/healthz" if cfg!(feature = "health") => Some("ok".into_response()),
             "/readyz" if cfg!(feature = "health") => {
-                let failing = inner
-                    .app
-                    .readiness
-                    .iter()
-                    .filter(|(_, check)| !check())
-                    .map(|(name, _)| name.clone())
-                    .collect::<Vec<_>>();
-                Some(if failing.is_empty() {
-                    "ready".into_response()
-                } else {
-                    (StatusCode::SERVICE_UNAVAILABLE, format!("not ready: {}", failing.join(", ")))
-                        .into_response()
-                })
+                let checks = inner.app.readiness.iter();
+                let failing: Vec<&str> =
+                    checks.filter(|(_, check)| !check()).map(|(name, _)| name.as_str()).collect();
+                if failing.is_empty() {
+                    return Some("ready".into_response());
+                }
+                // Which check failed is the operator's to know, not every
+                // caller's (`L9-F41`).
+                rustnative_core::log::error(&format!(
+                    "rustnative-server: not ready: {}",
+                    failing.join(", ")
+                ));
+                Some((StatusCode::SERVICE_UNAVAILABLE, "not ready").into_response())
             }
             "/metrics" if cfg!(feature = "metrics") => {
                 let requests = inner.requests.load(Ordering::Relaxed);
@@ -818,7 +1133,9 @@ impl AppService {
     /// Serves the application on `listener` until `shutdown` completes.
     /// Then it stops accepting, lets the requests in flight finish — for up
     /// to [`Security::shutdown_grace`], after which the rest are cut off —
-    /// and returns.
+    /// and returns. Those whose client has gone away finish too: every
+    /// request that this application is answering is waited for, however it
+    /// came.
     ///
     /// The listener keeps its resource limits ([`Security::max_connections`],
     /// [`Security::header_timeout`], [`Security::body_timeout`]), and an
@@ -882,12 +1199,14 @@ impl AppService {
                                     |address| crate::security::client_bucket(address).to_string(),
                                 );
                                 if service.0.limiter.take(&key, limit).is_err() {
-                                    let mut response = ServerError::new(
-                                        StatusCode::TOO_MANY_REQUESTS,
-                                        "Too many requests",
-                                    )
-                                    .render(false);
-                                    secure_headers(response.headers_mut(), security, "", false);
+                                    let refused = request.map(|_| {
+                                        Err(ServerError::new(
+                                            StatusCode::TOO_MANY_REQUESTS,
+                                            "Too many requests",
+                                        ))
+                                    });
+                                    let response =
+                                        service.handle_within(refused, Some(peer), None).await;
                                     return Ok::<_, Infallible>(into_body(response));
                                 }
                             }
@@ -928,9 +1247,11 @@ impl AppService {
             clippy::let_underscore_must_use,
             reason = "a grace that runs out is handled on the next line: `shutdown` aborts what is left"
         )]
-        let _ =
-            tokio::time::timeout(grace, async { while connections.join_next().await.is_some() {} })
-                .await;
+        let _ = tokio::time::timeout(grace, async {
+            while connections.join_next().await.is_some() {}
+            drop(self.0.at_work.subscribe().wait_for(|count| *count == 0).await);
+        })
+        .await;
         connections.shutdown().await;
         result
     }
@@ -946,43 +1267,44 @@ impl AppService {
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
         let (parts, body) = request.into_parts();
-        let limit = self.0.app.security.body_limit;
-        let collect = Limited::new(body, limit).collect();
         // The deadline is the application's own listener's: a host the
         // application is mounted in keeps its own timers.
-        let collected = match deadline {
-            Some(deadline) => tokio::time::timeout(deadline, collect).await.ok(),
-            None => Some(collect.await),
-        };
-        let refused = |status: StatusCode, message: &str| {
-            let mut response = ServerError::new(status, message).render(false);
-            secure_headers(response.headers_mut(), &self.0.app.security, "", false);
-            response
-        };
-        let response = match collected {
-            Some(Ok(collected)) => {
-                let request = http::Request::from_parts(parts, collected.to_bytes());
-                match deadline {
-                    // On the application's own listener the handler has its
-                    // deadline too.
-                    Some(_) => {
-                        let handler = self.0.app.security.handler_timeout;
-                        self.handle_within(request, client, Some(handler)).await
-                    }
-                    None => self.handle(request, client).await,
-                }
-            }
-            // Too large only when the limit was what stopped it; a client
-            // that went away mid-body is a bad request (`L9-F41`).
-            Some(Err(error)) if error.is::<http_body_util::LengthLimitError>() => {
-                refused(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large")
-            }
-            Some(Err(_)) => {
-                refused(StatusCode::BAD_REQUEST, "The request's body could not be read")
-            }
-            None => refused(StatusCode::REQUEST_TIMEOUT, "The request took too long"),
-        };
-        into_body(response)
+        let body = collect(body, self.body_limit(), deadline)
+            .await
+            .map_err(|(status, message)| ServerError::new(status, message));
+        // On the application's own listener the handler has its deadline too.
+        let deadline = deadline.map(|_| self.0.app.security.handler_timeout);
+        let request = http::Request::from_parts(parts, body);
+        into_body(self.handle_within(request, client, deadline).await)
+    }
+}
+
+/// Reads a request's `body`: at most `limit` bytes, within `deadline` when
+/// there is one. The error is the refusal to answer with: too large only
+/// when the limit was what stopped it; a client that went away mid-body is
+/// a bad request (`L9-F41`).
+pub(crate) async fn collect<B>(
+    body: B,
+    limit: usize,
+    deadline: Option<std::time::Duration>,
+) -> Result<Bytes, (StatusCode, &'static str)>
+where
+    B: http_body::Body + Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let collect = Limited::new(body, limit).collect();
+    let collected = match deadline {
+        Some(deadline) => tokio::time::timeout(deadline, collect)
+            .await
+            .map_err(|_| (StatusCode::REQUEST_TIMEOUT, "The request took too long"))?,
+        None => collect.await,
+    };
+    match collected {
+        Ok(body) => Ok(body.to_bytes()),
+        Err(error) if error.is::<http_body_util::LengthLimitError>() => {
+            Err((StatusCode::PAYLOAD_TOO_LARGE, "The request is too large"))
+        }
+        Err(_) => Err((StatusCode::BAD_REQUEST, "The request's body could not be read")),
     }
 }
 

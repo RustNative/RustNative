@@ -401,8 +401,7 @@ pub(crate) async fn render_pending(
                 let cx = cx.clone();
                 let shell = blocking(move || page::prerender_shell(&page, &cx)).await;
                 let Some(shell) = shell else {
-                    return crate::ServerError::internal("the page's shell did not render")
-                        .render(false);
+                    return crate::ServerError::unanswered("the page's shell did not render");
                 };
                 let shell = Arc::new(shell);
                 if let Some(key) = shared {
@@ -440,7 +439,7 @@ pub(crate) async fn render_pending(
         let render = move || {
             let rendered = page::render_streamed(page, &cx, shell.as_deref(), &mut |chunk| {
                 // A client that left stops the render (`L9-F8`).
-                chunks.send(chunk)
+                chunks.send_blocking(chunk)
             });
             web.remember(&rendered.modules);
         };
@@ -449,7 +448,7 @@ pub(crate) async fn render_pending(
     }
     let rendered = blocking(move || page::render(page, &cx)).await;
     let Some(rendered) = rendered else {
-        return crate::ServerError::internal("the page did not render").render(false);
+        return crate::ServerError::unanswered("the page did not render");
     };
     web.remember(&rendered.modules);
     let mut response = Response::new(Bytes::from(rendered.html));

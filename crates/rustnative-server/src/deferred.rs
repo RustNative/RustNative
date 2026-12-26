@@ -7,22 +7,44 @@
 //!   and fixed when the write is made, the same on every attempt. The
 //!   server runs a key once per owner (below) within [`WINDOW`]: a request
 //!   repeating a key it has answered gets the stored answer (marked
-//!   [`REPLAYED`]); one repeating a key still running gets `409` with
+//!   [`REPLAYED`], and with the first answer's status in
+//!   [`FIRST_STATUS`]); one repeating a key still running gets `409` with
 //!   `Retry-After` — not an answer: the run may yet fail, so the client
 //!   keeps the write and tries again; one repeating a key with another
 //!   method, path, or body gets `422`. So a write whose response was lost
 //!   on the way back, and which the client therefore queued and sent again,
 //!   has one effect.
-//!   - An answer is kept to repeat when it is at most 64 KiB and not
-//!     streamed, while the store's answer budget lasts (the oldest kept
-//!     answers are dropped first). A repeat whose answer was not kept — too
-//!     large, streamed, dropped for the budget, or a run cut short (the
-//!     client left, or the handler panicked) — gets `409` marked
-//!     [`REPLAYED`] with no answer: the write ran (at most once), and the
-//!     client learns only that.
-//!   - A `5xx` answer is not kept: the key is released, so a retry runs
-//!     the write again (a handler that failed is taken not to have
-//!     committed).
+//!   - **A repeat gets the first answer when that can be given again**,
+//!     whatever its status, with its content type and body and no other
+//!     header. A refusal (`4xx`) that set a cookie is given again without
+//!     it. An answer cannot be given again when it is a success that set a
+//!     cookie (repeated, it would claim a sign-in the browser does not
+//!     hold), a redirect (its address is not kept), a `5xx` that middleware
+//!     made of a success or that stands for one no response could be made of
+//!     (below), streamed, larger than 64 KiB, or dropped for the
+//!     store's answer budget (the oldest go first).
+//!   - **A repeat whose first answer cannot be given again gets `409`**,
+//!     marked [`REPLAYED`], with that answer's status in [`FIRST_STATUS`]:
+//!     `200`, `303`, `500`. A run cut short (the handler panicked, took too
+//!     long, or lost its offloaded work) has none: it says `interrupted`. The body is for people to
+//!     read; a client decides by the header. When the first answer was the
+//!     application's own `409` the body is empty, for a client may take the
+//!     body of a conflict for the server's version of the data.
+//!   - A `5xx`, `408`, `425` or `429` of the handler's is not kept: the key
+//!     is released, so a retry runs the write again. **The handler must not
+//!     have committed anything when it answers one**: the server cannot
+//!     see that it did. It does see a handler that is done and whose return
+//!     value cannot be made a response (JSON that does not serialize, a
+//!     [`Redirect`](crate::Redirect) that is refused, a page that does not
+//!     render): that `500` is kept, and a repeat says `500`.
+//!   - **A key is settled by the answer that leaves**, once
+//!     after-middleware ([`crate::app::After`]) has run, because that is
+//!     what the client was told. The handler succeeded and middleware made
+//!     it a `5xx` (the session it signed out could not be ended): the write
+//!     is not run again, and a repeat says `500`, never the success. The
+//!     person is still signed in, and signs out with a new write.
+//!     Middleware gave it another status: what left is kept in place of the
+//!     handler's answer, a `429` too.
 //!   - A write is never refused for want of room: a live call always
 //!     runs. A key is kept for [`WINDOW`] — the clients' lifetime of a
 //!     queued write plus a margin, after which no conforming client sends
@@ -42,10 +64,12 @@
 //!     store sized to the traffic ([`Limits::keys`]) and the rate limiter.
 //!     When only running keys are left, the store holds one more rather
 //!     than refuse a live call or forget a running key: running keys are
-//!     bounded by the requests in flight — `Security`'s connection cap when
-//!     the service serves itself, or, for an application that mounts
-//!     [`AppService`](crate::AppService) in its own server, that server's
-//!     connection limits.
+//!     bounded by the handlers at work. That is not the connection cap: a
+//!     client that goes away frees its connection, and its handler runs on.
+//!     It is the rate limit times `Security::handler_timeout` for each
+//!     client address when the service serves itself; an application that
+//!     mounts [`AppService`](crate::AppService) in its own server has no
+//!     handler deadline here, and needs that server's.
 //! - **An owner.** Every response that is not shared-cacheable (a write's
 //!   answer, a `no-store` or `private` page) names its owner in [`OWNER`],
 //!   and a queued write carries the owner it was queued under. The server
@@ -84,12 +108,19 @@
 //! that must deduplicate across restarts (a deploy is when clients come
 //! back), needs a shared store** given to `ServerApp::deferred_store`;
 //! otherwise a write replayed to another instance, or after a restart, runs
-//! again.
+//! again. Such a store must let the claims of a process that died lapse
+//! ([`DeferredStore::claim`]).
+//!
+//! Migration, 2026-12: every repeated answer has [`FIRST_STATUS`], and a
+//! client decides by it, not by the body's text. A sign-in that is repeated,
+//! or a write whose session could not be saved, gets `409` where it got the
+//! first answer. A handler's `408`, `425` or `429` releases the key. A
+//! [`DeferredStore`] answers [`Claim::Interrupted`] for a run settled as
+//! [`Outcome::Interrupted`].
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fmt::Write as _;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -97,6 +128,7 @@ use hmac::{Hmac, Mac};
 use http::{HeaderValue, StatusCode, header};
 use sha2::{Digest, Sha256};
 
+use crate::config::Secret;
 use crate::request::RequestContext;
 use crate::response::Response;
 
@@ -109,6 +141,12 @@ pub const OWNER: &str = "x-rn-owner";
 
 /// The header marking an answer repeated from a write that already ran.
 pub const REPLAYED: &str = "x-rn-replayed";
+
+/// The header on every answer marked [`REPLAYED`]: the status of the first
+/// answer as it left (`200`, `409`, `500`), or `interrupted` when the run was
+/// cut short and may or may not have had its effect. `2xx` and `3xx`: the
+/// write ran. `4xx`: it was refused. `5xx` and `interrupted`: unknown.
+pub const FIRST_STATUS: &str = "x-rn-first-status";
 
 /// How long the server keeps a key it has claimed: the clients' lifetime
 /// of a queued write (`rustnative_core::server_fn::DEFERRED_LIFETIME`, a
@@ -133,8 +171,11 @@ pub enum Claim {
     },
     /// The key is running now: the client should try again later.
     Running,
-    /// The key has run; its answer, if it was kept.
+    /// The key has run; its answer, as far as it was kept.
     Answered(Answer),
+    /// The key's run was cut short ([`Outcome::Interrupted`]), or its claim
+    /// lapsed.
+    Interrupted,
     /// The key was claimed for another method, path, or body.
     Mismatch,
 }
@@ -146,19 +187,22 @@ pub struct Answer {
     pub status: StatusCode,
     /// Its content type.
     pub content_type: Option<HeaderValue>,
-    /// Its body; `None`: the write ran, and its answer was not kept.
+    /// Its body; `None`: it cannot be given again, and a repeat is told the
+    /// status only.
     pub body: Option<Bytes>,
 }
 
 /// How a claimed write ended.
 #[derive(Debug, Clone)]
 pub enum Outcome {
-    /// It ran and was answered.
+    /// It ran and was answered; [`Claim::Answered`] from now on.
     Answered(Answer),
-    /// It did not commit (a `5xx`): the key may run again.
+    /// Its handler answered a `5xx`, `408`, `425` or `429`, so it did not
+    /// commit: the key may run again.
     Released,
     /// It was cut short: it may have had its effect, so it does not run
-    /// again, and there is no answer to repeat.
+    /// again, and there is no answer to repeat; [`Claim::Interrupted`] from
+    /// now on.
     Interrupted,
 }
 
@@ -175,10 +219,20 @@ pub trait DeferredStore: Send + Sync {
     /// hash to `fingerprint`. `bucket` is who the key counts against when
     /// the store must make room: the owner, for a signed-in person; the
     /// client's address, for everyone not signed in (who share one owner).
-    /// A [`Claim::Run`] must be settled.
+    ///
+    /// A [`Claim::Run`] is settled by the process that got it. When that
+    /// process dies first, no one settles it, and the key would answer
+    /// [`Claim::Running`] for as long as it is kept, with the client's whole
+    /// queue waiting behind it. So **a store that outlives a process must
+    /// let a claim lapse**: record when it was made, and once that is longer
+    /// ago than any write runs (well past twice `Security::handler_timeout`)
+    /// answer [`Claim::Interrupted`], never [`Claim::Run`], for the write
+    /// may have had its effect. [`MemoryStore`], the only store shipped, dies
+    /// with its process, and its claims with it, so it lets none lapse.
     fn claim(&self, owner: &str, bucket: &str, key: &str, fingerprint: [u8; 32]) -> Claim;
 
-    /// Settles a key this store answered [`Claim::Run`] for.
+    /// Settles a key this store answered [`Claim::Run`] for. One that lapsed
+    /// meanwhile may take the outcome after all.
     fn settle(&self, owner: &str, key: &str, outcome: Outcome);
 }
 
@@ -189,8 +243,8 @@ pub struct Limits {
     /// past this many inside it a settled key is forgotten early (counted
     /// in [`Stats::forgotten`]): the oldest of a bucket over its fair share,
     /// else the oldest of all (see the [module documentation](self)). Only
-    /// running keys may take the store past it, one per write in flight
-    /// (bounded by the serving server's connection limits).
+    /// running keys may take the store past it, one for each handler at work
+    /// (see the [module documentation](self) for what bounds those).
     pub keys: usize,
     /// Bytes of kept answers, all together; past that the oldest kept
     /// answers are dropped (their keys stay).
@@ -227,6 +281,7 @@ pub const FAIR_SHARE_FLOOR: usize = 16;
 enum Slot {
     Running,
     Released,
+    Interrupted,
     Done(Answer),
 }
 
@@ -314,6 +369,7 @@ impl MemoryStore {
             let seq = entry.seq;
             return match &entry.slot {
                 Slot::Running => Claim::Running,
+                Slot::Interrupted => Claim::Interrupted,
                 Slot::Done(answer) => Claim::Answered(answer.clone()),
                 Slot::Released => {
                     record.set_running(seq);
@@ -442,11 +498,11 @@ impl Record {
         self.forget(seq);
         self.forgotten += 1;
         if self.forgotten.is_power_of_two() {
-            eprintln!(
+            rustnative_core::log::error(&format!(
                 "rustnative-server: deferred writes: the key record is full; {} keys forgotten \
                  inside their window so far (raise Limits::keys, or give a shared store)",
                 self.forgotten
-            );
+            ));
         }
         true
     }
@@ -478,9 +534,7 @@ impl DeferredStore for MemoryStore {
         };
         let slot = match outcome {
             Outcome::Released => Slot::Released,
-            Outcome::Interrupted => {
-                Slot::Done(Answer { status: StatusCode::CONFLICT, content_type: None, body: None })
-            }
+            Outcome::Interrupted => Slot::Interrupted,
             Outcome::Answered(mut answer) => {
                 let len = body_len(&answer);
                 if len > self.limits.answer || len > self.limits.answer_bytes {
@@ -502,25 +556,25 @@ impl DeferredStore for MemoryStore {
 
 /// The key an owner digest is made under.
 #[derive(Clone)]
-pub(crate) struct OwnerKey(pub(crate) [u8; 32]);
+pub(crate) struct OwnerKey(pub(crate) Secret<[u8; 32]>);
 
 /// A principal a bearer token authenticated, as canonical JSON.
 #[derive(Clone)]
 pub(crate) struct TokenPrincipal(pub(crate) String);
 
 /// The owner key derived from a secret (a session or token key).
-pub(crate) fn derive_key(secret: &[u8; 32]) -> [u8; 32] {
+pub(crate) fn derive_key(secret: &Secret<[u8; 32]>) -> Secret<[u8; 32]> {
     let mut out = [0; 32];
-    if let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret) {
+    if let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.expose()) {
         mac.update(b"rustnative deferred-write owner");
         out.copy_from_slice(&mac.finalize().into_bytes());
     }
-    out
+    Secret::new(out)
 }
 
 /// The owner of `request`: who is signed in, as a keyed digest; `fallback`
 /// is the key when no middleware named one.
-pub(crate) fn owner(request: &RequestContext, fallback: &[u8; 32]) -> String {
+pub(crate) fn owner(request: &RequestContext, fallback: &Secret<[u8; 32]>) -> String {
     let session = request.value::<crate::auth::session::Session>();
     let who = if let Some(TokenPrincipal(principal)) = request.value() {
         format!("principal:{principal}")
@@ -542,13 +596,9 @@ pub(crate) fn owner(request: &RequestContext, fallback: &[u8; 32]) -> String {
         format!("cookies:{}", cookies.join("; "))
     };
     let key = request.value::<OwnerKey>().map_or(fallback, |key| &key.0);
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key) else { return String::new() };
+    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key.expose()) else { return String::new() };
     mac.update(who.as_bytes());
-    mac.finalize().into_bytes()[..16].iter().fold(String::with_capacity(32), |mut hex, byte| {
-        #[expect(clippy::let_underscore_must_use, reason = "writing into a `String` cannot fail")]
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    })
+    crate::security::hex(&mac.finalize().into_bytes()[..16])
 }
 
 /// The bucket a write's key counts against in the store
@@ -584,7 +634,7 @@ pub(crate) fn fingerprint(method: &str, path: &str, query: &str, body: &[u8]) ->
 
 /// The answer to a claim that does not run.
 pub(crate) fn answer(claim: Claim) -> Option<Response> {
-    let mut response = match claim {
+    let (mut response, first) = match claim {
         Claim::Run { .. } => return None,
         Claim::Running => {
             // Not an answer: the run may yet fail and release the key, so
@@ -599,54 +649,107 @@ pub(crate) fn answer(claim: Claim) -> Option<Response> {
                 "this idempotency key was used for another request",
             ));
         }
-        Claim::Answered(Answer { status, content_type, body: Some(body) }) => {
-            let mut response = Response::new(body);
-            *response.status_mut() = status;
-            if let Some(kind) = content_type {
-                response.headers_mut().insert(header::CONTENT_TYPE, kind);
-            }
-            response
+        Claim::Answered(Answer { status, content_type, body }) => {
+            let response = match body {
+                Some(body) => {
+                    let mut response = Response::new(body);
+                    *response.status_mut() = status;
+                    if let Some(kind) = content_type {
+                        response.headers_mut().insert(header::CONTENT_TYPE, kind);
+                    }
+                    response
+                }
+                // The application's own conflict: a client may take its body
+                // for the server's version of the data, so it gets none.
+                None if status == StatusCode::CONFLICT => {
+                    let mut response = Response::new(Bytes::new());
+                    *response.status_mut() = status;
+                    response
+                }
+                None => json(
+                    StatusCode::CONFLICT,
+                    "duplicate: this write was answered before, and that answer cannot be given again",
+                ),
+            };
+            (response, HeaderValue::from(status.as_u16()))
         }
-        Claim::Answered(Answer { body: None, .. }) => json(
-            StatusCode::CONFLICT,
-            "duplicate: this write has already run, and its answer was not kept",
+        Claim::Interrupted => (
+            json(
+                StatusCode::CONFLICT,
+                "duplicate: this write was cut short, and may or may not have taken effect",
+            ),
+            HeaderValue::from_static("interrupted"),
         ),
     };
     response.headers_mut().insert(REPLAYED, HeaderValue::from_static("1"));
+    response.headers_mut().insert(FIRST_STATUS, first);
     Some(response)
 }
 
-/// Settles a claimed key when dropped unsettled: the request was cut short
-/// (the client left, or the handler panicked), so the write counts as run.
-pub(crate) struct Settle<'a> {
-    pub(crate) store: &'a dyn DeferredStore,
-    pub(crate) owner: String,
-    pub(crate) key: Option<String>,
+/// A claimed key, settled when this is dropped: by the answer that left, or,
+/// when none did (the handler panicked, took too long, or lost its offloaded
+/// work), as interrupted, so the write counts as run.
+pub(crate) struct Settle {
+    store: Arc<dyn DeferredStore>,
+    owner: String,
+    key: String,
+    /// What the handler answered, unless it failed.
+    handled: Option<Answer>,
+    outcome: Outcome,
 }
 
-impl Settle<'_> {
-    /// Settles with the answer `response` (streamed: not kept; `5xx`:
-    /// released).
-    pub(crate) fn answered(&mut self, response: &Response, streaming: bool) {
-        let Some(key) = self.key.take() else { return };
-        let outcome = if response.status().is_server_error() {
-            Outcome::Released
+impl Settle {
+    pub(crate) fn new(store: Arc<dyn DeferredStore>, owner: String, key: String) -> Self {
+        Self { store, owner, key, handled: None, outcome: Outcome::Interrupted }
+    }
+
+    /// The handler answered `response`: a `5xx`, or a "not now" (`408`,
+    /// `425`, `429`), releases the key, whatever leaves in the end. Kept, the
+    /// latter would be all that a client which waits and repeats ever gets.
+    /// `unanswered`: the handler did not fail, but what it returned could not
+    /// be made a response, so the `5xx` is kept.
+    pub(crate) fn handled(&mut self, response: &Response, unanswered: bool) {
+        if !unanswered && matches!(response.status().as_u16(), 408 | 425 | 429 | 500..=599) {
+            self.outcome = Outcome::Released;
         } else {
-            Outcome::Answered(Answer {
-                status: response.status(),
-                content_type: response.headers().get(header::CONTENT_TYPE).cloned(),
-                body: (!streaming).then(|| response.body().clone()),
-            })
-        };
-        self.store.settle(&self.owner, &key, outcome);
+            self.handled = Some(kept(response));
+        }
+    }
+
+    /// `response` is what leaves, after-middleware having run: what a repeat
+    /// is told. Of an error made from the handler's success (the session it
+    /// signed out could not be ended), of a success whose cookies a repeat
+    /// would not carry, and of a redirect without its address, that is the
+    /// status alone.
+    pub(crate) fn left(mut self, response: &Response) {
+        let Some(mut answer) = self.handled.take() else { return };
+        let status = response.status();
+        if status != answer.status {
+            answer = kept(response);
+        }
+        let whole = status.is_client_error()
+            || (status.is_success() && !response.headers().contains_key(header::SET_COOKIE));
+        if !whole {
+            answer.body = None;
+        }
+        self.outcome = Outcome::Answered(answer);
     }
 }
 
-impl Drop for Settle<'_> {
+impl Drop for Settle {
     fn drop(&mut self) {
-        if let Some(key) = self.key.take() {
-            self.store.settle(&self.owner, &key, Outcome::Interrupted);
-        }
+        let outcome = std::mem::replace(&mut self.outcome, Outcome::Interrupted);
+        self.store.settle(&self.owner, &self.key, outcome);
+    }
+}
+
+/// `response` as it is kept to repeat (streamed: without its body).
+fn kept(response: &Response) -> Answer {
+    let streaming = response.extensions().get::<crate::body::Streaming>().is_some();
+    Answer {
+        status: response.status(),
+        content_type: response.headers().get(header::CONTENT_TYPE).cloned(),
+        body: (!streaming).then(|| response.body().clone()),
     }
 }
 
@@ -683,9 +786,9 @@ mod tests {
         let later = start + Duration::from_secs(60);
         assert!(matches!(run(later, "newer"), Claim::Run { forgot: false }));
         let inside = start + WINDOW;
-        assert!(matches!(run(inside, "old"), Claim::Answered(_)), "kept inside the window");
+        assert!(matches!(run(inside, "old"), Claim::Interrupted), "kept inside the window");
         let past = start + WINDOW + Duration::from_secs(1);
-        assert!(matches!(run(past, "newer"), Claim::Answered(_)), "the newer key is kept");
+        assert!(matches!(run(past, "newer"), Claim::Interrupted), "the newer key is kept");
         assert_eq!(store.stats().keys, 1, "the old key was forgotten");
         assert_eq!(store.stats().forgotten, 0, "not counted as forgotten early");
         assert!(matches!(run(past, "old"), Claim::Run { .. }), "and runs as new");
@@ -703,7 +806,7 @@ mod tests {
     }
 
     fn kept(store: &MemoryStore, bucket: &str, key: &str) -> bool {
-        matches!(store.claim(bucket, bucket, key, [0; 32]), Claim::Answered(_) | Claim::Running)
+        matches!(store.claim(bucket, bucket, key, [0; 32]), Claim::Interrupted | Claim::Running)
     }
 
     #[test]
