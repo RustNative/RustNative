@@ -13,7 +13,7 @@
 
 use windows_sys::Win32::Foundation::{COLORREF, HANDLE, HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DeleteObject, FrameRect, HDC, SetWindowRgn,
+    CreateRoundRectRgn, DeleteObject, FrameRect, HDC, HRGN, SetWindowRgn,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetPropW, RemovePropW, SetPropW};
 
@@ -83,10 +83,16 @@ pub(crate) fn apply_region(hwnd: HWND) {
     if radius.is_some() && region.is_null() {
         return;
     }
-    // SAFETY: `hwnd` is live; `region` is null (remove the clip) or a
-    // region created above, whose ownership passes to the system on
-    // success — it must not be used or freed afterwards, and it is not.
-    // `SetWindowRgn` with a null region succeeds on any window.
+    clip(hwnd, region);
+}
+
+/// Clips `hwnd` to `region`, or removes its clip when that is null. A
+/// region the window does not take is freed here.
+fn clip(hwnd: HWND, region: HRGN) {
+    // SAFETY: `SetWindowRgn` answers 0 for a window that is gone; `region`
+    // is null (remove the clip) or the caller's own, whose ownership passes
+    // to the system on success — it must not be used or freed afterwards,
+    // and it is not.
     let applied = unsafe { SetWindowRgn(hwnd, region, 1) } != 0;
     if !applied && !region.is_null() {
         // SAFETY: refused, so still this function's to free (L6-F27).
@@ -120,4 +126,32 @@ pub(crate) fn border_of(hwnd: HWND) -> Option<COLORREF> {
 pub(crate) fn forget(hwnd: HWND) {
     set(hwnd, BORDER, None);
     set(hwnd, RADIUS, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // L6-F27: a refused region is still this process's, which may have ten
+    // thousand GDI objects.
+    #[test]
+    fn a_region_a_window_refuses_is_freed() {
+        use windows_sys::Win32::System::Threading::{
+            GR_GDIOBJECTS, GetCurrentProcess, GetGuiResources,
+        };
+        let _exclusive = crate::native::harness::exclusive();
+        // SAFETY: this process's pseudo-handle and a documented flag.
+        let objects = || unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
+        let before = objects();
+        for _ in 0..2_000 {
+            // SAFETY: plain integer arguments.
+            let region = unsafe { CreateRoundRectRgn(0, 0, 20, 20, 8, 8) };
+            assert!(!region.is_null());
+            // No window at all refuses every region.
+            clip(std::ptr::null_mut(), region);
+        }
+        // Other tests create and free a few at the same time.
+        let grown = objects().saturating_sub(before);
+        assert!(grown < 1_000, "{grown} more GDI objects after 2000 refused regions");
+    }
 }
