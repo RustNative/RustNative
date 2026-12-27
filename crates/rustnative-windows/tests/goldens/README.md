@@ -5,6 +5,13 @@ the edition (`client` or `server`, whose default fonts and theme differ) and
 the system's DPI, as in `windows/client-96/`. `native::capture` takes and
 compares them.
 
+Windows 11 draws common controls differently, so a class can hold two:
+`<name>.bmp`, and `<name>-22000.bmp` for that build and later. The test takes
+the second where the build is and the file exists, and prints which it used.
+`client-96/counter.bmp` is Windows 10's (build 19045) and
+`client-96/counter-22000.bmp` Windows 11's (build 26100). `server-96` has one,
+made on CI's runner, a Windows Server of build 26100.
+
 ## The metric
 
 Two numbers, both fixed in `assert_matches_golden`:

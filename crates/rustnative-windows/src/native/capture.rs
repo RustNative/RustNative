@@ -10,13 +10,14 @@
 //! Pixel output depends on the machine's fonts, DPI, and theme, so a golden
 //! holds on the machine class it was blessed on: goldens live under a
 //! directory named for that class ([`machine_class`] — client or server
-//! Windows, and the system DPI), and the comparison allows a per-channel
-//! tolerance for antialiasing noise and a small fraction of differing
-//! pixels. A class with no golden yet fails with the capture written where
+//! Windows, and the system DPI), with a second one beside it where Windows
+//! 11's theme draws that class differently ([`golden_for`]). The comparison
+//! allows a per-channel tolerance for antialiasing noise and a small fraction
+//! of differing pixels. A class with no golden yet fails with the capture written where
 //! the golden belongs (`.actual.bmp`), which CI uploads, so the image that
 //! gets reviewed and committed is the one that machine class renders.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::util::client_rect;
 use windows_sys::Win32::Foundation::HWND;
@@ -174,10 +175,35 @@ impl Capture {
 /// whether this is a client or a server edition of Windows (their themes
 /// draw common controls differently) and the system DPI.
 pub(crate) fn machine_class() -> String {
-    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
     use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    let installation = current_version("InstallationType");
+    let edition = if installation.contains("Server") { "server" } else { "client" };
+    // SAFETY: no preconditions.
+    let dpi = unsafe { GetDpiForSystem() };
+    format!("{edition}-{dpi}")
+}
+
+/// The first build of Windows 11, whose theme draws common controls anew.
+const WINDOWS_11: u32 = 22000;
+
+/// The golden `name` of one machine class's `directory` for Windows `build`:
+/// `<name>-22000.bmp` from that build on where there is one, else
+/// `<name>.bmp`. A class whose only golden was made on a later build, as the
+/// server's was, needs no second.
+fn golden_for(directory: &Path, name: &str, build: u32) -> PathBuf {
+    let newer = directory.join(format!("{name}-{WINDOWS_11}.bmp"));
+    if build >= WINDOWS_11 && newer.exists() {
+        return newer;
+    }
+    directory.join(format!("{name}.bmp"))
+}
+
+/// The text `name` holds in the registry's description of this Windows, or
+/// nothing.
+fn current_version(name: &str) -> String {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
     let key = crate::ffi::wide_string("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
-    let value = crate::ffi::wide_string("InstallationType");
+    let value = crate::ffi::wide_string(name);
     let mut buffer = [0u16; 64];
     let mut size = u32::try_from(std::mem::size_of_val(&buffer)).unwrap_or(0);
     // SAFETY: the key and value names are NUL-terminated wide strings, and
@@ -193,26 +219,24 @@ pub(crate) fn machine_class() -> String {
             &raw mut size,
         )
     };
-    let installation = if status == 0 {
-        let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
-        String::from_utf16_lossy(&buffer[..length])
-    } else {
-        String::new()
-    };
-    let edition = if installation.contains("Server") { "server" } else { "client" };
-    // SAFETY: no preconditions.
-    let dpi = unsafe { GetDpiForSystem() };
-    format!("{edition}-{dpi}")
+    if status != 0 {
+        return String::new();
+    }
+    let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..length])
 }
 
-/// Compares `actual` with the golden `<name>.bmp` in `directory`'s
-/// subdirectory for this [`machine_class`], blessing it instead when
-/// `RUSTNATIVE_BLESS=1`. Panics — this is an assertion — when the class has
+/// Compares `actual` with the golden `name` in `directory`'s subdirectory for
+/// this [`machine_class`] and build of Windows ([`golden_for`]), and prints
+/// which file that was; blesses it instead when `RUSTNATIVE_BLESS=1`. Panics — this is an assertion — when the class has
 /// no golden, the sizes differ, or more than 1% of pixels differ by more
 /// than 12 per channel.
 pub(crate) fn assert_matches_golden(directory: &Path, name: &str, actual: &Capture) {
-    let path = directory.join(machine_class()).join(format!("{name}.bmp"));
+    let build = current_version("CurrentBuildNumber");
+    let build: u32 = build.parse().unwrap_or_else(|_| panic!("the build of Windows: {build:?}"));
+    let path = golden_for(&directory.join(machine_class()), name, build);
     let path = path.as_path();
+    println!("golden for Windows build {build}: {}", path.display());
     if std::env::var("RUSTNATIVE_BLESS").is_ok_and(|value| value == "1") {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).expect("create the golden directory");
@@ -268,6 +292,23 @@ pub(crate) fn assert_matches_golden(directory: &Path, name: &str, actual: &Captu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The runner of CI is a server of build 26100, and the one golden of its
+    // class was made there.
+    #[test]
+    fn a_golden_is_chosen_by_the_build_of_windows() {
+        let goldens = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/windows");
+        let chosen = |class: &str, build| {
+            let path = golden_for(&goldens.join(class), "counter", build);
+            assert!(path.exists(), "{}", path.display());
+            path.file_name().and_then(std::ffi::OsStr::to_str).unwrap().to_owned()
+        };
+        assert_eq!(chosen("client-96", 19045), "counter.bmp");
+        assert_eq!(chosen("client-96", 21999), "counter.bmp");
+        assert_eq!(chosen("client-96", 22000), "counter-22000.bmp");
+        assert_eq!(chosen("client-96", 26100), "counter-22000.bmp");
+        assert_eq!(chosen("server-96", 26100), "counter.bmp");
+    }
 
     #[test]
     fn a_bmp_round_trips() {
