@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use rustnative_core::inspect::{HttpTape, RecordingHttp, RecordingPolicy};
 use rustnative_core::{
-    Application, ClipboardAction, Component, Event, HttpRequest, HttpResponse, HttpService,
-    KeyCode, KeyModifiers, Node, NodeId, ServiceError, Services, Size, Window,
+    Application, ClipboardAction, Component, Composition, Event, HttpRequest, HttpResponse,
+    HttpService, KeyCode, KeyModifiers, Node, NodeId, ServiceError, Services, Size, Window,
 };
 
 const MARKER: &str = "zq-marker-7731";
@@ -668,6 +668,170 @@ fn a_recording_told_to_reveal_a_masked_field_still_withholds_it() {
     assert!(!recording.contains(MARKER), "{recording}");
     assert!(!typed(&recording).contains(MARKER), "key by key: {recording}");
     assert!(recording.contains("TextChanged"), "that it happened is kept: {recording}");
+}
+
+/// The dead acute accent, as GTK reports it: a key without a name here.
+const DEAD_ACUTE: KeyCode = KeyCode::Unknown(0xfe51);
+
+/// What a recording by `policy` keeps of `keys` pressed at `target`.
+fn keys_recorded(policy: RecordingPolicy, target: &str, keys: &[KeyCode]) -> Vec<String> {
+    chords_recorded(policy, target, keys, KeyModifiers::default())
+}
+
+/// [`keys_recorded`] with `modifiers` held.
+fn chords_recorded(
+    policy: RecordingPolicy,
+    target: &str,
+    keys: &[KeyCode],
+    modifiers: KeyModifiers,
+) -> Vec<String> {
+    let target = Some(NodeId::from_key(target));
+    let pressed = keys.iter().flat_map(|&key| {
+        [Event::KeyDown { target, key, modifiers }, Event::KeyUp { target, key, modifiers }]
+    });
+    recorded(policy, pressed)
+}
+
+/// What a recording by `policy` keeps of `events`.
+fn recorded(policy: RecordingPolicy, events: impl IntoIterator<Item = Event>) -> Vec<String> {
+    struct Page;
+    impl Component for Page {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            let secret = Node::text_input("secret", "").masked(true);
+            let fields = [
+                secret,
+                Node::text_input("note", ""),
+                Node::button("go", "Go"),
+                Node::select("size", ["S", "M"], Some(1)),
+                Node::multiline_text("story", ""),
+                Node::spinner("age", 1, 0, 9),
+            ];
+            Node::column("page", fields)
+        }
+        fn update(&mut self, _event: Event) {}
+    }
+    let mut app = Application::new(Page, Window::new("Page", Size::new(320, 200)));
+    app.start_recording(policy);
+    for event in events {
+        app.dispatch(event);
+    }
+    let recorded = app.stop_recording().unwrap().inputs;
+    recorded.iter().map(|input| serde_json::to_string(&input.event).unwrap()).collect()
+}
+
+// L3-F41: where the spaces and the accents of a password are was recorded.
+#[test]
+fn a_field_shows_no_space_or_dead_key_it_was_not_told_to_reveal() {
+    let keys = [KeyCode::Character('Z'), KeyCode::Space, DEAD_ACUTE, KeyCode::Unknown(16)];
+    let (ctrl, alt_gr) = (
+        KeyModifiers { ctrl: true, ..KeyModifiers::default() },
+        KeyModifiers { ctrl: true, alt: true, ..KeyModifiers::default() },
+    );
+    for target in ["secret", "note", "story"] {
+        let policy = || RecordingPolicy::default().reveal("secret");
+        // The text that changes beside them says that something was typed.
+        for held in [KeyModifiers::default(), alt_gr] {
+            let recorded = chords_recorded(policy(), target, &keys, held);
+            assert!(recorded.is_empty(), "{target}: {recorded:?}");
+        }
+        // A shortcut changes no text: a replay must stop there.
+        let recorded = chords_recorded(policy(), target, &keys[..1], ctrl);
+        assert_eq!(recorded.len(), 2, "{target}: {recorded:?}");
+        for event in &recorded {
+            assert!(event.contains("withheld") && !event.contains('Z'), "{target}: {event}");
+        }
+    }
+    // A container may take raw text itself, and a number tells of no text.
+    for target in ["page", "age"] {
+        let recorded = keys_recorded(RecordingPolicy::default(), target, &keys);
+        assert_eq!(recorded.len(), 4, "a letter and a space, down and up: {recorded:?}");
+        for event in &recorded {
+            for shows in ["Z", "Space", "Unknown", "65105", "16"] {
+                assert!(!event.contains(shows), "{target}: {event}");
+            }
+        }
+        for (pair, name) in recorded.chunks(2).zip(["a letter", "a space"]) {
+            assert!(pair.iter().all(|event| event.contains("withheld")), "{name}: {pair:?}");
+        }
+    }
+    // What types nothing is kept, and so is what a revealed field was typed.
+    let edits = [KeyCode::Enter, KeyCode::Backspace, KeyCode::ArrowLeft, KeyCode::Function(5)];
+    let recorded = keys_recorded(RecordingPolicy::default(), "secret", &edits);
+    assert!(recorded.iter().all(|event| event.contains(r#""event":"key_"#)), "{recorded:?}");
+    let recorded = keys_recorded(RecordingPolicy::default().reveal("note"), "note", &keys);
+    assert!(recorded.iter().all(|event| event.contains(r#""event":"key_"#)), "{recorded:?}");
+    // The space bar presses a button: a replay needs it.
+    for pressed in ["go", "size"] {
+        let recorded = keys_recorded(RecordingPolicy::default(), pressed, &[KeyCode::Space]);
+        assert!(recorded.iter().all(|event| event.contains("Space")), "{recorded:?}");
+    }
+}
+
+// L3-F41: an accent takes a key more than a letter, by a name of its own on Windows.
+#[test]
+fn a_recording_does_not_say_which_letter_of_a_field_has_an_accent() {
+    for field in ["secret", "note"] {
+        let (target, modifiers) = (NodeId::from_key(field), KeyModifiers::default());
+        let press = |key| {
+            let target = Some(target);
+            [Event::KeyDown { target, key, modifiers }, Event::KeyUp { target, key, modifiers }]
+        };
+        let typed = |text: &str| Event::TextChanged { target, value: text.to_owned() };
+        let plain = [
+            &press(KeyCode::Character('a'))[..],
+            &[typed("a")],
+            &press(KeyCode::Character('E')),
+            &[typed("aE")],
+        ]
+        .concat();
+        // Shift, and the accent.
+        let accented = [
+            &press(KeyCode::Character('a'))[..],
+            &[typed("a")],
+            &press(KeyCode::Unknown(16)),
+            &press(DEAD_ACUTE),
+            // As Windows names it.
+            &press(KeyCode::Character('´')),
+            &press(KeyCode::Character('E')),
+            &[typed("aÉ")],
+        ]
+        .concat();
+        let plain = recorded(RecordingPolicy::default(), plain);
+        assert_eq!(recorded(RecordingPolicy::default(), accented), plain, "{field}");
+        assert_eq!(plain.len(), 2, "how many letters stays visible: {plain:?}");
+    }
+}
+
+// L3-F41: a native field's composing is its own; what draws its own text hears it.
+#[test]
+fn a_recording_does_not_say_which_letter_was_composed() {
+    let target = Some(NodeId::from_key("page"));
+    let focused = Event::FocusGained { target: NodeId::from_key("page") };
+    let compose = |composition| Event::Composition { target, composition };
+    let accent = Composition::Updated { text: "´".to_owned(), cursor: 1 };
+    let composed = [
+        focused.clone(),
+        compose(Composition::Started),
+        compose(accent),
+        compose(Composition::Committed { text: "é".to_owned() }),
+    ];
+    let typed = [focused, Event::TextInput { target, text: "e".to_owned() }];
+    let typed = recorded(RecordingPolicy::default(), typed);
+    assert_eq!(recorded(RecordingPolicy::default(), composed.clone()), typed);
+    assert_eq!(typed.len(), 2, "the focus and that something was typed: {typed:?}");
+    // Revealed, it is noted: a replay passes over it to the text.
+    let shown = recorded(RecordingPolicy::default().reveal("page"), composed);
+    assert_eq!(shown.len(), 5, "{shown:?}");
+    assert!(shown[4].contains('é'), "{shown:?}");
 }
 
 // L6-F28

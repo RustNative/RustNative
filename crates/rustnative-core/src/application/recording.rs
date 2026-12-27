@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use super::Application;
 use crate::component::ComponentTree;
-use crate::event::Event;
+use crate::event::{Event, KeyCode};
 use crate::identity::{NodeId, WindowId};
 use crate::inspect::{
     MAX_RECORDED_INPUTS, NodeRef, REDACTED, RecordedEvent, RecordedInput, Recorder, Recording,
-    ReplayError, event_name,
+    ReplayError, event_name, types,
 };
 use crate::layout::Size;
 
@@ -128,10 +128,17 @@ impl Recorder {
         let masked = match event {
             Event::TextChanged { target, .. } => tree.is_masked(*target),
             Event::TextInput { target, .. }
+            | Event::Composition { target, .. }
             | Event::KeyDown { target, .. }
             | Event::KeyUp { target, .. } => target.is_some_and(|target| tree.is_masked(target)),
             _ => false,
         };
+        let pressed = matches!(
+            event,
+            Event::KeyDown { target: Some(target), key: KeyCode::Space, .. }
+            | Event::KeyUp { target: Some(target), key: KeyCode::Space, .. }
+                if tree.is_pressed(*target)
+        );
         let withheld = |node| RecordedEvent::Withheld { node, kind: event_name(event) };
         let recorded = match event {
             Event::TextChanged { target, .. } if masked => Some(withheld(node(target))),
@@ -152,11 +159,35 @@ impl Recorder {
                 let text = self.redacted(node.as_ref(), text);
                 Some(RecordedEvent::TextInput { node, text })
             }
+            // The change of text beside it says that something was typed, and
+            // stops a replay. An accent takes a key more than a letter does,
+            // and that key has a name on some hosts (Windows).
+            Event::KeyDown { target: Some(target), key, modifiers }
+            | Event::KeyUp { target: Some(target), key, modifiers }
+                if types(*key, *modifiers)
+                    && tree.is_text_field(*target)
+                    && (masked || !self.reveals(node(target).as_ref())) =>
+            {
+                return;
+            }
             Event::KeyDown { target, key, modifiers } => {
-                Some(self.key(optional(target), *key, *modifiers, false, masked))
+                match self.key(optional(target), *key, *modifiers, false, masked, pressed) {
+                    None => return,
+                    kept => kept,
+                }
             }
             Event::KeyUp { target, key, modifiers } => {
-                Some(self.key(optional(target), *key, *modifiers, true, masked))
+                match self.key(optional(target), *key, *modifiers, true, masked, pressed) {
+                    None => return,
+                    kept => kept,
+                }
+            }
+            // As a key without a name: how an accent is typed on some hosts. It
+            // is heard by what takes raw text itself, and the text follows it.
+            Event::Composition { target, .. }
+                if masked || !self.reveals(optional(target).as_ref()) =>
+            {
+                return;
             }
             Event::WindowResized { size, .. } => {
                 Some(RecordedEvent::Resized { width: size.width, height: size.height })

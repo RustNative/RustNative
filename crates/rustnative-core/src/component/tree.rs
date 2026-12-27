@@ -1631,6 +1631,40 @@ impl ComponentTree {
         masked
     }
 
+    /// Whether `id` is a native field that reports its text as it changes.
+    pub(crate) fn is_text_field(&self, id: NodeId) -> bool {
+        self.node(id).is_some_and(|node| match node {
+            Node::TextInput(_) => true,
+            Node::Control(node) => {
+                matches!(node.control(), crate::control::Control::MultilineText { .. })
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether `id` is something a person presses, by its role: the space bar
+    /// there is no text. Anything else may be typed in, a container that
+    /// takes raw text included.
+    pub(crate) fn is_pressed(&self, id: NodeId) -> bool {
+        use crate::semantics::AccessibilityRole as Role;
+        self.node(id).is_some_and(|node| {
+            !node.is_text_control()
+                && matches!(
+                    node.accessibility().role(),
+                    Role::Button
+                        | Role::CheckBox
+                        | Role::RadioButton
+                        | Role::ComboBox
+                        | Role::Link
+                        | Role::ListItem
+                        | Role::MenuItem
+                        | Role::Tab
+                        | Role::TabList
+                        | Role::TreeItem
+                )
+        })
+    }
+
     /// The last render's output *before* its declarations were folded into
     /// typed properties: what [`Self::view`] was resolved from.
     ///

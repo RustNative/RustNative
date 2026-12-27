@@ -10,8 +10,8 @@
 //! [`Recording::to_test`] writes it out as a regression test.
 //!
 //! A recording keeps only what it was told to (`L3-F41`): the text a
-//! person typed into a field, character keystrokes, and pasted text are
-//! withheld unless the field's key is one the [`RecordingPolicy`]
+//! person typed into a field, the keys that type (letters, the space bar), and
+//! pasted text are withheld unless the field's key is one the [`RecordingPolicy`]
 //! reveals, and so is every string of the application's own state when
 //! recording stops unless the policy reveals its key
 //! ([`Recording::final_state`], compared with [`Recording::kept_state`]);
@@ -19,7 +19,10 @@
 //! HTTP tape keeps no query string, no credentials, and no body unless
 //! made [`HttpTape::with_bodies`], and no error text unless made
 //! [`HttpTape::with_error_text`]; and both stop growing at a limit
-//! ([`MAX_RECORDED_INPUTS`], [`MAX_RECORDED_EXCHANGES`]).
+//! ([`MAX_RECORDED_INPUTS`], [`MAX_RECORDED_EXCHANGES`]). That a text
+//! changed is kept, and when: how many letters it has stays visible. Of the
+//! keys that made the change, and of an input method's composing, nothing is
+//! kept: an accent takes more of them than a letter.
 //!
 //! Migration (2026-12, `U37`): [`crate::Application::start_recording`] takes a
 //! [`RecordingPolicy`] instead of the keys to redact — everything is
@@ -52,7 +55,8 @@ pub const MAX_RECORDED_INPUTS: usize = 100_000;
 pub const MAX_RECORDED_EXCHANGES: usize = 10_000;
 
 /// What a recording may keep of what a person typed: by default nothing —
-/// every text value, character keystroke, and paste is withheld. A field
+/// every text value, key that types, and paste is withheld (how many
+/// there were is not). A field
 /// whose key holds a pattern [`Self::reveal`] names, as whole words (the
 /// key and the pattern split at every character that is not a letter or a
 /// digit), is recorded as typed, so the recording replays it; one whose
@@ -235,8 +239,10 @@ pub enum RecordedEvent {
         /// payload. A recording made before `U37` holds its debug text.
         description: String,
     },
-    /// A character keystroke into a field the recording does not reveal,
-    /// or any text into a masked one: that it happened, not what it was.
+    /// Any text into a masked field, or a key that types (a letter, the space
+    /// bar) where the recording reveals nothing and no change of text says
+    /// that it did (a container, a number, a letter with Ctrl): that it
+    /// happened, not what it was.
     Withheld {
         /// The target.
         node: Option<NodeRef>,
@@ -515,12 +521,19 @@ pub(crate) struct Recorder {
     pub(crate) dropped: u64,
 }
 
+/// Whether `key` changes the text of a field it is pressed in. A letter with
+/// Ctrl or the meta key is a shortcut; with Alt too it types (`AltGr`).
+pub(crate) const fn types(key: KeyCode, modifiers: KeyModifiers) -> bool {
+    matches!(key, KeyCode::Character(_) | KeyCode::Space)
+        && (modifiers.alt || !(modifiers.ctrl || modifiers.meta))
+}
+
 impl Recorder {
     pub(crate) fn new(started: Duration, policy: RecordingPolicy) -> Self {
         Self { started, policy, inputs: Vec::new(), dropped: 0 }
     }
 
-    fn reveals(&self, node: Option<&NodeRef>) -> bool {
+    pub(crate) fn reveals(&self, node: Option<&NodeRef>) -> bool {
         node.is_some_and(|node| self.policy.reveals(&node.key))
     }
 
@@ -554,7 +567,9 @@ impl Recorder {
         }
     }
 
-    /// A key event: a character into a field not revealed is withheld.
+    /// A key event: a key that types, at what is not revealed, is withheld,
+    /// and one without a name leaves nothing. What types into a text field
+    /// does not come here ([`Self::record`]).
     pub(crate) fn key(
         &self,
         node: Option<NodeRef>,
@@ -562,17 +577,43 @@ impl Recorder {
         modifiers: KeyModifiers,
         up: bool,
         masked: bool,
-    ) -> RecordedEvent {
-        let revealed = !masked && self.reveals(node.as_ref());
-        if matches!(key, KeyCode::Character(_)) && !revealed {
+        pressed: bool,
+    ) -> Option<RecordedEvent> {
+        if masked || !self.reveals(node.as_ref()) {
             let kind = if up { "KeyUp" } else { "KeyDown" }.to_owned();
-            return RecordedEvent::Withheld { node, kind };
+            // Each key by name, so that a new one is asked about here: where
+            // the spaces and the accents of a password are says much of it.
+            match key {
+                KeyCode::Character(_) => return Some(RecordedEvent::Withheld { node, kind }),
+                KeyCode::Space if !pressed => {
+                    return Some(RecordedEvent::Withheld { node, kind });
+                }
+                // A dead key, or one that types nothing, as Shift alone is on
+                // some hosts: it would say where an accent or a capital is.
+                KeyCode::Unknown(_) => return None,
+                KeyCode::Space
+                | KeyCode::Enter
+                | KeyCode::Tab
+                | KeyCode::Escape
+                | KeyCode::Backspace
+                | KeyCode::ArrowLeft
+                | KeyCode::ArrowRight
+                | KeyCode::ArrowUp
+                | KeyCode::ArrowDown
+                | KeyCode::Delete
+                | KeyCode::Insert
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+                | KeyCode::Function(_) => {}
+            }
         }
-        if up {
+        Some(if up {
             RecordedEvent::KeyUp { node, key, modifiers }
         } else {
             RecordedEvent::KeyDown { node, key, modifiers }
-        }
+        })
     }
 
     pub(crate) fn finish(

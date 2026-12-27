@@ -128,12 +128,26 @@ responses, replayed against the same program, reach the same state.
   Nodes are named by key and by their component's path from the root, so a
   recording made by one binary replays in another.
 - **Redaction.** A recording keeps only what it is told to (`L3-F41`). Text
-  entered into a field is recorded as `[redacted]`, and a character keystroke
-  into it as `withheld`, unless the field's key holds a pattern the
-  `RecordingPolicy` reveals, as whole words (`--reveal count` reveals
-  `count` and `item-count`, not `account`; `--redact` withholds a key
-  even then, matching anywhere in it). A paste, a drop, or an opened link
-  is noted by its kind alone. The final state keeps what sits under a key
+  entered into a field is recorded as `[redacted]`, and the keys that type it
+  (letters, the space bar, dead keys, an input method's composing) leave
+  nothing, for an accent takes more of them than a letter. A field is recorded
+  as it is typed in when its key holds a pattern the `RecordingPolicy` reveals,
+  as whole words (`--reveal count` reveals `count` and `item-count`, not
+  `account`; `--redact` withholds a key even then, matching anywhere in it).
+  **How many letters were typed stays visible**, and when each was: so does the
+  length of a password. Where no change of text tells of them (a container that
+  takes keys itself, a number, a letter with Ctrl), letters and the space bar
+  are `withheld`, and a replay stops there. Such a container still shows that a
+  dead key was pressed, on hosts that name it (Windows); an input method's
+  composing leaves nothing there either. A letter the field
+  refused leaves nothing, and neither does one with Alt alone, which types on a
+  Mac and is a shortcut on Windows and Linux: a component that hears such a key
+  itself misses it in a replay, which does not stop there. Enter, Backspace, the
+  arrows and the other keys that type nothing are recorded as they are, and so
+  is the space bar on what it presses (a button, a check box, a select; not a
+  list or a tree that has the focus itself). With nothing focused, letters and
+  the space bar are withheld whatever the policy reveals. A paste, a drop, or an
+  opened link is noted by its kind alone. The final state keeps what sits under a key
   the policy reveals; outside one, every string and number reads
   `[redacted]` and every map key `[redacted]<n>` (`n` its place in its
   map), so text a form turns into a key (a parsed PIN, a tag) stays out.

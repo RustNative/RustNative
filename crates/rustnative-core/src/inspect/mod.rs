@@ -70,7 +70,7 @@ pub use record::{
     HttpTape, MAX_RECORDED_EXCHANGES, MAX_RECORDED_INPUTS, NodeRef, RecordedEvent, RecordedHttp,
     RecordedInput, Recording, RecordingHttp, RecordingPolicy, ReplayError,
 };
-pub(crate) use record::{REDACTED, Recorder};
+pub(crate) use record::{REDACTED, Recorder, types};
 pub use server::{
     AUTH_TIMEOUT, Endpoint, InspectServer, MAX_CONNECTIONS, MAX_FIRST_LINE, MAX_LINE,
     endpoint_directory, new_token, published_endpoint, published_endpoints,
