@@ -259,7 +259,7 @@ pub(crate) fn check_csrf(request: &RequestContext) -> Result<(), ServerError> {
         return Ok(());
     }
     if request.header("authorization").is_some_and(|value| value.starts_with("Bearer "))
-        && request.header("cookie").is_none()
+        && !request.headers().contains_key(http::header::COOKIE)
     {
         return Ok(());
     }

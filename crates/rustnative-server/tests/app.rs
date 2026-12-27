@@ -209,6 +209,14 @@ async fn a_bearer_header_beside_any_cookie_is_checked_for_forgery() {
             assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {cookie:?}");
         }
     }
+    // Each cookie has a line of its own in HTTP/2, and a line can hold bytes
+    // that are no text: the session is read from the others.
+    let odd: (&str, &[u8]) = ("cookie", b"a=\xc3\xa9");
+    let session: (&str, &[u8]) = ("cookie", b"__Host-session=s");
+    for cookies in [vec![odd], vec![odd, session], vec![session, odd]] {
+        let headers: Vec<_> = std::iter::once(bearer).chain(cookies).collect();
+        assert_eq!(noted(&headers).await, StatusCode::FORBIDDEN, "{headers:?}");
+    }
     let both: (&str, &[u8]) = ("cookie", b"__Host-csrf=t; __Host-session=s");
     let answers: [(&[u8], StatusCode); 2] =
         [(b"other", StatusCode::FORBIDDEN), (b"t", StatusCode::CREATED)];
