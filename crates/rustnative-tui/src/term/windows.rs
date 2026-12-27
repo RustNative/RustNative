@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
+use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, WriteFile,
 };
@@ -67,6 +68,16 @@ static PENDING: AtomicU32 = AtomicU32::new(0);
 
 fn handle(value: &AtomicUsize) -> HANDLE {
     value.load(Ordering::Acquire) as HANDLE
+}
+
+/// The person's locale (`GetUserDefaultLocaleName`), which the windowed
+/// backend feeds too.
+pub(crate) fn system_locale() -> Option<rustnative_core::Locale> {
+    let mut buffer = [0_u16; 85];
+    // SAFETY: `buffer` holds `LOCALE_NAME_MAX_LENGTH` (85) wide characters.
+    let length = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), 85) };
+    let name = buffer.get(..usize::try_from(length).ok()?.saturating_sub(1))?;
+    (!name.is_empty()).then(|| rustnative_core::Locale::new(String::from_utf16_lossy(name)))
 }
 
 /// Puts the console back as it was found, once; later calls do nothing

@@ -31,8 +31,8 @@ use std::time::{Duration, Instant};
 
 use rustnative_core::{
     AnimatedProperty, AnimatedValue, AnimationOwner, AnimationRequest, Application, Capability,
-    Clock, ColorScheme, Control, Event, KeyCode, Lifecycle, MotionPreference, NodeId, NodeKind,
-    PanicAction, PanicReport, PlatformCapabilities, Point, PointerButton, PointerButtons,
+    Clock, ColorScheme, Control, Event, KeyCode, Lifecycle, Locale, MotionPreference, NodeId,
+    NodeKind, PanicAction, PanicReport, PlatformCapabilities, Point, PointerButton, PointerButtons,
     PointerEvent, PointerKind, Scalar, Size, Theme, Timeline, TreeError, WheelDelta, WindowId,
 };
 use rustnative_drawlist::GridMapping;
@@ -233,7 +233,7 @@ pub struct Session<T: Terminal> {
     titles: HashMap<WindowId, String>,
     capabilities: PlatformCapabilities,
     last_press_column: Option<i32>,
-    locale: Option<String>,
+    locale: Option<Locale>,
 }
 
 fn reduced_motion_from(input: &DetectInput) -> MotionPreference {
@@ -247,15 +247,10 @@ fn reduced_motion_from(input: &DetectInput) -> MotionPreference {
     }
 }
 
-fn locale_from(input: &DetectInput) -> Option<String> {
+fn locale_from(input: &DetectInput) -> Option<Locale> {
     ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| {
-        input
-            .vars
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.clone())
-            .filter(|value| !value.is_empty() && value != "C" && value != "POSIX")
-            .map(|value| value.split('.').next().unwrap_or(&value).replace('_', "-"))
+        let (_, value) = input.vars.iter().find(|(key, _)| key == name)?;
+        Locale::from_posix(value)
     })
 }
 
@@ -270,7 +265,11 @@ impl<T: Terminal> Session<T> {
         channel: Arc<Channel>,
     ) -> Self {
         let input = DetectInput::from_process(terminal.is_windows_console());
-        Self::with_environment(terminal, app, clock, config, channel, &input)
+        let mut session = Self::with_environment(terminal, app, clock, config, channel, &input);
+        // Not before: how wide the console draws a character is not the
+        // person's language.
+        session.locale = session.locale.or_else(crate::term::system_locale);
+        session
     }
 
     /// A session that reads `input` for everything the environment
@@ -287,7 +286,7 @@ impl<T: Terminal> Session<T> {
     ) -> Self {
         let profile = TerminalProfile::from_environment(input, terminal.name());
         let locale = locale_from(input);
-        let width = Width::for_locale(locale.as_deref().unwrap_or_default());
+        let width = Width::for_locale(locale.as_ref().map_or("", Locale::tag));
         let (columns, rows) = terminal.size();
         let capabilities = capabilities_for(&profile);
         channel.set_profile(profile.clone());
@@ -539,7 +538,7 @@ impl<T: Terminal> Session<T> {
         }
         self.app.set_motion_preference(self.motion);
         if let Some(locale) = self.locale.clone() {
-            self.app.set_locale(rustnative_core::Locale::new(locale));
+            self.app.set_locale(locale);
         }
         self.app.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities.clone());
         self.resized();
@@ -2314,11 +2313,11 @@ mod tests {
     use rustnative_core::persistence::SAVE_DELAY;
     use rustnative_core::{
         AccessibilityInfo, AccessibilityRole, Application, Component, ComponentContext, Control,
-        Event, Lifecycle, ManualExecutor, Node, NodeId, PanicPolicy, Rect, ServiceError, Services,
-        Size, StateChange, StateStore, Window, WindowId,
+        Event, Lifecycle, Locale, ManualExecutor, Node, NodeId, PanicPolicy, Rect, ServiceError,
+        Services, Size, StateChange, StateStore, Window, WindowId,
     };
 
-    use super::{Session, SessionError, TuiConfig};
+    use super::{Session, SessionError, TuiConfig, locale_from};
     use crate::emulator::Answers;
     use crate::encode::seq;
     use crate::harness::SyntheticTerminal;
@@ -2630,6 +2629,18 @@ mod tests {
         }
         assert_eq!(session.stats().frames, frames, "the loop rests");
         assert_eq!(session.next_timeout(), None);
+    }
+
+    // `LANG=C.UTF-8`, a container's, was the locale `C`.
+    #[test]
+    fn a_name_that_asks_for_no_language_is_no_locale() {
+        let locale = |vars: &[(&str, &str)]| {
+            let vars = vars.iter().map(|(name, value)| ((*name).into(), (*value).into())).collect();
+            locale_from(&crate::color::DetectInput { vars, windows_vt: false })
+        };
+        assert_eq!(locale(&[("LANG", "C.UTF-8")]), None);
+        assert_eq!(locale(&[("LC_ALL", ""), ("LANG", "ar_EG.UTF-8")]), Some(Locale::new("ar-EG")));
+        assert_eq!(locale(&[("LANG", "sr_RS@latin")]), Some(Locale::new("sr-Latn-RS")));
     }
 
     // U45 review of the rebase, L3.

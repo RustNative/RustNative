@@ -25,7 +25,14 @@ pub use windows::ProcessTerminal;
 #[cfg(unix)]
 pub(crate) use unix::restore_now;
 #[cfg(windows)]
-pub(crate) use windows::{restore_now, shell_execute};
+pub(crate) use windows::{restore_now, shell_execute, system_locale};
+
+/// The person's locale as the system says it, where it says more than the
+/// environment's variables: nothing on Unix, whose variables are the answer.
+#[cfg(unix)]
+pub(crate) const fn system_locale() -> Option<rustnative_core::Locale> {
+    None
+}
 
 /// Something the host told the process, other than input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

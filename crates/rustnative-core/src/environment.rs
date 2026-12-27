@@ -393,6 +393,40 @@ impl Locale {
         Self { tag: tag.into() }
     }
 
+    /// The locale a POSIX name (`pt_BR.UTF-8`, `sr_RS@latin`: the value of
+    /// `LC_ALL`, `LC_MESSAGES` or `LANG`) asks for, or `None` for `C`,
+    /// `POSIX` and `C.UTF-8`, which ask for none, and for what is no such
+    /// name.
+    ///
+    /// ```
+    /// use rustnative_core::Locale;
+    ///
+    /// assert_eq!(Locale::from_posix("sr_RS@latin"), Some(Locale::new("sr-Latn-RS")));
+    /// assert_eq!(Locale::from_posix("C.UTF-8"), None);
+    /// ```
+    #[must_use]
+    pub fn from_posix(name: &str) -> Option<Self> {
+        // `language[_territory][.codeset][@modifier]`
+        let (name, modifier) = name.split_once('@').unwrap_or((name, ""));
+        let mut parts = name.split('.').next().unwrap_or_default().split('_');
+        let mut tag = parts.next()?.to_ascii_lowercase();
+        if !(2..=3).contains(&tag.len()) || !tag.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return None;
+        }
+        let script = match modifier {
+            "latin" => "-Latn",
+            "cyrillic" => "-Cyrl",
+            "devanagari" => "-Deva",
+            _ => "",
+        };
+        tag.push_str(script);
+        if let Some(territory) = parts.next().filter(|territory| !territory.is_empty()) {
+            tag.push('-');
+            tag.push_str(&territory.to_ascii_uppercase());
+        }
+        Some(Self::new(tag))
+    }
+
     /// Its BCP 47 tag.
     #[must_use]
     pub fn tag(&self) -> &str {
@@ -576,6 +610,20 @@ mod tests {
         assert_eq!(Locale::new("az-Arab").direction(), LayoutDirection::Rtl);
         assert_eq!(Locale::new("ar-Latn").direction(), LayoutDirection::Ltr);
         assert_eq!(Locale::new("ar-EG").language(), "ar");
+    }
+
+    #[test]
+    fn posix_names_become_bcp47_tags() {
+        let tag = |name: &str| Locale::from_posix(name).map(|locale| locale.tag().to_owned());
+        assert_eq!(tag("en_US.UTF-8").as_deref(), Some("en-US"));
+        assert_eq!(tag("pt_BR").as_deref(), Some("pt-BR"));
+        assert_eq!(tag("ar_EG.UTF-8").as_deref(), Some("ar-EG"));
+        assert_eq!(tag("sr_RS@latin").as_deref(), Some("sr-Latn-RS"));
+        assert_eq!(tag("de_DE.UTF-8@euro").as_deref(), Some("de-DE"));
+        assert_eq!(tag("de").as_deref(), Some("de"));
+        for none in ["", "C", "C.UTF-8", "POSIX", "/usr/share/locale/x"] {
+            assert_eq!(tag(none), None, "{none:?}");
+        }
     }
 
     #[test]

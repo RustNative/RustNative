@@ -264,7 +264,11 @@ unanswered question means unknown, and unknown is never advertised.
 
 The running session puts its answer in `keys::CAPABILITIES`. A dark default
 background sets `keys::COLOR_SCHEME` to dark. `NO_MOTION` or
-`RUSTNATIVE_REDUCED_MOTION` reduces motion.
+`RUSTNATIVE_REDUCED_MOTION` reduces motion. The locale is the one `LC_ALL`,
+`LC_MESSAGES` or `LANG` names, and on Windows else the system's. A terminal
+says nothing of the text's size, contrast, posture, safe area, window mode
+or pointer, so those keys keep their defaults
+(`tests/host_traits.rs` reads every key in a real session).
 
 **IME:** the terminal's input method composes and commits text into the
 byte stream; composition never reaches the application, so `Ime` is not
