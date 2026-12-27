@@ -573,6 +573,206 @@ fn a_list_scrolled_before_its_own_island_begins_stays_where_it_is() {
     ready(&page);
     page.eval("settled()").unwrap();
     assert_eq!(page.eval("shown()").unwrap(), json!([450, 0]));
+    // Somebody does, and goes back to its start.
+    reload(&page);
+    page.wait_until("globalThis.go", WAIT).unwrap();
+    page.eval(
+        r"(async () => {
+  for (const to of [300, 0]) {
+    document.getElementById('i0-list').scrollTop = to;
+    for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+  }
+  go();
+})()",
+    )
+    .unwrap();
+    ready(&page);
+    page.eval("settled()").unwrap();
+    assert_eq!(page.eval("shown()").unwrap(), json!([0, 0]));
+}
+
+// Review of U20c: the place was given back by an observer, which comes after
+// a frame's callbacks and, for the items, a frame late: the list showed its
+// start twice, and a step of the wheel made there was thrown away.
+#[test]
+fn a_list_is_nowhere_else_before_it_is_put_back() {
+    let Some(site) = Site::start("a_list_is_nowhere_else_before_it_is_put_back") else { return };
+    // A frame's callback sees what the one before showed. `null`: no item of
+    // those that are there.
+    let watch = r"globalThis.frames = [];
+let had = false;
+const look = () => {
+  const list = document.getElementById('i0-list');
+  const has = Boolean(list?.getClientRects().length && globalThis.shown);
+  if (has && had) frames.push(shown()?.[0] ?? null);
+  else if (has && globalThis.step) list.scrollTop += step;
+  had = has;
+  requestAnimationFrame(look);
+};
+requestAnimationFrame(look);";
+    let wide = |page: &Page, width: u32| {
+        let metrics =
+            json!({ "width": width, "height": 600, "deviceScaleFactor": 1, "mobile": false });
+        page.call("Emulation.setDeviceMetricsOverride", metrics).unwrap();
+    };
+    // Every frame that had the list: of `first`, but for one that waited for
+    // its items.
+    let seen_only = |page: &Page, first: u32, what: &str| {
+        page.wait_until("frames.length > 6", WAIT).unwrap();
+        let frames = page.eval("frames").unwrap();
+        let frames = frames.as_array().unwrap();
+        let empty = usize::from(frames[0].is_null());
+        assert!(frames[empty..].iter().all(|frame| *frame == json!(first)), "{what}: {frames:?}");
+    };
+    for (count, steps, first) in
+        [(100_000, "[20000]", 1000), (200_000_000, "[4000000, 7000000, 8000000]", 400_000)]
+    {
+        let page = long_list(&site, count, 0, false);
+        wide(&page, 800);
+        let go = "(async () => { for (const to of STEPS) { list().scrollTop = to - origin(); await settled(); } })()";
+        page.eval(&go.replace("STEPS", steps)).unwrap();
+        page.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": watch })).unwrap();
+        reload(&page);
+        ready(&page);
+        seen_only(&page, first, "reloaded");
+
+        // One the style sheet hides until later.
+        wide(&page, 400);
+        reload(&page);
+        ready(&page);
+        page.eval("settled()").unwrap();
+        assert_eq!(page.eval("frames.length").unwrap(), json!(0), "hidden");
+        wide(&page, 800);
+        seen_only(&page, first, "displayed");
+
+        // Scrolled on in the first frame that has it.
+        page.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": "globalThis.step = 300;" }),
+        )
+        .unwrap();
+        reload(&page);
+        ready(&page);
+        page.wait_until("frames.length > 6", WAIT).unwrap();
+        assert_eq!(page.eval("shown()").unwrap(), json!([first + 15, 0]), "scrolled at once");
+    }
+}
+
+// Review of U20c: what a page was left with was forgotten when it was left
+// again before the island it belongs to had begun.
+#[test]
+fn a_page_left_before_its_island_began_keeps_what_it_was_left_with() {
+    let Some(mut site) =
+        Site::start("a_page_left_before_its_island_began_keeps_what_it_was_left_with")
+    else {
+        return;
+    };
+    // A page gone back to is loaded again, not kept as it was.
+    let again = "--disable-features=BackForwardCache";
+    site.browser = Browser::launch_with(&find_browser().unwrap(), &[again]).unwrap();
+    // The island counts what it is told, and shows it.
+    let module = LIST_MODULE
+        .replace(
+            "state.range = event.range;",
+            "{ state.range = event.range; state.told = (state.told ?? 0) + 1; }",
+        )
+        .replace("view({ count, range, row })", "view({ count, range, row, told = 0 })")
+        .replace("[list])", "[list, rn.label('told', String(told))])");
+    let late = "if (sessionStorage.late) await new Promise((done) => { globalThis.go = done; });";
+    site.server.set("/list.js", Response::ok("text/javascript", format!("{late}{module}")));
+    let range = json!({ "first": 0, "last_exclusive": 14 });
+    let island = json!({
+        "i": 0, "kind": "client", "name": "list", "m": "/list.js", "fresh": true,
+        "s": { "count": 100_000, "range": range, "row": false },
+    });
+    let style = format!("<style>{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}</style>");
+    site.page("/", &style, &[island]);
+    site.server.set("/away", Response::ok("text/html; charset=utf-8", "<h1>away</h1>".to_owned()));
+    let page = site.open("/");
+    let left = "(async () => { list().scrollTop = 20000; await settled(); sessionStorage.late = 1;                 return document.getElementById('i0-told').textContent; })()";
+    let told = page.eval(left).unwrap();
+    assert_ne!(told, json!("0"));
+    let waits = "document.getElementById('rn-data') && globalThis.go && !globalThis.before";
+    // Reloaded twice: its lists' places.
+    for _ in 0..2 {
+        reload(&page);
+        page.wait_until(waits, WAIT).unwrap();
+    }
+    page.eval("go()").unwrap();
+    ready(&page);
+    page.eval("settled()").unwrap();
+    assert_eq!(page.eval("shown()").unwrap(), json!([1000, 0]), "reloaded");
+
+    // Left for another document and returned to twice: its state too.
+    let on = "(async () => { for (const to of [1000, 2000, 3000, 20000]) { list().scrollTop = to; \
+              await settled(); } return Number(document.getElementById('i0-told').textContent); })()";
+    let told = page.eval(on).unwrap().as_u64().unwrap();
+    assert!(told > 3, "{told}");
+    for _ in 0..2 {
+        page.eval("globalThis.before = true").unwrap();
+        page.goto(&site.server.url("/away")).unwrap();
+        page.eval("history.back()").unwrap();
+        page.wait_until(waits, WAIT).unwrap();
+    }
+    page.eval("go()").unwrap();
+    ready(&page);
+    page.eval("settled()").unwrap();
+    assert_eq!(page.eval("shown()").unwrap(), json!([1000, 0]), "returned to");
+    let now = page.eval("Number(document.getElementById('i0-told').textContent)").unwrap();
+    assert!(now.as_u64().unwrap() >= told, "{now} after {told}");
+}
+
+// Review of U20c: the place of a list in a custom element was kept and never
+// given back.
+#[test]
+fn a_list_in_a_custom_element_goes_back_to_where_it_was() {
+    let Some(site) = Site::start("a_list_in_a_custom_element_goes_back_to_where_it_was") else {
+        return;
+    };
+    site.server.set("/list.js", Response::ok("text/javascript", LIST_MODULE));
+    let style = format!("<style>{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}</style>");
+    let define = "<script type=\"module\">import { defineElement } from '/rn.js';
+import make from '/list.js';
+await defineElement('x-list', make, { count: 100000, range: { first: 0, last_exclusive: 14 }, row: false });
+</script>";
+    let body =
+        format!("{style}<a id=\"go\" href=\"/q\">go</a><x-list></x-list><x-list></x-list>{define}");
+    site.page("/", &body, &[]);
+    site.page("/q", "<h1>Q</h1>", &[]);
+    let page = site.open("/");
+    let lists = "[...document.querySelectorAll('x-list [data-vlist]')]";
+    let come = format!(
+        "{lists}.length === 2 && {lists}.every((list) => list.querySelector('[data-index]'))"
+    );
+    let places = format!(
+        "(async () => {{ await settled(); return {lists}.map((list) => list.scrollTop); }})()"
+    );
+    page.wait_until(&come, WAIT).unwrap();
+    page.eval(&format!("(async () => {{ [20000, 40000].forEach((to, at) => {{ {lists}[at].scrollTop = to; }}); await settled(); }})()"))
+        .unwrap();
+
+    reload(&page);
+    page.wait_until(&come, WAIT).unwrap();
+    assert_eq!(page.eval(&places).unwrap(), json!([20_000, 40_000]), "reloaded");
+
+    for round in 0..2 {
+        page.eval("document.getElementById('go').click()").unwrap();
+        page.wait_until("document.querySelector('h1')?.textContent === 'Q'", WAIT).unwrap();
+        page.eval("history.back()").unwrap();
+        page.wait_until(&come, WAIT).unwrap();
+        assert_eq!(page.eval(&places).unwrap(), json!([20_000, 40_000]), "gone back {round}");
+    }
+
+    // One taken out and put in again is called what it was: the page is left
+    // with its place under a name it has the next time.
+    page.eval(&format!(
+        "(async () => {{ const [element] = document.querySelectorAll('x-list'); element.remove(); await settled(); \
+         document.body.append(element); await settled(); {lists}[1].scrollTop = 6000; await settled(); }})()"
+    ))
+    .unwrap();
+    reload(&page);
+    page.wait_until(&come, WAIT).unwrap();
+    assert_eq!(page.eval(&places).unwrap(), json!([6000, 40_000]), "put in again");
 }
 
 // Review of U20c: an observer that has the list render resizes what it and
@@ -599,6 +799,22 @@ fn a_long_list_put_back_raises_no_error() {
     reload(&page);
     ready(&page);
     page.eval("settled()").unwrap();
+    assert_eq!(page.eval("shown()").unwrap(), json!([1_000_070, 0]));
+    assert_eq!(page.eval("errors").unwrap(), json!([]));
+    // Nor one that the style sheet displays later, which only the observer
+    // hears of.
+    let wide = |width: u32| {
+        let metrics =
+            json!({ "width": width, "height": 600, "deviceScaleFactor": 1, "mobile": false });
+        page.call("Emulation.setDeviceMetricsOverride", metrics).unwrap();
+        page.eval("settled()").unwrap();
+    };
+    wide(400);
+    reload(&page);
+    ready(&page);
+    page.eval("settled()").unwrap();
+    assert_eq!(page.eval("list().getClientRects().length").unwrap(), json!(0));
+    wide(800);
     assert_eq!(page.eval("shown()").unwrap(), json!([1_000_070, 0]));
     assert_eq!(page.eval("errors").unwrap(), json!([]));
 }
@@ -806,6 +1022,115 @@ fn a_streamed_page_followed_to_shows_what_arrived_late() {
     page.eval("import('/rn.js').then((rn) => rn.go('/q'))").unwrap();
     assert_eq!(page.eval("document.getElementById('3~wait').textContent").unwrap(), "Late");
     assert_eq!(page.eval("document.querySelectorAll('template').length").unwrap(), 0);
+}
+
+// Found by U51c's author: `overflow: hidden` keeps how far an element was
+// scrolled, where nobody can scroll it back, and an element that is made
+// `visible` is put back there when it scrolls again.
+#[test]
+fn what_stops_scrolling_goes_back_to_its_start() {
+    let Some(site) = Site::start("what_stops_scrolling_goes_back_to_its_start") else {
+        return;
+    };
+    let module = r#"export default (rn) => ({
+  name: "box", shape: "b", message: null, init: null,
+  update(state, event) {
+    if (event.type === "VisibleRangeChanged") state.range = event.range;
+    if (event.type === "Click") state.overflow = event.target;
+    if (event.type === "FocusGained" && event.target === "far") state.overflow = "Clip";
+  },
+  view({ overflow, dir, count, range }) {
+    const sized = (width, height) => ({ ...rn.layout(), width: { Fixed: width }, height: { Fixed: height } });
+    const items = [];
+    for (let at = range.first; at < range.last_exclusive; at++) {
+      const item = rn.label(`item-${at}`, "-", sized(20, 20));
+      item.index = at;
+      items.push(item);
+    }
+    const style = { item_count: count, extent: { Fixed: 20 }, overscan: 2, axis: "Vertical" };
+    const box = count
+      ? rn.virtualList("box", style, sized(200, 200), items)
+      : rn.column("box", [rn.column("wide", [rn.button("far", "Far")], sized(900, 900))], sized(200, 200));
+    if (!count) box.children[0].layout.constraints.min_width = 900;
+    if (!count) box.children[0].col = { ...rn.containerStyle(), align_items: "End", padding: { top: 800, end: 0, bottom: 0, start: 0 } };
+    box.layout.direction = dir;
+    box.col = { ...rn.containerStyle(), padding: { top: 0, end: 0, bottom: 0, start: 0 }, gap: 0, overflow };
+    return rn.column("root", [rn.button("Scroll", "S"), rn.button("Clip", "C"), rn.button("Visible", "V"), box]);
+  },
+});
+globalThis.box = () => document.getElementById("i0-box");
+globalThis.settled = async () => { for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame); };
+// How far the content is from the start, whether the box scrolls or not.
+globalThis.at = () => {
+  const [outer, inner] = [box(), box().firstElementChild].map((element) => element.getBoundingClientRect());
+  return [box().dir === "rtl" ? inner.right - outer.right : outer.left - inner.left, outer.top - inner.top].map(Math.round);
+};
+globalThis.become = async (overflow) => { document.getElementById("i0-" + overflow).click(); await settled(); };
+globalThis.scroll = async (by) => { box().scrollTo(box().dir === "rtl" ? -by : by, by); await settled(); };
+"#;
+    site.server.set("/box.js", Response::ok("text/javascript", module));
+    let open = |path: &str, dir: &str, count: u64| {
+        let range = json!({ "first": 0, "last_exclusive": if count == 0 { 0 } else { 14 } });
+        let island = json!({
+            "i": 0, "kind": "client", "name": "box", "m": "/box.js", "fresh": true,
+            "s": { "overflow": "Scroll", "dir": dir, "count": count, "range": range },
+        });
+        let style = format!("<style>{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}</style>");
+        site.page(path, &style, &[island]);
+        site.open(path)
+    };
+    for dir in ["Ltr", "Rtl"] {
+        let page = open(&format!("/{dir}"), dir, 0);
+        for overflow in ["Clip", "Visible"] {
+            let seen = page
+                .eval(&format!(
+                    r#"(async () => {{
+  const seen = [];
+  await scroll(300);
+  seen.push(at());
+  await become("{overflow}");
+  seen.push(at());
+  await become("Scroll");
+  seen.push(at());
+  return seen;
+}})()"#
+                ))
+                .unwrap();
+            assert_eq!(seen, json!([[300, 300], [0, 0], [0, 0]]), "{dir} {overflow}");
+        }
+        // What a focus scrolled to is no event's news yet: in a box that
+        // nothing has scrolled before.
+        let page = open(&format!("/{dir}-focus"), dir, 0);
+        let seen = page
+            .eval(
+                "(async () => { document.getElementById('i0-far').focus(); const far = box().scrollTop > 0; \
+                 await settled(); return [far, getComputedStyle(box()).overflowY, at()]; })()",
+            )
+            .unwrap();
+        assert_eq!(seen, json!([true, "hidden", [0, 0]]), "{dir}, focused");
+    }
+    // A list shows its first items there, also one placed from an origin.
+    for count in [1000, 800_000] {
+        let page = open(&format!("/{count}"), "Ltr", count);
+        for overflow in ["Clip", "Visible"] {
+            let seen = page
+                .eval(&format!(
+                    r#"(async () => {{
+  const first = () => [...box().querySelectorAll("[data-index]")].map((item) => Number(item.dataset.index))[0];
+  const seen = [];
+  await scroll({count} === 1000 ? 10000 : 3000000);
+  seen.push(first() > 400);
+  await become("{overflow}");
+  seen.push(first(), box().scrollTop);
+  await become("Scroll");
+  seen.push(first(), box().scrollTop);
+  return seen;
+}})()"#
+                ))
+                .unwrap();
+            assert_eq!(seen, json!([true, 0, 0, 0, 0]), "{count} {overflow}");
+        }
+    }
 }
 
 // L7-F31

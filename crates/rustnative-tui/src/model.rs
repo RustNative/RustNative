@@ -1223,6 +1223,57 @@ mod tests {
         assert_eq!(model.scroller(list, true, 1), Some(list), "it can go back down");
     }
 
+    // Review of U20c, found on GTK: a row that turned round while it was
+    // scrolled was as far from its other end.
+    #[test]
+    fn a_scrolled_row_that_turns_round_stays_as_far_from_its_start() {
+        use rustnative_conformance::walk::{Step, turns};
+        let mapping = GridMapping::new(10, 20);
+        let show = |model: &mut TuiModel, step: &Step| {
+            let (theme, size) = (Theme::default(), Size::new(400, 700));
+            let measurer = TuiMeasurer::new(mapping, Width::default());
+            let rtl = step.locale == "ar-EG";
+            let direction = if rtl { LayoutDirection::Rtl } else { LayoutDirection::Ltr };
+            let none = EdgeInsets::default();
+            model
+                .realize(&step.view, &theme, size, &measurer, mapping, direction, none)
+                .expect("a tree that can be realized");
+        };
+        let scroll = |model: &mut TuiModel,
+                      places: &[(&'static str, rustnative_core::Axis, u32)]| {
+            for (key, _, to) in places {
+                model.scroll_to(NodeId::from_key(key), ScrollOffset::new(u64::from(*to), 0));
+            }
+        };
+        let lies = |model: &TuiModel, step: &Step| {
+            let nodes = step.nodes.iter();
+            let rect = |key: &str| model.get(NodeId::from_key(key)).expect("realized").window_rect;
+            nodes.map(|(key, _)| (*key, rect(key))).collect::<Vec<_>>()
+        };
+        for walk in turns() {
+            let mut model = TuiModel::default();
+            for (at, step) in walk.iter().enumerate() {
+                show(&mut model, step);
+                let mut fresh = TuiModel::default();
+                show(&mut fresh, step);
+                scroll(&mut fresh, &step.kept);
+                // The first item is mostly past the start.
+                assert_eq!(lies(&model, step), lies(&fresh, step), "step {at}");
+                let (first, row) = (NodeId::from_key("l0"), NodeId::from_key("c1"));
+                let [first, row] = [first, row].map(|id| model.get(id).expect("realized"));
+                let past = match first.direction {
+                    _ if row.direction == LayoutDirection::Rtl => {
+                        first.window_rect.x + first.window_rect.width
+                            - (row.window_rect.x + row.window_rect.width)
+                    }
+                    _ => row.window_rect.x - first.window_rect.x,
+                };
+                assert_eq!(past, i32::from(at > 0) * 110, "step {at}");
+                scroll(&mut model, &step.scrolled);
+            }
+        }
+    }
+
     // Review of U20c: a row kept realized further off than a coordinate says
     // is placed at the edge of what is, and was scrolled to there.
     #[test]

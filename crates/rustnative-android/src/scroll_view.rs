@@ -51,6 +51,10 @@ mod tests {
         assert_eq!(rtl.position(start), Point::new(600, 0));
         assert_eq!(rtl.position(ScrollOffset::new(600, 0)), Point::new(0, 0));
         assert_eq!(rtl.offset(Point::new(600, 0)), start);
+        // One that turns while it is scrolled stays as far from its start
+        // (`Renderer::scroll_moves`).
+        assert_eq!(rtl.position(ltr.offset(Point::new(110, 0))), Point::new(490, 0));
+        assert_eq!(ltr.position(rtl.offset(Point::new(490, 0))), Point::new(110, 0));
         // Far down a list, counted from elsewhere.
         let far = ContentPlace { origin: ScrollOffset::new(5_000_000_000, 0), ..rtl };
         let offset = ScrollOffset::new(5_000_000_250, 0);

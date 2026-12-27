@@ -698,6 +698,10 @@ impl Renderer {
             // is told too, for it decides at which end the content starts.
             let content =
                 object.content.clone().map(gtk::glib::object::Cast::upcast::<gtk::Widget>);
+            // Its adjustment counts from the left all the same: how far it is
+            // scrolled from its start is said again once it has turned.
+            let kept = (content.is_some() && object.widget.direction() != text)
+                .then(|| scroll_offset(&self.registry, node.id));
             let inside = std::iter::successors(content, gtk::Widget::parent)
                 .take_while(|inside| *inside != object.widget);
             for widget in inside.chain([object.widget.clone()]) {
@@ -722,13 +726,16 @@ impl Renderer {
                         (by != (0, 0)).then(|| (widget.downgrade(), by))
                     });
                     list.set_beyond(held.collect());
-                    continue;
+                } else {
+                    content.set_inset(self.layout_cache.result().host_inset(node.id, direction));
+                    content.set_content_size(Some((
+                        i32::try_from(content_size.width).unwrap_or(i32::MAX).max(rect.width),
+                        i32::try_from(content_size.height).unwrap_or(i32::MAX).max(rect.height),
+                    )));
                 }
-                content.set_inset(self.layout_cache.result().host_inset(node.id, direction));
-                content.set_content_size(Some((
-                    i32::try_from(content_size.width).unwrap_or(i32::MAX).max(rect.width),
-                    i32::try_from(content_size.height).unwrap_or(i32::MAX).max(rect.height),
-                )));
+            }
+            if let (Some(offset), Some(scrolled)) = (kept, self.scrolled(node.id)) {
+                scroll_to(&scrolled.hadjustment(), offset.x, from_right(&scrolled));
             }
         }
         if lists {

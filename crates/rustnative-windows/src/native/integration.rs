@@ -16,11 +16,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use rustnative_conformance::walk::{Step, Walk, steps};
+use rustnative_conformance::walk::{Step, Walk, steps, turns};
 use rustnative_core::{
-    Alignment, Application, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
-    LayoutDirection, LayoutStyle, MenuBar, MenuItem, Node, PanicPolicy, Size, SizeMode, Window,
-    WindowId,
+    Alignment, Application, Axis, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
+    LayoutDirection, LayoutStyle, MenuBar, MenuItem, Node, NodeId, PanicPolicy, Size, SizeMode,
+    Window, WindowId,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 
@@ -1561,8 +1561,9 @@ fn native_what_inherits_a_direction_turns_with_the_container_or_the_window_that_
 type Lies = (&'static str, [i32; 4], bool);
 
 /// What each of `walk` leaves of its nodes in one window that shows them in
-/// turn.
-fn walked(walk: &[Step]) -> Vec<Vec<Lies>> {
+/// turn, and is scrolled in between; or, of the one `alone`, in a window
+/// scrolled to where the other must still be.
+fn walked(walk: &[Step], alone: bool) -> Vec<Vec<Lies>> {
     let shown = Rc::new(RefCell::new(walk[0].view.clone()));
     let mut application = Application::new(Walk::new(Rc::clone(&shown)), window("walk"));
     application.set_locale(rustnative_core::Locale::new(walk[0].locale));
@@ -1577,6 +1578,9 @@ fn walked(walk: &[Step]) -> Vec<Vec<Lies>> {
             });
         });
         harness.click(WindowId::PRIMARY, "next");
+        if alone {
+            scroll_to(&mut harness, &step.kept);
+        }
         let on_screen = |key: &str| {
             let hwnd = harness.expect_control(WindowId::PRIMARY, key);
             (hwnd, super::util::window_rect(hwnd).expect("a live window"))
@@ -1592,21 +1596,53 @@ fn walked(walk: &[Step]) -> Vec<Vec<Lies>> {
             (*key, sides, super::rendering::direction::is_rtl(hwnd))
         };
         seen.push(step.nodes.iter().map(lies).collect());
+        scroll_to(&mut harness, &step.scrolled);
     }
     seen
+}
+
+/// Scrolls each container to as far from its start.
+fn scroll_to(harness: &mut NativeHarness, places: &[(&'static str, Axis, u32)]) {
+    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+        for (key, axis, to) in places {
+            // To its start first.
+            for by in [-i32::MAX, i32::try_from(*to).unwrap()] {
+                let (x, y) = match axis {
+                    Axis::Horizontal => (by, 0),
+                    Axis::Vertical => (0, by),
+                };
+                runtime.renderer.scroll_container(NodeId::from_key(key), x, y);
+            }
+        }
+    });
 }
 
 /// Review of U20c: what a render changes is all it may leave another way
 /// than a window that shows the last tree alone.
 #[test]
 fn native_a_tree_lies_and_reads_the_same_whatever_was_shown_before() {
-    // The first; and, of the first forty, some that met an object made anew.
-    for seed in [0, 5, 22, 39] {
-        let walk = steps(seed, 8);
-        for (at, (step, seen)) in walk.iter().zip(walked(&walk)).enumerate() {
-            let fresh = walked(std::slice::from_ref(step)).remove(0);
-            assert_eq!(seen, fresh, "seed {seed}, step {at}, in {}", step.locale);
-        }
+    // Of the first forty, some that between them met a control that became a
+    // container, an object made anew, a node that moved into another
+    // container, and one that stopped scrolling or turned while scrolled.
+    for seed in [5, 11, 29] {
+        leaves_nothing(&format!("seed {seed}"), &steps(seed, 8));
+    }
+}
+
+/// Each step of `walk` lies and reads in a window that showed the others
+/// before as in one that did not.
+fn leaves_nothing(name: &str, walk: &[Step]) {
+    for (at, (step, seen)) in walk.iter().zip(walked(walk, false)).enumerate() {
+        let fresh = walked(std::slice::from_ref(step), true).remove(0);
+        assert_eq!(seen, fresh, "{name}, step {at}, in {}", step.locale);
+    }
+}
+
+// Review of U20c, found on GTK.
+#[test]
+fn native_a_scrolled_row_that_turns_round_stays_as_far_from_its_start() {
+    for (by, walk) in ["itself", "its container", "the window"].iter().zip(turns()) {
+        leaves_nothing(by, &walk);
     }
 }
 
@@ -1628,12 +1664,13 @@ fn after_the_first(
 ) -> [Vec<Lies>; 2] {
     let step = |mut children: Vec<Node>| {
         children.insert(0, Node::button("next", "Next"));
-        Step { view: Node::column("root", children), locale, nodes: nodes.to_vec() }
+        let (kept, scrolled) = (Vec::new(), Vec::new());
+        Step { view: Node::column("root", children), locale, nodes: nodes.to_vec(), kept, scrolled }
     };
     let [first, second] = trees.map(step);
     let first = Step { nodes: Vec::new(), ..first };
-    let fresh = walked(std::slice::from_ref(&second)).remove(0);
-    [walked(&[first, second]).remove(1), fresh]
+    let fresh = walked(std::slice::from_ref(&second), true).remove(0);
+    [walked(&[first, second], false).remove(1), fresh]
 }
 
 // Review of U20c: a control made anew was not told the direction of its own
@@ -1664,6 +1701,67 @@ fn native_a_control_replaced_on_an_update_reads_as_its_node_does() {
             assert_eq!(seen[0].2, own.is_rtl(), "{at} in {locale}");
             assert_eq!(seen, fresh, "{at} in {locale}");
         }
+    }
+}
+
+// Review of U20c: what lay in a control that became a container was made in
+// the control's window, and destroyed with it.
+#[test]
+fn native_what_lies_in_a_control_that_became_a_container_is_there() {
+    use rustnative_core::Control;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GW_HWNDNEXT, GetParent, GetWindow, IsWindow,
+    };
+
+    let number = || Control::Spinner { value: 1, min: 0, max: 9 };
+    let plain = |key: &str, children: Vec<Node>| Node::column(key, children);
+    let controls: [fn() -> Node; 4] = [
+        || Node::button("x", "Load"),
+        || Node::label("x", "Loading"),
+        || Node::text_input("x", "Ab"),
+        || Node::control("x", Control::Toggle { label: "Ab".to_owned(), on: false }),
+    ];
+    for control in controls {
+        let around = Node::column("around", [Node::control("kept", number())]);
+        let first = plain("root", vec![Node::button("next", "Next"), control(), around]);
+        // A label, a spinner, which is two windows, a container with what is
+        // in it, and a spinner that comes from one that goes.
+        let within = vec![
+            Node::label("label", "Loaded"),
+            Node::control("number", number()),
+            plain("deeper", vec![Node::button("in", "In")]),
+            Node::control("kept", number()),
+        ];
+        let second = plain("root", vec![Node::button("next", "Next"), plain("x", within)]);
+        let shown = Rc::new(RefCell::new(first));
+        let mut application = Application::new(Walk::new(Rc::clone(&shown)), window("became"));
+        // SAFETY: `application` outlives `harness`.
+        let mut harness = unsafe { NativeHarness::attach(&mut application) };
+        *shown.borrow_mut() = second;
+        harness.click(WindowId::PRIMARY, "next");
+
+        let of = |key: &str| harness.expect_control(WindowId::PRIMARY, key);
+        // SAFETY: these take any window handle, a dead one too.
+        let (parent, alive) = (|hwnd| unsafe { GetParent(hwnd) }, |hwnd| unsafe { IsWindow(hwnd) });
+        let inside = parent(of("label"));
+        assert_ne!(inside, parent(of("x")), "in the container");
+        for key in ["label", "number", "deeper", "kept"] {
+            assert_eq!((parent(of(key)), alive(of(key))), (inside, 1), "{key}");
+        }
+        assert_eq!(alive(of("in")), 1);
+        for key in ["number", "kept"] {
+            let beside = super::stages_integration::arrows_of(&harness, key);
+            assert_eq!((parent(beside), alive(beside)), (inside, 1), "the arrows of {key}");
+        }
+        // Before the one after it, as windows made in it would be.
+        let after = std::iter::successors(Some(of("label")), |hwnd| {
+            // SAFETY: a live window.
+            let next = unsafe { GetWindow(*hwnd, GW_HWNDNEXT) };
+            (!next.is_null()).then_some(next)
+        });
+        let order: Vec<_> =
+            after.filter(|hwnd| [of("number"), of("deeper")].contains(hwnd)).collect();
+        assert_eq!(order, [of("number"), of("deeper")]);
     }
 }
 

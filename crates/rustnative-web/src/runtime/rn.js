@@ -1778,32 +1778,61 @@ function scrolledTo(list) {
 
 /// Has a virtual list show its content from `offset` on, and ask for the
 /// items there, once it has a size: CSS alone may display it, which nothing
-/// else tells of. Some browsers tell of a list without one too. In a frame
-/// of its own: what an observer resizes, others hear of too late, an error
-/// on `window`. The list alone holds its observer, which so goes with it.
+/// else tells of. Some browsers tell of a list without one too. The items
+/// in a frame of their own: what an observer resizes, others hear of too
+/// late, an error on `window`. The list alone holds its observer, which so
+/// goes with it.
 /** @param {HTMLElement} list @param {number} offset */
 function putAt(list, offset) {
   places.set(list, [offset]);
-  new ResizeObserver((_, observer) => requestAnimationFrame(() => {
+  new ResizeObserver((_, observer) => {
     if (!list.clientHeight) return;
     observer.disconnect();
-    list.dispatchEvent(new Event("scroll"));
-  })).observe(list);
+    scrolledTo(list);
+    requestAnimationFrame(() => list.dispatchEvent(new Event("scroll")));
+  }).observe(list);
 }
 
-/// Notes in `lists`, the places the page was left with, those of the
-/// island `scope` that were scrolled since, and with `put` puts each at its
-/// own. A browser puts an element back itself, no further than where it
+/// What the page was left with that is yet to be given back: the state of
+/// each island that has not begun, by its index, and the places of their
+/// virtual lists, by element id.
+/** @type {{ states: Record<string, any>, lists: Record<string, [number, number?] | undefined> }} */
+let owed = { states: {}, lists: {} };
+
+/** @param {unknown} id */
+function owe(id) {
+  const { states = {}, lists = {} } = savedEntry(id) ?? {};
+  owed = { states, lists };
+}
+
+/// What was seen to scroll.
+/** @type {WeakSet<EventTarget>} */
+const scrolled = new WeakSet();
+
+/// Where `list` is (`places`), or where it was left if nobody has scrolled
+/// it since. A browser puts an element back itself, no further than where it
 /// stood, which counted from an origin this page does not have: one that
-/// stands anywhere else a person has scrolled.
-/** @param {string} scope @param {Record<string, [number, number?] | undefined>} lists @param {boolean} [put] */
-function putBack(scope, lists, put) {
+/// stands anywhere else a person has scrolled, and one at its start too if
+/// it was seen to scroll.
+/** @param {HTMLElement} list @returns {[number, number?]} */
+function standing(list) {
+  scrolledTo(list);
+  const now = places.get(list) ?? [0], was = owed.lists[list.id];
+  return was && (now[1] ? Math.abs(now[1] - (was[1] ?? 0)) < 1 : !scrolled.has(list)) ? was : now;
+}
+
+/// Notes where the lists of the island `scope` are, and with `put` gives
+/// each its place back: at once, before a frame shows it elsewhere or a
+/// person scrolls it from there. One that nobody ever scrolled stays where
+/// the page has it.
+/** @param {string} scope @param {boolean} [put] */
+function putBack(scope, put) {
   for (const list of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(`[data-vlist][id^="${scope}"]`))) {
-    scrolledTo(list);
-    const now = places.get(list) ?? [0], was = lists[list.id] ?? [0];
-    const [to] = now[1] && Math.abs(now[1] - (was[1] ?? 0)) >= 1 ? lists[list.id] = now : was;
-    if (put && to) putAt(list, to);
+    owed.lists[list.id] ??= [0];
+    const [to, stood] = owed.lists[list.id] = standing(list);
+    if (put && (to || stood != null)) { putAt(list, to); scrolledTo(list); }
   }
+  if (put) for (const id in owed.lists) if (id.startsWith(scope)) delete owed.lists[id];
 }
 
 /// The items a scrolled virtual list should realize: those its viewport
@@ -2067,7 +2096,22 @@ export function patch(dom, old, next, svg = false) {
     const allowed = attrValue(tagOf(next.t), name, value);
     if (allowed === null) { dom.removeAttribute(name); continue; }
     if (isSecret(next, name)) dom.removeAttribute(name);
-    else if (oldAttrs.get(name) !== value || isSecret(old, name)) dom.setAttribute(name, allowed);
+    else if (oldAttrs.get(name) !== value || isSecret(old, name)) {
+      // Asked of what may have scrolled alone, as it has the page styled at
+      // once. A focus scrolls to its element before any event tells of it.
+      const auto = () => name === "class" && (scrolled.has(dom) || dom.contains(document.activeElement)) && getComputedStyle(dom).overflowY === "auto";
+      const was = auto();
+      dom.setAttribute(name, allowed);
+      // What stops scrolling is at its start, and is there when it scrolls
+      // again: a browser leaves it where it was while it is `hidden`, and
+      // else puts it back there.
+      if (was && !auto()) {
+        dom.style.overflow = "hidden";
+        dom.scrollTo(0, 0);
+        dom.style.overflow = "";
+        putAt(dom, 0);
+      }
+    }
     if (name === "value" && dom.value !== value) setValueKeepingSelection(dom, value);
     if (name === "checked" && !dom.checked) dom.checked = true;
     if (name === "selected" && !dom.selected) dom.selected = true;
@@ -2518,6 +2562,7 @@ class Host {
     const ranges = new Map();
     this.on("scroll", (/** @type {any} */ event) => {
       const list = event.target;
+      scrolled.add(list);
       const found = list.hasAttribute("data-vlist") && this.keyOf(list);
       const range = found && visibleRange(list);
       if (!range) return;
@@ -3873,8 +3918,8 @@ function stateOf(module, saved, now) {
 /// Attaches every island the page declares; `restored` holds island states
 /// to start from instead of the page's (a page returned to). Whether the
 /// page is still there once they have. A virtual list goes back to where it
-/// was in the frame after its island began, so the last one is there, with
-/// its items, a frame after `rn:ready`.
+/// was as its island begins, or as it is displayed, and has its items a
+/// frame later.
 /** @param {any} [restored] */
 export async function start(restored = null) {
   const of = page;
@@ -3894,8 +3939,8 @@ export async function start(restored = null) {
   navigation();
   serviceWorker();
   development();
-  const { states = null, lists = {} } = savedEntry(history.state?.rn) ?? {};
-  if (restored === null && history.state?.rn && (arrivedByHistory() || restoring(history.state.rn))) restored = states;
+  if (restored === null && history.state?.rn && (arrivedByHistory() || restoring(history.state.rn))) restored = owed.states;
+  owed.states = { ...restored };
   /// The host of `spec`, for `place` to put on the page.
   /** @param {any} spec @param {HTMLElement} root @returns {Promise<any>} */
   const make = async (spec, root) => {
@@ -3928,11 +3973,12 @@ export async function start(restored = null) {
     try {
       host = await make(spec, root);
       if (host && place(host, of)) {
+        delete owed.states[spec.i];
         // Twice: what begins may replace the server's elements, or load
         // for as long as a person scrolls them.
-        putBack(host.scope, lists);
+        putBack(host.scope);
         await host.begin?.();
-        if (of === page) putBack(host.scope, lists, true);
+        if (of === page) putBack(host.scope, true);
       }
     } catch (error) {
       host ??= new Host(spec.i, spec.name ?? spec.component, root);
@@ -3990,21 +4036,16 @@ function savedEntry(id) {
 }
 
 /// Keeps what the islands of the page being left hold, and where its
-/// virtual lists are scrolled, for a return to it.
+/// virtual lists are scrolled, for a return to it; of an island that has not
+/// begun, what it was to be given.
 function saveEntry() {
   const id = current;
   if (!id) return;
-  /** @type {Record<string, any>} */
-  const states = {};
+  const states = { ...owed.states }, lists = { ...owed.lists };
   // A WebAssembly subtree's state is the module's own; it starts again, as
   // does an island whose state may hold a password.
   islands.forEach((island, index) => { if (island instanceof Island && !(island instanceof WasmIsland) && !island.masked) states[index] = island.kept(); });
-  /** @type {Record<string, [number, number?] | undefined>} */
-  const lists = {};
-  for (const list of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-vlist][id]"))) {
-    scrolledTo(list);
-    lists[list.id] = places.get(list);
-  }
+  for (const list of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-vlist][id]"))) lists[list.id] = standing(list);
   // May fail: storage refused.
   try { sessionStorage.setItem(`rn:entry:${id}`, JSON.stringify({ states, lists, scroll: [scrollX, scrollY] })); } catch {}
 }
@@ -4161,8 +4202,10 @@ export async function go(url, push = true) {
   else if (!history.state?.rn) history.replaceState({ ...history.state, rn: newEntry() }, "");
   current = history.state.rn;
   shown = address();
-  document.body.replaceWith(document.importNode(next.body, true));
   const saved = push ? null : savedEntry(current);
+  // Before the body: a custom element begins as it is put in.
+  owe(current);
+  document.body.replaceWith(document.importNode(next.body, true));
   if (!await start(saved ? saved.states : null)) return;
   if (saved) scrollTo(saved.scroll[0], saved.scroll[1]);
   else if (target.hash) anchor(target.hash)?.scrollIntoView();
@@ -4233,6 +4276,7 @@ function navigation() {
   });
   document.addEventListener("pointerover", (event) => { prefetch(/** @type {any} */ (event.target).closest?.("a[href]")); });
   document.addEventListener("rn:ready", watchLinks);
+  document.addEventListener("scroll", ({ target }) => target && scrolled.add(target), { capture: true, passive: true });
   window.addEventListener("pagehide", saveEntry);
   document.addEventListener("visibilitychange", () => {
     const value = document.visibilityState === "hidden" ? "Suspending" : "Resuming";
@@ -4241,8 +4285,6 @@ function navigation() {
 }
 
 // ---------------------------------------------- custom elements (C43) ----
-
-let elements = 0;
 
 /** @param {string} field */
 function attributeName(field) {
@@ -4267,6 +4309,9 @@ export async function defineElement(tag, make, initial, fns = {}, css = "") {
   if (css) adoptCss(css);
   const module = make(runtime, fns);
   const fields = Object.keys(initial);
+  // The page its elements are counted on: each is to be called there what
+  // it was called when the page was left.
+  let of = page, elements = 0;
   class RustNativeElement extends HTMLElement {
     static get observedAttributes() { return fields.map(attributeName); }
 
@@ -4288,10 +4333,13 @@ export async function defineElement(tag, make, initial, fns = {}, css = "") {
       this.appendChild(root);
       /** @type {any} */
       const island = new Island(-1, module, state, root, { t: "root" });
-      island.scope = `${tag}-${elements++}-`;
+      if (of !== page) { of = page; elements = 0; }
+      island.page = page;
+      island.scope = this.island?.page === page ? this.island.scope : `${tag}-${elements++}-`;
       island.element = this;
       this.island = island;
       island.attach(true);
+      putBack(island.scope, true);
     }
 
     /** @this {any} */
@@ -4518,6 +4566,7 @@ export function applyUpdate() {
 }
 
 if (typeof document !== "undefined" && document.getElementById("rn-data")) {
+  owe(history.state?.rn);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => { start(); });
   else start();
 }

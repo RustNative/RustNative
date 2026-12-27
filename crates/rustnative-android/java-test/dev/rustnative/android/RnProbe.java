@@ -140,6 +140,19 @@ final class RnProbe {
         }
     }
 
+    /**
+     * Hands {@code view} itself one event of a finger at ({@code x},
+     * {@code y}) pixels from its corner; whether it takes it.
+     */
+    static boolean touch(View view, float x, float y, int action, long down, long at) {
+        MotionEvent event = MotionEvent.obtain(down, at, action, x, y, 0);
+        try {
+            return view.onTouchEvent(event);
+        } finally {
+            event.recycle();
+        }
+    }
+
     /** Invokes back as the system does; false when it would do its own. */
     @SuppressWarnings("deprecation")
     static boolean back(RnActivity activity) {

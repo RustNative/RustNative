@@ -5,12 +5,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::prelude::*;
-use rustnative_conformance::walk::{Step, Walk, steps};
+use rustnative_conformance::walk::{Step, Walk, steps, turns};
 use rustnative_core::{
-    Alignment, Application, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
+    Alignment, Application, Axis, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
     LayoutDirection, LayoutStyle, Node, NodeId, Size, SizeMode, Window, WindowId,
 };
 
+use super::layout_widget::{self, from_right};
 use super::testing::{Harness, on_gtk, pump_until};
 
 /// A counter: a label, a button, and a field.
@@ -1279,8 +1280,9 @@ fn what_inherits_a_direction_turns_with_the_container_or_the_window_that_does() 
 type Lies = (&'static str, [i32; 4], bool);
 
 /// What each of `walk` leaves of its nodes in one window that shows them in
-/// turn.
-fn walked(walk: &[Step]) -> Vec<Vec<Lies>> {
+/// turn, and is scrolled in between; or, of the one `alone`, in a window
+/// scrolled to where the other must still be.
+fn walked(walk: &[Step], alone: bool) -> Vec<Vec<Lies>> {
     let shown = Rc::new(RefCell::new(walk[0].view.clone()));
     let mut application =
         Application::new(Walk::new(Rc::clone(&shown)), Window::new("Walk", Size::new(400, 700)));
@@ -1294,6 +1296,22 @@ fn walked(walk: &[Step]) -> Vec<Vec<Lies>> {
             .map(|side| side.round() as i32);
         (*key, sides, widget.direction() == gtk::TextDirection::Rtl)
     };
+    let settle = || {
+        super::testing::wait_frames(&harness.expect("root"), 2);
+        harness.pump();
+    };
+    // Each container to as far from its start.
+    let scroll_to = |places: &[(&'static str, Axis, u32)]| {
+        for (key, axis, to) in places {
+            let scrolled = harness.expect_as::<gtk::ScrolledWindow>(key);
+            let (adjustment, from_end) = match axis {
+                Axis::Vertical => (scrolled.vadjustment(), false),
+                Axis::Horizontal => (scrolled.hadjustment(), from_right(&scrolled)),
+            };
+            layout_widget::scroll_to(&adjustment, u64::from(*to), from_end);
+        }
+        settle();
+    };
     let mut seen = Vec::new();
     for step in walk {
         *shown.borrow_mut() = step.view.clone();
@@ -1304,9 +1322,12 @@ fn walked(walk: &[Step]) -> Vec<Vec<Lies>> {
             });
         });
         harness.click("next");
-        super::testing::wait_frames(&harness.expect("root"), 2);
-        harness.pump();
+        settle();
+        if alone {
+            scroll_to(&step.kept);
+        }
         seen.push(step.nodes.iter().map(lies).collect());
+        scroll_to(&step.scrolled);
     }
     seen
 }
@@ -1316,13 +1337,31 @@ fn walked(walk: &[Step]) -> Vec<Vec<Lies>> {
 #[test]
 fn a_tree_lies_and_reads_the_same_whatever_was_shown_before() {
     on_gtk(|| {
-        // The first; and, of the first forty, some that met an object made anew.
-        for seed in [0, 5, 22, 39] {
-            let walk = steps(seed, 8);
-            for (at, (step, seen)) in walk.iter().zip(walked(&walk)).enumerate() {
-                let fresh = walked(std::slice::from_ref(step)).remove(0);
-                assert_eq!(seen, fresh, "seed {seed}, step {at}, in {}", step.locale);
-            }
+        // Of the first forty, some that between them met a control that became a
+        // container, an object made anew, a node that moved into another
+        // container, and one that stopped scrolling or turned while scrolled.
+        for seed in [5, 11, 29] {
+            leaves_nothing(&format!("seed {seed}"), &steps(seed, 8));
+        }
+    });
+}
+
+/// Each step of `walk` lies and reads in a window that showed the others
+/// before as in one that did not.
+fn leaves_nothing(name: &str, walk: &[Step]) {
+    for (at, (step, seen)) in walk.iter().zip(walked(walk, false)).enumerate() {
+        let fresh = walked(std::slice::from_ref(step), true).remove(0);
+        assert_eq!(seen, fresh, "{name}, step {at}, in {}", step.locale);
+    }
+}
+
+// Review of U20c: GTK counts how far a container is scrolled from the left
+// whichever way it reads, so one that turned was as far from its other end.
+#[test]
+fn a_scrolled_row_that_turns_round_stays_as_far_from_its_start() {
+    on_gtk(|| {
+        for (by, walk) in ["itself", "its container", "the window"].iter().zip(turns()) {
+            leaves_nothing(by, &walk);
         }
     });
 }
@@ -1352,10 +1391,16 @@ fn a_widget_made_anew_lies_and_reads_as_the_one_before_it_did() {
         }
         let nodes = vec![("title", "root"), ("card", "root"), ("inside", "card")];
         let next = Node::button("next", "Next");
-        Step { view: Node::column("root", [next, title, card]), locale: "en-GB", nodes }
+        Step {
+            view: Node::column("root", [next, title, card]),
+            locale: "en-GB",
+            nodes,
+            kept: vec![],
+            scrolled: vec![],
+        }
     };
     on_gtk(move || {
-        let seen = walked(&[view(false), view(true), view(false)]);
+        let seen = walked(&[view(false), view(true), view(false)], false);
         assert_eq!(seen[0][2], ("inside", [10, 10, 50, 20], true));
         assert_eq!(seen[1], seen[0], "made anew");
         assert_eq!(seen[2], seen[0], "and back");

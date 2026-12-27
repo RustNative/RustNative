@@ -611,7 +611,7 @@ fn a_spinner_whose_arrows_have_the_keyboard_goes_to_no_other_row() {
 }
 
 /// The arrows of the spinner `key`.
-fn arrows_of(harness: &NativeHarness, key: &str) -> HWND {
+pub(super) fn arrows_of(harness: &NativeHarness, key: &str) -> HWND {
     let arrows = harness.with_runtime(WindowId::PRIMARY, |runtime| {
         match runtime.renderer.registry.get(NodeId::from_key(key)) {
             Some(super::registry::NativeObject::Control { companion, .. }) => *companion,

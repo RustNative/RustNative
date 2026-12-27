@@ -13,7 +13,7 @@ use rustnative_core::{
 use raw_window_handle::HasWindowHandle as _;
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
-use crate::jni_host::{Arg, Class, JavaRef, Ret, call};
+use crate::jni_host::{Arg, Class, call};
 
 /// A box whose opacity transitions when clicked.
 struct Fader {
@@ -409,27 +409,20 @@ pub(super) fn a_finger_drags_a_list_on_past_a_step_of_its_origin(_: &Instrumenta
             let touch = |action: i32, y: i32, millis: i64| {
                 #[allow(clippy::cast_precision_loss, reason = "a few hundred pixels")]
                 let y = px(y) as f32;
-                let event = crate::jni_host::call_static_of(
-                    "android/view/MotionEvent",
-                    "obtain",
-                    "(JJIFFI)Landroid/view/MotionEvent;",
+                let taken = java(
+                    Class::Probe,
+                    "touch",
+                    "(Landroid/view/View;FFIJJ)Z",
                     &[
-                        Arg::Long(1_000),
-                        Arg::Long(1_000 + millis),
-                        Arg::Int(action),
+                        Arg::Obj(&list),
                         Arg::Float(20.0),
                         Arg::Float(y),
-                        Arg::Int(0),
+                        Arg::Int(action),
+                        Arg::Long(1_000),
+                        Arg::Long(1_000 + millis),
                     ],
                 );
-                let event: JavaRef = event.ok().and_then(Ret::obj).expect("a touch");
-                let taken = call(
-                    &list,
-                    "onTouchEvent",
-                    "(Landroid/view/MotionEvent;)Z",
-                    &[Arg::Obj(&event)],
-                );
-                assert!(taken.is_ok_and(Ret::bool), "the list takes touch {action}");
+                assert!(taken.bool(), "the list takes touch {action}");
                 harness.settle();
             };
             touch(DOWN, 390, 0);

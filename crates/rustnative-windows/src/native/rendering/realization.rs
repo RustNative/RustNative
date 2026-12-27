@@ -39,8 +39,9 @@ use windows_sys::Win32::Foundation::{HWND, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::HFONT;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetParent, GetWindowLongPtrW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageW, SetParent, SetWindowPos, ShowWindow, WM_SETFONT, WS_VISIBLE,
+    GA_PARENT, GWL_STYLE, GetAncestor, GetParent, GetWindowLongPtrW, SW_HIDE, SW_SHOWNA,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetParent, SetWindowPos, ShowWindow, WM_SETFONT,
+    WS_VISIBLE,
 };
 
 use super::super::EnableWindow;
@@ -373,7 +374,9 @@ impl Renderer {
         }
         let snapshot = &self.snapshot;
         // Only a container this pass laid out can have a new range.
-        self.scroll.adopt_changes(result, &changed, |id| snapshot.contains(id));
+        self.scroll.adopt_changes(result, &changed, |id| {
+            snapshot.get(id).map(|node| overflow(node) == Some(Overflow::Scroll))
+        });
         if !self.virtual_lists.is_empty() {
             // Placed below, with what this pass laid out.
             changed.extend(self.resolve_anchors());
@@ -641,18 +644,7 @@ impl Renderer {
     /// A container node's overflow behavior, or `None` for anything that is
     /// not a container.
     fn overflow_of(&self, id: NodeId) -> Option<Overflow> {
-        let node = self.snapshot.get(id)?;
-        match node.kind {
-            NodeKind::Column => node.column_style.map(|style| style.overflow),
-            NodeKind::Row => node.row_style.map(|style| style.overflow),
-            NodeKind::Label
-            | NodeKind::Button
-            | NodeKind::TextInput
-            | NodeKind::TabBar
-            | NodeKind::Control
-            | NodeKind::Canvas
-            | NodeKind::Surface => None,
-        }
+        overflow(self.snapshot.get(id)?)
     }
 
     /// `removed` is the parent of each node the diff removes.
@@ -752,7 +744,14 @@ impl Renderer {
         if controls::needs_replacement(&self.registry, node) {
             self.remove_node(node.id, window);
             self.direction.replaced(&self.snapshot, node.id);
-            return self.insert_node(node, window);
+            self.insert_node(node, window)?;
+            // What lies in a control that is a container now was made before
+            // it, in the window (`parent_hwnd`). Windows puts each before
+            // those that are there: the first last, as their order is.
+            for child in self.snapshot.child_ids(node.id).to_vec().into_iter().rev() {
+                self.reparent(child, Some(node.id), window);
+            }
+            return Ok(());
         }
         self.apply_node(node, false)
     }
@@ -878,20 +877,30 @@ impl Renderer {
         false
     }
 
-    /// Puts `id`'s window into `parent`'s, or `window` itself. Windows takes
-    /// the keyboard from a window it reparents, so it is given back. It keeps
-    /// where the window was on the screen, so the node is placed again.
+    /// Puts `id`'s window, and the one its control has beside it, into
+    /// `parent`'s, or `window` itself. Windows takes the keyboard from a
+    /// window it reparents, so it is given back. It keeps where the window
+    /// was on the screen, so the node is placed again.
     fn reparent(&mut self, id: NodeId, parent: Option<NodeId>, window: HWND) {
         let Some(object) = self.registry.get(id) else {
             return;
         };
-        let focus = has_focus(object).then(focused_window);
         let parent_hwnd = self.parent_hwnd(parent, window);
+        // SAFETY: a live window of this renderer's registry; the call takes
+        // no pointers.
+        if unsafe { GetAncestor(object.hwnd(), GA_PARENT) } == parent_hwnd {
+            return;
+        }
+        let focus = has_focus(object).then(focused_window);
         // SAFETY: both handles are live native windows owned by this
         // renderer's registry (or the top-level window it renders into).
         //
         // `SetParent` returns the *previous* parent handle, not a status.
         informational(unsafe { SetParent(object.hwnd(), parent_hwnd) });
+        if let NativeObject::Control { companion: Some(companion), .. } = object {
+            // SAFETY: as above.
+            informational(unsafe { SetParent(*companion, parent_hwnd) });
+        }
         self.positioned.remove(&id);
         if let Some(focus) = focus {
             focus_window(focus);
@@ -1333,10 +1342,26 @@ impl Renderer {
         self.parent_hwnd(node.parent, window)
     }
 
+    /// The window that holds what lies in `parent`: `window` for the root,
+    /// and while `parent` is still the control it was before it became a
+    /// container, which takes what is in it along as it goes (`update_node`).
     fn parent_hwnd(&self, parent: Option<NodeId>, window: HWND) -> HWND {
-        parent
-            .and_then(|parent_id| self.registry.get(parent_id))
-            .map_or(window, |object| object.content_hwnd().unwrap_or_else(|| object.hwnd()))
+        parent.and_then(|parent_id| self.registry.get(parent_id)?.content_hwnd()).unwrap_or(window)
+    }
+}
+
+/// As [`Renderer::overflow_of`].
+fn overflow(node: &TreeNode) -> Option<Overflow> {
+    match node.kind {
+        NodeKind::Column => node.column_style.map(|style| style.overflow),
+        NodeKind::Row => node.row_style.map(|style| style.overflow),
+        NodeKind::Label
+        | NodeKind::Button
+        | NodeKind::TextInput
+        | NodeKind::TabBar
+        | NodeKind::Control
+        | NodeKind::Canvas
+        | NodeKind::Surface => None,
     }
 }
 
