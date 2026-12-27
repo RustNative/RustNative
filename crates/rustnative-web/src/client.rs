@@ -54,6 +54,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use rustnative_core::server_fn::{ServerFn, ServerFnError};
+use rustnative_core::wire::WireKeys;
 use rustnative_core::{
     Component, ComponentContext, ComponentId, Event, HttpRequest, HttpResponse, Method, Node,
     NodeId, Services,
@@ -977,24 +978,26 @@ pub fn event_json(event: &Event) -> Option<serde_json::Value> {
 }
 
 /// The event `json` describes, as the runtime delivers it ([`event_json`]'s
-/// inverse): how a WebAssembly subtree receives its events. Targets are
-/// local keys; an event whose target names no node this thread made is
+/// inverse): how a WebAssembly subtree receives its events. `shown` are the
+/// keys of the view the page has; an event whose target is none of them is
 /// `None`. That holds for the events whose target may be absent (text,
 /// keys, composition, clipboard: `null` means no node has focus) too: one
 /// naming a node that is not here is dropped, never delivered as if
 /// nothing had focus (U37 fix round 3, I3).
+///
+/// Migration (2026-12): `shown` is new: `WireKeys::named` of the view and the
+/// names it was encoded with, or `WireKeys::of` where it had none. A bare key
+/// named a node of the root component only.
 #[must_use]
-pub fn event_from_json(json: &serde_json::Value) -> Option<Event> {
+pub fn event_from_json(json: &serde_json::Value, shown: &WireKeys) -> Option<Event> {
     use rustnative_core::{
-        CalendarDate, ClipboardAction, Composition, KeyCode, KeyModifiers, Lifecycle, NodeId,
-        WheelDelta,
+        CalendarDate, ClipboardAction, Composition, KeyCode, KeyModifiers, Lifecycle, WheelDelta,
     };
     use serde_json::Value;
     let text = |field: &str| json.get(field).and_then(Value::as_str).map(str::to_owned);
-    // A key the page sends is looked up, never interned: a key no node of
-    // this subtree was made with names nothing and costs nothing (U32's
-    // review, U37 fix round 2).
-    let node = |value: Option<&Value>| value.and_then(Value::as_str).and_then(NodeId::lookup_key);
+    // A key the page sends is looked up, never interned: one the page was not
+    // shown names nothing and costs nothing (U32's review, U37 fix round 2).
+    let node = |value: Option<&Value>| shown.node(value?.as_str()?);
     let target = || node(json.get("target"));
     // `null` or absent: no node has focus. A key: that node, or the event
     // is dropped.
@@ -1177,7 +1180,7 @@ pub fn event_from_json(json: &serde_json::Value) -> Option<Event> {
             target: target()?,
             element: match json.get("element")? {
                 Value::Null => None,
-                element => Some(node(Some(element))?),
+                element => Some(shown.element(target()?, element.as_str()?)?),
             },
             action: rustnative_core::AccessibleActionKind::from_name(&text("action")?)?.action()?,
         },
@@ -2162,9 +2165,11 @@ mod topic_tests {
 
 #[cfg(test)]
 mod event_tests {
+    use rustnative_core::wire::WireKeys;
     use rustnative_core::{
-        CalendarDate, ClipboardAction, Composition, Event, KeyCode, KeyModifiers, Lifecycle,
-        NodeId, Point, PointerButton, PointerButtons, PointerEvent, PointerKind, WheelDelta,
+        AccessibilityInfo, AccessibilityRole, CalendarDate, ClipboardAction, Composition, Event,
+        KeyCode, KeyModifiers, Lifecycle, Node, NodeId, Point, PointerButton, PointerButtons,
+        PointerEvent, PointerKind, Rect, VirtualElement, WheelDelta,
     };
 
     #[test]
@@ -2224,9 +2229,13 @@ mod event_tests {
                 action: rustnative_core::AccessibleAction::ScrollIntoView,
             },
         ];
+        let label = AccessibilityInfo::new(AccessibilityRole::Label);
+        let bar = VirtualElement::new("bar-1", label, Rect::new(0, 0, 4, 4));
+        let bars = AccessibilityInfo::new(AccessibilityRole::Image).element(bar);
+        let shown = WireKeys::of(&Node::label("k", "").with_accessibility(bars));
         for event in events {
             let json = super::event_json(&event).expect("a browser event");
-            assert_eq!(super::event_from_json(&json), Some(event), "{json}");
+            assert_eq!(super::event_from_json(&json, &shown), Some(event), "{json}");
         }
     }
 
@@ -2235,9 +2244,10 @@ mod event_tests {
     #[test]
     fn a_made_up_target_names_nothing_and_interns_nothing() {
         let before = rustnative_core::NodeId::interned_keys();
+        let shown = WireKeys::default();
         for index in 0..1_000 {
             let json = serde_json::json!({ "type": "Click", "target": format!("made-up-{index}") });
-            assert_eq!(super::event_from_json(&json), None);
+            assert_eq!(super::event_from_json(&json, &shown), None);
         }
         assert_eq!(rustnative_core::NodeId::interned_keys(), before);
     }
@@ -2249,6 +2259,7 @@ mod event_tests {
     fn focus_events_at_an_unknown_node_are_dropped() {
         use serde_json::json;
         let made_up = "made-up-focus-target";
+        let shown = WireKeys::default();
         let events = [
             json!({ "type": "TextInput", "text": "secret" }),
             json!({ "type": "KeyDown", "key": "Enter" }),
@@ -2257,14 +2268,15 @@ mod event_tests {
             json!({ "type": "Clipboard", "action": "Copy" }),
         ];
         for mut event in events {
-            let untargeted = super::event_from_json(&event).expect("no target: nothing focused");
+            let untargeted =
+                super::event_from_json(&event, &shown).expect("no target: nothing focused");
             assert_eq!(untargeted.target(), None, "{event}");
             event["target"] = json!(null);
-            assert_eq!(super::event_from_json(&event), Some(untargeted), "{event}");
+            assert_eq!(super::event_from_json(&event, &shown), Some(untargeted), "{event}");
             event["target"] = json!(made_up);
-            assert_eq!(super::event_from_json(&event), None, "{event}");
+            assert_eq!(super::event_from_json(&event, &shown), None, "{event}");
             event["target"] = json!(7);
-            assert_eq!(super::event_from_json(&event), None, "{event}");
+            assert_eq!(super::event_from_json(&event, &shown), None, "{event}");
         }
     }
 }

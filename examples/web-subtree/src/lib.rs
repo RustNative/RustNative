@@ -5,6 +5,7 @@
 //! - [`notes`]: two replicas of a text edited apart and merged with a
 //!   replicated sequence (RGA), with a timer on the host's clock — full Rust
 //!   in the browser, where the client subset would not reach.
+//! - [`pair`]: a component of two counters.
 //!
 //! Built for the browser with
 //! `cargo build -p web-subtree --target wasm32-unknown-unknown --release`.
@@ -12,6 +13,7 @@
 rustnative_web::wasm_subtree! {
     "counter" => rustnative_web::Client<counter::Counter>,
     "notes" => notes::Notes,
+    "pair" => pair::Pair,
 }
 
 #[rustnative_web::client]
@@ -190,6 +192,41 @@ pub mod notes {
             Some(
                 serde_json::json!({ "left": self.left.text(), "right": self.right.text(), "ticks": self.ticks }),
             )
+        }
+    }
+}
+
+pub mod pair {
+    //! Two counters, each a component of its own.
+
+    use rustnative_core::{Component, ComponentContext, Event, Node};
+    use rustnative_web::Client;
+
+    use super::counter::Counter;
+
+    /// See the [module documentation](self).
+    pub struct Pair;
+
+    impl Component for Pair {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::column("pair", [])
+        }
+        fn update(&mut self, _: Event) {}
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let counters = ["left", "right"].map(|side| {
+                let start = Counter::default();
+                context.child_with_props::<Client<Counter>, _>(side, start, Client::new)
+            });
+            Node::row("pair", counters)
         }
     }
 }

@@ -76,7 +76,9 @@ drives it. The component's services are carried out by the runtime:
 
 Events arrive in the runtime's JSON (the same the generated JavaScript
 receives) and become `Event`s; views leave as the same elements every other
-part of the page is made of.
+part of the page is made of. An event reaches the component whose node it was
+at, however deep in the subtree, if that node was in the last view the page
+was given; one at any other key is dropped.
 
 A component whose behaviour depends on time (a timer) should start it
 where it runs, not while a server renders its first markup: it can tell
@@ -88,7 +90,8 @@ for its `init`.
 In headless Edge (`crates/rustnative-server/tests/wasm_browser.rs`): the
 example builds for `wasm32-unknown-unknown` and imports only `rn`; a page
 without a subtree fetches no module; the subtree attaches without a
-difference, handles clicks, typing, and toggles, runs a timer on the host
+difference, handles clicks, typing, and toggles, in a component inside it
+too, runs a timer on the host
 clock, merges replicated text, and runs in a worker; and the same client
 component as generated JavaScript, as WebAssembly, and as WebAssembly in a
 worker leaves identical DOM after each step of the same events.

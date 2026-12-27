@@ -24,6 +24,7 @@ use rustnative_web::{Client, Head, Page};
 use rustnative_web_testing::browser_or_skip;
 use web_subtree::counter::Counter;
 use web_subtree::notes::{Notes, NotesProps};
+use web_subtree::pair::Pair;
 
 /// Builds the example for the browser; `None` when this machine cannot
 /// (no `wasm32-unknown-unknown` target).
@@ -62,6 +63,8 @@ enum Kind {
     Wasm,
     Worker,
     Notes,
+    Pair,
+    PairInWorker,
     Plain,
 }
 
@@ -107,6 +110,11 @@ impl Component for Host {
                     WasmSubtree::new,
                 )
             }
+            Kind::Pair | Kind::PairInWorker => {
+                let props = WasmProps::new("web-subtree", "pair", ());
+                let props = if self.0 == Kind::Pair { props } else { props.in_worker() };
+                context.child_with_props::<WasmSubtree<Pair>, _>("subtree", props, WasmSubtree::new)
+            }
             Kind::Plain => Node::label("plain", "Nothing runs here"),
         };
         Node::column("host", [Node::label("title", "Subtree"), subtree])
@@ -128,6 +136,8 @@ fn serve(module: Vec<u8>) -> String {
         .route("/wasm", get(|| async { page(Kind::Wasm) }).public())
         .route("/worker", get(|| async { page(Kind::Worker) }).public())
         .route("/notes", get(|| async { page(Kind::Notes) }).public())
+        .route("/pair", get(|| async { page(Kind::Pair) }).public())
+        .route("/pair-in-worker", get(|| async { page(Kind::PairInWorker) }).public())
         .route("/plain", get(|| async { page(Kind::Plain) }).public())
         .wasm_module("web-subtree", module);
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
@@ -248,6 +258,26 @@ fn webassembly_subtrees_in_a_browser() {
                     && !line.contains("Content Security Policy")),
             "{console:?}"
         );
+    }
+
+    // A component inside the subtree hears what is done to it, and the other
+    // does not (`L7-F17`): the module looked its nodes up by their own keys,
+    // which name nodes of the subtree's root alone.
+    for path in ["pair", "pair-in-worker"] {
+        let pair = browser.page().unwrap();
+        pair.goto(&format!("{origin}/{path}")).unwrap();
+        pair.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+        pair.eval("globalThis.of = (key) => document.querySelectorAll(`[id$='~${key}']`); of('add')[1].click(); of('add')[1].click()")
+            .unwrap();
+        let counts = "[...of('count')].map((it) => it.textContent).join()";
+        let heard = pair.wait_until(&format!("{counts} === 'Count: 0,Count: 2'"), WAIT);
+        assert!(heard.is_ok(), "{path}: {} {:?}", pair.eval(counts).unwrap(), pair.console());
+        pair.eval("of('name')[0].focus()").unwrap();
+        pair.type_text("Ada").unwrap();
+        pair.wait_until("of('greeting')[0].textContent === 'Hello, Ada'", WAIT).unwrap();
+        assert_eq!(pair.eval("of('greeting')[1].textContent").unwrap(), "Hello, ");
+        let console = pair.console();
+        assert!(console.iter().all(|line| !line.contains("rn:mismatch")), "{console:?}");
     }
 
     // Full Rust in the browser: replicated text merged, and a timer on the

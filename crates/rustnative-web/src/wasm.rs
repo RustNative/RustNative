@@ -296,7 +296,7 @@ pub mod host {
     use std::time::Duration;
 
     use rustnative_core::services::ServiceError;
-    use rustnative_core::wire::ComponentNames;
+    use rustnative_core::wire::{ComponentNames, WireKeys};
     use rustnative_core::{
         ClipboardService, Clock, Component, ComponentId, ComponentTree, HostExecutor, HostWake,
         HttpRequest, HttpResponse, HttpService, Scheduler, Services, StorageService, Theme,
@@ -368,13 +368,24 @@ pub mod host {
 
     struct Host {
         tree: ComponentTree,
-        /// What the page calls the components of the last view.
+        /// What the page calls the components of the last view, and its nodes.
         names: ComponentNames,
+        shown: WireKeys,
         executor: HostExecutor,
         options: Value,
         /// Where the component's own editors draw the text being typed: left,
         /// top, width and height, by node key.
         carets: BTreeMap<String, (i32, i32, i32, i32)>,
+    }
+
+    impl Host {
+        /// The view to give the page, whose events are then read by it.
+        fn show(&mut self) -> rustnative_core::Node {
+            let view = self.tree.unresolved_view();
+            self.names = self.tree.component_names(ComponentId::ROOT).after(&self.names);
+            self.shown = WireKeys::named(&view, &self.names);
+            view
+        }
     }
 
     #[derive(Default)]
@@ -445,13 +456,17 @@ pub mod host {
         drop(tree.render());
         let options = json!({ "scope": input.get("scope"), "flow": input.get("flow") });
         HOST.with(|host| {
-            *host.borrow_mut() = Some(Host {
+            let mut started = Host {
                 tree,
                 names: ComponentNames::default(),
+                shown: WireKeys::default(),
                 executor,
                 options,
                 carets: BTreeMap::new(),
-            });
+            };
+            // The page has the first view's markup already.
+            started.show();
+            *host.borrow_mut() = Some(started);
         });
         1
     }
@@ -459,13 +474,13 @@ pub mod host {
     /// Delivers the event in the input.
     pub fn dispatch(length: usize) {
         let input: Value = serde_json::from_slice(&inbox()[..length]).unwrap_or_default();
-        if let Some(event) = crate::client::event_from_json(&input) {
-            HOST.with(|host| {
-                if let Some(host) = host.borrow_mut().as_mut() {
+        HOST.with(|host| {
+            if let Some(host) = host.borrow_mut().as_mut() {
+                if let Some(event) = crate::client::event_from_json(&input, &host.shown) {
                     host.tree.dispatch(event);
                 }
-            });
-        }
+            }
+        });
     }
 
     /// Runs the tasks that are ready; `1` if the view may have changed.
@@ -502,13 +517,12 @@ pub mod host {
         let encoded = HOST.with(|host| {
             let mut host = host.borrow_mut();
             host.as_mut().map(|host| {
-                let view = host.tree.unresolved_view();
-                host.names = host.tree.component_names(ComponentId::ROOT).after(&host.names);
+                let view = host.show();
                 let mut encoded = crate::live::encode(&view, &host.names, &host.options, None);
                 let requests = host.tree.take_input_requests();
                 if !(host.carets.is_empty() && requests.is_empty()) {
-                    let keys = rustnative_core::wire::WireKeys::named(&view, &host.names);
-                    rustnative_core::InputRequest::caret_areas(requests, &keys, &mut host.carets);
+                    let carets = &mut host.carets;
+                    rustnative_core::InputRequest::caret_areas(requests, &host.shown, carets);
                     encoded["carets"] = json!(host.carets.iter().collect::<Vec<_>>());
                 }
                 encoded
