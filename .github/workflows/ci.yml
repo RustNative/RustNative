@@ -363,6 +363,10 @@ jobs:
           source tools/android-env.sh
           cargo clippy -p rustnative-android --no-deps --target aarch64-linux-android -- -D warnings
           cargo clippy -p rustnative-android --no-deps --target aarch64-linux-android --features device-tests -- -D warnings
+          # What `export_main!` writes is linted where it is expanded: in every example that has it.
+          examples=$(grep -rl 'export_main!' examples/*/src | cut -d/ -f2 | sort -u | sed 's/^/-p /')
+          test -n "$examples"
+          cargo clippy $examples --lib --no-deps --target aarch64-linux-android -- -D warnings
           for target in armv7-linux-androideabi x86_64-linux-android i686-linux-android; do
             cargo check -p rustnative-android --target "$target"
           done

@@ -17,7 +17,7 @@ use std::path::Path;
 use rustnative_core::{Component, ComponentContext, Event, Node};
 use rustnative_web::export::{Report, Site};
 use rustnative_web::{Client, Head, Page};
-use rustnative_web_testing::{Response, StaticServer, browser_or_skip};
+use rustnative_web_testing::{Response, StaticServer, WAIT, browser_or_skip};
 
 /// The client module another build has in the tally's place.
 #[rustnative_web::client]
@@ -444,12 +444,11 @@ fn a_page_of_another_export_is_loaded_whole() {
     serve(&server, &first, &one, "default-src 'self'");
     let page = browser.page().unwrap();
     page.goto(&server.url("/")).unwrap();
-    let wait = std::time::Duration::from_secs(10);
     let shows = |title: &str| {
         let shown = format!("document.querySelector('[id$=\"title\"]')?.textContent === '{title}'");
-        page.wait_until(&shown, wait).unwrap();
+        page.wait_until(&shown, WAIT).unwrap();
     };
-    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", wait).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
     // The runtime of the page this document began with.
     page.eval("(globalThis.rn = import(document.querySelector('script[src]').src), null)").unwrap();
     page.eval("rn.then((rn) => rn.go('/about/'))").unwrap();
@@ -459,7 +458,7 @@ fn a_page_of_another_export_is_loaded_whole() {
     shows("Counter");
     serve(&server, &second, &two, "default-src 'self'");
     page.eval("(rn.then((rn) => { rn.go('/about/'); }), null)").unwrap();
-    page.wait_until("typeof globalThis.rn === 'undefined'", wait).unwrap();
+    page.wait_until("typeof globalThis.rn === 'undefined'", WAIT).unwrap();
     shows("About");
     for folder in [first, second] {
         std::fs::remove_dir_all(folder).unwrap();
@@ -526,17 +525,10 @@ fn an_exported_site_works_from_a_static_host() {
     serve(&server, &folder, &report, &policy);
     let page = browser.page().unwrap();
     page.goto(&server.url("/")).unwrap();
-    page.wait_until(
-        "document.documentElement.hasAttribute('data-rn-ready')",
-        std::time::Duration::from_secs(10),
-    )
-    .unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
     page.click("#i0-bump").unwrap();
-    page.wait_until(
-        "document.getElementById('i0-total').textContent === 'Tally: 3'",
-        std::time::Duration::from_secs(10),
-    )
-    .unwrap();
+    page.wait_until("document.getElementById('i0-total').textContent === 'Tally: 3'", WAIT)
+        .unwrap();
     // The stylesheet applied: the row is a flex row.
     assert_eq!(
         page.eval("getComputedStyle(document.getElementById('i0-tally')).display").unwrap(),

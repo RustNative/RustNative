@@ -50,7 +50,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -189,6 +189,13 @@ const MAX_EVENTS: usize = 10_000;
 /// How long a single protocol call waits by default.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a test waits for what a page is about to show
+/// ([`Page::wait_until`]). A wait ends as soon as it is there, so this is
+/// only how late a computer with other work to do may be: pages came after
+/// more than ten seconds where two dozen browsers started at once beside
+/// builds. Not for a wait whose good end is that nothing comes.
+pub const WAIT: Duration = Duration::from_secs(60);
+
 /// How long a browser may run by default before it is killed.
 const HARD_LIMIT: Duration = Duration::from_secs(600);
 
@@ -199,6 +206,38 @@ fn push_bounded(events: &mut VecDeque<Value>, dropped: &mut u64, event: Value, m
         *dropped += 1;
     }
     events.push_back(event);
+}
+
+/// `DevTools` knows no session of the number a command named.
+const SESSION_GONE: i64 = -32001;
+
+/// What a service worker the browser just attached to (`params`) is told: to
+/// find no network if it belongs to an origin in `offline`, and to go on.
+fn to_attached(params: &Value, offline: &BTreeMap<String, String>) -> VecDeque<Order> {
+    let url = params["targetInfo"]["url"].as_str().unwrap_or_default();
+    let mut commands = VecDeque::new();
+    if offline.values().any(|origin| url.starts_with(origin)) {
+        commands.push_back(("Network.enable", json!({})));
+        commands.push_back(("Network.emulateNetworkConditions", network(true)));
+    }
+    commands.push_back(("Runtime.runIfWaitingForDebugger", json!({})));
+    commands
+}
+
+/// A method and its parameters.
+type Order = (&'static str, Value);
+
+/// What a service worker has been told and not answered, with what it is told
+/// after that. One command at a time: of three sent together to a worker that
+/// is starting, Edge 159 answers each and forgets that there is no network.
+struct Told {
+    session: String,
+    then: VecDeque<Order>,
+}
+
+/// A network without limits, or none.
+fn network(offline: bool) -> Value {
+    json!({ "offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 })
 }
 
 /// How the browser is spoken to.
@@ -216,6 +255,12 @@ struct Connection {
     call_timeout: Duration,
     /// Set when the watchdog killed the browser at its hard limit.
     expired: Arc<AtomicBool>,
+    /// The pages whose service workers have no network, by session, and the
+    /// origin of each (`http://host/`).
+    offline: BTreeMap<String, String>,
+    /// The service workers that are being told [`to_attached`], by the number
+    /// of the command that is not answered yet.
+    told: BTreeMap<u64, Told>,
 }
 
 impl Connection {
@@ -232,16 +277,55 @@ impl Connection {
         Ok(())
     }
 
+    /// Sends a service worker the next of what it is told.
+    fn tell(&mut self, mut told: Told) -> Result<()> {
+        let Some((method, params)) = told.then.pop_front() else { return Ok(()) };
+        let Transport::DevTools(socket) = &mut self.transport else { return Ok(()) };
+        self.next += 1;
+        let command = json!({
+            "id": self.next, "sessionId": told.session, "method": method, "params": params,
+        });
+        self.told.insert(self.next, told);
+        socket
+            .send(Message::Text(command.to_string()))
+            .map_err(|error| Error::Socket(error.to_string()))
+    }
+
     fn read(&mut self, deadline: Instant) -> Result<Option<Value>> {
-        let Transport::DevTools(socket) = &mut self.transport else {
-            return Ok(None); // WebDriver raises no events
-        };
         loop {
+            let Transport::DevTools(socket) = &mut self.transport else {
+                return Ok(None); // WebDriver raises no events
+            };
             match socket.read() {
                 Ok(Message::Text(text)) => {
-                    return serde_json::from_str(&text)
-                        .map(Some)
-                        .map_err(|error| Error::Socket(error.to_string()));
+                    let message: Value = serde_json::from_str(&text)
+                        .map_err(|error| Error::Socket(error.to_string()))?;
+                    if let Some(told) = message["id"].as_u64().and_then(|id| self.told.remove(&id))
+                    {
+                        match message.get("error") {
+                            None => self.tell(told)?,
+                            // The worker is gone, and its session with it.
+                            Some(error) if error["code"] == SESSION_GONE => {}
+                            Some(error) => {
+                                return Err(Error::Protocol(format!("a service worker: {error}")));
+                            }
+                        }
+                        continue;
+                    }
+                    if message["method"] == "Target.attachedToTarget"
+                        && message["params"]["targetInfo"]["type"] == "service_worker"
+                    {
+                        let session = message["params"]["sessionId"].as_str().unwrap_or_default();
+                        let then = to_attached(&message["params"], &self.offline);
+                        self.tell(Told { session: session.to_owned(), then })?;
+                        continue;
+                    }
+                    if message["method"] == "Target.detachedFromTarget" {
+                        // What it was told last is not answered any more.
+                        let gone = message["params"]["sessionId"].as_str();
+                        self.told.retain(|_, told| Some(told.session.as_str()) != gone);
+                    }
+                    return Ok(Some(message));
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(error))
@@ -327,6 +411,46 @@ impl Connection {
                 }
             }
         }
+    }
+
+    /// Has every service worker of the pages in `offline` find no network, and
+    /// every other find it again: the browser attaches to each that runs now
+    /// and to each that starts later, before it runs, and [`Self::read`]
+    /// takes it offline. What was emulated ends with the attachment, also for
+    /// a worker that is stopped at that moment.
+    ///
+    /// One that runs now is not held, so its answers are waited for: the page's
+    /// next request could reach it before the commands do.
+    fn attach_to_workers(&mut self) -> Result<()> {
+        let method = "Target.setAutoAttach";
+        let off = json!({ "autoAttach": false, "waitForDebuggerOnStart": false, "flatten": true });
+        self.call(None, method, &off)?;
+        if !self.offline.is_empty() {
+            let on = json!({
+                "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+                "filter": [{ "type": "service_worker" }],
+            });
+            self.call(None, method, &on)?;
+        }
+        let deadline = Instant::now() + self.call_timeout;
+        while !self.told.is_empty() {
+            let what = "a service worker's answer";
+            // Only what is there: after the last answer nothing more may
+            // come, and `read` would wait for it until the deadline.
+            match self.read(Instant::now()) {
+                Ok(Some(message)) => self.push_event(message),
+                Ok(None) if Instant::now() < deadline => {}
+                Ok(None) => {
+                    self.expired(what)?;
+                    return Err(Error::Timeout(what.to_owned()));
+                }
+                Err(error) => {
+                    self.expired(what)?;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn drain(&mut self) {
@@ -546,6 +670,8 @@ impl Browser {
                 dropped: 0,
                 call_timeout: CALL_TIMEOUT,
                 expired,
+                offline: BTreeMap::new(),
+                told: BTreeMap::new(),
             })),
             version: String::new(),
             deadline,
@@ -642,12 +768,7 @@ impl Browser {
             connection.call(Some(&session), domain, &json!({}))?;
         }
         drop(connection);
-        Ok(Page {
-            connection: Arc::clone(&self.connection),
-            session,
-            target: target_id,
-            workers: Mutex::new(HashMap::new()),
-        })
+        Ok(Page { connection: Arc::clone(&self.connection), session, target: target_id })
     }
 }
 
@@ -707,8 +828,6 @@ pub struct Page {
     connection: Arc<Mutex<Connection>>,
     session: String,
     target: String,
-    /// Sessions on service workers, whose network this page emulates.
-    workers: Mutex<HashMap<String, String>>,
 }
 
 impl std::fmt::Debug for Page {
@@ -1121,16 +1240,14 @@ impl Page {
     ///
     /// The browser refused.
     pub fn set_offline(&self, offline: bool) -> Result<()> {
-        self.call(
-            "Network.emulateNetworkConditions",
-            json!({ "offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 }),
-        )?;
+        self.call("Network.emulateNetworkConditions", network(offline))?;
         Ok(())
     }
 
     /// Emulates the network as offline (or not) for this page and for the
     /// service workers of its origin — whose requests a page's own
-    /// emulation does not reach. Going online, the workers go first, so the
+    /// emulation does not reach: those that run now, and any that starts
+    /// before the next call. Going online, the workers go first, so the
     /// page's `online` event finds them able to reach the network.
     ///
     /// The browser's own workers (an extension's, which it starts and stops
@@ -1142,50 +1259,24 @@ impl Page {
     pub fn set_offline_everywhere(&self, offline: bool) -> Result<()> {
         if offline {
             self.set_offline(true)?;
+            let origin = self.eval("location.origin")?;
+            let origin = format!("{}/", origin.as_str().unwrap_or_default());
+            self.set_workers_offline(Some(origin))
+        } else {
+            self.set_workers_offline(None)?;
+            self.set_offline(false)
         }
-        let origin = self.eval("location.origin")?;
-        let scope = format!("{}/", origin.as_str().unwrap_or_default());
+    }
+
+    /// Takes the network from the service workers of `origin`, or gives it
+    /// back to those this page took it from.
+    fn set_workers_offline(&self, origin: Option<String>) -> Result<()> {
         let mut connection = self.connection.lock().unwrap_or_else(PoisonError::into_inner);
-        let targets = connection.call(None, "Target.getTargets", &json!({}))?;
-        let workers: Vec<String> = targets["targetInfos"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|target| target["type"] == "service_worker")
-            .filter(|target| target["url"].as_str().is_some_and(|url| url.starts_with(&scope)))
-            .filter_map(|target| target["targetId"].as_str().map(str::to_owned))
-            .collect();
-        let mut sessions = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
-        for target in workers {
-            // One session per worker: emulation set through a session stays
-            // until that session changes it.
-            let session = if let Some(session) = sessions.get(&target) {
-                session.clone()
-            } else {
-                let attached = connection.call(
-                    None,
-                    "Target.attachToTarget",
-                    &json!({ "targetId": target, "flatten": true }),
-                )?;
-                let Some(session) = attached["sessionId"].as_str().map(str::to_owned) else {
-                    continue;
-                };
-                connection.call(Some(&session), "Network.enable", &json!({}))?;
-                sessions.insert(target, session.clone());
-                session
-            };
-            connection.call(
-                Some(&session),
-                "Network.emulateNetworkConditions",
-                &json!({ "offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 }),
-            )?;
-        }
-        drop(sessions);
-        drop(connection);
-        if !offline {
-            self.set_offline(false)?;
-        }
-        Ok(())
+        match origin {
+            Some(origin) => connection.offline.insert(self.session.clone(), origin),
+            None => connection.offline.remove(&self.session),
+        };
+        connection.attach_to_workers()
     }
 
     /// Slows the CPU by `rate` (4 is the conventional low-end profile) and

@@ -325,7 +325,9 @@ pub fn gradle(toolchain: &AndroidToolchain, project_dir: &Path, tasks: &[&str]) 
         command.env("JAVA_HOME", java);
     }
     println!("gradle: {}", tasks.join(" "));
-    let status = command.status().map_err(io(format!("run {}", gradle.display())))?;
+    // Not `command.status()`: its daemon would hold our output for hours.
+    let status = crate::output::status(&mut command, project_dir)
+        .map_err(io(format!("run {}", gradle.display())))?;
     if status.success() { Ok(()) } else { Err(usage(format!("gradle {} failed", tasks.join(" ")))) }
 }
 

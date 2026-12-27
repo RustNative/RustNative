@@ -43,6 +43,14 @@ fn cargo(arguments: &[&str]) {
     assert!(status.success(), "cargo {arguments:?}");
 }
 
+/// Builds `web-notes` for this computer, once and before any test runs it: on
+/// Windows a program that runs cannot be written again, and the tests run it
+/// side by side.
+fn build_web_notes() {
+    static BUILT: std::sync::Once = std::sync::Once::new();
+    BUILT.call_once(|| cargo(&["build", "-p", "web-notes", "--bins"]));
+}
+
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
@@ -202,7 +210,7 @@ struct Shapes {
 
 impl Shapes {
     fn start() -> Self {
-        cargo(&["build", "-p", "web-notes", "--bins"]);
+        build_web_notes();
         cargo(&[
             "build",
             "-p",
@@ -550,7 +558,7 @@ fn the_ui_is_the_same_in_every_mode() {
 /// previewed by name, promoted, and rolled back without a restart.
 #[test]
 fn a_function_deployment_previews_promotes_and_rolls_back() {
-    cargo(&["build", "-p", "web-notes", "--bin", "web-notes-lambda"]);
+    build_web_notes();
     let function = target().join(format!("debug/web-notes-lambda{}", std::env::consts::EXE_SUFFIX));
     let revision = |port: u16| {
         let process = Process(

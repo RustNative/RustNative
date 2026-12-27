@@ -274,52 +274,43 @@ pub fn java_vm() -> *mut std::ffi::c_void {
 #[macro_export]
 macro_rules! export_main {
     ($main:path) => {
+        $crate::export_main!(@load {}, {
+            fn entry() {
+                $crate::__private::MainResult::report($main());
+            }
+            ::core::option::Option::Some(entry)
+        });
+    };
+    ($main:path, work = $work:path) => {
+        // Every process start registers its background jobs, including one
+        // `JobScheduler` starts with no activity.
+        $crate::export_main!(@load { $work(); }, {
+            fn entry() {
+                $crate::__private::MainResult::report($main());
+            }
+            ::core::option::Option::Some(entry)
+        });
+    };
+    () => {
+        $crate::export_main!(@load {}, { ::core::option::Option::None });
+    };
+    (@load $first:block, $entry:block) => {
         /// The JNI entry Android calls when it loads this library.
+        ///
+        /// # Safety
+        ///
+        /// `vm` is the Java VM that is loading this library.
         #[unsafe(no_mangle)]
-        pub extern "system" fn JNI_OnLoad(
+        pub unsafe extern "system" fn JNI_OnLoad(
             vm: *mut ::std::ffi::c_void,
             _reserved: *mut ::std::ffi::c_void,
         ) -> i32 {
             // A panic answers 0, which fails the load.
             $crate::__private::guard("JNI_OnLoad", || {
-                fn entry() {
-                    $crate::__private::MainResult::report($main());
-                }
+                $first
                 // SAFETY: `vm` is the runtime's own VM pointer, passed to
                 // `JNI_OnLoad` for exactly this.
-                unsafe { $crate::__private::on_load(vm, ::core::option::Option::Some(entry)) }
-            })
-        }
-    };
-    ($main:path, work = $work:path) => {
-        /// The JNI entry Android calls when it loads this library.
-        #[unsafe(no_mangle)]
-        pub extern "system" fn JNI_OnLoad(
-            vm: *mut ::std::ffi::c_void,
-            _reserved: *mut ::std::ffi::c_void,
-        ) -> i32 {
-            $crate::__private::guard("JNI_OnLoad", || {
-                // Every process start registers its background jobs,
-                // including one `JobScheduler` starts with no activity.
-                $work();
-                fn entry() {
-                    $crate::__private::MainResult::report($main());
-                }
-                // SAFETY: as above.
-                unsafe { $crate::__private::on_load(vm, ::core::option::Option::Some(entry)) }
-            })
-        }
-    };
-    () => {
-        /// The JNI entry Android calls when it loads this library.
-        #[unsafe(no_mangle)]
-        pub extern "system" fn JNI_OnLoad(
-            vm: *mut ::std::ffi::c_void,
-            _reserved: *mut ::std::ffi::c_void,
-        ) -> i32 {
-            $crate::__private::guard("JNI_OnLoad", || {
-                // SAFETY: as above.
-                unsafe { $crate::__private::on_load(vm, ::core::option::Option::None) }
+                unsafe { $crate::__private::on_load(vm, $entry) }
             })
         }
     };

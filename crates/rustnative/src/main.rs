@@ -50,6 +50,7 @@ mod lsp_assist;
 mod markup;
 mod markup_edit;
 mod net;
+mod output;
 mod package;
 mod packages;
 mod pgo;

@@ -1,6 +1,7 @@
 //! The browser instrument itself, checked against a real browser (L4.5,
 //! L4.9): it hears a Content Security Policy violation, reports what browser
-//! it drove, and kills a browser that runs past its hard limit.
+//! it drove, kills a browser that runs past its hard limit, and takes the
+//! network from a page's service workers and gives it back.
 
 #![allow(
     clippy::unwrap_used,
@@ -11,8 +12,9 @@
 use std::time::Duration;
 
 use rustnative_web_testing::{
-    Error, Page, Response, StaticServer, browser_or_skip, browser_with_or_skip,
+    Error, Page, Response, StaticServer, WAIT, browser_or_skip, browser_with_or_skip,
 };
+use serde_json::json;
 
 /// The one wall-clock read: the browser runs on the wall clock, which a test
 /// can only wait on, not advance.
@@ -104,4 +106,43 @@ fn a_browser_past_its_hard_limit_is_killed() {
         Err(Error::Timeout(what)) => assert!(what.contains("hard time limit"), "{what}"),
         other => panic!("a killed browser answered: {other:?}"),
     }
+}
+
+// The network was taken from, and given back to, the workers that ran at
+// that moment. One that started later still had it, so what a page showed
+// "offline" came from the server; one that was stopped never got it back,
+// and a page it answered showed its offline page for good.
+#[test]
+fn a_service_worker_stopped_meanwhile_follows_the_network_too() {
+    let test = "a_service_worker_stopped_meanwhile_follows_the_network_too";
+    let Some(browser) = browser_or_skip(test) else { return };
+    let server = StaticServer::start().unwrap();
+    let html = "<!doctype html><title>t</title>\
+                <script>navigator.serviceWorker.register('/sw.js')</script>";
+    server.set("/", Response::ok("text/html", html));
+    server.set("/word", Response::ok("text/plain", "word"));
+    let script = "self.onactivate = (event) => event.waitUntil(self.clients.claim());\n\
+         const word = () => fetch('/word').then(() => new Response('network'), () => new Response('none'));\n\
+         self.onfetch = (event) => { if (event.request.url.endsWith('/asked')) event.respondWith(word()); };";
+    server.set("/sw.js", Response::ok("text/javascript", script));
+    let page = browser.page().unwrap();
+    page.goto(&server.url("/")).unwrap();
+    page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+    page.call("ServiceWorker.enable", json!({})).unwrap();
+    let finds = || page.eval("fetch('/asked').then((answer) => answer.text())").unwrap();
+    let stop = || page.call("ServiceWorker.stopAllWorkers", json!({})).unwrap();
+    assert_eq!(finds(), "network");
+
+    stop();
+    page.set_offline_everywhere(true).unwrap();
+    assert_eq!(finds(), "none", "it started after the network went");
+    stop();
+    assert_eq!(finds(), "none", "it started again");
+    stop();
+    page.set_offline_everywhere(false).unwrap();
+    assert_eq!(finds(), "network", "it was stopped when the network came back");
+    page.set_offline_everywhere(true).unwrap();
+    assert_eq!(finds(), "none", "it ran when the network went");
+    page.set_offline_everywhere(false).unwrap();
+    assert_eq!(finds(), "network", "it ran when the network came back");
 }

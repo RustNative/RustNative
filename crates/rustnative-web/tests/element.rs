@@ -13,10 +13,8 @@
     reason = "tests, with client logic written as an application would"
 )]
 
-use std::time::Duration;
-
 use rustnative_web::element::CustomElement;
-use rustnative_web_testing::{Response, StaticServer, browser_with_or_skip};
+use rustnative_web_testing::{Response, StaticServer, WAIT, browser_with_or_skip};
 
 #[rustnative_web::client]
 pub mod stepper {
@@ -89,20 +87,19 @@ fn a_custom_element_on_a_plain_page() {
 
     let page = browser.page().unwrap();
     page.goto(&server.url("/")).unwrap();
-    let wait = Duration::from_secs(10);
     let value = "document.querySelector('rn-stepper [id$=\"-value\"]')?.textContent";
-    page.wait_until(&format!("{value} === '3'"), wait).unwrap();
+    page.wait_until(&format!("{value} === '3'"), WAIT).unwrap();
     // Announced as what it is: a button named by its label.
     page.find_accessible("button", "Apples").unwrap();
 
     page.click("rn-stepper button").unwrap();
-    page.wait_until(&format!("{value} === '4'"), wait).unwrap();
-    page.wait_until("document.getElementById('heard').textContent === '4'", wait).unwrap();
+    page.wait_until(&format!("{value} === '4'"), WAIT).unwrap();
+    page.wait_until("document.getElementById('heard').textContent === '4'", WAIT).unwrap();
 
     page.eval("document.querySelector('rn-stepper').setAttribute('count', '10')").unwrap();
-    page.wait_until(&format!("{value} === '10'"), wait).unwrap();
+    page.wait_until(&format!("{value} === '10'"), WAIT).unwrap();
     page.eval("document.querySelector('rn-stepper').count = 20").unwrap();
-    page.wait_until(&format!("{value} === '20'"), wait).unwrap();
+    page.wait_until(&format!("{value} === '20'"), WAIT).unwrap();
     assert_eq!(page.eval("document.querySelector('rn-stepper').label").unwrap(), "Apples");
 
     // Taken out of the page it is over, and put back it goes on (L7-F16).
@@ -111,9 +108,9 @@ fn a_custom_element_on_a_plain_page() {
                    return before.ended; })()";
     assert_eq!(page.eval(ended).unwrap(), true);
     page.eval("document.body.append(stepper)").unwrap();
-    page.wait_until(&format!("{value} === '20'"), wait).unwrap();
+    page.wait_until(&format!("{value} === '20'"), WAIT).unwrap();
     page.click("rn-stepper button").unwrap();
-    page.wait_until(&format!("{value} === '21'"), wait).unwrap();
+    page.wait_until(&format!("{value} === '21'"), WAIT).unwrap();
     assert_eq!(page.eval("before.state.count").unwrap(), 20, "the one that is over heard nothing");
 
     // Its rules applied, through the object model the policy allows.

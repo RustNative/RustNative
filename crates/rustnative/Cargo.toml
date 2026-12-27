@@ -55,6 +55,9 @@ toml = "1"
 # metered in fuel, under a memory ceiling. An interpreter: small, pure Rust.
 wasmi = { version = "0.46", default-features = false, features = ["std"] }
 
+[target.'cfg(windows)'.dependencies]
+# One flag of our own output's handles (`src/output.rs`).
+windows-sys = { workspace = true }
 
 [dev-dependencies]
 serde_json = "1"

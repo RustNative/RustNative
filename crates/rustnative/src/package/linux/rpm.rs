@@ -575,25 +575,28 @@ mod tests {
         let run = |args: &[&str]| {
             let output =
                 std::process::Command::new(&tool).args(args).arg(&path).output().expect("rpm runs");
-            let text = String::from_utf8_lossy(&output.stdout).into_owned()
-                + &String::from_utf8_lossy(&output.stderr);
-            assert!(output.status.success(), "rpm {args:?}: {text}");
-            text
+            let answer = String::from_utf8_lossy(&output.stdout).into_owned();
+            // Beside the answer, not in it: where no RPM database was ever
+            // made, as on Debian, it says so and answers all the same.
+            let remarks = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(output.status.success(), "rpm {args:?}: {answer}{remarks}");
+            (answer, remarks)
         };
-        let query = run(&[
+        let (query, remarks) = run(&[
             "-qp",
             "--queryformat",
             "%{NAME} %{VERSION} %{RELEASE} %{ARCH} %{SUMMARY}\n[%{REQUIRENEVRS}\n]",
         ]);
-        assert!(query.starts_with("notes 1.2.3 1 x86_64 Take notes\n"), "{query}");
-        assert!(query.contains("gtk4 >= 4.14") && query.contains("libsoup3"), "{query}");
-        let list = run(&["-qlp"]);
+        assert!(query.starts_with("notes 1.2.3 1 x86_64 Take notes\n"), "{query}{remarks}");
+        assert!(query.contains("gtk4 >= 4.14") && query.contains("libsoup3"), "{query}{remarks}");
+        let (list, remarks) = run(&["-qlp"]);
         assert_eq!(
             list.lines().collect::<Vec<_>>(),
-            ["/usr/bin/notes", "/usr/share/applications/com.example.Notes.desktop"]
+            ["/usr/bin/notes", "/usr/share/applications/com.example.Notes.desktop"],
+            "{remarks}"
         );
-        let check = run(&["--checksig", "--nosignature"]);
-        assert!(check.contains("digests OK"), "{check}");
+        let (check, remarks) = run(&["--checksig", "--nosignature"]);
+        assert!(check.contains("digests OK"), "{check}{remarks}");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "best-effort cleanup: the path may already be gone"
