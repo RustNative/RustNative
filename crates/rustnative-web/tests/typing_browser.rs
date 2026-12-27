@@ -739,13 +739,14 @@ fn a_component_hears_once_that_a_render_took_the_focus() {
 
 /// A page in which a word was given up in each of `editors_with_a_word`, and
 /// the person is in what `then` gives the focus. No time passes unless it is
-/// told to: `after` is what waits for it.
+/// told to: `after` is what waits for it. Not the longest waits: Safari's
+/// driver ends a script by one, set in the page as well.
 fn old_fields(browser: &Browser, editors_with_a_word: &str, then: &str) -> (StaticServer, Page) {
     let (server, page) = editors(browser);
     page.eval(&format!(
         "(async () => {{ \
            globalThis.after = []; const set = setTimeout; \
-           globalThis.setTimeout = (run, wait) => wait < 50 ? set(run, wait) : after.push(run); \
+           globalThis.setTimeout = (run, wait) => wait < 50 || wait > 5000 ? set(run, wait) : after.push(run); \
            globalThis.settled = () => new Promise((done) => {{ for (const run of after.splice(0)) run(); set(done, 20); }}); \
            globalThis.settledSoon = () => new Promise((done) => set(done, 20)); \
            customElements.define('x-two', class extends HTMLElement {{ connectedCallback() {{ \
