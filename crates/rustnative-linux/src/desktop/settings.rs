@@ -210,10 +210,8 @@ mod tests {
     // Review A17
     #[test]
     fn a_portal_that_hangs_holds_the_first_window_for_a_second_at_most() {
-        use crate::desktop::fake_bus::{FakeService, Object};
+        use crate::desktop::fake_bus::{FakeService, Object, hold};
         crate::gtk::testing::on_gtk(|| {
-            let (release, held) = std::sync::mpsc::channel::<()>();
-            let held = std::sync::Mutex::new(held);
             let xml = r#"<node><interface name="org.freedesktop.portal.Settings">
                 <method name="ReadOne"><arg type="s" direction="in"/><arg type="s" direction="in"/>
                   <arg type="v" direction="out"/></method>
@@ -225,8 +223,8 @@ mod tests {
                 vec![Object {
                     path: PATH.into(),
                     xml: xml.into(),
-                    handler: std::sync::Arc::new(move |_, _| {
-                        drop(held.lock().map(|held| held.recv()));
+                    handler: std::sync::Arc::new(|_, _| {
+                        hold();
                         Err("too late".to_owned())
                     }),
                 }],
@@ -236,7 +234,6 @@ mod tests {
             let took = started.elapsed();
             assert!(took < TRAITS_LIMIT * 2, "{took:?}");
             assert!(!portal.calls_to("ReadOne").is_empty(), "it was asked");
-            drop(release);
         });
     }
 

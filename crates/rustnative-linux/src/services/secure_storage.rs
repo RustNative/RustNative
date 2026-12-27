@@ -520,13 +520,11 @@ mod tests {
         };
         // One that is there and never answers.
         let hangs = LinuxSecureStorage { service: "dev.rustnative.HungSecrets", ..absent.clone() };
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let held = std::sync::Mutex::new(held);
-        let hung = secret_service(
+        let mut hung = secret_service(
             hangs.service,
-            std::sync::Arc::new(move |method, _| {
+            std::sync::Arc::new(|method, _| {
                 // Until the test is done with it.
-                drop(held.lock().map(|held| held.recv()));
+                crate::desktop::fake_bus::hold();
                 Ok(match method {
                     "OpenSession" => ("".to_variant(), path_of("/session")).to_variant(),
                     _ => ().to_variant(),
@@ -540,7 +538,7 @@ mod tests {
             assert!(took < Duration::from_secs(5), "{} took {took:?}", store.service);
         }
         // Review A5's shape: the session it opens after all is closed.
-        drop(release);
+        hung.release();
         let until = Instant::now() + Duration::from_secs(5);
         while hung.calls_to("Close").is_empty() {
             assert!(Instant::now() < until, "the late session stays open");
@@ -673,11 +671,9 @@ mod tests {
     #[test]
     fn a_keyring_that_stops_answering_holds_its_caller_for_one_limit() {
         crate::gtk::testing::on_gtk(|| {
-            let (release, held) = std::sync::mpsc::channel::<()>();
-            let held = std::sync::Mutex::new(held);
             let service = secret_service(
                 "dev.rustnative.StopsAnswering",
-                std::sync::Arc::new(move |method, _| match method {
+                std::sync::Arc::new(|method, _| match method {
                     "OpenSession" => Ok(("".to_variant(), path_of("/session")).to_variant()),
                     "ReadAlias" => {
                         // Most of the limit, and then nothing at all.
@@ -685,7 +681,7 @@ mod tests {
                         Ok((path_of("/collection"),).to_variant())
                     }
                     _ => {
-                        drop(held.lock().map(|held| held.recv()));
+                        crate::desktop::fake_bus::hold();
                         Err("too late".to_owned())
                     }
                 }),
@@ -699,7 +695,6 @@ mod tests {
             let took = started.elapsed();
             assert!(took < OPERATION_LIMIT + Duration::from_secs(1), "{took:?}");
             assert!(service.calls_to("Unlock").is_empty(), "no answer is not a lock");
-            drop(release);
         });
     }
 

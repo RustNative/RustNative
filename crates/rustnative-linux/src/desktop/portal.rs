@@ -350,11 +350,7 @@ mod tests {
     fn a_dialog_that_opens_after_its_caller_gave_up_is_closed() {
         on_gtk(|| {
             for gives_up in [true, false] {
-                let (open, opening) = std::sync::mpsc::channel::<()>();
-                let opening = std::sync::Mutex::new(opening);
-                let portal = portal_after(move || {
-                    drop(opening.lock().map(|opening| opening.recv()));
-                });
+                let mut portal = portal_after(crate::desktop::fake_bus::hold);
                 let outcome = Rc::new(RefCell::new(None));
                 let heard = Rc::clone(&outcome);
                 let patience = Duration::from_millis(if gives_up { 60_000 } else { 200 });
@@ -380,7 +376,7 @@ mod tests {
                 }
                 crate::gtk::testing::pump_for(Duration::from_millis(100));
                 assert!(portal.calls_to("Close").is_empty(), "nothing is open yet");
-                drop(open);
+                portal.release();
                 pump_until("the close", Duration::from_secs(5), || {
                     portal.calls_to("Close").iter().any(|call| call.path == ELSEWHERE)
                 });

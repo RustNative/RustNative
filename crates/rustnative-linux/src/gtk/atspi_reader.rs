@@ -390,7 +390,14 @@ pub(crate) fn listen(member: &'static str, during: impl FnOnce()) -> Vec<String>
         })
     };
     let context = glib::MainContext::default();
-    while subscribed.try_recv().is_err() {
+    loop {
+        match subscribed.try_recv() {
+            Ok(()) => break,
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                panic!("the AT-SPI listener ended before it listened")
+            }
+        }
         if !context.iteration(false) {
             std::thread::sleep(Duration::from_millis(1));
         }

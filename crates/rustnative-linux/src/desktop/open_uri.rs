@@ -69,14 +69,12 @@ async fn open_within(url: &str, policy: &UrlPolicy, limit_ms: i32) -> Result<Ope
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::fake_bus::{FakeService, Object};
+    use crate::desktop::fake_bus::{FakeService, Object, hold};
 
     // Review A16
     #[test]
     fn a_portal_that_does_not_answer_is_not_followed_by_a_second_handler() {
         crate::gtk::testing::on_gtk(|| {
-            let (release, held) = std::sync::mpsc::channel::<()>();
-            let held = std::sync::Mutex::new(held);
             let xml = r#"<node><interface name="org.freedesktop.portal.OpenURI">
                 <method name="OpenURI"><arg type="s" direction="in"/><arg type="s" direction="in"/>
                   <arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
@@ -86,8 +84,8 @@ mod tests {
                 vec![Object {
                     path: PATH.into(),
                     xml: xml.into(),
-                    handler: std::sync::Arc::new(move |_, _| {
-                        drop(held.lock().map(|held| held.recv()));
+                    handler: std::sync::Arc::new(|_, _| {
+                        hold();
                         Err("too late".to_owned())
                     }),
                 }],
@@ -98,7 +96,6 @@ mod tests {
                 .expect_err("nobody said that it opened");
             assert!(opened.contains("did not answer"), "{opened}");
             assert_eq!(portal.calls_to("OpenURI").len(), 1);
-            drop(release);
         });
     }
 }

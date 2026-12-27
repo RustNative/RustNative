@@ -12,6 +12,7 @@
     reason = "test support: a fake service that cannot start is a failed test, said as such"
 )]
 
+use std::cell::RefCell;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -44,6 +45,23 @@ pub(crate) struct Object {
     pub(crate) handler: Handler,
 }
 
+thread_local! {
+    /// Of a fake's thread: ends once its [`FakeService`] is released.
+    static HELD: RefCell<Option<mpsc::Receiver<()>>> = const { RefCell::new(None) };
+}
+
+/// Holds a handler's answer back until its fake is released
+/// ([`FakeService::release`]), which the fake's own end does too: a test
+/// that fails meanwhile ends, where one that held the handler itself would
+/// wait for the fake's thread, and that thread for the test.
+pub(crate) fn hold() {
+    HELD.with_borrow(|held| {
+        let held = held.as_ref().expect("a fake's handler, on the fake's thread");
+        // Nothing is ever sent: it ends when the other half is dropped.
+        assert!(held.recv().is_err());
+    });
+}
+
 enum Command {
     Emit { path: String, interface: String, signal: String, parameters: glib::Variant },
     Stop,
@@ -62,6 +80,8 @@ struct Recorded {
 pub(crate) struct FakeService {
     recorded: Recorded,
     commands: mpsc::Sender<Command>,
+    /// What [`hold`] waits for the end of.
+    held: Option<mpsc::Sender<()>>,
     wake: glib::MainContext,
     thread: Option<std::thread::JoinHandle<()>>,
     /// The bus connection of the code under test, kept open as a running
@@ -82,9 +102,11 @@ impl FakeService {
         let recorded = Recorded::default();
         let (commands, receive) = mpsc::channel::<Command>();
         let (ready, started) = mpsc::channel::<glib::MainContext>();
+        let (held, release) = mpsc::channel::<()>();
         let name = name.to_owned();
         let shared = recorded.clone();
         let thread = std::thread::spawn(move || {
+            HELD.set(Some(release));
             let context = glib::MainContext::new();
             context
                 .with_thread_default(|| {
@@ -168,7 +190,7 @@ impl FakeService {
         let wake = started.recv().expect("the fake service starts");
         let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
             .expect("the session bus the fake is on");
-        Self { recorded, commands, wake, thread: Some(thread), _bus: bus }
+        Self { recorded, commands, held: Some(held), wake, thread: Some(thread), _bus: bus }
     }
 
     /// Every call received so far.
@@ -190,6 +212,11 @@ impl FakeService {
     /// The calls of `method` received so far.
     pub(crate) fn calls_to(&self, method: &str) -> Vec<Call> {
         self.calls().into_iter().filter(|call| call.method == method).collect()
+    }
+
+    /// Lets the handlers that [`hold`] go on, now and from now on.
+    pub(crate) fn release(&mut self) {
+        self.held = None;
     }
 
     /// Emits `signal` from `path`.
@@ -220,6 +247,7 @@ impl FakeService {
 
 impl Drop for FakeService {
     fn drop(&mut self) {
+        self.release();
         self.send(Command::Stop);
         if let Some(thread) = self.thread.take() {
             #[expect(

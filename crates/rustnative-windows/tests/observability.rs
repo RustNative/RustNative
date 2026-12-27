@@ -134,7 +134,11 @@ fn child_cannot_report() {
     std::thread::spawn(|| {
         use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapLock};
         // SAFETY: the process's own heap; locked for good, on purpose.
-        assert_ne!(unsafe { HeapLock(GetProcessHeap()) }, 0);
+        if unsafe { HeapLock(GetProcessHeap()) } == 0 {
+            // Ends well, which fails the test. A panic would end this thread
+            // alone, and the process would wait for it below without end.
+            std::process::exit(0);
+        }
         HELD.store(true, Ordering::Release);
         let (_never, nothing) = std::sync::mpsc::channel::<()>();
         let waited = nothing.recv_timeout(std::time::Duration::from_secs(60));
