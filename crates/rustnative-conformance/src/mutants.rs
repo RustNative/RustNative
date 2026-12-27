@@ -12,6 +12,8 @@
 //! host that leaks), and the driver can deliver an input wrongly or not at
 //! all.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -147,6 +149,14 @@ pub enum Mutation {
     /// again from inside itself: a task that wakes itself keeps the click
     /// from ever arriving (L3-F22).
     InputBehindTasks,
+    /// What moves comes to rest halfway, whether it runs there or arrives at
+    /// once.
+    MotionStopsHalfway,
+    /// Less motion asked for while something moves leaves it where it is.
+    ReducedMotionFreezes,
+    /// Less motion asked for while something moves takes it back to where it
+    /// was.
+    ReducedMotionTurnsBack,
     /// One action does nothing (U36: an action no suite witnesses is an
     /// action no suite tests).
     Skip(Action),
@@ -186,7 +196,7 @@ impl MutantHost {
 /// there — so a mutant that fails for another reason is noticed.
 pub type Case = (&'static str, fn(&mut MutantHost), fn() -> MutantHost, &'static str);
 
-/// Every suite of [`crate::suites::all`], with the mutant that breaks it.
+/// Every suite of [`crate::suites::all`], with the mutants that break it.
 pub const ALL: &[Case] = &[
     (
         "typing_renders_only_the_owning_component",
@@ -333,16 +343,46 @@ pub const ALL: &[Case] = &[
         "no animation frame did",
     ),
     (
+        "animation_frames_render_nothing",
+        suites::animation_frames_render_nothing,
+        || MutantHost::new(Mutation::MotionStopsHalfway),
+        "ended where its layout puts it",
+    ),
+    (
         "reduced_motion_arrives_at_once",
         suites::reduced_motion_arrives_at_once,
         || MutantHost::skipping(Action::SetMotion),
         "drew no place between",
     ),
     (
+        "reduced_motion_arrives_at_once",
+        suites::reduced_motion_arrives_at_once,
+        || MutantHost::new(Mutation::MotionStopsHalfway),
+        "ended where its layout puts it",
+    ),
+    (
         "reduced_motion_ends_what_is_moving",
         suites::reduced_motion_ends_what_is_moving,
         || MutantHost::skipping(Action::SetMotion),
-        "the panel is at its end",
+        "the panel moves no more",
+    ),
+    (
+        "reduced_motion_ends_what_is_moving",
+        suites::reduced_motion_ends_what_is_moving,
+        || MutantHost::new(Mutation::MotionStopsHalfway),
+        "ended where its layout puts it",
+    ),
+    (
+        "reduced_motion_ends_what_is_moving",
+        suites::reduced_motion_ends_what_is_moving,
+        || MutantHost::new(Mutation::ReducedMotionFreezes),
+        "ended where its layout puts it",
+    ),
+    (
+        "reduced_motion_ends_what_is_moving",
+        suites::reduced_motion_ends_what_is_moving,
+        || MutantHost::new(Mutation::ReducedMotionTurnsBack),
+        "the panel moved",
     ),
 ];
 
@@ -416,6 +456,10 @@ struct MutantDriver {
     inner: HeadlessDriver,
     faults: Faults,
     mutation: Mutation,
+    /// Where each node that moves was first drawn, and was last.
+    drawn: RefCell<HashMap<String, (i32, i32)>>,
+    /// Less motion was asked for once something moved.
+    reduced: bool,
 }
 
 impl MutantDriver {
@@ -431,6 +475,12 @@ impl MutantDriver {
     fn leak(&mut self) {
         self.faults.update(|faults| faults.1 += 1);
         self.inner.0.settle();
+    }
+
+    /// Whether the node says that a change of its place is animated.
+    fn moves(&self, key: &str) -> bool {
+        let tree = self.inner.0.realized().snapshot();
+        tree.get(self.inner.id(key)).is_some_and(|node| !node.transitions.is_empty())
     }
 
     fn parent(&self, key: &str) -> NodeId {
@@ -643,11 +693,29 @@ impl Driver for MutantDriver {
         if self.skips(Action::SetMotion) {
             return Ok(());
         }
+        // Where what moves is drawn as the setting changes.
+        let moving: Vec<String> = self.drawn.borrow().keys().cloned().collect();
+        for key in &moving {
+            self.top(key)?;
+        }
+        self.reduced = motion == MotionPreference::Reduced && !moving.is_empty();
         self.inner.set_motion(motion)
     }
 
     fn top(&self, key: &str) -> Result<i32, Unsupported> {
-        self.inner.top(key)
+        let top = self.inner.top(key)?;
+        if !self.moves(key) {
+            return Ok(top);
+        }
+        let mut drawn = self.drawn.borrow_mut();
+        let (first, last) = drawn.entry(key.to_owned()).or_insert((top, top));
+        *last = match self.mutation {
+            Mutation::MotionStopsHalfway => *first + (top - *first) / 2,
+            Mutation::ReducedMotionFreezes if self.reduced => *last,
+            Mutation::ReducedMotionTurnsBack if self.reduced => *first,
+            _ => top,
+        };
+        Ok(*last)
     }
 
     fn accessibility_action(
@@ -695,8 +763,13 @@ impl ConformanceHost for MutantHost {
         } else {
             HeadlessApp::launch(window, root)
         };
-        let mut driver =
-            MutantDriver { inner: HeadlessDriver(app), faults, mutation: self.mutation };
+        let mut driver = MutantDriver {
+            inner: HeadlessDriver(app),
+            faults,
+            mutation: self.mutation,
+            drawn: RefCell::default(),
+            reduced: false,
+        };
         if self.mutation != Mutation::NeverRuns {
             script(&mut driver);
         }

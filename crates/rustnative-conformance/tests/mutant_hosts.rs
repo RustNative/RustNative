@@ -28,8 +28,9 @@ fn the_mutants_without_a_fault_pass_every_suite() {
 
 #[test]
 fn every_suite_has_a_mutant() {
-    let names: Vec<&str> = ALL.iter().map(|(name, _, _, _)| *name).collect();
-    assert_eq!(names, suites::NAMES, "one mutant per suite of `suites::all`, in order");
+    let mut names: Vec<&str> = ALL.iter().map(|(name, _, _, _)| *name).collect();
+    names.dedup();
+    assert_eq!(names, suites::NAMES, "a mutant or more per suite of `suites::all`, in order");
 }
 
 /// The message a panic carried.

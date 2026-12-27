@@ -678,7 +678,9 @@ pub fn a_task_that_wakes_itself_leaves_input_and_paint(host: &mut impl Conforman
 /// land well inside it on a loaded machine.
 const MOTION: Duration = Duration::from_millis(1_000);
 
-/// A panel that moves down, over [`MOTION`], when the space above it grows.
+/// A panel that moves down, over [`MOTION`], when the space above it grows,
+/// and under it a mark that nothing animates: where the mark goes, the panel
+/// is to end.
 struct Mover {
     probe: Probe,
     lowered: bool,
@@ -710,6 +712,7 @@ impl Component for Mover {
                         AnimatedProperty::Position,
                         Transition::new(MOTION).easing(Easing::Linear),
                     ),
+                Node::column_with_layout("mark", [], fixed(8), ColumnStyle::new()),
             ],
         )
     }
@@ -724,9 +727,21 @@ impl Component for Mover {
     }
 }
 
+/// The panel moved as far as the mark, which no animation holds back: it is at
+/// its end, not somewhere on the way. (A host may round the two apart.)
+fn assert_ended(host: &str, panel: (i32, i32), mark: (i32, i32)) {
+    let (moved, end) = (panel.1 - panel.0, mark.1 - mark.0);
+    assert!(end > 0, "{host}: what is under the panel went down with it: {mark:?}");
+    assert!(
+        (moved - end).abs() <= 1,
+        "{host}: the panel ended where its layout puts it, {end} lower, not {moved}"
+    );
+}
+
 /// Clicks `move` under `motion`, and reads where the panel is drawn before
-/// the click and then every ten milliseconds for `watched`; `check` takes
-/// those places and how many times the panel's component rendered meanwhile.
+/// the click and then every ten milliseconds for `watched`; it is at its end
+/// by then. `check` takes those places and how many times the panel's
+/// component rendered meanwhile.
 fn watch_the_panel(
     host: &mut impl ConformanceHost,
     suite: &'static str,
@@ -742,12 +757,15 @@ fn watch_the_panel(
         driver.set_motion(motion)?;
         let before = probe.renders("mover");
         let mut tops = vec![driver.top("panel")?];
+        let mark = driver.top("mark")?;
         driver.click("move");
         for _ in 0..watched.as_millis() / step.as_millis() {
             driver.advance(step);
             tops.push(driver.top("panel")?);
         }
+        let (first, last) = (tops[0], tops[tops.len() - 1]);
         check(&tops, probe.renders("mover") - before);
+        assert_ended(name, (first, last), (mark, driver.top("mark")?));
         Ok(())
     };
     run(host, window(), move || Mover::new(root.clone()), &mut |driver| outcome = watch(driver));
@@ -775,7 +793,6 @@ pub fn animation_frames_render_nothing(host: &mut impl ConformanceHost) {
             "{name}: the click rendered, and no animation frame did: {renders} renders"
         );
         let (first, last) = (tops[0], tops[tops.len() - 1]);
-        assert!(first < last, "{name}: the panel ended lower: {tops:?}");
         assert!(
             tops.iter().any(|top| first < *top && *top < last),
             "{name}: the panel was drawn between where it was and where it went: {tops:?}"
@@ -796,7 +813,6 @@ pub fn reduced_motion_arrives_at_once(host: &mut impl ConformanceHost) {
     let motion = (MotionPreference::Reduced, MOTION / 2);
     watch_the_panel(host, "reduced_motion_arrives_at_once", motion, |tops, _| {
         let (first, last) = (tops[0], tops[tops.len() - 1]);
-        assert!(first < last, "{name}: the panel ended lower: {tops:?}");
         assert!(
             tops.iter().all(|top| *top == first || *top == last),
             "{name}: reduced motion drew no place between the two: {tops:?}"
@@ -817,7 +833,7 @@ pub fn reduced_motion_ends_what_is_moving(host: &mut impl ConformanceHost) {
     let mut outcome = Ok(());
     let watch = |driver: &mut dyn Driver| -> Result<(), Unsupported> {
         driver.set_motion(MotionPreference::Full)?;
-        let first = driver.top("panel")?;
+        let (first, mark) = (driver.top("panel")?, driver.top("mark")?);
         driver.click("move");
         driver.advance(MOTION / 8);
         driver.set_motion(MotionPreference::Reduced)?;
@@ -828,8 +844,9 @@ pub fn reduced_motion_ends_what_is_moving(host: &mut impl ConformanceHost) {
         // Well before the motion would have ended by running.
         for _ in 0..10 {
             driver.advance(MOTION / 50);
-            assert_eq!(driver.top("panel")?, ended, "{name}: the panel is at its end");
+            assert_eq!(driver.top("panel")?, ended, "{name}: the panel moves no more");
         }
+        assert_ended(name, (first, ended), (mark, driver.top("mark")?));
         Ok(())
     };
     let root = Probe::default();

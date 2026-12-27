@@ -18,8 +18,8 @@
 //!   actions — one per input category the driver ([`host::Driver`]) offers
 //!   (L4-F8); a backend that cannot deliver one declares it in [`gaps`],
 //!   mirrored by `docs/conformance/divergences.md`;
-//! - **mutant hosts** ([`mutants`]) — one faulty host per suite, each of
-//!   which its suite must fail, and one per driver action that does
+//! - **mutant hosts** ([`mutants`]) — a faulty host per suite, or several,
+//!   each of which its suite must fail, and one per driver action that does
 //!   nothing, which some suite must notice (`tests/mutant_hosts.rs`);
 //! - **layout conformance** (`tests/layout_conformance.rs`);
 //! - **random walks** ([`walk`]) — random trees one after another, for a
