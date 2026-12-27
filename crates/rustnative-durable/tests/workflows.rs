@@ -44,7 +44,7 @@ impl Workflow for Ship {
             })
             .await?;
         let refunded = Arc::clone(&self.0.refunded);
-        context.compensate("refund", move || async move {
+        context.compensate("refund", move |_| async move {
             refunded.fetch_add(1, Ordering::SeqCst);
             Ok(())
         });
@@ -194,7 +194,7 @@ impl Workflow for Saga {
     async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
         context.step("charge", |_| async { Ok(()) }).await?;
         let refunded = Arc::clone(&self.0.refunded);
-        context.compensate("refund", move || async move {
+        context.compensate("refund", move |_| async move {
             if refunded.fetch_add(1, Ordering::SeqCst) == 0 {
                 Err("the bank is down".to_owned())
             } else {
@@ -573,7 +573,7 @@ impl Workflow for HopelessSaga {
     async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
         context.step("charge", |_| async { Ok(()) }).await?;
         let attempts = Arc::clone(&self.0);
-        context.compensate("refund", move || async move {
+        context.compensate("refund", move |_| async move {
             attempts.fetch_add(1, Ordering::SeqCst);
             Err("the bank is gone".to_owned())
         });
@@ -628,7 +628,7 @@ impl Workflow for SlowShip {
             })
             .await?;
         let refunded = Arc::clone(&self.0.refunded);
-        context.compensate("refund", move || async move {
+        context.compensate("refund", move |_| async move {
             refunded.fetch_add(1, Ordering::SeqCst);
             Ok(())
         });
@@ -762,4 +762,150 @@ fn the_wait_for_the_writer_does_not_come_off_an_executions_lease() {
     drop(held);
     running.join().unwrap();
     assert_eq!(engine.status("late").unwrap(), Some(Status::Completed("1110000".into())));
+}
+
+/// Charges, fails to ship, and refunds slowly the first time: the refund
+/// says that it began, and ends when the test lets it.
+#[derive(Clone, Default)]
+struct SlowRefund {
+    keys: Arc<Mutex<Vec<String>>>,
+    began: Arc<tokio::sync::Notify>,
+    end: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl Workflow for SlowRefund {
+    const KIND: &'static str = "slow-refund";
+    type Input = ();
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
+        let charged = Arc::clone(&self.keys);
+        context
+            .step("charge", |key| async move {
+                charged.lock().unwrap().push(key);
+                Ok(())
+            })
+            .await?;
+        let this = self.clone();
+        context.compensate("refund", move |key| async move {
+            let first = {
+                let mut keys = this.keys.lock().unwrap();
+                keys.push(key);
+                keys.len() == 2
+            };
+            if first {
+                this.began.notify_one();
+                this.end.notified().await;
+            }
+            Ok(())
+        });
+        context.step("ship", |_| async { Err::<(), _>("the courier refused".to_owned()) }).await
+    }
+}
+
+/// An engine on `db` whose clock the test moves, and an execution of
+/// [`SlowRefund`] whose runner is inside the refund.
+async fn refunding(
+    name: &str,
+) -> (SlowRefund, Db, Arc<AtomicU64>, LocalEngine, tokio::task::JoinHandle<()>) {
+    let saga = SlowRefund::default();
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory(name, 4).unwrap();
+    let engine = LocalEngine::new(db.clone())
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(saga.clone());
+    engine.start::<SlowRefund>("o", &()).unwrap();
+    let slow = engine.clone();
+    let first = tokio::spawn(async move { slow.run_until_idle().await });
+    saga.began.notified().await;
+    (saga, db, clock, engine, first)
+}
+
+/// A quarter of the lease goes by, on the engine's clock and on the paused
+/// runtime's: whoever holds the lease has renewed it when this returns.
+async fn quarter_of_the_lease(clock: &AtomicU64) {
+    clock.fetch_add(15_000, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(15_001)).await;
+}
+
+// L9-F51: the lease was renewed only while the workflow's own code ran, so
+// an undo longer than the rest of it was run by a second runner too: a
+// refund made twice.
+#[tokio::test(start_paused = true)]
+async fn an_undo_longer_than_the_lease_runs_once() {
+    let (saga, _db, clock, engine, first) = refunding("workflow-slow-undo").await;
+    for _ in 0..8 {
+        quarter_of_the_lease(&clock).await;
+        engine.run_until_idle().await;
+    }
+    assert_eq!(saga.keys.lock().unwrap().len(), 2, "one charge, one refund");
+    assert!(matches!(engine.status("o").unwrap(), Some(Status::Compensating(_))));
+    saga.end.notify_one();
+    first.await.unwrap();
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("o").unwrap(), Some(Status::Failed("the courier refused".into())));
+    assert_eq!(saga.keys.lock().unwrap().len(), 2);
+}
+
+// L9-F51: a runner whose lease is gone stops its undo and records nothing;
+// whoever undoes it after that uses the same idempotency key, which is no
+// step's.
+#[tokio::test(start_paused = true)]
+async fn an_undo_whose_lease_is_lost_stops_and_repeats_its_key() {
+    let (saga, db, clock, engine, first) = refunding("workflow-lost-undo").await;
+    // As a runner that claimed it after this one's lease had run out.
+    let taken = "UPDATE _workflows SET lease = 'another', lease_until = ?1";
+    let until = i64::try_from(clock.load(Ordering::SeqCst) + 60_000).unwrap();
+    db.writer().unwrap().execute(taken, [until]).unwrap();
+    // It ends although nothing lets the refund end.
+    let ended = tokio::time::timeout(Duration::from_secs(600), first).await;
+    ended.expect("it goes on without its lease").unwrap();
+    let undone = "SELECT COUNT(*) FROM _workflow_steps WHERE name = 'compensate:refund'";
+    let undone: i64 = db.get().unwrap().query_row(undone, [], |row| row.get(0)).unwrap();
+    assert_eq!(undone, 0, "the loser recorded nothing");
+    assert!(matches!(engine.status("o").unwrap(), Some(Status::Compensating(_))));
+    clock.fetch_add(61_000, Ordering::SeqCst);
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("o").unwrap(), Some(Status::Failed("the courier refused".into())));
+    let keys = saga.keys.lock().unwrap().clone();
+    assert_eq!(keys.len(), 3, "a charge, the refund that was stopped, and the one after it");
+    assert_eq!(keys[1], keys[2], "the refund repeats its key");
+    assert_ne!(keys[0], keys[1], "and it is not the charge's");
+}
+
+/// Its undo panics before there is anything to wait for.
+struct UndoPanics;
+
+#[async_trait::async_trait]
+impl Workflow for UndoPanics {
+    const KIND: &'static str = "undo-panics";
+    type Input = ();
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
+        #[expect(clippy::panic, reason = "what the test is about")]
+        fn refund(_: &str) -> std::future::Ready<Result<(), String>> {
+            panic!("no such account")
+        }
+        context.compensate("refund", |key| refund(&key));
+        context.step("ship", |_| async { Err::<(), _>("the courier refused".to_owned()) }).await
+    }
+}
+
+// L9-F51, one step beside: such a panic left `run_until_idle`, with the
+// execution leased, and took the executions behind it along.
+#[tokio::test]
+async fn an_undo_that_panics_before_it_returns_a_future_is_retried() {
+    let db = Db::memory("workflow-undo-panics", 2).unwrap();
+    let engine =
+        LocalEngine::new(db).unwrap().register(UndoPanics).register(Ship(Counters::default()));
+    engine.start::<UndoPanics>("a", &()).unwrap();
+    engine.start::<Ship>("b", &()).unwrap();
+    engine.run_until_idle().await;
+    assert!(
+        matches!(engine.status("a").unwrap(), Some(Status::Compensating(why)) if why.contains("panicked"))
+    );
+    assert_eq!(engine.status("b").unwrap(), Some(Status::Completed("\"shipped\"".into())));
 }

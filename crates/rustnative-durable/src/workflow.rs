@@ -16,15 +16,17 @@
 //!   person's approval or a webhook.
 //! - [`WorkflowContext::compensate`] registers how to undo a step. If the
 //!   workflow fails, completed steps are undone newest first, and a
-//!   compensation that fails is retried until it succeeds.
+//!   compensation that fails is retried until it succeeds, with the same
+//!   idempotency key.
 //! - [`WorkflowContext::version`] lets an in-flight execution keep the
 //!   behaviour it started with when the code changes.
 //!
 //! **One runner at a time.** A runner claims an execution with a lease
-//! before replaying it, and renews the lease while it runs. Every journal
-//! write and status change is conditional on still holding that lease, so
-//! two runners (two server instances, or a timer beside a "run now" call)
-//! never both run a step, and a runner that lost its lease stops with
+//! before replaying it, and renews the lease while it runs and while it is
+//! undone. Every journal write and status change is conditional on still
+//! holding that lease, so two runners (two server instances, or a timer
+//! beside a "run now" call) never both run a step or an undo, and a runner
+//! that lost its lease stops with
 //! [`WorkflowError::Interrupted`] instead of failing the execution. A
 //! runner that died leaves a lease that expires, and the next runner
 //! carries on from the journal.
@@ -134,7 +136,7 @@ pub trait Workflow: Send + Sync + 'static {
 }
 
 type Compensation =
-    Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send>;
+    Box<dyn FnOnce(String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send>;
 
 /// Everything a workflow may touch.
 pub struct WorkflowContext {
@@ -315,7 +317,10 @@ impl WorkflowContext {
         if entry.is_some() {
             return Ok(());
         }
-        let undone = catch_async(undo()).await;
+        // The same key on every attempt, and no step's: theirs end in a number.
+        let key = format!("{}:{position}:undo", self.id);
+        // Called inside: it may panic before it returns its future.
+        let undone = catch_async(async move { undo(key).await }).await;
         let failure = match undone {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some(error),
@@ -328,13 +333,16 @@ impl WorkflowContext {
     }
 
     /// Registers how to undo the step just completed. If the workflow fails,
-    /// compensations run newest first, each until it succeeds once.
+    /// compensations run newest first, each until it succeeds once. `undo`
+    /// gets an idempotency key as [`Self::step`]'s work does: one that
+    /// failed, or whose runner stopped before the record, runs again with
+    /// the same key.
     pub fn compensate<F, Fut>(&mut self, name: &str, undo: F)
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: FnOnce(String) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), String>> + Send + 'static,
     {
-        self.compensations.push((name.to_owned(), Box::new(move || Box::pin(undo()))));
+        self.compensations.push((name.to_owned(), Box::new(move |key| Box::pin(undo(key)))));
     }
 
     /// The time in milliseconds, recorded so it is the same on every replay.
@@ -622,10 +630,10 @@ impl LocalEngine {
     }
 
     /// How long a runner holds an execution it claimed (default a minute,
-    /// renewed every quarter of it while it runs; at least a second). A
-    /// runner that dies holds it that long, so a process restarted after a
-    /// crash resumes its executions once their leases expire. A runner
-    /// that cannot renew in time stops the run (see
+    /// renewed every quarter of it while it runs or is undone; at least a
+    /// second). A runner that dies holds it that long, so a process
+    /// restarted after a crash resumes its executions once their leases
+    /// expire. A runner that cannot renew in time stops the run (see
     /// [`rustnative_server::jobs::heartbeat`]); a write transaction held
     /// elsewhere for longer than the lease causes that, and is an error.
     #[must_use]
@@ -775,7 +783,17 @@ impl LocalEngine {
             })
             .map_err(DbError::from)
         };
-        let run = catch_async(workflow(context, input));
+        // The undo too: it calls out as the steps do, and may take as long.
+        let run = async {
+            match catch_async(workflow(context, input)).await {
+                Ok((mut context, Err(WorkflowError::Failed(error)))) => {
+                    self.compensate(&mut context, &error, attempt).await.map(|()| None)
+                }
+                Ok((_, result)) => Ok(Some(result)),
+                // It panicked: stopped without an outcome.
+                Err(_) => Ok(Some(Err(WorkflowError::Interrupted("it panicked".into())))),
+            }
+        };
         let ended = heartbeat(run, self.lease, renew).await;
         let retry = as_i64(self.now().saturating_add(ms(Jobs::backoff(attempt))));
         // The lease could not be renewed in time: the run was stopped, and
@@ -788,8 +806,10 @@ impl LocalEngine {
             self.settle(RETRY, rusqlite::params![id, lease, retry])?;
             return Ok(());
         };
-        match ended {
-            Ok((_, Ok(output))) => {
+        match ended? {
+            // Undone, and its status written.
+            None => {}
+            Some(Ok(output)) => {
                 // When it ended, not when it was claimed: its journal is
                 // kept from here.
                 let now = as_i64(self.now());
@@ -798,19 +818,16 @@ impl LocalEngine {
                     self.settle(PARK, rusqlite::params![id, lease, why])?;
                 }
             }
-            Ok((_, Err(WorkflowError::Suspended))) => {
+            Some(Err(WorkflowError::Suspended)) => {
                 self.settle(RELEASE, rusqlite::params![id, lease])?;
             }
-            Ok((_, Err(error @ WorkflowError::Divergence { .. }))) => {
+            Some(Err(error @ WorkflowError::Divergence { .. })) => {
                 self.settle(PARK, rusqlite::params![id, lease, error.to_string()])?;
             }
-            Ok((mut context, Err(WorkflowError::Failed(error)))) => {
-                self.compensate(&mut context, &error, attempt).await?;
-            }
-            // Interrupted, or it panicked. The attempt stays counted: an
-            // execution that keeps stopping its runner is parked at the
-            // limit instead of looping.
-            Ok((_, Err(WorkflowError::Interrupted(_)))) | Err(_) => {
+            // Interrupted, or it panicked (a failure was undone above). The
+            // attempt stays counted: an execution that keeps stopping its
+            // runner is parked at the limit instead of looping.
+            Some(Err(WorkflowError::Interrupted(_) | WorkflowError::Failed(_))) => {
                 self.settle(RETRY, rusqlite::params![id, lease, retry])?;
             }
         }
@@ -820,7 +837,8 @@ impl LocalEngine {
     /// Undoes a failed execution's completed steps, newest first. A
     /// compensation that fails leaves the execution compensating, retried
     /// with backoff; the failure itself is recorded, so the retry replays
-    /// to the same point.
+    /// to the same point. Runs while the lease is renewed, as the workflow
+    /// did (`L9-F51`).
     async fn compensate(
         &self,
         context: &mut WorkflowContext,

@@ -20,7 +20,7 @@ impl Workflow for Fulfil {
         context.sleep(Duration::from_secs(86_400)).await?;            // a durable timer
         let approved: bool = context.signal("approve").await?;       // a person decides
         context.step("ship", |key| book_courier(&order, key)).await?; // with an idempotency key
-        context.compensate("refund", || refund(&order));              // undone if a later step fails
+        context.compensate("refund", move |key| refund(order, key));  // undone if a later step fails
         Ok("shipped".into())
     }
 }
@@ -43,6 +43,9 @@ engine.signal("order-42", "approve", &true)?;
   - `step` covers effects outside the database. It gives the work an
     idempotency key (`execution:position`) to pass to the system it calls,
     so a retry after a crash repeats the same key.
+  - A compensation gets such a key too (`execution:position:undo`), the
+    same on every attempt and never a step's: pass it on, so that a refund
+    whose runner died before the record is not made twice.
 - **Timers and signals.**
   - `sleep` records its wake time, so after a restart the workflow waits
     only for the time that is left.
@@ -55,7 +58,9 @@ engine.signal("order-42", "approve", &true)?;
   takes the same branch every time.
 - **Compensation.** If the workflow fails, each `compensate` registered
   for a completed step runs, newest first. A compensation that succeeds is
-  journaled. One that fails leaves the execution `Status::Compensating`,
+  journaled. The runner renews its lease while they run, so a slow one is
+  not run by a second runner; if the lease is lost anyway, it is stopped at
+  its next await. One that fails leaves the execution `Status::Compensating`,
   and it is retried with backoff (2, 4, 8 … seconds, at most an hour);
   once it succeeds the execution is `Failed`. A compensation that fails on
   five attempts parks the execution (`Status::Parked`, with its error);
@@ -107,6 +112,10 @@ such execution"); `Status` gained
 `Compensating` and `Parked`; `WorkflowError` gained `Interrupted`, and a
 `DbError` converts to it rather than to `Failed`; a divergence is parked
 rather than failed and compensated.
+
+Migrating code (breaking, 2026-12): `WorkflowContext::compensate` takes a
+closure that gets an idempotency key: `|| refund()` is now `|key| refund(key)`,
+or `|_| refund()` where a refund made twice does no harm.
 
 ### Determinism
 

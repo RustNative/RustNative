@@ -55,7 +55,7 @@ impl Workflow for Approval {
                 Ok(key)
             })
             .await?;
-        context.compensate("refund", || async {
+        context.compensate("refund", |_| async {
             REFUNDED.fetch_add(1, Ordering::SeqCst);
             Ok(())
         });
