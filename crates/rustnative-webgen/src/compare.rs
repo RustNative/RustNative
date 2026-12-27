@@ -154,7 +154,7 @@ pub fn unnamed(outside: &str) -> bool {
 impl Cx<'_> {
     /// Refuses a comparison for equality of values of `ty` that the runtime
     /// does not compare as Rust does.
-    pub fn compared(&mut self, span: Span, written: &Written, ty: &Ty) -> R<()> {
+    pub(crate) fn compared(&mut self, span: Span, written: &Written, ty: &Ty) -> R<()> {
         let Some(outside) = self.module.outsider(ty) else { return Ok(()) };
         let why = format!("{EQ_REFUSAL}{}", written.instead(&outside, ty));
         self.fail(span, &format!("`{}`", written.text), &why)
@@ -162,7 +162,7 @@ impl Cx<'_> {
 
     /// Refuses `what` (`<`, `.sort()`, …), which orders values of `ty`, if
     /// the runtime does not order them as Rust does.
-    pub fn ordered(&mut self, span: Span, what: &str, ty: &Ty) -> R<()> {
+    pub(crate) fn ordered(&mut self, span: Span, what: &str, ty: &Ty) -> R<()> {
         if orderable(ty) {
             return Ok(());
         }
@@ -170,7 +170,7 @@ impl Cx<'_> {
     }
 
     /// Refuses `what`, which orders values of `ty`.
-    pub fn unordered<T>(&mut self, span: Span, what: &str, ty: &Ty) -> R<T> {
+    pub(crate) fn unordered<T>(&mut self, span: Span, what: &str, ty: &Ty) -> R<T> {
         let (of, instead) = match ty {
             Ty::Opaque(outside) if unnamed(outside) => (
                 "a value whose type is not written in this module".to_owned(),

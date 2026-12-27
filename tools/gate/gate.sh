@@ -9,10 +9,10 @@
 #
 #   lint    (or `quick`) fmt, clippy (and release clippy for the crates with
 #           debug-only code), the ratchets and quarantine, the documents'
-#           claims, the public-API ratchets' self-test, the scripts' modes,
-#           the functions that hold a thread to write to the database,
-#           the crates' publish order and package lists, pinned actions,
-#           and the claimed-targets list — what CI's `lint` job runs
+#           claims, the public-API ratchets' self-test, typed errors, the
+#           scripts' modes, the functions that hold a thread to write to the
+#           database, the crates' publish order and package lists, pinned
+#           actions, and the claimed-targets list — what CI's `lint` job runs
 #   notest  lint, then rustdoc, the MSRV build, and cargo-deny
 #   full    notest plus the workspace tests; on Linux the GTK backend's
 #           tests run under `tools/linux-session.sh`, once per display
@@ -202,6 +202,11 @@ sealing() {
     "$PYTHON" -I tools/ratchets/sealing.py --self-test
 }
 
+# No public signature of a published crate has text as its error (ERR-1).
+typed_errors() {
+    "$PYTHON" -I tools/ratchets/string_errors.py --self-test && "$PYTHON" -I tools/ratchets/string_errors.py
+}
+
 # Every shell script, and every script a workflow runs directly, keeps
 # its executable bit (U26 re-review 1, item 2).
 modes() {
@@ -309,6 +314,7 @@ step ratchets ratchets
 step quarantine quarantine
 step claims claims
 step sealing sealing
+step typed-errors typed_errors
 step modes modes
 step property property
 step writers writers

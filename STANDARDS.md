@@ -839,14 +839,15 @@ grant, treat the request as unauthenticated.
 **ERR-1 — Errors are typed.** Public fallible functions return a crate error
 type: an enum, `#[non_exhaustive]`, implementing `std::error::Error` and
 `Display`, with `source()` chaining. `Result<_, String>` and
-`Box<dyn Error>` are not used in public APIs. There are 134
-`Result<_, String>` signatures outside tests, concentrated in
-`rustnative-style`, `rustnative-web/src/capability.rs`,
-`rustnative-server/src/deploy.rs`, and `rustnative-sync`.
+`Box<dyn Error>` are not used in public APIs. Where the application's own
+code fails (a job, a workflow's step, a document it reads), the error is a
+`rustnative_core::AppError`, which keeps it. A cause whose text can quote a
+person's data or a secret (JSON that does not decode, a header's value) is
+not kept.
 - *Why:* callers must be able to match on failures. A string can only be
   displayed.
-- *Enforcement:* E3, a scan that fails on new `Result<…, String>` in public
-  signatures, with a burn-down list for the existing ones **[Owed]**.
+- *Enforcement:* E3, `tools/ratchets/string_errors.py` in `gate.sh lint`,
+  with a limit of 0. `sealing.py` holds the public-API snapshots to the same.
 
 **ERR-2 — Messages say what, where, and what to do.** An error message
 names the operation, the input or resource, and the remedy, without
@@ -2802,7 +2803,7 @@ ordered by how much protection each buys per unit of work.
 | 15 | `cargo machete`, `--locked`, an `unmaintained` policy, denied unlisted duplicates, an update bot | SUP-1, SUP-3, SUP-4, SUP-9, SUP-10 | E3 |
 | 16 | Environment-variable registry and its generated reference (F-39) | DX-4 | E4 |
 | 17 | Extended lints and scans on the Windows, Android, and wasm targets | CI-9 | E3 |
-| 18 | Typed-error burn-down for the 134 `Result<_, String>` signatures | ERR-1 | E3 |
+| 18 | Done: typed errors in every public signature (`tools/ratchets/string_errors.py`) | ERR-1 | E3 |
 | 19 | Coverage on changed lines, with floors for compilers | TST-11 | E3 |
 | 20 | Flake detection and quarantine; sleep and silent-skip scans | TST-7…9 | E3 |
 | 21 | `cargo hack --each-feature`; persisted-format fixtures | DX-5, CMP-6, DAT-2 | E3 |

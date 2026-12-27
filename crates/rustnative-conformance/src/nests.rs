@@ -3,8 +3,8 @@
 //! each reads and however far into its content each is scrolled.
 
 use rustnative_core::{
-    Axis, ColumnStyle, Component, EdgeInsets, Event, ItemExtent, LayoutDirection, LayoutStyle,
-    Node, Overflow, Rect, RowStyle, SizeMode, VirtualListStyle,
+    AppError, Axis, ColumnStyle, Component, EdgeInsets, Event, ItemExtent, LayoutDirection,
+    LayoutStyle, Node, Overflow, Rect, RowStyle, SizeMode, VirtualListStyle,
 };
 
 /// How long the lists are: no coordinate reaches their end.
@@ -152,7 +152,7 @@ impl Around {
 /// # Errors
 ///
 /// What is wrong.
-pub fn check(node: Rect, seen: Rect, around: &[Around]) -> Result<(), String> {
+pub fn check(node: Rect, seen: Rect, around: &[Around]) -> Result<(), AppError> {
     let span = |at: i32, length: i32| (i64::from(at), i64::from(at) + i64::from(length));
     let (mut x, mut y) = (span(node.x, node.width), span(node.y, node.height));
     for (depth, Around { port, direction, scrolls }) in around.iter().enumerate() {
@@ -164,13 +164,16 @@ pub fn check(node: Rect, seen: Rect, around: &[Around]) -> Result<(), String> {
             *shown = (whole.0.clamp(port.0, port.1), whole.1.clamp(port.0, port.1));
             let (length, room) = (whole.1 - whole.0, port.1 - port.0);
             if *scrolls && shown.1 - shown.0 != length.min(room) {
-                return Err(format!("container {depth} shows {shown:?} of {whole:?} in {port:?}"));
+                return Err(
+                    format!("container {depth} shows {shown:?} of {whole:?} in {port:?}").into()
+                );
             }
             let start = if from_end { whole.1 == port.1 } else { whole.0 == port.0 };
             if *scrolls && length > room && !start {
                 return Err(format!(
                     "container {depth} shows {whole:?} in {port:?} not from its start"
-                ));
+                )
+                .into());
             }
         }
         if x.0 == x.1 || y.0 == y.1 {
@@ -178,13 +181,13 @@ pub fn check(node: Rect, seen: Rect, around: &[Around]) -> Result<(), String> {
             return if seen.width == 0 || seen.height == 0 {
                 Ok(())
             } else {
-                Err(format!("{seen:?} is seen past container {depth}"))
+                Err(format!("{seen:?} is seen past container {depth}").into())
             };
         }
     }
     if (span(seen.x, seen.width), span(seen.y, seen.height)) == (x, y) {
         Ok(())
     } else {
-        Err(format!("{seen:?} is seen, not {x:?} by {y:?}"))
+        Err(format!("{seen:?} is seen, not {x:?} by {y:?}").into())
     }
 }

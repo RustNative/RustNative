@@ -895,10 +895,10 @@ jobs:
   public-api:
     # Task 1.12: the public API of every published crate, as text, diffed
     # against the committed snapshots in `docs/api/crates/` — an API change
-    # is a reviewed diff. Then the sealing audit and the `Result<_, String>`
-    # caps (`tools/ratchets/sealing.py`). Non-blocking until its first
-    # green run: the first run's artifact holds the first snapshots, which
-    # are committed by hand.
+    # is a reviewed diff. Then the sealing audit, and that no signature
+    # returns `Result<_, String>` (`tools/ratchets/sealing.py`). Non-blocking
+    # until its first green run: the first run's artifact holds the first
+    # snapshots, which are committed by hand.
     name: public API snapshots (nightly rustdoc)
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -937,7 +937,7 @@ jobs:
             echo "bump the version if the change is breaking (docs/policy/stability.md)"
             exit 1
           fi
-      - name: the sealing audit and the Result<_, String> caps
+      - name: the sealing audit, and no Result<_, String>
         if: always()
         run: python3 -I tools/ratchets/sealing.py --self-test && python3 -I tools/ratchets/sealing.py
 

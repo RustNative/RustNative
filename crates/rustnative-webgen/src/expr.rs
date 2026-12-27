@@ -406,7 +406,7 @@ impl Cx<'_> {
     /// A by-value read of what is kept: an element, a branch's value, a
     /// closure's result. A `&mut` there would be kept as the value it
     /// borrows, and a write through it lost (L7-F12).
-    pub fn kept(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
+    pub(crate) fn kept(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let span = expr.span();
         let value = self.expr(expr, expect)?;
         if value.mutref.is_some() {
@@ -416,7 +416,7 @@ impl Cx<'_> {
     }
 
     /// The refusal of a `&mut` to a `ty` that would be kept.
-    pub fn not_kept(&mut self, span: Span, ty: Ty) -> R<V> {
+    pub(crate) fn not_kept(&mut self, span: Span, ty: Ty) -> R<V> {
         self.fail(
             span,
             &described(&Ty::Mut(Box::new(ty))),
@@ -1628,7 +1628,7 @@ impl Cx<'_> {
     /// `value` where Rust takes an `impl IntoIterator` (of `element`, if
     /// that is known): an `Option` is none or one of what it holds, and in
     /// JavaScript no list (L7-F12). A `Result` is refused.
-    pub fn listed(&mut self, value: V, element: Option<&Ty>, span: Span) -> R<V> {
+    pub(crate) fn listed(&mut self, value: V, element: Option<&Ty>, span: Span) -> R<V> {
         match value.ty.clone() {
             Ty::Opt(inner) => {
                 if let Some(element) = element {
@@ -1643,7 +1643,7 @@ impl Cx<'_> {
         }
     }
 
-    pub fn result_as_list<T>(&mut self, span: Span) -> R<T> {
+    pub(crate) fn result_as_list<T>(&mut self, span: Span) -> R<T> {
         self.fail(
             span,
             "a `Result` taken as a list",

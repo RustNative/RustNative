@@ -182,6 +182,9 @@ def library_text(path, test_modules=None):
         declared = MOD_DECL.match(text[m.end() : end])
         if declared and test_modules is not None:
             test_modules.add(_child_module_dir(path) / declared.group(1))
+        # The lines it stood on stay, empty, so a place found in what is left
+        # has the line number of the file (`string_errors.py`).
+        out.append("\n" * text.count("\n", m.start(), end))
         i = end
 
 
@@ -201,8 +204,8 @@ def _declaration_order(path):
     return (len(path.parts) - owns_siblings, not owns_siblings, path)
 
 
-def library_texts(member_dir):
-    texts = []
+def library_files(member_dir):
+    """Each file of the member's library code, with its `library_text`."""
     paths = sorted((member_dir / "src").rglob("*.rs"), key=_declaration_order)
     if (member_dir / "build.rs").is_file():
         paths.append(member_dir / "build.rs")
@@ -221,8 +224,11 @@ def library_texts(member_dir):
             or path.name == "tests.rs"
         ):
             continue
-        texts.append(library_text(path, test_modules))
-    return texts
+        yield path, library_text(path, test_modules)
+
+
+def library_texts(member_dir):
+    return [text for _, text in library_files(member_dir)]
 
 
 def check(root, conf, update):

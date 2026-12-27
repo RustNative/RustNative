@@ -76,6 +76,9 @@ must not share the Windows build's target directory.
   a new one, so the list only shrinks.
 - `docs/api/sealing-audit.md` holds a decision for every exhaustive public
   enum and unsealed public trait (`sealing.py`, in CI's `public-api` job).
+- `tools/ratchets/string_errors.py` fails when a public signature has text
+  or a boxed `dyn Error` as its error. Give it an error type, or a
+  `rustnative_core::AppError` where the application's own code fails.
 - `tools/ratchets/modes.py` fails when a script loses its executable bit.
 - `tools/ratchets/property.py` fails on a property test that the night, which
   runs each by its name with 100 000 cases, cannot name, or that does not

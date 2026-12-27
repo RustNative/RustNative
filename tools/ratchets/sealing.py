@@ -15,27 +15,25 @@ crate, which CI's `public-api` job regenerates. Two checks:
    with no row fails: decide, then add the row (or seal it).
 2. **String errors** (Task 2.4 step 2). A public signature returning
    `Result<…, alloc::string::String>` gives callers nothing to match on.
-   Each crate's count is capped in `tools/ratchets/public-api.toml`; a
-   count above its cap fails, and Task 2.4 brings every cap to 0.
+   None is allowed. `string_errors.py` says the same of the sources, on
+   every machine; the snapshots have it from the compiler, which sees
+   through a macro and knows what is reachable.
 
-A row or a cap that no longer matches the snapshots (the item was sealed,
-the count fell) fails too, so the files only ever shrink: `--update`
-removes such rows and lowers such caps, never adds a row or raises a cap —
-except that, while the audit has no rows yet, it writes one `pending` row
-per unsealed item (the first snapshot's seeding), and a crate with no cap
-gets its current count. `--self-test` runs the checks over the canary in
+A row that no longer matches the snapshots (the item was sealed) fails
+too, so the audit only ever shrinks: `--update` removes such rows and never
+adds one — except that, while the audit has no rows yet, it writes one
+`pending` row per unsealed item (the first snapshot's seeding).
+`--self-test` runs the checks over the canary in
 `canaries/public-api/` and fails unless each planted item is rejected.
 """
 import pathlib
 import re
 import sys
-import tomllib
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SNAPSHOTS = "docs/api/crates"
 AUDIT = "docs/api/sealing-audit.md"
-LIMITS = "tools/ratchets/public-api.toml"
 ITEM = re.compile(r"^(?P<attrs>(?:#\[[^\]]*\]\s*)*)pub (?P<kind>enum|trait) (?P<path>[A-Za-z0-9_:]+)(?P<rest>.*)$")
 RESULT = re.compile(r"\bResult<")
 
@@ -148,30 +146,10 @@ def check(root, update=False):
         body = "".join(f"| `{item}` | {kind} | {decision} | {why} |\n" for item, (kind, decision, why) in sorted(keep.items()))
         (root / AUDIT).write_text(AUDIT_HEADER + body, encoding="utf-8", newline="\n")
 
-    limits_path = root / LIMITS
-    limits = tomllib.loads(limits_path.read_text(encoding="utf-8")) if limits_path.exists() else {}
-    caps = limits.get("string_errors", {})
-    counts = {name: string_errors(text) for name, text in crates.items()}
-    for name, count in counts.items():
-        cap = caps.get(name)
-        if cap is None and not update:
-            bad.append(f"{LIMITS}: crate {name} has no string_errors cap (--update writes its count)")
-        elif cap is not None and count > cap:
-            bad.append(f"{name}: {count} public signatures return Result<_, String>, the cap is {cap}")
-        elif cap is not None and count < cap and not update:
-            bad.append(f"{name}: {count} Result<_, String> signatures, under the cap of {cap}: lower it (--update)")
-    if update:
-        lines = [
-            "# Caps on public signatures returning `Result<_, String>`, per crate (Task 2.4",
-            "# step 2), from the public-API snapshots. `tools/ratchets/sealing.py --update`",
-            "# only lowers a cap. Task 2.4 brings each to 0.",
-            "",
-            "[string_errors]",
-        ]
-        for name, count in sorted(counts.items()):
-            lines.append(f'"{name}" = {min(count, caps.get(name, count))}')
-        limits_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    print("\n".join(bad) or f"public API: {len(crates)} snapshots, every unsealed item decided, Result<_, String> within its caps")
+    for name, text in crates.items():
+        if count := string_errors(text):
+            bad.append(f"{name}: {count} public signatures return Result<_, String>, none may")
+    print("\n".join(bad) or f"public API: {len(crates)} snapshots, every unsealed item decided, no Result<_, String>")
     return 1 if bad else 0
 
 
@@ -188,7 +166,7 @@ def self_test():
         "unsealed enum `canary::NewChoice`",
         "unsealed trait `canary::NewHook`",
         "`canary::GoneSince` is no longer unsealed",
-        "canary: 2 public signatures return Result<_, String>, the cap is 1",
+        "canary: 2 public signatures return Result<_, String>, none may",
     ]
     missed = [want for want in expected if not any(want in line for line in reported)]
     if code != 1 or missed or len(reported) != len(expected):
