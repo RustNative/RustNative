@@ -22,7 +22,7 @@ use rustnative_core::{
     PointerPrecision, SizeMode, StyleOverride, Theme,
 };
 use rustnative_style::{Condition, Direction, Pointer, Scheme, State, Vocabulary};
-use rustnative_web_testing::{Page, StaticServer, browser_with_or_skip};
+use rustnative_web_testing::{Page, StaticServer, browser_or_skip, browser_with_or_skip};
 use serde_json::json;
 
 /// A project style file adding a custom width variant and `light-mode:`.
@@ -358,6 +358,61 @@ fn every_backend_applies_variants_in_the_documented_order() {
         }
     }
     assert_eq!(checked, cases.len());
+}
+
+/// Two states at once, which only the page can be in: a native control is in
+/// one, and which is its backend's to choose (`docs/styling.md`).
+#[test]
+fn of_two_states_that_hold_together_the_later_in_the_documented_order_wins() {
+    let name = "of_two_states_that_hold_together_the_later_in_the_documented_order_wins";
+    let Some(browser) = browser_or_skip(name) else {
+        return;
+    };
+    // Each state sets a radius of its own, written in every order of three.
+    let classes = ["hover:rounded-[1px]", "focus:rounded-[2px]", "active:rounded-[3px]"];
+    let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    let nodes = orders.iter().enumerate().map(|(index, order)| {
+        let written = order.map(|which: usize| classes[which]).join(" ");
+        Node::label(format!("s{index}"), "x").with_class(set(&written))
+    });
+    let theme = Theme::default();
+    let rendered = rustnative_web::render(&Node::column("root", nodes), &theme);
+    let page_text = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>t</title>\
+         <style>{}</style></head><body>{}</body></html>",
+        rendered.css(&theme),
+        rendered.html
+    );
+    let server = StaticServer::start().unwrap();
+    server.set("/", rustnative_web_testing::Response::ok("text/html; charset=utf-8", page_text));
+    let page = browser.page().unwrap();
+    page.goto(&server.url("/")).unwrap();
+    for (index, order) in orders.iter().enumerate() {
+        let id = format!("s{index}");
+        let states = |expected: [bool; 3], radius: &str| {
+            let read = page
+                .eval(&format!(
+                    "(() => {{ const e = document.getElementById('{id}'); \
+                     return [[':hover', ':focus', ':active'].map((state) => e.matches(state)), \
+                     getComputedStyle(e).borderTopLeftRadius]; }})()"
+                ))
+                .unwrap();
+            assert_eq!(read, json!([expected, radius]), "hover, focus, active; written {order:?}");
+        };
+        enter(&page, &id, Some(State::Hover));
+        states([true, false, false], "1px");
+        page.eval(&format!(
+            "document.getElementById('{id}').tabIndex = 0; \
+             document.getElementById('{id}').focus(); true"
+        ))
+        .unwrap();
+        states([true, true, false], "2px");
+        enter(&page, &id, Some(State::Active));
+        states([true, true, true], "3px");
+        leave(&page, &id, Some(State::Active));
+        leave(&page, &id, Some(State::Focus));
+        states([true, false, false], "1px");
+    }
 }
 
 /// Puts the browser in `env` (its media, width, and direction).

@@ -60,7 +60,12 @@ are ordered by where they are written (upstream sorts them by property and
 name); a `@custom-variant` orders as the built-in condition it names
 (upstream orders custom variants after every built-in one); and which of two
 different states a native backend paints when both hold (hovered and
-focused) is the backend's choice.
+focused) is the backend's choice: a pressed control is painted pressed
+everywhere, and one that is hovered and focused is painted hovered on Windows
+and focused in the terminal, by GTK and on Android. On the Web the order above
+decides it
+(`precedence.rs`,
+`of_two_states_that_hold_together_the_later_in_the_documented_order_wins`).
 
 ## Three ranges
 
