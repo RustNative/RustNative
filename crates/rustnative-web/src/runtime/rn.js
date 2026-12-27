@@ -1547,23 +1547,47 @@ export class Realizer {
     const element = el(tag);
     if (tag === "dialog") setAttr(element, "open", "");
     const items = this.children(node, inner).map((/** @type {unknown} */ item) => (list ? asListItem(item) : item));
-    const realized = children.map((/** @type {any} */ child) => child.index).filter((/** @type {number} */ index) => typeof index === "number");
     let classes = kind;
     if (node.virt) {
       classes = kind + " rn-vlist";
       const { item_count: count, extent: { Fixed, Estimated }, overscan } = node.virt, extent = Fixed ?? Estimated;
       const [axis, property] = node.virt.axis === "Horizontal" ? ["row", "width"] : ["column", "height"];
-      const first = realized.length ? minOf(...realized) : 0;
-      const end = realized.length ? maxOf(...realized) + 1 : 0;
       const total = minOf(extent * count, 2 ** 53), long = total > LONGEST;
-      const [start, stop] = [first, end].map((index) => minOf(extent * index, total));
+      /** @param {number} index */
+      const offsetOf = (index) => minOf(extent * index, total);
+      /** @param {number} index */
+      const sizeOf = (index) => offsetOf(index + 1) - offsetOf(index);
+      /** @type {number[]} */
+      const indices = children.map((/** @type {any} */ child) => child.index), realized = indices.filter((index) => index != null);
+      // The most items in a row are those that were asked for.
+      let start = 0, from = 0, most = 0;
+      realized.forEach((index, at) => {
+        if (index !== realized[at - 1] + 1) from = at;
+        if (at - from >= most) { most = at - from + 1; start = offsetOf(realized[from]); }
+      });
       // A longer list's spacers are cut, and its items are placed from an
-      // origin in its content (`scrolledTo`).
+      // origin in its content (`scrolledTo`): one further off than that goes
+      // is held at its end, and says where it is.
       const origin = long ? maxOf(0, floor(start / 2 ** 20) - 1) * 2 ** 20 : 0;
-      const after = minOf(total - stop, long ? maxOf(0, LONGEST - (stop - origin)) : total);
+      const length = minOf(total - origin, long ? LONGEST : total);
       /** @param {number} length */
       const spacer = (length) => el("div", { "aria-hidden": true, class: `rn rn-spacer ${this.sheet.layout(`${property}:${length}px;`) ?? ""}` });
-      element.c.push(spacer(start - origin), ...items, spacer(after));
+      let left = realized.reduce((sum, index) => sum + sizeOf(index), 0), end = 0;
+      if (!items.length) element.c.push(spacer(0));
+      items.forEach((/** @type {any} */ item, /** @type {number} */ at) => {
+        const index = indices[at], before = end;
+        let to = end;
+        if (index != null) {
+          const place = offsetOf(index) - origin;
+          to = maxOf(end, minOf(place, length - left));
+          if (to !== place) setAttr(item, "data-far", String(offsetOf(index)));
+          end = to + sizeOf(index);
+          left -= sizeOf(index);
+        }
+        if (!at || to > before) element.c.push(spacer(to - before));
+        element.c.push(item);
+      });
+      element.c.push(spacer(maxOf(0, length - end)));
       // Axis, item count, item extent, overscan, and the origin when there
       // is one: what a scroll needs to compute the visible range
       // (`visibleRange`).
@@ -3194,6 +3218,19 @@ class Host {
       this.say("VisibleRangeChanged", found.key, { range });
     }, { capture: true, passive: true });
     this.edit();
+    // An item held at the end of what its list holds has the browser scroll
+    // there: the list goes on to where the item is. Some browsers have
+    // scrolled by now, and some do next. One that does not was not asked to:
+    // a person came back to the window, say.
+    this.on("focusin", (/** @type {any} */ event) => {
+      const item = event.target.closest?.("[data-far]");
+      if (!item) return;
+      const list = item.parentElement, at = Number(item.dataset.far), { extent, view, offset } = scrolledTo(list);
+      const [one, box] = [item, list].map((of) => of.getBoundingClientRect());
+      const seen = one.bottom > box.top && one.top < box.bottom && one.right > box.left && one.left < box.right;
+      const stood = () => list.scrollTop + list.scrollLeft, was = stood();
+      requestAnimationFrame(() => { if (seen || stood() !== was) putAt(list, at > offset ? at + extent - view : at); });
+    });
   }
 }
 

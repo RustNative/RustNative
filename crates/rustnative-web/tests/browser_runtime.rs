@@ -214,12 +214,19 @@ fn a_right_to_left_list_shows_the_items_it_is_scrolled_to() {
 /// 200, and what a page's script asks of it.
 const LIST_MODULE: &str = r#"export default (rn) => ({
   name: "list", shape: "l", message: null, init: null,
-  update(state, event) { if (event.type === "VisibleRangeChanged") state.range = event.range; },
-  view({ count, range, row }) {
+  // While `late` is set the items asked for do not come.
+  update(state, event) {
+    if (event.type !== "VisibleRangeChanged") return;
+    globalThis.asked = event.range;
+    if (!globalThis.late) state.range = event.range;
+  },
+  view({ count, range, row, kept }) {
     const sized = (width, height) => ({ ...rn.layout(), width, height });
-    const items = Array.from({ length: range.last_exclusive - range.first }, (_, at) => {
-      const item = rn.label(`item-${range.first + at}`, "", sized({ Fixed: 20 }, { Fixed: 20 }));
-      item.index = range.first + at;
+    const shown = Array.from({ length: range.last_exclusive - range.first }, (_, at) => range.first + at);
+    const items = [...new Set([...shown, ...kept ?? []])].sort((a, b) => a - b).map((index) => {
+      const item = rn.label(`item-${index}`, "", sized({ Fixed: 20 }, { Fixed: 20 }));
+      item.a11y.focusable = kept?.includes(index) ?? false;
+      item.index = index;
       return item;
     });
     const style = { item_count: count, extent: { Fixed: 20 }, overscan: 2, axis: row ? "Horizontal" : "Vertical" };
@@ -248,11 +255,17 @@ globalThis.shown = () => {
 /// Opens a page with a list of `count` items, realized from `first` on. Its
 /// style sheet displays the list only in a window wider than 500.
 fn long_list(site: &Site, count: u64, first: u64, row: bool) -> Page {
+    list_that_keeps(site, count, first, row, &[])
+}
+
+/// [`long_list`], which keeps the items `kept`, which take the focus,
+/// wherever it is scrolled.
+fn list_that_keeps(site: &Site, count: u64, first: u64, row: bool, kept: &[u64]) -> Page {
     site.server.set("/list.js", Response::ok("text/javascript", LIST_MODULE));
     let range = json!({ "first": first, "last_exclusive": first + 14 });
     let island = json!({
         "i": 0, "kind": "client", "name": "list", "m": "/list.js", "fresh": true,
-        "s": { "count": count, "range": range, "row": row },
+        "s": { "count": count, "range": range, "row": row, "kept": kept },
     });
     let narrow = "@media (max-width: 500px) { #i0-root { display: none !important; } }";
     let css = format!("{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}{narrow}");
@@ -302,6 +315,70 @@ fn every_item_of_a_list_longer_than_an_element_is_reached_by_scrolling() {
             .unwrap();
         let expected = json!([[200_000, -5], [250_000, -5], [799_990, 0], [799_940, 0], [0, 0]]);
         assert_eq!(seen, expected, "at a scale of {scale}");
+    }
+}
+
+// Found by U20c: an item kept realized far from the others lay against them,
+// and the place of all of them was counted from it.
+#[test]
+fn an_item_kept_from_elsewhere_lies_where_it_is_and_is_scrolled_to_with_the_focus() {
+    let Some(site) = Site::start(
+        "an_item_kept_from_elsewhere_lies_where_it_is_and_is_scrolled_to_with_the_focus",
+    ) else {
+        return;
+    };
+    for (count, row) in [(1_000, false), (200_000_000, false), (200_000_000, true)] {
+        let middle = count / 2;
+        let page = list_that_keeps(&site, count, 0, row, &[0, middle, count - 1]);
+        let seen = page
+            .eval(&format!(
+                r#"(async () => {{
+  const seen = [shown()];
+  const focus = async (index) => {{
+    document.getElementById(`i0-item-${{index}}`).focus();
+    // The browser's own scroll, the list's, and the items it asks for.
+    for (let round = 0; round < 4; round++) await settled();
+    const view = list().getBoundingClientRect(), item = document.getElementById(`i0-item-${{index}}`).getBoundingClientRect();
+    const right = getComputedStyle(list()).direction === "rtl";
+    seen.push([document.activeElement.id, Math.round(right ? view.right - item.right : list().dataset.vlist.startsWith("row") ? item.left - view.left : item.top - view.top), list().querySelectorAll("[data-index]").length > 9]);
+  }};
+  await focus({last});
+  await focus({middle});
+  await focus(0);
+  // One that has the focus back without a scroll moves nothing.
+  const row = list().dataset.vlist.startsWith("row");
+  document.activeElement.blur();
+  list().scrollTo(row ? -3e6 : 0, row ? 0 : 3e6);
+  for (let round = 0; round < 4; round++) await settled();
+  const before = shown();
+  document.getElementById("i0-item-0").focus({{ preventScroll: true }});
+  for (let round = 0; round < 4; round++) await settled();
+  seen.push([document.activeElement.id, before[0] > 900, `${{shown()}}` === `${{before}}`]);
+  // The items around the focused one are asked for while others show.
+  globalThis.late = true;
+  document.getElementById("i0-item-{last}").focus();
+  for (let round = 0; round < 4; round++) await settled();
+  seen.push([asked.last_exclusive, asked.first <= {last} - 9]);
+  return seen;
+}})()"#,
+                last = count - 1,
+            ))
+            .unwrap();
+        let expected = json!([
+            [0, 0],
+            [format!("i0-item-{}", count - 1), 180, true],
+            [
+                format!("i0-item-{middle}"),
+                if count == 1_000 { seen[2][1].clone() } else { json!(0) },
+                true
+            ],
+            ["i0-item-0", 0, true],
+            ["i0-item-0", true, true],
+            [count, true],
+        ]);
+        assert_eq!(seen, expected, "{count} items, row {row}");
+        let at = seen[2][1].as_i64().unwrap_or(-1);
+        assert!((0..=180).contains(&at), "the middle one is in sight, at {at}");
     }
 }
 

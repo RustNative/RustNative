@@ -33,7 +33,7 @@ use rustnative_core::accessibility::{CheckedState, LiveRegion};
 use rustnative_core::wire::{ComponentNames, key_of};
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibleValue, Alignment, Children, ComponentId,
-    Control, ImageData, Node, NodeId, SurfaceContent, VirtualElement,
+    Control, ExtentCache, ImageData, Node, NodeId, SurfaceContent, VirtualElement,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,70 @@ use crate::image::ImageFiles;
 /// browser makes no element longer than 2^25 pixels of the screen, so this
 /// holds where a pixel is up to eight of them (`LONGEST` in `rn.js`).
 const LONGEST: u64 = 1 << 22;
+
+/// How the realized items of a virtual list lie in its element's content
+/// (`linear` in `rn.js` computes the same).
+#[derive(Debug, PartialEq, Eq)]
+struct Lying {
+    /// Where in the list's content that of its element begins. It is near the
+    /// most items in a row, which are those the browser asked for: where the
+    /// list is scrolled is the browser's to know. Any other item may be one
+    /// kept from elsewhere, because it has the focus, say.
+    origin: u64,
+    items: Vec<Item>,
+    /// What is left after the last item.
+    after: u64,
+}
+
+/// How one realized item lies ([`Lying`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Item {
+    /// What is between it and the item before it, or the content's start.
+    gap: u64,
+    /// Where in the list it is, if the element's content does not reach that
+    /// far, so that the item is held at an end of it.
+    far: Option<u64>,
+}
+
+impl Lying {
+    /// Of the items `indices` of a list of `extents`; one that says no index
+    /// follows the one before it.
+    fn of(extents: &ExtentCache, indices: &[Option<usize>]) -> Self {
+        let realized: Vec<usize> = indices.iter().flatten().copied().collect();
+        let (mut start, mut from, mut most) = (0, 0, 0);
+        for (at, index) in realized.iter().enumerate() {
+            if at > 0 && realized[at - 1].checked_add(1) != Some(*index) {
+                from = at;
+            }
+            if at - from >= most {
+                most = at - from + 1;
+                start = extents.offset_of(realized[from]);
+            }
+        }
+        let long = extents.total() > LONGEST;
+        let step = 1 << 20;
+        let origin = if long { (start / step * step).saturating_sub(step) } else { 0 };
+        let rest = extents.total() - origin;
+        let length = if long { rest.min(LONGEST) } else { rest };
+        let size =
+            |index: usize| extents.offset_of(index.saturating_add(1)) - extents.offset_of(index);
+        // How long the items yet to come are, and where the last one ends.
+        let mut left: u64 = realized.iter().map(|index| size(*index)).sum();
+        let mut end = 0;
+        let items = indices.iter().map(|index| {
+            let Some(index) = *index else { return Item::default() };
+            let offset = extents.offset_of(index);
+            let place = offset.checked_sub(origin);
+            let to = place.unwrap_or(0).min(length.saturating_sub(left)).max(end);
+            let gap = to - end;
+            end = to + size(index);
+            left -= size(index);
+            Item { gap, far: (place != Some(to)).then_some(offset) }
+        });
+        let items = items.collect();
+        Self { origin, items, after: length.saturating_sub(end) }
+    }
+}
 
 /// One element of the browser's tree.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -794,14 +858,10 @@ impl<'a> Realizer<'a> {
             element = element.flag("open", true);
         }
         let virtual_list = node.virtualization();
-        let mut realized: Vec<usize> = Vec::new();
         let mut items: Vec<Element> = Vec::new();
-        for (child, mut item) in children.iter().zip(self.children(node, children, inner)) {
+        for mut item in self.children(node, children, inner) {
             if list {
                 item = as_list_item(item);
-            }
-            if let Some(index) = child.item_index() {
-                realized.push(index);
             }
             items.push(item);
         }
@@ -811,22 +871,8 @@ impl<'a> Realizer<'a> {
             // The unrealized items are spacers the length the list's extents
             // say they are, so the scroll range is the whole list's.
             let extents = style.extents();
-            let first = realized.iter().copied().min().unwrap_or(0);
-            let end = realized.iter().copied().max().map_or(0, |last| last.saturating_add(1));
-            let (start, end) = (extents.offset_of(first), extents.offset_of(end));
-            let rest = extents.total() - end;
-            // A longer list's spacers are cut, and its items are placed from
-            // an origin in its content (`rn.js`, `scrolledTo`). It is near
-            // the items realized: where the list is scrolled is the
-            // browser's to know, which asked for them.
-            let (origin, after) = if extents.total() > LONGEST {
-                let step = 1 << 20;
-                let origin = (start / step * step).saturating_sub(step);
-                (origin, rest.min(LONGEST.saturating_sub(end - origin)))
-            } else {
-                (0, rest)
-            };
-            let before = start - origin;
+            let indices: Vec<_> = children.iter().map(Node::item_index).collect();
+            let Lying { origin, items: lying, after } = Lying::of(&extents, &indices);
             let property = match style.axis {
                 rustnative_core::Axis::Vertical => "height",
                 rustnative_core::Axis::Horizontal => "width",
@@ -837,9 +883,17 @@ impl<'a> Realizer<'a> {
                 spacer.set("class", format!("rn rn-spacer {class}"));
                 spacer
             };
-            element = element.child(spacer(self.sheet, before));
-            for item in items {
-                element = element.child(item);
+            if items.is_empty() {
+                element = element.child(spacer(self.sheet, 0));
+            }
+            for (at, (item, lies)) in items.into_iter().zip(lying).enumerate() {
+                if at == 0 || lies.gap > 0 {
+                    element = element.child(spacer(self.sheet, lies.gap));
+                }
+                element = element.child(match lies.far {
+                    Some(offset) => item.attr("data-far", offset.to_string()),
+                    None => item,
+                });
             }
             element = element.child(spacer(self.sheet, after));
             let axis = match style.axis {
@@ -1464,7 +1518,9 @@ pub const fn column_flow(align_items: Alignment) -> Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustnative_core::{AccessibilityInfo, AccessibilityRole, CalendarDate, rsx};
+    use rustnative_core::{
+        AccessibilityInfo, AccessibilityRole, CalendarDate, ItemExtent, VirtualListStyle, rsx,
+    };
 
     fn realize(node: &Node) -> (Element, StyleSheet) {
         let mut sheet = StyleSheet::new();
@@ -1593,6 +1649,52 @@ mod tests {
         let Child::Element(first) = &element.children[0] else { panic!("an element") };
         assert_eq!(first.tag, "li");
         assert!(first.get("role").is_none());
+    }
+
+    /// Where in the list each of its items lies in the element, and whether
+    /// it says that it is elsewhere.
+    fn lying(count: usize, indices: &[usize]) -> (u64, Vec<(u64, bool)>, u64) {
+        let extents = VirtualListStyle::new(count, ItemExtent::Fixed(20)).extents();
+        let indices: Vec<_> = indices.iter().copied().map(Some).collect();
+        let Lying { origin, items, after } = Lying::of(&extents, &indices);
+        let mut end = 0;
+        let places = items.iter().zip(&indices).map(|(item, index)| {
+            let place = end + item.gap;
+            end = place + 20;
+            let far = item.far.is_some();
+            assert!(!far || item.far == index.map(|index| index as u64 * 20));
+            (origin + place, far)
+        });
+        let places = places.collect();
+        (origin, places, end + after)
+    }
+
+    // Found by U20c: a row kept realized far from the others lay against them.
+    #[test]
+    fn a_row_kept_from_elsewhere_in_a_list_lies_where_it_is() {
+        let near = |index: u64| (index * 20, false);
+        assert_eq!(
+            lying(100, &[0, 50, 51, 52, 99]),
+            (0, vec![near(0), near(50), near(51), near(52), near(99)], 2_000)
+        );
+        assert_eq!(lying(100, &[]), (0, vec![], 2_000));
+
+        // In one longer than an element, as far as its content goes: past
+        // that at its ends, and saying where it is.
+        let count = 200_000_000;
+        let step = 1 << 20;
+        let start = 150_000_000 * 20_u64;
+        let origin = (start / step - 1) * step;
+        let rows = [0, 1, 149_990_000, 150_000_000, 150_000_001, 150_000_002, count - 1];
+        let (from, places, length) = lying(count, &rows);
+        assert_eq!((from, length), (origin, LONGEST));
+        assert_eq!(places[..2], [(origin, true), (origin + 20, true)]);
+        assert_eq!(places[2..6], [149_990_000, 150_000_000, 150_000_001, 150_000_002].map(near));
+        assert_eq!(places[6], (origin + LONGEST - 20, true));
+        // The end of the list is the end of the content.
+        let (from, places, length) = lying(count, &[0, count - 2, count - 1]);
+        assert_eq!(from + length, count as u64 * 20);
+        assert_eq!(places[1..], [near(count as u64 - 2), near(count as u64 - 1)]);
     }
 
     #[test]

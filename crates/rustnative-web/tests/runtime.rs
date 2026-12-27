@@ -54,6 +54,35 @@ fn stated() -> Node {
     Node::column("states", [one, two])
 }
 
+/// Lists with rows kept from elsewhere: each where it is, or at an end of
+/// what an element holds.
+fn kept_lists() -> [Node; 3] {
+    [
+        Node::virtual_list_with_layout(
+            "kept-vlist",
+            VirtualListStyle::new(100, ItemExtent::Fixed(20)),
+            LayoutStyle::new().height(SizeMode::Fixed(200)),
+            [0, 40, 41, 42, 99].map(|index| {
+                Node::label(format!("kept-{index}"), format!("Item {index}")).with_item_index(index)
+            }),
+        ),
+        Node::virtual_list_with_layout(
+            "held-vlist",
+            VirtualListStyle::new(200_000_000, ItemExtent::Fixed(20)),
+            LayoutStyle::new().height(SizeMode::Fixed(200)),
+            [0, 1, 149_990_000, 150_000_000, 150_000_001, 150_000_002, 199_999_999].map(|index| {
+                Node::label(format!("held-{index}"), format!("Item {index}")).with_item_index(index)
+            }),
+        ),
+        Node::virtual_list_with_layout(
+            "none-vlist",
+            VirtualListStyle::new(100, ItemExtent::Fixed(20)),
+            LayoutStyle::new().height(SizeMode::Fixed(200)),
+            [],
+        ),
+    ]
+}
+
 fn corpus() -> Vec<Node> {
     let item = |text: &str| {
         Node::label(text.to_lowercase(), text)
@@ -310,7 +339,8 @@ fn the_javascript_realizer_writes_what_the_rust_one_writes() {
         json!({ "t": "root", "disabled": true }),
         json!({ "t": "grid", "columns": 2 }),
     ];
-    let corpus = corpus();
+    let mut corpus = corpus();
+    corpus.extend(kept_lists());
     let cases: Vec<Value> = corpus
         .iter()
         .flat_map(|node| flows.iter().map(move |flow| (node, flow)))
