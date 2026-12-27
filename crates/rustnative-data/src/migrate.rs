@@ -273,7 +273,16 @@ impl VersionedStore {
 
 impl StateStore for VersionedStore {
     fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
-        self.inner.load(key)?.map(|bytes| self.opened(key, &bytes)).transpose()
+        self.load_reporting(key, &mut |_| {})
+    }
+
+    fn load_reporting(
+        &self,
+        key: &str,
+        report: &mut dyn FnMut(ServiceError),
+    ) -> Result<Option<Vec<u8>>, ServiceError> {
+        let stored = self.inner.load_reporting(key, report)?;
+        stored.map(|bytes| self.opened(key, &bytes)).transpose()
     }
 
     /// Never over a value this version cannot read, whatever the caller did

@@ -14,7 +14,10 @@
 //! - before the rename the committed file is kept as `<hash>.prev`: on a
 //!   disk that loses a rename's data (a torn sector, a filesystem that does
 //!   not order the rename after the write), a damaged `.state` reads as the
-//!   previous value, never as a shorter one or as nothing;
+//!   previous value, never as a shorter one or as nothing. The damaged file
+//!   is moved to `quarantine/` and the loss is reported
+//!   ([`StateStore::load_reporting`]) and written to the error log, both with
+//!   the place and nothing of what the file holds;
 //! - a damaged file with no previous value to fall back on is moved to
 //!   `quarantine/`, and its load fails once, saying so: the failure is
 //!   reported, and the bytes are kept for whoever wants to recover them.
@@ -182,8 +185,13 @@ impl FileStateStore {
         Ok(Some(target))
     }
 
-    /// The value of `key`, moving damaged files away: for a writer.
-    fn recover(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+    /// The value of `key`, moving damaged files away: for a writer. `report`
+    /// is told when it is not the value that was saved last.
+    fn recover(
+        &self,
+        key: &str,
+        report: &mut dyn FnMut(ServiceError),
+    ) -> Result<Option<Vec<u8>>, ServiceError> {
         let current = self.path_for(key, EXTENSION);
         let previous = self.path_for(key, PREVIOUS);
         let damaged = match Self::read(&current, key)? {
@@ -197,13 +205,23 @@ impl FileStateStore {
             // the previous value is the last whole one.
             Read::Value(value) => {
                 if damaged {
-                    // Best effort: a damaged file left in place is ignored
-                    // the same way, and moved at the next load.
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "best effort, as the comment above says: a damaged file left in place is moved at the next load"
-                    )]
-                    let _ = self.set_aside(&current);
+                    // A damaged file left in place is ignored the same way,
+                    // and moved at the next load.
+                    let kept = match self.set_aside(&current) {
+                        Ok(Some(place)) => format!("it was moved to {}", place.display()),
+                        Ok(None) => "it is gone".to_owned(),
+                        Err(error) => {
+                            format!("it is still at {} ({error})", current.display())
+                        }
+                    };
+                    crate::log::error(&format!(
+                        "rustnative: a state file was damaged; {kept}, and the value saved \
+                         before it is used"
+                    ));
+                    report(ServiceError::new(format!(
+                        "the state file for `{key}` was damaged; {kept}, and the value saved \
+                         before it is used"
+                    )));
                 }
                 Ok(Some(value))
             }
@@ -268,6 +286,14 @@ enum Read {
 
 impl StateStore for FileStateStore {
     fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.load_reporting(key, &mut |_| {})
+    }
+
+    fn load_reporting(
+        &self,
+        key: &str,
+        report: &mut dyn FnMut(ServiceError),
+    ) -> Result<Option<Vec<u8>>, ServiceError> {
         match Self::read(&self.path_for(key, EXTENSION), key)? {
             Read::Value(value) => return Ok(Some(value)),
             Read::Other => return Ok(None),
@@ -280,7 +306,7 @@ impl StateStore for FileStateStore {
         }
         // Read again as a writer, so that what is moved away is the damaged
         // file and not a whole one written since.
-        self.writing(false, || self.recover(key))
+        self.writing(false, || self.recover(key, report))
     }
 
     fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
@@ -296,7 +322,7 @@ impl StateStore for FileStateStore {
         key: &str,
         change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
     ) -> Result<(), ServiceError> {
-        self.writing(true, || match change(self.recover(key)?.as_deref()) {
+        self.writing(true, || match change(self.recover(key, &mut |_| {})?.as_deref()) {
             StateChange::Keep => Ok(()),
             StateChange::Save(value) => self.write(key, &value),
             StateChange::Remove => self.delete(key),
@@ -473,6 +499,41 @@ mod tests {
         bytes[14] ^= 1;
         fs::write(&path, bytes).unwrap();
         assert_eq!(store.load("key").unwrap().as_deref(), Some(&b"first"[..]));
+    }
+
+    // L3-F18: the last save was lost, and nobody was told.
+    #[test]
+    fn going_back_to_the_previous_value_is_reported_with_the_place_of_the_damaged_file() {
+        use crate::persistence::{Persisted, StateCache};
+        let directory = scratch("reported");
+        let store = FileStateStore::in_directory(&directory).unwrap();
+        // What a component is shown, and what the flush after it reports.
+        let run = || {
+            let cache = StateCache::new(Some(Arc::new(store.clone())));
+            let cache = std::rc::Rc::new(std::cell::RefCell::new(cache));
+            let value = Persisted::new("key".to_owned(), 0_u32, std::rc::Rc::clone(&cache)).get();
+            let reported = cache.borrow_mut().flush();
+            (value, reported.err().map(|error| error.to_string()))
+        };
+        store.save("key", b"1111").unwrap();
+        store.save("key", b"2222").unwrap();
+        let path = store.path_for("key", EXTENSION);
+        let damaged = fs::read(&path).unwrap()[..20].to_vec();
+        fs::write(&path, &damaged).unwrap();
+
+        let (value, reported) = run();
+        assert_eq!(value, 1111, "the value before it");
+        let reported = reported.expect("a save was lost");
+        let kept = fs::read_dir(directory.join(QUARANTINE)).unwrap().next().unwrap().unwrap();
+        assert!(reported.contains(&kept.path().display().to_string()), "{reported}");
+        assert!(!reported.contains("1111"), "{reported}");
+        assert_eq!(fs::read(kept.path()).unwrap(), damaged, "kept as it was");
+        assert_eq!(run(), (1111, None), "reported once");
+
+        // A save that stopped before its rename damaged nothing.
+        store.save("key", b"3333").unwrap();
+        fs::rename(&path, store.path_for("key", PREVIOUS)).unwrap();
+        assert_eq!(run(), (3333, None));
     }
 
     /// Runs `write` until it has had its turn: which of several writers gets

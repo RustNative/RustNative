@@ -86,6 +86,27 @@ pub trait StateStore: Send + Sync {
     /// The medium could not be read.
     fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError>;
 
+    /// [`Self::load`] with a second argument that is told of a loss the value
+    /// does not show: what was stored last was damaged, and this is the value
+    /// before it. What it is told goes into the application's log, so it says
+    /// where the damaged one is kept and nothing of what is in it. The next
+    /// flush names the key with it, as every report of a flush does.
+    ///
+    /// A [`Persisted`](crate::Persisted) value loads through this. The
+    /// default reports nothing, which is right for a store that never answers
+    /// with an older value. A store that wraps another calls the other's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::load`].
+    fn load_reporting(
+        &self,
+        key: &str,
+        _report: &mut dyn FnMut(ServiceError),
+    ) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.load(key)
+    }
+
     /// Stores `value` under `key`, replacing what was there.
     ///
     /// # Errors

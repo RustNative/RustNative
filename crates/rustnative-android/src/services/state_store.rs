@@ -61,6 +61,14 @@ impl StateStore for FileStateStore {
         self.0.load(key)
     }
 
+    fn load_reporting(
+        &self,
+        key: &str,
+        report: &mut dyn FnMut(ServiceError),
+    ) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.0.load_reporting(key, report)
+    }
+
     fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
         self.0.save(key, value)
     }

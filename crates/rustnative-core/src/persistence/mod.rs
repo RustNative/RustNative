@@ -43,7 +43,10 @@
 //!   newer version) is not treated as absent: the component shows its
 //!   default, but a write to that key is refused, so a value computed from
 //!   the default never replaces the real one, and the load is retried.
-//! - Both are reported as the error of the next flush, which backends log.
+//! - A store that finds the last value damaged and answers with the one
+//!   before it says so ([`StateStore::load_reporting`]), with the place where
+//!   the damaged one is kept.
+//! - All three are reported as the error of the next flush, which backends log.
 //! - What a closing window could not store is kept and tried again, and a
 //!   window that opens with the same state key goes on with it: it shows the
 //!   latest value, not the older one that is stored.

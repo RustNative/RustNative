@@ -25,8 +25,9 @@ use crate::contracts::ServiceError;
 /// real value (L3-F17), and the load is tried again on every read until it
 /// succeeds. A key whose stored bytes no longer deserialize and could not
 /// be set aside is *undecodable*: its writes are refused until a read
-/// deserializes or the bytes are set aside. Every such failure, and every
-/// value set aside, is reported by the next [`Self::flush`].
+/// deserializes or the bytes are set aside. Every such failure, every value
+/// set aside, and every value the store lost ([`StateStore::load_reporting`])
+/// is reported by the next [`Self::flush`].
 #[derive(Default)]
 pub(crate) struct StateCache {
     store: Option<Arc<dyn StateStore>>,
@@ -127,7 +128,7 @@ impl StateCache {
 
     /// Loads `key` from the store into the cache, or marks it unreadable.
     fn load(&mut self, key: &str) -> Option<Vec<u8>> {
-        let loaded = self.store.as_ref().map_or(Ok(None), |store| store.load(key));
+        let loaded = self.load_stored(key);
         let loaded = match loaded {
             Ok(None) => self.load_legacy(key),
             other => other,
@@ -155,17 +156,26 @@ impl StateCache {
         }
     }
 
+    /// What the store has under `key`. A loss it tells of on the way is
+    /// reported.
+    fn load_stored(&mut self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        let Some(store) = self.store.clone() else { return Ok(None) };
+        store.load_reporting(key, &mut |lost| {
+            self.report(key, format!("persisted state `{key}` lost its last change: {lost}"));
+        })
+    }
+
     /// What an earlier version stored for `key` under the legacy root; a
     /// value found is buffered under `key`, so the next flush saves it there
     /// and then removes the old key.
     fn load_legacy(&mut self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
-        let (Some(store), Some((new, old))) = (&self.store, &self.legacy) else { return Ok(None) };
+        let Some((new, old)) = &self.legacy else { return Ok(None) };
         let Some(rest) = key.strip_prefix(new.as_str()) else { return Ok(None) };
         if !(rest.starts_with('/') || rest.starts_with('#')) {
             return Ok(None);
         }
         let old_key = format!("{old}{rest}");
-        let Some(value) = store.load(&old_key)? else { return Ok(None) };
+        let Some(value) = self.load_stored(&old_key)? else { return Ok(None) };
         self.dirty.entry(key.to_owned()).or_default().change();
         self.migrated.insert(key.to_owned(), (old_key, value.clone()));
         Ok(Some(value))

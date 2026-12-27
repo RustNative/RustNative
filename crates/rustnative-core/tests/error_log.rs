@@ -63,6 +63,49 @@ fn an_error_nobody_can_read_does_not_panic() {
     assert!(child.wait().unwrap().success(), "writing the line panicked");
 }
 
+/// Set in the process whose state file is damaged.
+const DAMAGED: &str = "RUSTNATIVE_TEST_DAMAGED_STATE";
+
+// L3-F18: a save that was lost to a damaged file was in no log.
+#[test]
+fn a_damaged_state_file_is_in_the_log_without_its_content() {
+    use rustnative_core::StateStore as _;
+    use rustnative_core::services::FileStateStore;
+    if let Some(directory) = std::env::var_os(DAMAGED) {
+        let store = FileStateStore::in_directory(directory).unwrap();
+        assert_eq!(store.load("key").unwrap().as_deref(), Some(&b"zq-first"[..]));
+        return;
+    }
+    let directory =
+        std::env::temp_dir().join(format!("rustnative-damaged-state-{}", std::process::id()));
+    let store = FileStateStore::in_directory(&directory).unwrap();
+    store.save("key", b"zq-first").unwrap();
+    store.save("key", b"zq-second").unwrap();
+    for entry in std::fs::read_dir(&directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "state") {
+            let whole = std::fs::read(&path).unwrap();
+            std::fs::write(&path, &whole[..whole.len() - 1]).unwrap();
+        }
+    }
+    let run = || {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_damaged_state_file_is_in_the_log_without_its_content"])
+            .arg("--nocapture")
+            .env(DAMAGED, &directory)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let said = String::from_utf8(output.stderr).unwrap();
+        said.lines().filter(|line| line.contains("quarantine")).map(str::to_owned).collect()
+    };
+    let lines: Vec<String> = run();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(!lines[0].contains("zq-"), "{lines:?}");
+    assert_eq!(run(), Vec::<String>::new(), "said once");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 // U36 M5: only an inspector heard of a mistake the host did not ask about.
 #[test]
 fn each_mistake_in_a_render_is_written_to_the_error_log_once() {
