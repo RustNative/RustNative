@@ -51,7 +51,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -1014,9 +1014,39 @@ impl Inbox {
     }
 }
 
+/// A connection of `server` at its session, which it leaves however it ends:
+/// also when whoever serves it gives it up in the middle ([`LiveServer::accept`]
+/// under a time limit).
+struct Attached<'a, A: LiveApp> {
+    server: &'a LiveServer<A>,
+    id: String,
+    attachment: u64,
+    commands: Commands,
+}
+
+impl<A: LiveApp> Drop for Attached<'_, A> {
+    fn drop(&mut self) {
+        self.server.leave(&self.id, self.attachment, &self.commands);
+    }
+}
+
+/// The task that lets the detached sessions of a server go in time. However it
+/// ends, also with its runtime in the middle, the next detached one starts
+/// another.
+struct Reaping<A: LiveApp>(Weak<LiveServer<A>>);
+
+impl<A: LiveApp> Drop for Reaping<A> {
+    fn drop(&mut self) {
+        if let Some(server) = self.0.upgrade() {
+            server.reaping.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
 struct SessionHandle {
     commands: Commands,
-    detached_at: Option<Instant>,
+    /// By tokio's clock, which [`LiveServer::reap_in_time`] sleeps by.
+    detached_at: Option<tokio::time::Instant>,
     /// The secret its creator was sent; a resume must present it.
     secret: String,
     /// The client address that created it, for the per-client ceiling.
@@ -1650,6 +1680,10 @@ impl Sealing {
 
 /// The server side of server-interactive mode.
 pub struct LiveServer<A: LiveApp> {
+    /// Itself, for the task that lets detached sessions go
+    /// ([`Self::reap_in_time`]), and whether there is one.
+    own: Weak<Self>,
+    reaping: AtomicBool,
     app: Arc<A>,
     /// What a session that begins now renders with ([`Self::set_services`]).
     services: Mutex<Services>,
@@ -2019,7 +2053,9 @@ impl<A: LiveApp> LiveServer<A> {
     /// `grace`.
     #[must_use]
     pub fn new(app: A, grace: Duration) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|own| Self {
+            own: Weak::clone(own),
+            reaping: AtomicBool::new(false),
             app: Arc::new(app),
             services: Mutex::new(Services::default()),
             sessions: Mutex::new(HashMap::new()),
@@ -2318,7 +2354,7 @@ impl<A: LiveApp> LiveServer<A> {
         else {
             return;
         };
-        handle.detached_at = Some(Instant::now());
+        handle.detached_at = Some(tokio::time::Instant::now());
         if ended {
             if let Some(floor) = lifetime.map(|lifetime| handle.floor(lifetime)) {
                 let mut floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2326,9 +2362,47 @@ impl<A: LiveApp> LiveServer<A> {
             }
             sessions.remove(id);
         }
+        drop(sessions);
+        self.reap_in_time();
     }
 
-    /// Stops sessions detached longer than the grace period.
+    /// Lets each detached session go at the end of its grace period, also
+    /// when nobody connects any more: one task for all of them, for as long
+    /// as there is one.
+    fn reap_in_time(&self) {
+        // Without a runtime (one that is going down) it is as late as the next
+        // hello.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        if self.reaping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let task = Reaping(Weak::clone(&self.own));
+        runtime.spawn(async move {
+            // The server is not held while this sleeps.
+            while let Some(next) = task.0.upgrade().and_then(|server| server.next_to_reap()) {
+                tokio::time::sleep_until(next).await;
+                if let Some(server) = task.0.upgrade() {
+                    server.reap();
+                }
+            }
+        });
+    }
+
+    /// When the first detached session is to go. Without one the task of
+    /// [`Self::reap_in_time`] is over: said under the lock that the next to
+    /// detach is noted under, which so starts another.
+    fn next_to_reap(&self) -> Option<tokio::time::Instant> {
+        let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let detached = sessions.values().filter_map(|handle| handle.detached_at);
+        // A grace period without an end is none to wait for.
+        let next = detached.min().and_then(|first| first.checked_add(self.grace));
+        if next.is_none() {
+            self.reaping.store(false, Ordering::SeqCst);
+        }
+        next
+    }
+
+    /// Stops sessions detached for the grace period.
     /// The seal that followed a session's last event stays the oldest this
     /// instance opens for it, for as long as its seals live.
     fn reap(&self) {
@@ -2339,7 +2413,7 @@ impl<A: LiveApp> LiveServer<A> {
         let now = Instant::now();
         floors.retain(|_, (_, until)| *until > now);
         sessions.retain(|id, handle| {
-            let expired = handle.detached_at.is_some_and(|at| at.elapsed() > grace);
+            let expired = handle.detached_at.is_some_and(|at| at.elapsed() >= grace);
             if expired {
                 #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
                 let _ = handle.commands.send(Command::Stop);
@@ -2633,10 +2707,12 @@ impl<A: LiveApp> LiveServer<A> {
             let _ = sink.send(last).await;
             return;
         };
+        let attached =
+            Attached { server: self, id: id.clone(), attachment, commands: Arc::clone(&commands) };
         // Its thread has ended (another instance was first, or it panicked):
         // the client comes back, and gets the state its seal has, if it opens.
         if !alive {
-            self.leave(&id, attachment, &commands);
+            drop(attached);
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
@@ -2644,9 +2720,8 @@ impl<A: LiveApp> LiveServer<A> {
             let _ = sink.send(Message::Close(None)).await;
             return;
         }
-        let welcome = ServerFrame::Welcome { protocol: LIVE_PROTOCOL, session: id.clone(), secret };
+        let welcome = ServerFrame::Welcome { protocol: LIVE_PROTOCOL, session: id, secret };
         if sink.send(send(&welcome)).await.is_err() {
-            self.leave(&id, attachment, &commands);
             return;
         }
         // Until when the client may say nothing, and whether it was asked.
@@ -2722,9 +2797,6 @@ impl<A: LiveApp> LiveServer<A> {
                 }
             }
         }
-        // Only if this connection is still the one attached: a resume that
-        // replaced it keeps the session.
-        self.leave(&id, attachment, &commands);
     }
 
     /// Drops every connection (as a network failure would); the sessions

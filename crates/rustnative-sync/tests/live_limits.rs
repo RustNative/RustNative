@@ -77,7 +77,7 @@ fn server(app: ScreenApp) -> Arc<LiveServer<ScreenApp>> {
 
 /// A connection to `server` that has said hello for the session `of` welcomed,
 /// or for a new one; and the server's end of it.
-async fn connect(server: &Arc<LiveServer<ScreenApp>>, of: &Value) -> (Socket, JoinHandle<()>) {
+async fn connect<A: LiveApp>(server: &Arc<LiveServer<A>>, of: &Value) -> (Socket, JoinHandle<()>) {
     let (near, far) = tokio::io::duplex(1 << 14);
     let server = Arc::clone(server);
     let serving = tokio::spawn(async move { server.accept(far).await });
@@ -327,4 +327,107 @@ async fn one_address_has_a_share_of_the_connections_from_when_they_arrive() {
     drop(second);
     serving.abort();
     other.abort();
+}
+
+/// Says when its session has ended.
+struct Ends(mpsc::Sender<()>);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        // The test may be over.
+        self.0.send(()).unwrap_or_default();
+    }
+}
+
+impl Component for Ends {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        unreachable!("made by the test")
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("here", "Here")
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+struct EndsApp(Mutex<mpsc::Sender<()>>);
+
+impl LiveApp for EndsApp {
+    type Root = Ends;
+    fn root(&self, _: Option<Value>) -> Ends {
+        Ends(self.0.lock().unwrap().clone())
+    }
+}
+
+// A session whose client had gone was let go by the next hello, or by asking
+// how many there are: without either it kept its tree and its thread for good.
+// And one whose connection the application itself gave up was never let go.
+#[tokio::test]
+async fn a_session_nobody_comes_back_to_ends_with_its_grace_period() {
+    let grace = Duration::from_secs(10);
+    let (tells, ended) = mpsc::channel();
+    let server = LiveServer::new(EndsApp(Mutex::new(tells)), grace);
+    let (client, serving) = connect(&server, &Value::Null).await;
+    let mut client = Some(client);
+    let mut serving = serving;
+    let welcome = next(client.as_mut().unwrap(), "welcome").await;
+    next(client.as_mut().unwrap(), "tree").await;
+    tokio::time::pause();
+    // By the client, and by whoever serves it.
+    for given_up in [false, true] {
+        if given_up {
+            serving.abort();
+        } else {
+            drop(client.take());
+        }
+        assert_eq!(serving.await.is_err(), given_up);
+        // It is still there for one that comes back, and then stays.
+        tokio::time::sleep(grace / 2).await;
+        let (mut back, by) = connect(&server, &welcome).await;
+        assert_eq!(next(&mut back, "welcome").await["session"], welcome["session"]);
+        tokio::time::sleep(grace + grace / 2).await;
+        assert_eq!(ended.try_recv(), Err(mpsc::TryRecvError::Empty), "it is in use");
+        (client, serving) = (Some(back), by);
+    }
+    serving.abort();
+    assert!(serving.await.unwrap_err().is_cancelled());
+    drop(client);
+    tokio::time::sleep(grace * 2).await;
+    // Its thread is at its end, for which the test's clock does not wait.
+    ended.recv_timeout(Duration::from_secs(10)).expect("the session is still held");
+}
+
+// Its review: the task that ends them went with its runtime, still noted as
+// there, and no session of a later runtime ended by itself.
+#[test]
+fn a_session_of_a_later_runtime_ends_with_its_grace_period_too() {
+    let grace = Duration::from_secs(10);
+    let (tells, ended) = mpsc::channel();
+    let server = LiveServer::new(EndsApp(Mutex::new(tells)), grace);
+    let runtime = || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let detach = async || {
+        let (mut client, serving) = connect(&server, &Value::Null).await;
+        next(&mut client, "tree").await;
+        tokio::time::pause();
+        drop(client);
+        serving.await.unwrap();
+    };
+    runtime().block_on(async {
+        detach().await;
+        // The task sleeps when its runtime ends.
+        tokio::time::sleep(grace / 2).await;
+    });
+    assert_eq!(ended.try_recv(), Err(mpsc::TryRecvError::Empty), "it had time left");
+    runtime().block_on(async {
+        detach().await;
+        tokio::time::sleep(grace * 2).await;
+    });
+    for _ in 0..2 {
+        ended.recv_timeout(Duration::from_secs(10)).expect("a session is still held");
+    }
 }

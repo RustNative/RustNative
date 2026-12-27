@@ -190,7 +190,8 @@ Application::new(RemoteView::new(client), window)
   has not. A connection is cut off at once when its client has come back on
   another. What a client sends waits for its session up to 4 MiB; then the
   connection is not read until there is room. The session of a client that was
-  cut off stays for the grace period, as after any lost connection.
+  cut off stays for the grace period, as after any lost connection, and then
+  ends, whether or not anyone connects again.
 - **Events are checked by the server.** The core refuses input at a node
   that is disabled, hidden (itself or through a container), or absent from
   the session's tree, in `ComponentTree::dispatch`: one place for every
