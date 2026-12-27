@@ -281,11 +281,13 @@ async fn jobs_are_durable_idempotent_and_retried() {
         let jobs = Jobs::new(db).unwrap().register::<Welcome>();
         assert!(
             jobs.enqueue(&Welcome { email: "ada@example.com".into() }, Some("welcome:ada"))
+                .await
                 .unwrap()
         );
         assert!(
             !jobs
                 .enqueue(&Welcome { email: "ada@example.com".into() }, Some("welcome:ada"))
+                .await
                 .unwrap()
         );
         // The process stops before working.
@@ -295,7 +297,7 @@ async fn jobs_are_durable_idempotent_and_retried() {
     jobs.work_until_idle().await.unwrap();
     assert_eq!(RUNS.load(Ordering::SeqCst), 1, "survived the restart, ran once");
 
-    jobs.enqueue(&Flaky, None).unwrap();
+    jobs.enqueue(&Flaky, None).await.unwrap();
     jobs.work_until_idle().await.unwrap();
     let flaky = jobs.inspect().unwrap().into_iter().find(|job| job.kind == "flaky").unwrap();
     assert_eq!((flaky.status.as_str(), flaky.attempts), ("queued", 1), "backing off");

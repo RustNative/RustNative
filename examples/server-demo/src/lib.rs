@@ -49,8 +49,8 @@ use rustnative_server::head::{Head, Sitemap};
 use rustnative_server::jobs::{Job, JobContext, Jobs};
 use rustnative_server::render::page;
 use rustnative_server::{
-    CspNonce, CsrfToken, Form, Html, IntoResponse, Redirect, RequestContext, Response, ServerApp,
-    ServerError, get, post, query,
+    CspNonce, CsrfToken, Form, Html, IntoResponse, Redirect, RequestContext, RequestScope,
+    Response, ServerApp, ServerError, get, post, query,
 };
 use serde::{Deserialize, Serialize};
 
@@ -316,13 +316,15 @@ pub fn app(db: &Db, jobs: &Jobs, key: [u8; 32]) -> Result<ServerApp, DbError> {
                         return Err(ServerError::bad_request("A note needs a title"));
                     }
                     let title = new.title.clone();
+                    // The note and the job that indexes it, or neither.
                     let id = db
-                        .write(move |connection| {
-                            query!("INSERT INTO notes (owner, title) VALUES (?, ?)", user.id, title).execute(connection)?;
-                            Ok(connection.last_insert_rowid())
+                        .transaction(&RequestScope::default(), move |transaction| {
+                            query!("INSERT INTO notes (owner, title) VALUES (?, ?)", user.id, title).execute(transaction)?;
+                            let id = transaction.last_insert_rowid();
+                            jobs.enqueue_in(transaction, &IndexNote { id }, Some(&format!("index:{id}")))?;
+                            Ok(id)
                         })
                         .await?;
-                    jobs.enqueue(&IndexNote { id }, Some(&format!("index:{id}")))?;
                     Ok(Note { id, title: new.title, indexed: false })
                 }
             })

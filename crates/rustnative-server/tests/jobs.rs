@@ -21,7 +21,8 @@ use rustnative_core::{
     Background, Component, ComponentContext, ComponentTree, Event, HostExecutor, HostWake,
     ManualClock, Node, Offloaded, Resumed, Scheduler, Services, Theme,
 };
-use rustnative_server::db::Db;
+use rustnative_server::RequestScope;
+use rustnative_server::db::{Db, DbError};
 use rustnative_server::jobs::{Job, JobContext, Jobs, LeaseLost, Schedule, heartbeat_until};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -47,7 +48,7 @@ impl Job for Slow {
 async fn a_second_worker_does_not_rerun_a_running_job() {
     let db = Db::memory("jobs-two-workers", 4).unwrap();
     let first = Jobs::new(db.clone()).unwrap().register::<Slow>();
-    first.enqueue(&Slow, None).unwrap();
+    first.enqueue(&Slow, None).await.unwrap();
     let running = tokio::spawn(async move {
         #[expect(
             clippy::let_underscore_must_use,
@@ -117,9 +118,9 @@ impl Job for Good {
 async fn a_panicking_job_does_not_stop_the_worker() {
     let db = Db::memory("jobs-panic", 2).unwrap();
     let jobs = Jobs::new(db).unwrap().register::<Panics>().register::<Bombs>().register::<Good>();
-    jobs.enqueue(&Panics, None).unwrap();
-    jobs.enqueue(&Bombs, None).unwrap();
-    jobs.enqueue(&Good, None).unwrap();
+    jobs.enqueue(&Panics, None).await.unwrap();
+    jobs.enqueue(&Bombs, None).await.unwrap();
+    jobs.enqueue(&Good, None).await.unwrap();
     #[expect(
         clippy::let_underscore_must_use,
         reason = "the run is only driven to idle here; its outcome is asserted after"
@@ -153,7 +154,7 @@ impl Job for Typed {
 async fn a_payload_that_does_not_decode_is_not_quoted_in_the_jobs_error() {
     let db = Db::memory("jobs-odd-payload", 2).unwrap();
     let jobs = Jobs::new(db.clone()).unwrap().register::<Typed>();
-    jobs.enqueue(&Typed { count: 1 }, None).unwrap();
+    jobs.enqueue(&Typed { count: 1 }, None).await.unwrap();
     db.blocking_writer()
         .unwrap()
         .execute(r#"UPDATE _jobs SET payload = '{"count":"secret"}'"#, [])
@@ -225,7 +226,7 @@ async fn a_job_whose_offloaded_work_was_dropped_runs_again_and_did_not_panic() {
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let db = Db::memory("jobs-cancelled", 2).unwrap();
     let jobs = Jobs::new(db).unwrap().with_clock(clock.clone()).register::<Offloads>();
-    jobs.enqueue(&Offloads, None).unwrap();
+    jobs.enqueue(&Offloads, None).await.unwrap();
     jobs.work_until_idle().await.unwrap();
     let job = jobs.inspect().unwrap().remove(0);
     assert_eq!((&*job.status, job.attempts, job.last_error), ("running", 1, None));
@@ -250,7 +251,7 @@ impl Drop for Look<'_> {
 async fn a_panic_after_a_cancelled_job_is_still_a_panic() {
     let db = Db::memory("jobs-cancelled-then-panic", 2).unwrap();
     let jobs = Jobs::new(db).unwrap().register::<Offloads>();
-    jobs.enqueue(&Offloads, None).unwrap();
+    jobs.enqueue(&Offloads, None).await.unwrap();
     jobs.work_until_idle().await.unwrap();
     let seen = Mutex::new(None);
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -396,7 +397,7 @@ async fn a_schedule_without_its_kind_stops_no_other_work() {
         .unwrap()
         .every(every_five_minutes(), &Old(queue()))
         .unwrap();
-    jobs.enqueue(&Old(queue()), None).unwrap();
+    jobs.enqueue(&Old(queue()), None).await.unwrap();
     jobs.work_until_idle().await.unwrap();
     assert_eq!(worked(&queue()), ["old", "old"], "the one that waited, and the scheduled one");
 }
@@ -434,8 +435,8 @@ async fn a_worker_leaves_a_kind_it_does_not_have_to_the_others() {
     let db = Db::memory("jobs-rolling-deploy", 2).unwrap();
     let worker = || Jobs::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register::<Old>();
     let (before, after) = (worker(), worker().register::<New>());
-    after.enqueue(&New(queue()), None).unwrap();
-    after.enqueue(&Old(queue()), None).unwrap();
+    after.enqueue(&New(queue()), None).await.unwrap();
+    after.enqueue(&Old(queue()), None).await.unwrap();
     for _ in 0..3 {
         before.work_until_idle().await.unwrap();
         clock.fetch_add(3600, Ordering::SeqCst);
@@ -588,7 +589,7 @@ async fn a_job_holding_the_whole_pool_past_its_lease_keeps_it() {
         .unwrap()
         .lease(Duration::from_secs(6))
         .register::<HoldsTheConnection>();
-    first.enqueue(&HoldsTheConnection, None).unwrap();
+    first.enqueue(&HoldsTheConnection, None).await.unwrap();
     let second = Jobs::new(Db::open(&path, 1).unwrap())
         .unwrap()
         .lease(Duration::from_secs(6))
@@ -707,7 +708,7 @@ async fn a_renewal_waits_out_a_write_transaction_shorter_than_the_lease() {
         .with_clock(Arc::clone(&clock))
         .lease(Duration::from_secs(6))
         .register::<Patient>();
-    first.enqueue(&Patient, None).unwrap();
+    first.enqueue(&Patient, None).await.unwrap();
     let second = Jobs::new(Db::open(&path, 2).unwrap())
         .unwrap()
         .with_clock(Arc::clone(&clock))
@@ -802,7 +803,7 @@ async fn a_worker_that_cannot_renew_stops_the_job_before_its_lease_runs_out() {
         .with_clock(steady_clock())
         .lease(Duration::from_secs(6))
         .register::<Stuck>();
-    jobs.enqueue(&Stuck, None).unwrap();
+    jobs.enqueue(&Stuck, None).await.unwrap();
     let working = tokio::spawn(async move { jobs.work_until_idle().await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     let blocking = hold_a_write_transaction(&path, Duration::from_secs(9));
@@ -845,8 +846,8 @@ impl Job for Leased {
 
 // U51 D2: the clock was read before the wait for the writer, so a long wait
 // left a lease that another worker could take over at once.
-#[test]
-fn the_wait_for_the_writer_does_not_come_off_a_jobs_lease() {
+#[tokio::test]
+async fn the_wait_for_the_writer_does_not_come_off_a_jobs_lease() {
     let db = Db::memory("jobs-late-claim", 4).unwrap();
     let clock = Arc::new(AtomicU64::new(1_000));
     let jobs = Jobs::new(db.clone())
@@ -854,7 +855,7 @@ fn the_wait_for_the_writer_does_not_come_off_a_jobs_lease() {
         .register::<Leased>()
         .lease(Duration::from_secs(30))
         .with_clock(Arc::clone(&clock));
-    jobs.enqueue(&Leased, None).unwrap();
+    jobs.enqueue(&Leased, None).await.unwrap();
     let held = db.blocking_writer().unwrap();
     let worker = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -868,4 +869,167 @@ fn the_wait_for_the_writer_does_not_come_off_a_jobs_lease() {
     drop(held);
     assert!(worker.join().unwrap());
     assert_eq!(LEASED_UNTIL.load(Ordering::SeqCst), 1_080, "a lease of 30 s from the claim");
+}
+
+#[derive(Serialize, Deserialize)]
+struct Ships {
+    order: i64,
+}
+
+#[async_trait::async_trait]
+impl Job for Ships {
+    const KIND: &'static str = "ships";
+    async fn run(&self, _: &JobContext) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Holds the database's writer on a thread of its own until it is dropped.
+struct Held(Option<std::sync::mpsc::Sender<&'static str>>, Option<std::thread::JoinHandle<()>>);
+
+fn hold_the_writer(db: &Db) -> Held {
+    let (release, released) = std::sync::mpsc::channel::<&str>();
+    let (say, holds) = std::sync::mpsc::channel();
+    let db = db.clone();
+    let thread = std::thread::spawn(move || {
+        let held = db.blocking_writer().unwrap();
+        say.send(()).unwrap();
+        for sql in released {
+            held.execute_batch(sql).unwrap();
+        }
+    });
+    holds.recv().unwrap();
+    Held(Some(release), Some(thread))
+}
+
+impl Held {
+    /// Writes with it, before it is dropped. The test's own thread must not hold
+    /// the writer it has another task of that thread wait for: `Db` refuses that.
+    fn write(&self, sql: &'static str) {
+        self.0.as_ref().unwrap().send(sql).unwrap();
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        drop(self.0.take());
+        self.1.take().unwrap().join().unwrap();
+    }
+}
+
+async fn waits_to_write(db: &Db, writers: usize) {
+    for _ in 0..1_000 {
+        if db.writers_waiting() == writers {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("{} writers wait, not {writers}", db.writers_waiting());
+}
+
+fn orders_shipped(db: &Db) -> Vec<String> {
+    let connection = db.get().unwrap();
+    let mut statement = connection.prepare("SELECT payload FROM _jobs ORDER BY id").unwrap();
+    let rows = statement.query_map([], |row| row.get(0)).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+// L9-F40: `enqueue` waited for the writer on the runtime's thread, and every
+// other request of that thread with it.
+#[tokio::test]
+async fn an_enqueue_that_waits_to_write_holds_up_no_other_task() {
+    let db = Db::memory("jobs-waits-aside", 2).unwrap();
+    let jobs = Jobs::new(db.clone()).unwrap().register::<Ships>();
+    let held = hold_the_writer(&db);
+    let queue = jobs.clone();
+    let enqueued = tokio::spawn(async move { queue.enqueue(&Ships { order: 1 }, None).await });
+    // This task is on the same thread, and goes on.
+    waits_to_write(&db, 1).await;
+    assert!(!enqueued.is_finished());
+    drop(held);
+    assert!(enqueued.await.unwrap().unwrap());
+}
+
+// L9-F40: a caller that is gone before its turn has enqueued nothing, and
+// those behind it keep theirs.
+#[tokio::test]
+async fn an_enqueue_dropped_as_it_waits_adds_nothing_and_loses_nobodys_turn() {
+    let db = Db::memory("jobs-dropped-wait", 2).unwrap();
+    let jobs = Jobs::new(db.clone()).unwrap().register::<Ships>();
+    let held = hold_the_writer(&db);
+    let mut waiting = Vec::new();
+    for order in 1..=3 {
+        let queue = jobs.clone();
+        let enqueue = async move { queue.enqueue(&Ships { order }, None).await };
+        waiting.push(tokio::spawn(enqueue));
+        waits_to_write(&db, waiting.len()).await;
+    }
+    let second = waiting.remove(1);
+    second.abort();
+    assert!(second.await.unwrap_err().is_cancelled());
+    drop(held);
+    for enqueued in waiting {
+        assert!(enqueued.await.unwrap().unwrap());
+    }
+    assert_eq!(orders_shipped(&db), [r#"{"order":1}"#, r#"{"order":3}"#]);
+}
+
+/// Says which attempt it is.
+#[derive(Serialize, Deserialize)]
+struct Counted;
+
+static COUNTED: AtomicU32 = AtomicU32::new(0);
+
+#[async_trait::async_trait]
+impl Job for Counted {
+    const KIND: &'static str = "counted";
+    async fn run(&self, context: &JobContext) -> Result<(), String> {
+        COUNTED.store(context.attempt, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+// L9-F40: its attempts were read before the wait for the writer, and what
+// another worker used up meanwhile was left out.
+#[tokio::test]
+async fn a_job_has_the_attempts_its_row_has_when_it_is_claimed() {
+    let db = Db::memory("jobs-attempts", 2).unwrap();
+    let jobs = Jobs::new(db.clone()).unwrap().register::<Counted>();
+    jobs.enqueue(&Counted, None).await.unwrap();
+    let held = hold_the_writer(&db);
+    let working = tokio::spawn(async move { jobs.work_one().await });
+    waits_to_write(&db, 1).await;
+    held.write("UPDATE _jobs SET attempts = 1");
+    drop(held);
+    assert!(working.await.unwrap().unwrap());
+    assert_eq!(COUNTED.load(Ordering::SeqCst), 2);
+}
+
+// L9-F40: a job stored by itself is lost when the process ends after the
+// order's commit, or ships an order that was rolled back.
+#[tokio::test]
+async fn an_order_and_its_job_are_stored_together_or_not_at_all() {
+    let db = Db::memory("jobs-outbox", 2).unwrap();
+    let jobs = Jobs::new(db.clone()).unwrap().register::<Ships>();
+    let table = "CREATE TABLE orders (id INTEGER PRIMARY KEY, item TEXT NOT NULL)";
+    db.write(move |connection| Ok(connection.execute_batch(table)?)).await.unwrap();
+    let scope = RequestScope::default();
+    let place = |item: &'static str, in_stock: bool| {
+        let jobs = jobs.clone();
+        db.transaction(&scope, move |transaction| {
+            transaction.execute("INSERT INTO orders (item) VALUES (?1)", [item])?;
+            let order = transaction.last_insert_rowid();
+            assert!(jobs.enqueue_in(transaction, &Ships { order }, None)?);
+            if in_stock { Ok(()) } else { Err(DbError::Refused("sold out".into())) }
+        })
+    };
+    let stored = || {
+        let count = "SELECT COUNT(*) FROM orders";
+        let orders: i64 = db.get().unwrap().query_row(count, [], |row| row.get(0)).unwrap();
+        (orders, orders_shipped(&db))
+    };
+    assert!(place("coffee", false).await.is_err());
+    assert_eq!(stored(), (0, Vec::new()));
+    place("tea", true).await.unwrap();
+    assert_eq!(stored(), (1, vec![r#"{"order":1}"#.to_owned()]));
 }

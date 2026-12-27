@@ -38,7 +38,7 @@ enum Item {
 #[async_trait::async_trait]
 trait Queue {
     /// Enqueues `item` as `id`.
-    fn push(&self, id: &str, item: Item);
+    async fn push(&self, id: &str, item: Item);
     /// Stores a row under `id` that no longer decodes.
     fn push_undecodable(&self, id: &str);
     /// Runs until idle.
@@ -87,8 +87,8 @@ async fn drain(queue: &dyn Queue) {
 }
 
 async fn a_poison_item_does_not_stop_the_good_one_behind_it(queue: &dyn Queue) {
-    queue.push("poison", Item::Panics);
-    queue.push("good", Item::Good);
+    queue.push("poison", Item::Panics).await;
+    queue.push("good", Item::Good).await;
     drain(queue).await;
     assert!(queue.ran().contains(&"good".to_owned()), "{:?}", queue.ran());
     let why = queue.dead("poison").expect("the poison item is dead");
@@ -96,7 +96,7 @@ async fn a_poison_item_does_not_stop_the_good_one_behind_it(queue: &dyn Queue) {
 }
 
 async fn a_failing_item_is_dead_after_its_retry_limit(queue: &dyn Queue) {
-    queue.push("failing", Item::Failing);
+    queue.push("failing", Item::Failing).await;
     drain(queue).await;
     drain(queue).await;
     let runs = queue.ran().iter().filter(|id| *id == "failing!").count();
@@ -106,14 +106,14 @@ async fn a_failing_item_is_dead_after_its_retry_limit(queue: &dyn Queue) {
 
 async fn an_undecodable_row_is_dead_lettered_and_the_rest_run(queue: &dyn Queue) {
     queue.push_undecodable("garbage");
-    queue.push("good", Item::Good);
+    queue.push("good", Item::Good).await;
     drain(queue).await;
     assert!(queue.ran().contains(&"good".to_owned()));
     assert!(queue.dead("garbage").is_some(), "the undecodable row reached the dead letters");
 }
 
 async fn a_dead_workers_lease_expires(queue: &dyn Queue, lease: Duration) {
-    queue.push("hangs", Item::HangsOnce);
+    queue.push("hangs", Item::HangsOnce).await;
     #[expect(
         clippy::let_underscore_must_use,
         reason = "the test only waits for the work to settle; whether it finished in time is checked after"
@@ -129,7 +129,7 @@ async fn a_dead_workers_lease_expires(queue: &dyn Queue, lease: Duration) {
 // I4 (U14 review): a live item that runs past its lease keeps it, renewed
 // by its worker, so another worker polling meanwhile does not take it.
 async fn a_live_item_past_its_lease_is_not_taken(queue: &dyn Queue, runs_for: Duration) {
-    queue.push("slow", Item::Slow);
+    queue.push("slow", Item::Slow).await;
     let other_worker = async {
         for _ in 0..(runs_for.as_millis() + 500) / 50 {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -157,7 +157,7 @@ fn a_claim_does_not_scan_finished_history(queue: &dyn Queue) {
 }
 
 async fn finished_rows_are_deleted_after_retention(queue: &dyn Queue) {
-    queue.push("good", Item::Good);
+    queue.push("good", Item::Good).await;
     drain(queue).await;
     assert!(queue.ran().contains(&"good".to_owned()));
     assert_eq!(queue.rows(), 0, "nothing finished is kept past a zero retention");
@@ -208,7 +208,7 @@ fn events(name: &str, configure: impl FnOnce(EventRunner) -> EventRunner) -> Eve
 
 #[async_trait::async_trait]
 impl Queue for Events {
-    fn push(&self, id: &str, item: Item) {
+    async fn push(&self, id: &str, item: Item) {
         let item = match item {
             Item::Good => "good",
             Item::Failing => "failing",
@@ -374,7 +374,7 @@ fn jobs(name: &str, configure: impl FnOnce(Jobs) -> Jobs) -> JobQueue {
 
 #[async_trait::async_trait]
 impl Queue for JobQueue {
-    fn push(&self, id: &str, item: Item) {
+    async fn push(&self, id: &str, item: Item) {
         let item = match item {
             Item::Good => "good",
             Item::Failing => "failing",
@@ -383,7 +383,7 @@ impl Queue for JobQueue {
             Item::Slow => "slow",
         };
         let work = Work { queue: self.name.clone(), id: id.to_owned(), item: item.to_owned() };
-        assert!(self.jobs.enqueue(&work, Some(id)).unwrap());
+        assert!(self.jobs.enqueue(&work, Some(id)).await.unwrap());
     }
     fn push_undecodable(&self, id: &str) {
         self.db

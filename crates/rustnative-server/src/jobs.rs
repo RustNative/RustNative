@@ -32,11 +32,20 @@
 //! jobs are kept until a person removes them. The claim query's index
 //! holds only queued and running jobs, so history does not slow a claim.
 //!
+//! **With the application's own rows.** [`Jobs::enqueue_in`] writes a job in
+//! a transaction the application began on the same database: an order and
+//! the job that ships it are stored together, or neither is.
+//!
+//! **Migrating** (2026-12, breaking): [`Jobs::enqueue`] is async, since it
+//! waits its turn among the database's writers. The tables are in format 2
+//! (`_formats`), and [`Jobs::new`] refuses another: a queue from before the
+//! columns `lease` and `finished_at` is no longer brought up to date.
+//!
 //! **Migrating** (layer-solidity U14, breaking): `Schedule::parse`
 //! returns a [`ScheduleError`]; [`Jobs::every`] and [`Jobs::work_until_idle`]
 //! return a `Result`; [`Jobs::enqueue`] refuses a kind that is not
 //! registered; `Jobs::new` no longer re-queues running jobs (their leases
-//! do). The `_jobs` table gains `lease` and `finished_at`, added in place.
+//! do). The `_jobs` table has `lease` and `finished_at`.
 //! A schedule is now stored under its kind, expression, zone name, and a
 //! digest of its payload: on upgrade it starts from the last minute, so a
 //! firing in the minute before the upgrade may run once more, and a firing
@@ -58,7 +67,8 @@
 //! }
 //!
 //! let jobs = Jobs::new(db).unwrap().register::<SendWelcome>();
-//! jobs.enqueue(&SendWelcome { email: "ada@example.com".into() }, Some("welcome:ada")).unwrap();
+//! let ada = SendWelcome { email: "ada@example.com".into() };
+//! jobs.enqueue(&ada, Some("welcome:ada")).await.unwrap();
 //! jobs.work_until_idle().await.unwrap();
 //! # }
 //! ```
@@ -70,11 +80,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rusqlite::OptionalExtension as _;
 use rustnative_core::panic::{catch, catch_async, is_cancellation};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::db::{Db, DbError, add_missing_columns};
+use crate::RequestScope;
+use crate::db::{Db, DbError, OwnTables};
 
 /// What a job's run can see.
 #[derive(Debug, Clone)]
@@ -383,6 +395,11 @@ fn system_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
+/// The time a queue goes by: the given clock's, else the system's.
+fn clock_now(clock: Option<&Arc<AtomicU64>>) -> u64 {
+    clock.map_or_else(system_now, |clock| clock.load(Ordering::SeqCst))
+}
+
 fn as_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
@@ -530,10 +547,56 @@ fn is_busy(error: &DbError) -> bool {
 /// queued and running jobs. `?2` is the kinds the worker has, as a JSON
 /// array; due jobs of other kinds are passed over in the index's order.
 #[doc(hidden)]
-pub const CLAIM: &str = "SELECT id, kind, payload, attempts, max_attempts FROM _jobs
+pub const CLAIM: &str = "SELECT id, kind, payload, max_attempts FROM _jobs
     WHERE status IN ('queued', 'running') AND run_at <= ?1
         AND kind IN (SELECT value FROM json_each(?2))
     ORDER BY run_at, id LIMIT 1";
+
+/// The queue's tables. (`_jobs` in format 1 had no `lease` and no
+/// `finished_at`.)
+const TABLES: OwnTables = OwnTables {
+    name: "jobs",
+    format: 2,
+    create: "CREATE TABLE IF NOT EXISTS _jobs (
+            id INTEGER PRIMARY KEY,
+            kind TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            idempotency_key TEXT UNIQUE,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL,
+            run_at INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            last_error TEXT,
+            lease TEXT,
+            finished_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS _job_schedules (name TEXT PRIMARY KEY, next INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS _jobs_due ON _jobs (run_at, id)
+            WHERE status IN ('queued', 'running');
+        CREATE INDEX IF NOT EXISTS _jobs_finished ON _jobs (finished_at)
+            WHERE status = 'done';",
+    deleted: Some("every job is lost, and which schedules have run"),
+};
+
+/// A job on its way into the queue.
+struct Entry {
+    kind: &'static str,
+    payload: String,
+    key: Option<String>,
+    max_attempts: u32,
+    at: u64,
+}
+
+impl Entry {
+    /// Whether it was added: not with a key that was used before.
+    fn insert(&self, connection: &rusqlite::Connection) -> rusqlite::Result<bool> {
+        let added = connection.execute(
+            "INSERT OR IGNORE INTO _jobs (kind, payload, idempotency_key, max_attempts, run_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![self.kind, self.payload, self.key, self.max_attempts, as_i64(self.at)],
+        )?;
+        Ok(added == 1)
+    }
+}
 
 /// A scheduled job: its schedule's name, kind, schedule, and payload.
 type Scheduled = (String, &'static str, Schedule, String);
@@ -550,41 +613,21 @@ pub struct Jobs {
 }
 
 impl Jobs {
-    /// The queue in `db`. A queue written by an earlier version is
-    /// migrated in place; its running jobs are run again once their
-    /// leases (none, for an earlier version's) expire.
+    /// The queue in `db`: call it once, at the start (it waits for its turn
+    /// to write on the calling thread). The running jobs of a worker that is
+    /// gone run again once their leases expire.
     ///
     /// # Errors
     ///
-    /// The table cannot be created.
+    /// The tables cannot be created, or are in another format
+    /// ([`DbError::Refused`]; nothing was changed).
     pub fn new(db: Db) -> Result<Self, DbError> {
         {
-            let connection = db.blocking_writer()?;
-            connection.execute_batch(
-                "CREATE TABLE IF NOT EXISTS _jobs (
-                    id INTEGER PRIMARY KEY,
-                    kind TEXT NOT NULL,
-                    payload TEXT NOT NULL,
-                    idempotency_key TEXT UNIQUE,
-                    attempts INTEGER NOT NULL DEFAULT 0,
-                    max_attempts INTEGER NOT NULL,
-                    run_at INTEGER NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'queued',
-                    last_error TEXT
-                );
-                CREATE TABLE IF NOT EXISTS _job_schedules (name TEXT PRIMARY KEY, next INTEGER NOT NULL);",
-            )?;
-            add_missing_columns(
-                &connection,
-                "_jobs",
-                &[("lease", "TEXT"), ("finished_at", "INTEGER")],
-            )?;
-            connection.execute_batch(
-                "CREATE INDEX IF NOT EXISTS _jobs_due ON _jobs (run_at, id)
-                    WHERE status IN ('queued', 'running');
-                 CREATE INDEX IF NOT EXISTS _jobs_finished ON _jobs (finished_at)
-                    WHERE status = 'done';",
-            )?;
+            let mut connection = db.blocking_writer()?;
+            let transaction =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            TABLES.open(&transaction)?;
+            transaction.commit()?;
         }
         Ok(Self {
             db,
@@ -631,7 +674,7 @@ impl Jobs {
     }
 
     fn now(&self) -> u64 {
-        self.clock.as_ref().map_or_else(system_now, |clock| clock.load(Ordering::SeqCst))
+        clock_now(self.clock.as_ref())
     }
 
     /// Registers the job kind `J`.
@@ -674,56 +717,89 @@ impl Jobs {
 
     /// Enqueues `job`; with an `idempotency_key` already used, does
     /// nothing. Returns whether a job was added. It waits its turn among the
-    /// database's writers ([`Db::blocking_writer`]), so drop a writer held here first.
+    /// database's writers, as [`Db::write`] does, without holding a thread: a
+    /// caller dropped before its turn has enqueued nothing. A job that
+    /// belongs to rows of the application goes with them, by
+    /// [`Self::enqueue_in`].
     ///
     /// # Errors
     ///
     /// SQLite refused, `job` does not serialize, or its kind is not
     /// registered.
-    pub fn enqueue<J: Job>(&self, job: &J, idempotency_key: Option<&str>) -> Result<bool, DbError> {
+    pub async fn enqueue<J: Job>(
+        &self,
+        job: &J,
+        idempotency_key: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let entry = self.entry(job, idempotency_key)?;
+        self.db.write(move |connection| Ok(entry.insert(connection)?)).await
+    }
+
+    /// [`Self::enqueue`] in the caller's own `transaction`, on this queue's
+    /// database: the job is stored with what else the transaction writes, or
+    /// not at all, and no worker sees it before the commit.
+    ///
+    /// ```
+    /// # use rustnative_server::db::{Db, DbError};
+    /// # use rustnative_server::jobs::{Job, JobContext, Jobs};
+    /// # use rustnative_server::RequestScope;
+    /// # #[derive(serde::Serialize, serde::Deserialize)]
+    /// # struct Ship { order: i64 }
+    /// # #[async_trait::async_trait]
+    /// # impl Job for Ship {
+    /// #     const KIND: &'static str = "ship";
+    /// #     async fn run(&self, _: &JobContext) -> Result<(), String> { Ok(()) }
+    /// # }
+    /// # async fn order(db: Db, jobs: Jobs, scope: RequestScope) -> Result<(), DbError> {
+    /// db.transaction(&scope, move |transaction| {
+    ///     transaction.execute("INSERT INTO orders (item) VALUES ('tea')", [])?;
+    ///     let order = transaction.last_insert_rowid();
+    ///     jobs.enqueue_in(transaction, &Ship { order }, None)
+    /// })
+    /// .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::enqueue`].
+    pub fn enqueue_in<J: Job>(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        job: &J,
+        idempotency_key: Option<&str>,
+    ) -> Result<bool, DbError> {
+        Ok(self.entry(job, idempotency_key)?.insert(transaction)?)
+    }
+
+    fn entry<J: Job>(&self, job: &J, key: Option<&str>) -> Result<Entry, DbError> {
         let payload =
             serde_json::to_string(job).map_err(|error| DbError::Task(error.to_string()))?;
-        self.enqueue_at(J::KIND, &payload, idempotency_key, self.now())
+        Ok(Entry {
+            kind: J::KIND,
+            payload,
+            key: key.map(str::to_owned),
+            max_attempts: self.max_attempts(J::KIND)?,
+            at: self.now(),
+        })
     }
 
-    fn enqueue_at(
-        &self,
-        kind: &str,
-        payload: &str,
-        key: Option<&str>,
-        at: u64,
-    ) -> Result<bool, DbError> {
-        self.enqueue_on(&*self.db.blocking_writer()?, kind, payload, key, at)
-    }
-
-    fn enqueue_on(
-        &self,
-        connection: &rusqlite::Connection,
-        kind: &str,
-        payload: &str,
-        key: Option<&str>,
-        at: u64,
-    ) -> Result<bool, DbError> {
-        let Some((_, max)) = self.runners.get(kind) else {
-            return Err(DbError::Task(format!("no job kind {kind:?} is registered")));
-        };
-        let added = connection.execute(
-            "INSERT OR IGNORE INTO _jobs (kind, payload, idempotency_key, max_attempts, run_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![kind, payload, key, max, as_i64(at)],
-        )?;
-        Ok(added == 1)
+    fn max_attempts(&self, kind: &str) -> Result<u32, DbError> {
+        let unknown = || DbError::Task(format!("no job kind {kind:?} is registered"));
+        self.runners.get(kind).map(|(_, max)| *max).ok_or_else(unknown)
     }
 
     /// Enqueues any scheduled work that is due. A schedule that cannot be is
     /// reported, and stops neither the others nor the jobs that wait
     /// (`L9-F18`).
-    fn enqueue_scheduled(&self) {
+    async fn enqueue_scheduled(&self) {
         for scheduled in &self.schedules {
             let (name, kind, ..) = scheduled;
             if !self.runners.contains_key(kind) {
                 continue;
             }
-            if let Err(error) = self.enqueue_due(scheduled) {
+            if let Err(error) = self.enqueue_due(scheduled).await {
                 rustnative_core::log::error(&format!(
                     "rustnative-server: jobs: the schedule {name}: {error}"
                 ));
@@ -734,10 +810,11 @@ impl Jobs {
     /// Enqueues a schedule's job if it is due. Its next firing is stored,
     /// and advanced with a compare-and-set, so two workers enqueue a firing
     /// once and a busy worker skips none.
-    fn enqueue_due(&self, (name, kind, schedule, payload): &Scheduled) -> Result<(), DbError> {
+    async fn enqueue_due(&self, scheduled: &Scheduled) -> Result<(), DbError> {
+        let (name, kind, schedule, payload) = scheduled.clone();
         let next = self.db.get()?.query_row(
             "SELECT next FROM _job_schedules WHERE name = ?1",
-            [name],
+            [&name],
             |row| row.get::<_, i64>(0),
         );
         match next {
@@ -749,32 +826,33 @@ impl Jobs {
         // Due, or new: the advance and the firing's job commit together,
         // so a crash between them loses no firing, and two workers
         // enqueue it once.
-        let mut connection = self.db.blocking_writer()?;
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        // Read once it may write: it may have waited for that.
-        let now = self.now();
-        transaction.execute(
-            "INSERT OR IGNORE INTO _job_schedules (name, next) VALUES (?1, ?2)",
-            rusqlite::params![name, as_i64(schedule.next_after(now.saturating_sub(60)))],
-        )?;
-        let due: i64 = transaction.query_row(
-            "SELECT next FROM _job_schedules WHERE name = ?1",
-            [name],
-            |row| row.get(0),
-        )?;
-        if due <= as_i64(now) {
-            let following = as_i64(schedule.next_after(now));
-            transaction.execute(
-                "UPDATE _job_schedules SET next = ?2 WHERE name = ?1",
-                rusqlite::params![name, following],
-            )?;
-            let key = format!("schedule:{name}:{due}");
-            let at = u64::try_from(due).unwrap_or(0);
-            self.enqueue_on(&transaction, kind, payload, Some(&key), at)?;
-        }
-        transaction.commit()?;
-        Ok(())
+        let (max_attempts, clock) = (self.max_attempts(kind)?, self.clock.clone());
+        self.db
+            .transaction(&RequestScope::default(), move |transaction| {
+                // Read once it may write: it may have waited for that.
+                let now = clock_now(clock.as_ref());
+                transaction.execute(
+                    "INSERT OR IGNORE INTO _job_schedules (name, next) VALUES (?1, ?2)",
+                    rusqlite::params![name, as_i64(schedule.next_after(now.saturating_sub(60)))],
+                )?;
+                let due: i64 = transaction.query_row(
+                    "SELECT next FROM _job_schedules WHERE name = ?1",
+                    [&name],
+                    |row| row.get(0),
+                )?;
+                if due <= as_i64(now) {
+                    let following = as_i64(schedule.next_after(now));
+                    transaction.execute(
+                        "UPDATE _job_schedules SET next = ?2 WHERE name = ?1",
+                        rusqlite::params![name, following],
+                    )?;
+                    let key = Some(format!("schedule:{name}:{due}"));
+                    let at = u64::try_from(due).unwrap_or(0);
+                    Entry { kind, payload, key, max_attempts, at }.insert(transaction)?;
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// The kinds that are scheduled here, or wait in the queue, and that this
@@ -801,12 +879,12 @@ impl Jobs {
     ///
     /// SQLite refused.
     pub async fn work_one(&self) -> Result<bool, DbError> {
-        self.enqueue_scheduled();
+        self.enqueue_scheduled().await;
         let kinds = serde_json::to_string(&self.runners.keys().collect::<Vec<_>>())
             .map_err(|error| DbError::Task(error.to_string()))?;
         let lease = crate::random_token(16);
         let lease_secs = self.lease.as_secs().max(1);
-        let claimed = {
+        let row = {
             let due = rusqlite::params![as_i64(self.now()), kinds];
             let row = self.db.get()?.query_row(CLAIM, due, |row| {
                 Ok((
@@ -814,34 +892,33 @@ impl Jobs {
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, u32>(3)?,
-                    row.get::<_, u32>(4)?,
                 ))
             });
-            let row = match row {
+            match row {
                 Ok(row) => row,
                 Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(false),
                 Err(error) => return Err(error.into()),
-            };
-            let mut connection = self.db.blocking_writer()?;
-            let transaction =
-                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            }
+        };
+        let (id, kind, payload, max) = row;
+        let (token, clock) = (lease.clone(), self.clock.clone());
+        let claim = move |transaction: &rusqlite::Transaction<'_>| -> Result<Option<u32>, DbError> {
             // Read once it may write (U51 D2): the wait for that, behind this
             // process's writers and other ones', would come off the lease.
-            let now = self.now();
-            let taken = transaction.execute(
-                "UPDATE _jobs SET status = 'running', attempts = attempts + 1, run_at = ?3, lease = ?4
-                 WHERE id = ?1 AND status IN ('queued', 'running') AND run_at <= ?2",
-                rusqlite::params![row.0, as_i64(now), as_i64(now + lease_secs), lease],
-            )?;
-            transaction.commit()?;
-            // Another worker took it first: something is still due.
-            if taken == 0 {
-                return Ok(true);
-            }
-            row
+            let now = clock_now(clock.as_ref());
+            Ok(transaction
+                .query_row(
+                    "UPDATE _jobs SET status = 'running', attempts = attempts + 1, run_at = ?3, lease = ?4
+                     WHERE id = ?1 AND status IN ('queued', 'running') AND run_at <= ?2 RETURNING attempts",
+                    rusqlite::params![id, as_i64(now), as_i64(now + lease_secs), token],
+                    |row| row.get(0),
+                )
+                .optional()?)
         };
-        let (id, kind, payload, attempts, max) = claimed;
-        let attempt = attempts + 1;
+        let Some(attempt) = self.db.transaction(&RequestScope::default(), claim).await? else {
+            // Another worker took it first: something is still due.
+            return Ok(true);
+        };
         let result = if attempt > max {
             Err("its worker stopped without an outcome on every attempt".to_owned())
         } else {
@@ -852,9 +929,7 @@ impl Jobs {
                     let (db, clock, token) = (self.db.clone(), self.clock.clone(), lease.clone());
                     let renew = move || {
                         db.reserved(|connection| {
-                            let now = clock
-                                .as_ref()
-                                .map_or_else(system_now, |clock| clock.load(Ordering::SeqCst));
+                            let now = clock_now(clock.as_ref());
                             connection.execute(
                                 "UPDATE _jobs SET run_at = ?3 WHERE id = ?1 AND lease = ?2",
                                 rusqlite::params![id, token, as_i64(now + lease_secs)],
@@ -885,32 +960,31 @@ impl Jobs {
                 None => Err(format!("no job kind {kind:?} is registered")),
             }
         };
-        let connection = self.db.blocking_writer()?;
-        let now = as_i64(self.now());
-        match result {
-            Ok(()) => {
-                connection.execute(
+        let clock = self.clock.clone();
+        let settle = move |connection: &mut rusqlite::Connection| -> Result<usize, DbError> {
+            let now = as_i64(clock_now(clock.as_ref()));
+            Ok(match result {
+                Ok(()) => connection.execute(
                     "UPDATE _jobs SET status = 'done', last_error = NULL, lease = NULL, finished_at = ?3
                      WHERE id = ?1 AND lease = ?2",
                     rusqlite::params![id, lease, now],
-                )?;
-            }
-            Err(error) if attempt >= max => {
-                connection.execute(
+                ),
+                Err(error) if attempt >= max => connection.execute(
                     "UPDATE _jobs SET status = 'dead', last_error = ?3, lease = NULL, finished_at = ?4
                      WHERE id = ?1 AND lease = ?2",
                     rusqlite::params![id, lease, error, now],
-                )?;
-            }
-            Err(error) => {
-                let backoff = as_i64(Self::backoff(attempt).as_secs());
-                connection.execute(
-                    "UPDATE _jobs SET status = 'queued', last_error = ?3, lease = NULL, run_at = ?4
-                     WHERE id = ?1 AND lease = ?2",
-                    rusqlite::params![id, lease, error, now.saturating_add(backoff)],
-                )?;
-            }
-        }
+                ),
+                Err(error) => {
+                    let backoff = as_i64(Self::backoff(attempt).as_secs());
+                    connection.execute(
+                        "UPDATE _jobs SET status = 'queued', last_error = ?3, lease = NULL, run_at = ?4
+                         WHERE id = ?1 AND lease = ?2",
+                        rusqlite::params![id, lease, error, now.saturating_add(backoff)],
+                    )
+                }
+            }?)
+        };
+        self.db.write(settle).await?;
         Ok(true)
     }
 
@@ -929,11 +1003,9 @@ impl Jobs {
     /// SQLite refused; the job being run is retried once its lease expires.
     pub async fn work_until_idle(&self) -> Result<(), DbError> {
         while self.work_one().await? {}
-        let before = self.now().saturating_sub(self.retain.as_secs());
-        self.db.blocking_writer()?.execute(
-            "DELETE FROM _jobs WHERE status = 'done' AND finished_at <= ?1",
-            [as_i64(before)],
-        )?;
+        let before = as_i64(self.now().saturating_sub(self.retain.as_secs()));
+        let expired = "DELETE FROM _jobs WHERE status = 'done' AND finished_at <= ?1";
+        self.db.write(move |connection| Ok(connection.execute(expired, [before])?)).await?;
         Ok(())
     }
 

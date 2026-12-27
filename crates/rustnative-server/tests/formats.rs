@@ -231,3 +231,44 @@ fn passkey_credential_v1_still_reads_and_writes_the_same() {
     assert!(later.contains("format 2") && later.contains("reads format 1"), "{later}");
     assert!(refused("").contains("missing field `format`"));
 }
+
+// Task 1.9: the queue says its format, and refuses another one, or one from
+// before its leases, without a change.
+#[test]
+fn a_job_queue_in_another_format_is_refused_and_unchanged() {
+    let v2 = include_str!("fixtures/formats/jobs-v2.sql");
+    let v1 =
+        "CREATE TABLE _jobs (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL,
+            idempotency_key TEXT UNIQUE, attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL, run_at INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued', last_error TEXT);
+        CREATE TABLE _job_schedules (name TEXT PRIMARY KEY, next INTEGER NOT NULL);
+        INSERT INTO _jobs (kind, payload, max_attempts, run_at) VALUES ('mail', '{}', 3, 0);";
+    let everything = |db: &Db| {
+        let connection = db.get().unwrap();
+        let mut statement =
+            connection.prepare("SELECT sql FROM sqlite_schema ORDER BY name").unwrap();
+        let schema = statement.query_map([], |row| row.get::<_, Option<String>>(0)).unwrap();
+        let schema: Vec<_> = schema.collect::<Result<_, _>>().unwrap();
+        let rows: i64 =
+            connection.query_row("SELECT COUNT(*) FROM _jobs", [], |row| row.get(0)).unwrap();
+        (schema, rows)
+    };
+
+    let db = Db::memory("formats-jobs-later", 2).unwrap();
+    db.blocking_writer().unwrap().execute_batch(v2).unwrap();
+    Jobs::new(db.clone()).expect("exactly today's columns are today's format");
+    let later = "UPDATE _formats SET format = format + 1 WHERE name = 'jobs' AND format = 2";
+    assert_eq!(db.blocking_writer().unwrap().execute(later, []).unwrap(), 1, "it is recorded");
+    let before = everything(&db);
+    let refused = Jobs::new(db.clone()).err().unwrap().to_string();
+    assert!(refused.contains("in format 3") && refused.contains("reads 2"), "{refused}");
+    assert_eq!(everything(&db), before);
+
+    let db = Db::memory("formats-jobs-v1", 2).unwrap();
+    db.blocking_writer().unwrap().execute_batch(v1).unwrap();
+    let before = everything(&db);
+    let refused = Jobs::new(db.clone()).err().unwrap().to_string();
+    assert!(refused.contains("from before formats were recorded"), "{refused}");
+    assert_eq!(everything(&db), before);
+}

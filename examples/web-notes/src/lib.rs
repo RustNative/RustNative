@@ -282,13 +282,17 @@ impl Data {
     /// # Errors
     ///
     /// The title is empty, or the data could not be reached.
-    pub fn add(&self, owner: i64, title: &str) -> Result<Note, ServerError> {
+    #[cfg_attr(
+        not(feature = "server"),
+        expect(clippy::unused_async, reason = "only the local data waits its turn to write")
+    )]
+    pub async fn add(&self, owner: i64, title: &str) -> Result<Note, ServerError> {
         if title.trim().is_empty() {
             return Err(ServerError::bad_request("A note needs a title"));
         }
         match self {
             #[cfg(feature = "server")]
-            Self::Local(local) => local.add(owner, title),
+            Self::Local(local) => local.add(owner, title.to_owned()).await,
             Self::Remote { base, key } => Self::remote(
                 base,
                 key,
@@ -458,7 +462,7 @@ pub fn app(data: Data, key: [u8; 32]) -> ServerApp {
             server_fn_with::<AddNote, Principal<User>, _, _>(
                 move |title: String, Principal(user)| {
                     let data = add_data.clone();
-                    async move { data.add(user.id, &title) }
+                    async move { data.add(user.id, &title).await }
                 },
             )
             .signed_in::<User>(),
@@ -495,7 +499,9 @@ pub mod local {
     use rustnative_server::db::rusqlite::OptionalExtension;
     use rustnative_server::db::{Db, DbError};
     use rustnative_server::jobs::{Job, JobContext, Jobs};
-    use rustnative_server::{Json, Query, ServerApp, ServerError, constant_time_eq, get, post};
+    use rustnative_server::{
+        Json, Query, RequestScope, ServerApp, ServerError, constant_time_eq, get, post,
+    };
     use serde::{Deserialize, Serialize};
 
     use super::{Credentials, Note, User};
@@ -604,15 +610,22 @@ pub mod local {
             rows.collect::<Result<Vec<_>, _>>().map_err(internal)
         }
 
-        pub(crate) fn add(&self, owner: i64, title: &str) -> Result<Note, ServerError> {
-            let connection = self.db.blocking_writer()?;
-            connection
-                .execute("INSERT INTO notes (owner, title) VALUES (?1, ?2)", (owner, title))
-                .map_err(internal)?;
-            let id = connection.last_insert_rowid();
-            drop(connection);
-            self.jobs.enqueue(&IndexNote { id }, Some(&format!("index:{id}"))).map_err(internal)?;
-            Ok(Note { id, title: title.to_owned(), indexed: false })
+        pub(crate) async fn add(&self, owner: i64, title: String) -> Result<Note, ServerError> {
+            let (jobs, written) = (self.jobs.clone(), title.clone());
+            // The note and the job that indexes it, or neither.
+            let id = self
+                .db
+                .transaction(&RequestScope::default(), move |transaction| {
+                    transaction.execute(
+                        "INSERT INTO notes (owner, title) VALUES (?1, ?2)",
+                        (owner, written),
+                    )?;
+                    let id = transaction.last_insert_rowid();
+                    jobs.enqueue_in(transaction, &IndexNote { id }, Some(&format!("index:{id}")))?;
+                    Ok(id)
+                })
+                .await?;
+            Ok(Note { id, title, indexed: false })
         }
     }
 
@@ -668,7 +681,7 @@ pub mod local {
                 let (local, key) = (add.clone(), add_key.clone());
                 async move {
                     check(&headers, &key)?;
-                    local.add(new.owner, &new.title).map(Json)
+                    local.add(new.owner, new.title).await.map(Json)
                 }
             })
             .csrf_exempt()

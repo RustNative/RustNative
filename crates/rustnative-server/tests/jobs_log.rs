@@ -43,8 +43,8 @@ async fn a_worker_names_the_kinds_it_does_not_have_once() {
     rustnative_core::log::set_error_log(write);
     let db = Db::memory("jobs-unregistered", 2).unwrap();
     let other = Jobs::new(db.clone()).unwrap().register::<Waiting>().register::<Known>();
-    other.enqueue(&Waiting, None).unwrap();
-    other.enqueue(&Known, None).unwrap();
+    other.enqueue(&Waiting, None).await.unwrap();
+    other.enqueue(&Known, None).await.unwrap();
     // Due at once, whatever the time is: it is passed over, not tried.
     let every_minute = Schedule::parse("* * * * *").unwrap();
     let worker =

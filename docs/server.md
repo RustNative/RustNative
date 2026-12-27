@@ -278,6 +278,13 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   the same thread is refused at once, where it waited for itself.
 - `Db::writer` is `Db::blocking_writer`: it holds its thread while it waits,
   so it is for code that is not async.
+- `Jobs::enqueue` is async: `jobs.enqueue(&job, key).await?`. In a
+  transaction of your own on the same database use `Jobs::enqueue_in`, so
+  that the rows and their job are stored together or not at all.
+- The job queue's tables are in format 2, recorded in `_formats`. A queue
+  from before the columns `lease` and `finished_at` is refused and left as it
+  is: finish its jobs with the version that wrote them, then delete `_jobs`
+  and `_job_schedules`.
 - The writes of one `Db`, transactions among them, run one at a time, in
   order. A caller waits
   as long as its request lives, where it failed with "database is locked"
@@ -424,6 +431,8 @@ removes or changes in other tables, and what a trigger writes.
 
 - It survives a restart. Running jobs are queued again.
 - An idempotency key makes an enqueue happen at most once.
+- `enqueue_in(transaction, …)` stores a job with the rows it belongs to, or
+  neither.
 - A failed job retries with exponential backoff, then is kept as `dead`
   with its error.
 - `Schedule` supports cron-style recurring work.
