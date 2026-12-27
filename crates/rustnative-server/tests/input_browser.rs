@@ -426,9 +426,9 @@ fn an_editor_that_draws_its_own_text_is_composed_in_by_a_browser() {
         if host != "EditContext" {
             let away = "(() => { const node = document.getElementById('i0-editor'); \
                         const box = node.getBoundingClientRect(); \
-                        const at = node.shadowRoot.lastChild.getBoundingClientRect(); \
+                        const at = node.shadowRoot.firstChild.getBoundingClientRect(); \
                         return [at.x - box.x, at.y - box.y, at.height, \
-                                node.shadowRoot.lastChild.value]; })()";
+                                node.shadowRoot.firstChild.value]; })()";
             assert_eq!(page.eval(away).unwrap(), json!([40, 5, 14, " a日本"]));
         }
 
@@ -478,6 +478,415 @@ fn an_editor_that_draws_its_own_text_is_composed_in_by_a_browser() {
         );
         page.press("Tab").unwrap();
         assert_eq!(page.eval("document.activeElement.id").unwrap(), "i0-ime", "{host}");
+    }
+}
+
+// Safari's first run, D: the hidden field is in the editor, so that the browser
+// shows the place that is typed at (over an iPhone's keyboard), wherever the
+// editor is, and moves nothing that shows it already. It was fixed to the
+// window, and nothing scrolled.
+#[test]
+fn a_browser_shows_the_place_that_is_typed_at() {
+    let Some(browser) = browser_or_skip("a_browser_shows_the_place_that_is_typed_at") else {
+        return;
+    };
+    let origin = serve();
+    let without = "delete HTMLElement.prototype.editContext; delete globalThis.EditContext;";
+    // `named`: the component names its caret, at the editor's top. The editor
+    // is `height` high; `before` moves it and scrolls.
+    let scrolls = |named: bool, height: u32, before: &str| -> Value {
+        let page = browser.page().unwrap();
+        page.call("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).unwrap();
+        page.goto(&format!("{origin}/input")).unwrap();
+        if page.eval("'EditContext' in globalThis").unwrap() == true {
+            page.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": without }))
+                .unwrap();
+            page.goto(&format!("{origin}/input")).unwrap();
+        }
+        ready(&page);
+        page.eval(&format!(
+            "(async () => {{ \
+               const [island] = (await {}).islands; \
+               if (!{named}) island.carets = new (class extends Map {{ set() {{}} }}); \
+               const editor = globalThis.editor = document.getElementById('i0-editor'); \
+               editor.style.cssText = 'flex:none;height:{height}px'; \
+               globalThis.box = document.createElement('div'); \
+               island.root.replaceWith(box); box.append(island.root); \
+               globalThis.at = () => [Math.round(scrollY), Math.round(box.scrollTop)]; \
+               {before} \
+               editor.focus({{ preventScroll: true }}); \
+               if (!globalThis.bars) return; \
+               const sheet = new CSSStyleSheet(); \
+               sheet.replaceSync('textarea::-webkit-scrollbar {{ width: 17px; height: 17px }}'); \
+               editor.shadowRoot.adoptedStyleSheets = [sheet]; }})()",
+            rt()
+        ))
+        .unwrap();
+        let focused = page.eval("at()").unwrap();
+        page.call("Input.insertText", json!({ "text": "a" })).unwrap();
+        let typed = "(async () => (await RT).islands[0].state.log.includes('text a'))()";
+        page.wait_until(&typed.replace("RT", &rt()), WAIT).unwrap();
+        let shown = "(() => { const field = editor.shadowRoot.firstChild.getBoundingClientRect(); \
+             const its = editor.getBoundingClientRect(); const frame = box.getBoundingClientRect(); \
+             const inside = (outer) => field.top >= outer.top - 1 && field.bottom <= outer.bottom + 1; \
+             return [inside(its), inside(frame), inside({ top: 0, bottom: innerHeight }), \
+                     document.activeElement === editor]; })()";
+        page.wait_until(&format!("{shown}.every(Boolean)"), WAIT).unwrap();
+        json!([focused, page.eval("at()").unwrap()])
+    };
+    let low = "box.style.paddingTop = '3000px';";
+    let list = "box.style.cssText = 'height:200px;overflow:auto'; \
+                island.root.style.cssText = 'padding-top:2000px;height:auto';";
+    for named in [true, false] {
+        // Low on the page, or in a list: shown with the first letter.
+        let page = scrolls(named, 60, low);
+        assert_eq!(page[0], json!([0, 0]), "{named}");
+        assert!(page[1][0].as_i64().unwrap() > 2000, "{named}: {page}");
+        // Where scroll bars take room, as on Windows: the hidden field is as
+        // high as a letter, and one of its own left nothing of it to show.
+        let page = scrolls(named, 60, &format!("{low} globalThis.bars = true;"));
+        assert!(page[1][0].as_i64().unwrap() > 2000, "{named}, with bars: {page}");
+        let list = scrolls(named, 60, list);
+        assert_eq!(list[0], json!([0, 0]), "{named}");
+        assert!(list[1][1].as_i64().unwrap() > 1500, "{named}: {list}");
+        // In a modal dialog, which the rest of the page is under.
+        let dialog = "globalThis.modal = document.createElement('dialog'); document.body.append(modal); \
+                      modal.append(box); modal.showModal();";
+        assert_eq!(scrolls(named, 60, dialog), json!([[0, 0], [0, 0]]), "{named}");
+    }
+    // The middle of a long editor whose caret is not known stays in view.
+    let page = scrolls(false, 5000, "scrollTo(0, 2500);");
+    assert_eq!(page, json!([[2500, 0], [2500, 0]]));
+    let middle = "box.style.cssText = 'height:200px;overflow:auto'; box.scrollTop = 2500;";
+    assert_eq!(scrolls(false, 5000, middle), json!([[0, 2500], [0, 2500]]));
+}
+
+// U41b, second review, 6 to 9, with a browser's own keys and editing where
+// there is no `EditContext`: Safari through `safaridriver`, and Firefox.
+// What an input method does is sent as WebKit sends it, since a driver has
+// none.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one page goes through all of it, each step from the one before"
+)]
+fn a_drawn_editors_hidden_field_follows_the_browsers_own_editing() {
+    const NAME: &str = "a_drawn_editors_hidden_field_follows_the_browsers_own_editing";
+    const CTRL: u8 = 2;
+    let Some(browser) = browser_or_skip(NAME) else {
+        return;
+    };
+    let origin = serve();
+    let page = browser.page().unwrap();
+    page.goto(&format!("{origin}/input")).unwrap();
+    ready(&page);
+    if page.eval("'EditContext' in globalThis").unwrap() == true {
+        eprintln!("{NAME}: this browser has an EditContext, and no hidden field");
+        return;
+    }
+    let mac = page.eval("/^Mac/.test(navigator.platform)").unwrap() == true;
+    // What the browser would have done with each key, had nobody kept it.
+    page.eval(
+        "(() => { globalThis.field = () => document.getElementById('i0-editor').shadowRoot.firstChild; \
+         globalThis.kept = {}; \
+         addEventListener('keydown', (event) => { kept[event.key] = event.defaultPrevented; }); \
+         globalThis.change = (count, text) => { const at = field().value.length; \
+           field().setSelectionRange(at - count, at); \
+           return document.execCommand('insertText', false, text); }; })()",
+    )
+    .unwrap();
+    let log = || -> Vec<String> { serde_json::from_value(state(&page, 0)["log"].clone()).unwrap() };
+    let read = std::cell::Cell::new(0);
+    // What the component heard since it was last asked, once it is `count`.
+    let heard = |count: usize| {
+        let rt = rt();
+        let all = read.get() + count;
+        let there = format!("(async () => (await {rt}).islands[0].state.log.length >= {all})()");
+        page.wait_until(&there, WAIT).unwrap_or_else(|_| panic!("{count} of {:?}", log()));
+        let new = log().split_off(read.get());
+        read.set(read.get() + new.len());
+        new
+    };
+    let field = || page.eval("[field().value, field().selectionStart]").unwrap();
+    let change = |count: usize, text: &str| {
+        assert_eq!(page.eval(&format!("change({count}, {})", json!(text))).unwrap(), true);
+    };
+
+    page.focus("#i0-editor").unwrap();
+    assert_eq!(page.eval("document.activeElement.id").unwrap(), "i0-editor");
+    page.press("a").unwrap();
+    page.press("b").unwrap();
+    assert_eq!(heard(2), ["text a", "text b"], "typed");
+    assert_eq!(field(), json!([" ab", 3]));
+    page.press("Backspace").unwrap();
+    assert_eq!(heard(1), ["back"]);
+    assert_eq!(field(), json!([" a", 2]), "it takes a letter of what is typed");
+
+    // A press on the node in focus: Safari puts the caret at the start of
+    // the field for it, where a letter would be read as a deletion.
+    for _ in 0..2 {
+        page.click("#i0-editor").unwrap();
+        assert_eq!(heard(1), ["press"]);
+        page.press("c").unwrap();
+        assert_eq!(heard(1), ["text c"], "typed after a press");
+    }
+    page.click("#i0-editor").unwrap();
+    assert_eq!(heard(1), ["press"]);
+    assert_eq!(field(), json!([" ", 1]), "after a press");
+    // A drag that ends in the editor, and one that ends outside the island
+    // and so is no click there.
+    page.eval(
+        "(() => { const outside = document.createElement('p'); outside.id = 'outside'; \
+          outside.textContent = 'outside'; document.body.append(outside); \
+          globalThis.clicks = 0; document.getElementById('i0-editor').closest('[data-rn-i]') \
+            .addEventListener('click', () => { clicks++; }); })()",
+    )
+    .unwrap();
+    for (to, clicks) in [("#i0-editor", 1), ("#outside", 0)] {
+        page.eval("(clicks = 0, 0)").unwrap();
+        // `center` scrolls: to the end of the drag first.
+        page.center(to).unwrap();
+        let place = |selector: &str| {
+            let at = format!(
+                "(() => {{ const r = document.querySelector('{selector}').getBoundingClientRect(); \
+                   return [r.left + 20, r.top + r.height / 2]; }})()"
+            );
+            let at = page.eval(&at).unwrap();
+            (at[0].as_f64().unwrap(), at[1].as_f64().unwrap())
+        };
+        let ((x, y), (to_x, to_y)) = (place("#i0-editor"), place(to));
+        page.mouse("mouseMoved", x, y, 0).unwrap();
+        page.mouse("mousePressed", x, y, 1).unwrap();
+        page.mouse("mouseMoved", to_x + 30.0, to_y, 1).unwrap();
+        page.mouse("mouseReleased", to_x + 30.0, to_y, 1).unwrap();
+        assert_eq!(heard(1), ["press"]);
+        assert_eq!(
+            page.eval("[clicks, document.activeElement.id]").unwrap(),
+            json!([clicks, "i0-editor"])
+        );
+        page.press("d").unwrap();
+        assert_eq!(heard(1), ["text d"], "typed after a drag to {to}");
+    }
+
+    // A letter while the button is still down.
+    let (x, y) = page.center("#i0-editor").unwrap();
+    page.mouse("mouseMoved", x, y, 0).unwrap();
+    page.mouse("mousePressed", x, y, 1).unwrap();
+    page.press("h").unwrap();
+    page.mouse("mouseReleased", x, y, 1).unwrap();
+    assert_eq!(heard(2), ["press", "text h"]);
+
+    // Backspace takes of a Hangul syllable what the browser takes of it in a
+    // field of its own, and the component hears of that.
+    let own = "(() => { globalThis.own = document.createElement('textarea'); document.body.append(own); })()";
+    page.eval(own).unwrap();
+    for typed in ["\u{d55c}", "\u{1112}\u{1161}\u{11ab}"] {
+        let set = format!(
+            "(own.focus(), own.value = ' ' + {0}, own.setSelectionRange(9, 9), 0)",
+            json!(typed)
+        );
+        page.eval(&set).unwrap();
+        page.press("Backspace").unwrap();
+        page.wait_until(&format!("own.value !== ' ' + {}", json!(typed)), WAIT).unwrap();
+        let left = page.eval("own.value.slice(1)").unwrap().as_str().unwrap().to_owned();
+        page.focus("#i0-editor").unwrap();
+        change(0, typed);
+        assert_eq!(heard(1), [format!("text {typed}")]);
+        page.press("Backspace").unwrap();
+        let mut taken = vec!["back".to_owned()];
+        taken.extend((!left.is_empty()).then(|| format!("text {left}")));
+        assert_eq!(heard(taken.len()), taken, "of {typed}");
+        assert_eq!(field()[0], format!(" {left}"));
+    }
+    page.eval("own.remove()").unwrap();
+    page.click("#i0-editor").unwrap();
+    assert_eq!(heard(1), ["press"]);
+
+    // 6: a keyboard changes what it typed, also past the limit.
+    change(0, "wrd");
+    assert_eq!(heard(1), ["text wrd"]);
+    change(3, "word");
+    assert_eq!(heard(3), ["back", "back", "text ord"], "a word is corrected");
+    page.press("Enter").unwrap();
+    change(0, &format!("{}correctd  ", "word ".repeat(18)));
+    heard(1);
+    assert_eq!(field(), json!([" correctd  ", 11]), "the word stays with its spaces");
+    change(10, "corrected  ");
+    assert_eq!(heard(4), ["back", "back", "back", "text ed  "]);
+
+    // 9: these letters with Ctrl move and delete in any field of a Mac.
+    page.press("Enter").unwrap();
+    for letter in "bfaepndhkto".chars().filter(|letter| mac || *letter == 'a') {
+        page.press("x").unwrap();
+        heard(1);
+        page.eval("(kept = {}, 0)").unwrap();
+        page.press_with(&letter.to_string(), CTRL).unwrap();
+        page.wait_until(&format!("'{letter}' in kept"), WAIT).unwrap();
+        let kept = page.eval(&format!("kept['{letter}']")).unwrap();
+        assert_eq!(kept, true, "Ctrl+{letter} is the component's");
+        assert_eq!(field(), json!([" ", 1]), "Ctrl+{letter}");
+    }
+    if mac {
+        page.press("x").unwrap();
+        heard(1);
+        // Safari's driver names this key U+001C, and a keyboard `ArrowLeft`.
+        let left = "!field().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', \
+            code: 'ArrowLeft', keyCode: 37, altKey: true, bubbles: true, composed: true, cancelable: true }))";
+        assert_eq!(page.eval(left).unwrap(), true, "Option+Left is the component's");
+        assert_eq!(field(), json!([" ", 1]));
+    }
+
+    // 8: Safari deletes what was composed to commit it. Prevented, the word
+    // would be there twice.
+    let composed = "(() => { const at = field(); \
+        const send = (type, inputType, data) => { const Kind = type.startsWith('comp') ? CompositionEvent : InputEvent; \
+          return !at.dispatchEvent(new Kind(type, { bubbles: true, composed: true, cancelable: type === 'beforeinput', inputType, data })); }; \
+        const put = (inputType, value, data) => { const stopped = send('beforeinput', inputType, data); \
+          if (!stopped) at.value = value; send('input', inputType, data); return stopped; }; \
+        const before = at.value; \
+        send('compositionstart', undefined, ''); \
+        const stopped = [put('insertCompositionText', before + 'にほ', 'にほ'), \
+          put('deleteByComposition', before, null), put('insertFromComposition', before + '日本', '日本')]; \
+        send('compositionend', undefined, '日本'); \
+        return [...stopped, at.value]; })()";
+    assert_eq!(page.eval(composed).unwrap(), json!([false, false, false, " 日本"]));
+    let mut word = heard(3);
+    if word.last().is_none_or(|line| line != "text 日本") {
+        word.extend(heard(1));
+    }
+    // What is composed may be empty for a moment, or the final text already.
+    word.retain(|line| line != "composing " && line != "composing 日本");
+    assert_eq!(word, ["composing にほ", "committed 日本", "text 日本"], "entered once");
+
+    // A press while composing commits what is composed, once, and the field
+    // starts again.
+    let begun = "(() => { const at = field(); \
+        const send = (Kind, type, data) => at.dispatchEvent(new Kind(type, { bubbles: true, composed: true, data, inputType: 'insertCompositionText' })); \
+        send(CompositionEvent, 'compositionstart', ''); \
+        at.value += 'か'; send(InputEvent, 'input', 'か'); return at.value; })()";
+    assert_eq!(page.eval(begun).unwrap(), " 日本か");
+    assert_eq!(heard(1), ["composing か"]);
+    page.eval("(globalThis.composedIn = field(), 0)").unwrap();
+    page.click("#i0-editor").unwrap();
+    assert_eq!(heard(3), ["committed か", "text か", "press"]);
+    assert_eq!(field(), json!([" ", 1]), "a press while composing");
+    page.press("e").unwrap();
+    assert_eq!(heard(1), ["text e"], "typed after a press while composing");
+    // What the input method says of it late is of no node, and then the field
+    // it was composed in goes.
+    page.eval(
+        "(() => { composedIn.value += 'x'; \
+          composedIn.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: 'x' })); \
+          composedIn.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, composed: true, data: 'か' })); })()",
+    )
+    .unwrap();
+    page.wait_until("!composedIn.isConnected", WAIT).unwrap();
+    page.press("f").unwrap();
+    assert_eq!(heard(1), ["text f"], "nothing was heard of it");
+
+    // The page stays where it is as an editor that is seen takes the focus, by
+    // a press or without one, and is typed in.
+    page.eval(
+        "(() => { globalThis.root = document.getElementById('i0-editor').closest('[data-rn-i]'); \
+          root.style.cssText = 'padding:2000px 0 3000px;height:auto'; })()",
+    )
+    .unwrap();
+    for (height, top) in [(30, 300), (30, 5), (2500, -900)] {
+        // A press, where all of the editor is seen: Safari scrolls to the caret.
+        for press in [true, false].into_iter().filter(|press| !press || top >= 0) {
+            // Without the focus of another field: Safari scrolls to one late.
+            page.eval(&format!(
+                "(() => {{ document.activeElement.blur(); \
+                   const editor = document.getElementById('i0-editor'); \
+                   editor.style.cssText = 'flex:none;height:{height}px'; \
+                   scrollTo(0, scrollY + editor.getBoundingClientRect().top - ({top})); }})()"
+            ))
+            .unwrap();
+            let at = page.eval("scrollY").unwrap();
+            if press {
+                let left = "document.getElementById('i0-editor').getBoundingClientRect().left + 20";
+                let x = page.eval(left).unwrap().as_f64().unwrap();
+                let y = f64::from(top.max(0)) + 10.0;
+                page.mouse("mouseMoved", x, y, 0).unwrap();
+                page.mouse("mousePressed", x, y, 1).unwrap();
+                page.mouse("mouseReleased", x, y, 1).unwrap();
+                assert_eq!(heard(1), ["press"]);
+            } else {
+                page.focus("#i0-editor").unwrap();
+            }
+            assert_eq!(page.eval("document.activeElement.id").unwrap(), "i0-editor");
+            assert_eq!(page.eval("scrollY").unwrap(), at, "{height} at {top}, press: {press}");
+            page.press("g").unwrap();
+            assert_eq!(heard(1), ["text g"]);
+            // The component names its caret at the editor's top: shown, if it
+            // is not seen, as in any field.
+            if top >= 0 {
+                let typed = page.eval("scrollY").unwrap();
+                assert_eq!(typed, at, "{height} at {top}, press: {press}, typed in");
+            }
+        }
+    }
+    page.eval("(root.style.cssText = '', scrollTo(0, 0), 0)").unwrap();
+
+    // 7: what was typed does not stay in the page, also of an island that
+    // has ended.
+    page.focus("#i0-ime").unwrap();
+    assert_eq!(page.eval("field().value").unwrap(), "", "the focus left");
+    page.focus("#i0-editor").unwrap();
+    page.press("s").unwrap();
+    assert_eq!(heard(1), ["text s"]);
+    page.eval(&format!("(async () => {{ (await {}).islands[0].end(); return 0; }})()", rt()))
+        .unwrap();
+    assert_eq!(page.eval("field().value").unwrap(), " s");
+    page.eval("document.activeElement.blur()").unwrap();
+    assert_eq!(page.eval("field().value").unwrap(), "", "the island had ended");
+}
+
+// U41b in Safari: a press gave the focus to the hidden field where the caret
+// was before, and in an editor higher than the window the page went there.
+#[test]
+fn a_press_in_a_long_editor_leaves_the_page_where_it_is() {
+    const NAME: &str = "a_press_in_a_long_editor_leaves_the_page_where_it_is";
+    let Some(browser) = browser_or_skip(NAME) else { return };
+    let origin = serve();
+    let page = browser.page().unwrap();
+    page.goto(&format!("{origin}/input")).unwrap();
+    ready(&page);
+    page.eval(&format!(
+        "(async () => {{ globalThis.island = (await {}).islands[0]; \
+           globalThis.editor = document.getElementById('i0-editor'); \
+           island.root.style.cssText = 'padding:2000px 0 3000px;height:auto'; \
+           editor.style.cssText = 'flex:none;height:2500px'; \
+           editor.focus({{ preventScroll: true }}); }})()",
+        rt()
+    ))
+    .unwrap();
+    let logged = |count: usize| {
+        let there =
+            format!("(async () => (await {}).islands[0].state.log.length === {count})()", rt());
+        page.wait_until(&there, WAIT).unwrap();
+    };
+    // By the page's own clock: what was due in it before has run by then.
+    let pause = |ms: u32| {
+        page.eval(&format!("new Promise((done) => setTimeout(done, {ms}, 0))")).unwrap();
+    };
+    // Safari does it to about every third press, some time after the last.
+    for count in 1..=12 {
+        page.eval(
+            "(() => { document.activeElement.blur(); island.caret('editor', [20, 5, 1, 14]); \
+               scrollTo(0, scrollY + editor.getBoundingClientRect().top + 900); })()",
+        )
+        .unwrap();
+        pause(300);
+        let at = page.eval("scrollY").unwrap();
+        let left = page.eval("editor.getBoundingClientRect().left + 20").unwrap().as_f64().unwrap();
+        page.mouse("mouseMoved", left, 200.0, 0).unwrap();
+        page.mouse("mousePressed", left, 200.0, 1).unwrap();
+        page.mouse("mouseReleased", left, 200.0, 1).unwrap();
+        logged(count);
+        pause(200);
+        assert_eq!(page.eval("scrollY").unwrap(), at, "press {count}");
+        assert_eq!(page.eval("document.activeElement.id").unwrap(), "i0-editor");
     }
 }
 

@@ -22,13 +22,20 @@ island's root:
 
 An input method composes in the browser's own text controls, which own
 their input: a component hears `TextChanged`, and no `Composition` or
-`TextInput`.
+`TextInput`. Safari on an iPhone zooms the page to such a control whose text is
+under 16 px, so there the theme's smaller sizes are 16 px for them; a size a
+control has from a class or a style of its own stays.
 
 A node that takes raw text itself (a canvas editor) is composed in too, if
 its accessibility role is `TextInput` and it is focusable. While it has the
 focus the runtime gives it the browser's input method, and a touch screen's
 keyboard: through the browser's `EditContext`, or where there is none
-(Firefox, Safari) through a field nobody sees in the node's shadow root. The
+(Firefox, Safari) through a field nobody sees in the node's shadow root. That
+field is placed in the node, at the caret it names (`set_caret_area`), so that
+the browser scrolls the page to what is typed; the node is `position: relative`
+for it, unless a class of its own says otherwise. A press makes that caret one
+of before: until the component names another, the field stays where the node
+can be seen, and the page does not move. The
 component hears `Composition` and then `TextInput`, by the core's rule
 (`rustnative_core::Composition`): once for each text, and a composition that
 the focus leaves is committed as it was. Such a node hears both `KeyDown` and
@@ -39,23 +46,30 @@ A keyboard also changes text it typed before: Hangul on an iPhone replaces a
 letter by the syllable it became, macOS a letter by the accented one chosen
 from its menu, and most touch keyboards a word by its correction. The
 component hears a `KeyDown` of `Backspace`, with no modifier, for each
-character that goes, and then the new text. So **its Backspace must remove one
-character as a person counts them**, an extended grapheme cluster (é, 한, a
-whole emoji): the runtime counts them so (with `Intl.Segmenter`; a browser
-without it counts code points), and a component that removes one `char` leaves
-the rest of such a character behind. The keyboard is shown the text typed
-since the caret may last have moved: since a key that moves it or edits, a
-press of the pointer, the focus's coming, or a change of what the node shows
-that no typing made. Past 99 UTF-16 units it is shown the word being typed
-alone, with the spaces after it, or the last 30 characters of that: it corrects
-no word before that one. When the focus leaves, nothing of it stays in the
-page. A Backspace past that text is a `Backspace` too. So a mark
-typed right after such a start (a vowel sign after a press of the pointer) and
-then replaced by another takes with it the character it joined, which the
-keyboard does not type again.
+character that goes, and then the new text. One Backspace that is held down
+may arrive as several at once, since a browser then deletes by words. So **its
+Backspace must remove one character as a person counts them**, an extended
+grapheme cluster (é, 한, a whole emoji): the runtime counts them so (with
+`Intl.Segmenter`; a browser without it counts code points), and a component
+that removes one `char` leaves the rest of such a character behind. The
+keyboard is shown the text typed since the caret may last have moved: since a
+key that moves it or edits, a press of the pointer, the focus's coming, or a
+change of what the node shows that no typing made. Past 99 UTF-16 units it is
+shown the word being typed alone, with the spaces after it, or the last 30
+characters of that: it corrects no word before that one. When the focus leaves,
+nothing of it stays in the page. A Backspace past that text is a `Backspace`
+too. So a mark typed right after such a start (a vowel sign after a press of
+the pointer) and then replaced by another takes with it the character it
+joined, which the keyboard does not type again.
 
 A press of the pointer commits what is being composed, before the
-`PointerDown`.
+`PointerDown`. So does a render that takes the node's element from the page
+while the node is still there under its key (in another parent, or under another
+root): the person has seen that text, and the editor is still in front of them.
+If the node is gone, or takes no text any more, the component hears `Cancelled`.
+The runtime decides that before it changes the page, so it is the same in every
+browser, whatever the browser says of an element that is removed. `FocusLost`
+follows in both cases.
 
 The keys that edit or move the caret, and Ctrl+A or Cmd+A, are kept from the
 browser in such a node: arrows and Page Down do not scroll the page. Off a Mac

@@ -878,6 +878,7 @@ const on_a = (platform) => { Object.defineProperty(globalThis, "navigator", { va
 on_a("Win32");
 globalThis.DOMRect = class { constructor(x, y, width, height) { Object.assign(this, { x, y, width, height }); } };
 globalThis.CSSStyleSheet = class {};
+globalThis.innerWidth = globalThis.innerHeight = 600;
 const listeners = () => {
   const handlers = {};
   return {
@@ -898,41 +899,74 @@ const element = (name) => ({
   localName: name, nodeType: 1, style: {}, childNodes: [], attributes: {}, textContent: "",
   setAttribute(key, value) { this.attributes[key] = value; },
   getAttribute(key) { return this.attributes[key] ?? null; },
-  append(...nodes) { this.childNodes.push(...nodes); },
-  get lastChild() { return this.childNodes.at(-1); },
-  focus() { this.focused = true; },
-  remove() {},
+  append(...nodes) { for (const node of nodes) { this.childNodes.push(node); node.parent = this; } },
+  prepend(node) { this.childNodes.unshift(node); node.parent = this; },
+  get firstChild() { return this.childNodes[0]; },
+  contains(node) { return this.childNodes.includes(node); },
+  getRootNode() { return this.parent; },
+  // Within one shadow root: the field that had the focus loses it.
+  focus() {
+    const { parent } = this;
+    if (parent.activeElement === this || !parent.contains(this)) return;
+    const before = parent.activeElement;
+    parent.activeElement = this;
+    before?.fire("focusout", { relatedTarget: this });
+    this.fire("focus", { relatedTarget: before });
+  },
+  blur() { if (this.parent.activeElement === this) { this.parent.activeElement = null; this.fire("focusout", {}); } },
+  remove() {
+    const { parent } = this;
+    if (!parent?.contains(this)) return;
+    parent.childNodes.splice(parent.childNodes.indexOf(this), 1);
+    if (parent.activeElement === this) parent.activeElement = null;
+  },
 });
-globalThis.document = { createElement: element, getElementById: () => null, adoptedStyleSheets: [], body: { appendChild() {} } };
+const field = () => {
+  let value = "";
+  const made = Object.assign(element("textarea"), listeners(), { selectionStart: 0 });
+  Object.defineProperty(made, "isConnected", { get: () => made.parent.contains(made) });
+  // A new value puts the caret at its end.
+  return Object.defineProperty(made, "value", { get: () => value, set(text) { value = text; made.selectionStart = text.length; } });
+};
+globalThis.document = { createElement: (name) => name === "textarea" ? field() : element(name), getElementById: () => null, adoptedStyleSheets: [], body: { appendChild() {} }, ...listeners() };
 const page = (modern) => {
   const root = { nodeType: 3, nodeValue: "shown", parentNode: null, contains: () => true, ...listeners() };
   const node = {
     ...element("div"), id: "i0-editor", parentNode: root, isConnected: true, takes: true,
     ariaLabel: "Notes", ariaLabelledByElements: ["a heading"],
     matches(selector) { return this.takes && !/not\((.*)\)/.exec(selector)[1].split(",").includes(this.localName); },
-    getBoundingClientRect: () => ({ x: 100, y: 200, width: 300, height: 150 }),
+    getBoundingClientRect: () => ({ x: 100, y: 200, width: 300, height: 150, right: 400, bottom: 350 }),
+    scrollLeft: 0, scrollTop: 0, parentElement: null,
     attachShadow() { return this.shadowRoot = element("shadow"); },
     ...(modern && { editContext: null }),
   };
   root.getRootNode = () => ({ activeElement: node });
-  // Whether the browser's own answer to the event was prevented.
-  const on = (type, event = {}) => {
+  node.getRootNode = listeners;
+  const buffer = () => modern ? node.editContext : node.shadowRoot.firstChild;
+  // Whether the browser's own answer to the event was prevented. What hidden
+  // field `from` says goes through that field to the node.
+  const on = (type, event = {}, from = null) => {
     let prevented = false;
-    // The hidden field has lost the focus by then.
-    if (type === "focusout") node.shadowRoot?.lastChild.onblur?.();
-    root.fire(type, { target: node, preventDefault() { prevented = true; }, ...event });
+    let stopped = false;
+    const shadow = node.shadowRoot;
+    // The hidden field has lost the focus by then, or it is the first in the
+    // shadow that gets it (`delegatesFocus`).
+    if (type === "focusout" && shadow) { const field = shadow.activeElement; shadow.activeElement = null; field?.fire("focusout", {}); }
+    if (type === "focusin" && shadow) shadow.activeElement = shadow.firstChild;
+    const said = { type, target: node, preventDefault() { prevented = true; }, stopPropagation() { stopped = true; }, ...event };
+    from?.fire(type, said);
+    if (!stopped) root.fire(type, said);
     return prevented;
   };
-  const buffer = () => modern ? node.editContext : node.shadowRoot.lastChild;
   const text = () => buffer().text ?? buffer().value;
   let from = 0;
   const put = (text, caret = text.length) => {
     const to = buffer();
     if (modern) to.text = text; else to.value = text;
     to.selectionStart = caret;
-    if (modern) to.fire("textupdate"); else on("input");
+    if (modern) to.fire("textupdate"); else on("input", {}, to);
   };
-  const step = (type) => { if (modern) buffer().fire(type); else on(type); };
+  const step = (type) => { if (modern) buffer().fire(type); else on(type, {}, buffer()); };
   const ime = {
     type: (typed) => put(text() + typed),
     // `back` units before the caret, or what there is of them, give way.
@@ -996,7 +1030,12 @@ for (const modern of [true, false]) {
   const caret = () => {
     if (modern) return buffer().caret;
     const { left, top, height } = buffer().style;
-    return [parseFloat(left), parseFloat(top), 1, parseFloat(height)];
+    // In the node, which is 300 by 150.
+    const [x, y] = [[left, 300], [top, 150]].map(([place, all]) => {
+      const [, scrolled, at, size] = /^calc\((.+)px \+ clamp\(0px,(.+)px,100% - (.+)px\)\)$/.exec(place).map(Number);
+      return scrolled + Math.max(0, Math.min(at, all - size));
+    });
+    return [x, y, 1, parseFloat(height)];
   };
   const said = {};
   said.corner = caret();
@@ -1013,7 +1052,11 @@ for (const modern of [true, false]) {
   said.again = did(() => ime.type("a"));
   if (!modern) {
     const field = buffer();
-    said.field = [field.localName, field.focused, field.ariaLabel, field.ariaLabelledByElements];
+    // It scrolls with what the node shows, and stays in it.
+    node.scrollTop = 40;
+    host.caret("editor", [500, 900, 1, 20]);
+    said.scrolled = caret();
+    said.field = [field.localName, node.shadowRoot.activeElement === field, field.ariaLabel, field.ariaLabelledByElements];
   }
   out[modern ? "edit_context" : "hidden_field"] = said;
 }
@@ -1057,7 +1100,10 @@ process.stdout.write(JSON.stringify(out));
             "again": [typed("a")],
         })
     };
-    let mut hidden = heard(json!([100, 200, 1, 150]));
+    // The field that nobody sees is in the node.
+    let mut hidden = heard(json!([0, 0, 1, 20]));
+    hidden["caret"] = json!([12, 30, 1, 20]);
+    hidden["scrolled"] = json!([299, 170, 1, 20]);
     // It has the focus and the node's name.
     hidden["field"] = json!(["textarea", true, "Notes", ["a heading"]]);
     assert_eq!(
@@ -1129,9 +1175,18 @@ for (const modern of [true, false]) {
   said.press = did(() => {
     ime.start(); ime.update("hello");
     on("pointerdown");
-    if (modern) { old.text = " hello x"; old.fire("textupdate"); old.fire("compositionend"); } else ime.end();
+    if (modern) { old.text = " hello x"; old.fire("textupdate"); old.fire("compositionend"); }
+    else { old.value = " hello x"; on("input", {}, old); on("compositionend", {}, old); }
     ime.type("b");
   }).map(({ type, text, composition }) => text ?? composition ?? type);
+  // What is composed while the node takes no text is told to nobody, also once
+  // it takes text again.
+  said.readOnly = did(() => {
+    node.takes = false;
+    ime.start(); ime.update("か"); ime.end();
+    node.takes = true;
+    ime.type("b");
+  });
   // The browser's own shortcuts are left to it, off a Mac, and the caret may
   // have moved all the same.
   const shortcuts = () => [["ArrowLeft", { altKey: true }], ["Home", { altKey: true }], ["PageDown", { ctrlKey: true }], ["ArrowLeft", { ctrlKey: true }], ["Backspace", { altKey: true }]]
@@ -1190,6 +1245,7 @@ process.stdout.write(JSON.stringify(out));
             "Started", { "Updated": { "text": "hello", "cursor": 5 } },
             { "Committed": { "text": "hello" } }, "hello", "PointerDown", "b",
         ],
+        "readOnly": [typed("b")],
         "windows": [[false, " "], [false, " "], [false, " "], [true, " "], [true, " "]],
         "mac": [[true, " "], [true, " "], [true, " "], [true, " "], [true, " "]],
         "windowsLetters": "a",
@@ -1205,6 +1261,307 @@ process.stdout.write(JSON.stringify(out));
         ],
     });
     assert_eq!(in_an_editor(script), json!([expected, expected]));
+}
+
+/// What Safari does to the hidden field, as its events came on an iPhone and
+/// on a Mac: `iphone` and `mac` are what each says for a press, whose
+/// `mousedown` puts the field's caret at its start. `key` types a letter or
+/// Backspace where the caret is.
+const SAFARI: &str = r#"
+const safari = (kind = island) => {
+  const the = page(false);
+  const heard = [];
+  const host = kind(the.root, heard);
+  const { on, buffer } = the;
+  const say = (type, event) => on(type, event, buffer());
+  const down = () => { on("pointerdown"); on("mousedown"); buffer().selectionStart = 0; };
+  const iphone = () => { on("pointerdown"); on("pointerup"); on("mousedown"); buffer().selectionStart = 0; on("mouseup"); on("click"); };
+  const mac = () => { down(); on("pointerup"); on("mouseup"); on("click"); };
+  // The browser's own change of the text at the caret, which it asks for first.
+  const change = (inputType, back, text) => {
+    if (say("beforeinput", { inputType })) return;
+    const field = buffer();
+    const at = field.selectionStart;
+    const kept = field.value.slice(0, Math.max(0, at - back)) + text;
+    field.value = kept + field.value.slice(at);
+    field.selectionStart = kept.length;
+    say("input", { inputType });
+  };
+  const press = (key, held) => the.press(key, held);
+  const key = (text) => { if (!press(text)) change("insertText", 0, text); };
+  const brief = ({ type, text, composition, key }) => text ?? composition ?? (type === "KeyDown" ? key : type);
+  // A letter's own key is heard as well, and is not what is typed.
+  const did = (act) => { heard.length = 0; act(); return heard.filter(({ type, key }) => !key?.Character && type !== "PointerUp").map(brief); };
+  // The keys of a composition are the input method's.
+  const compose = (word) => { press("Process", { keyCode: 229 }); the.ime.start(); the.ime.update(word); };
+  return { ...the, host, heard, say, down, iphone, mac, change, press, key, did, compose };
+};
+// What Safari says of a composition it ends, in the field it was in.
+const endedBy = (on) => (field) => {
+  for (const [type, inputType] of [["beforeinput", "deleteCompositionText"], ["input", "deleteCompositionText"], ["beforeinput", "insertFromComposition"], ["input", "insertFromComposition"], ["compositionend"]]) on(type, { inputType }, field);
+};
+const timers = () => new Promise((done) => setTimeout(done, 5));
+"#;
+
+/// Safari's first run, A: a press in the editor moves the hidden field's caret
+/// before its space, once `pointerdown` has gone by, and the next letter is a
+/// letter all the same. (It was a Backspace and the letter with a space.)
+#[test]
+fn a_press_in_safari_leaves_the_hidden_field_ready_for_the_next_letter() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+const out = {};
+for (const press of ["iphone", "mac"]) {
+  const the = safari();
+  const { on, down, key, did, change, compose, ime, buffer } = the;
+  const said = out[press] = {};
+  said.pressed = did(() => { key("a"); key("b"); the[press](); key("c"); key("d"); });
+  // The press that brings the focus back from another field.
+  said.returned = did(() => {
+    on("focusout"); on("pointerdown"); on("focusin"); buffer().selectionStart = 0; on("mousedown"); on("mouseup"); on("click");
+    key("e");
+  });
+  // One that was no click: a drag, or one that is held.
+  said.dragged = did(() => { down(); key("f"); });
+  // Text that comes without a key: dictated.
+  said.dictated = did(() => { the[press](); change("insertText", 0, "so"); });
+  // One that lasts while a word is begun leaves the word alone.
+  said.between = did(() => { down(); compose("に"); on("mouseup"); on("click"); ime.update("にほ"); ime.end(); key("g"); });
+}
+process.stdout.write(JSON.stringify(out));
+"#;
+    let updated = |text: &str| composing(text)["composition"].clone();
+    let expected = json!({
+        "pressed": ["a", "b", "PointerDown", "Click", "c", "d"],
+        "returned": ["FocusLost", "PointerDown", "FocusGained", "Click", "e"],
+        "dragged": ["PointerDown", "f"],
+        "dictated": ["PointerDown", "Click", "so"],
+        "between": [
+            "PointerDown", "Started", updated("に"), "Click", updated("にほ"),
+            { "Committed": { "text": "にほ" } }, "にほ", "g",
+        ],
+    });
+    assert_eq!(
+        in_an_editor(&format!("{SAFARI}{script}")),
+        json!({ "iphone": expected, "mac": expected })
+    );
+}
+
+/// Safari's first run, B: a press while a word is composed commits it and gives
+/// the keyboard another field, and the one it leaves stays as it is until
+/// Safari has ended the composition there, whenever that is: what it says is
+/// told to nobody. (The field was emptied, and no key typed any more.)
+#[test]
+fn a_press_while_composing_gives_the_keyboard_a_field_of_its_own() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+const { root, node, on, buffer, ime, iphone, key, did, compose, host } = safari();
+const shadow = node.shadowRoot;
+const fields = () => shadow.childNodes.filter(({ localName }) => localName === "textarea");
+const ended = endedBy(on);
+const out = {};
+const first = buffer();
+key("a");
+compose("に");
+out.press = did(iphone);
+out.fields = [fields().length, buffer() !== first, shadow.activeElement === buffer(), first.value, buffer().value, first.tabIndex, first.ariaHidden];
+// Another press, a letter and a new word before the first field is done.
+out.typed = did(() => { iphone(); key("b"); compose("ほ"); });
+out.late = did(() => ended(first));
+out.word = did(() => { ime.update("ほん"); ime.end(); key("c"); });
+out.kept = fields().length;
+await timers();
+out.gone = [fields().length, fields()[0] === buffer()];
+// The focus goes with a word that Safari ends late: the text does not stay,
+// nor does the field.
+const second = buffer();
+compose("か");
+// The page hears nothing of that end: another editor may be composed in.
+let ends = 0;
+root.addEventListener("compositionend", () => { ends++; });
+out.left = did(() => { on("focusout"); ended(second); });
+out.ends = ends;
+await timers();
+out.emptied = [fields().length, fields().includes(second), buffer().value];
+on("focusin");
+// Or it is back before that, and a second word is pressed out of too.
+const away = buffer();
+compose("き");
+on("focusout"); on("focusin");
+const third = buffer();
+out.back = did(() => { key("d"); compose("く"); iphone(); key("e"); });
+out.open = [third !== away, buffer() !== third, fields().length];
+out.both = did(() => { ended(third); ended(away); key("f"); });
+await timers();
+out.last = [fields().length, fields()[0] === buffer()];
+// And after the host has ended nothing of it stays either.
+compose("け");
+const old = buffer();
+host.end();
+on("focusout");
+ended(old);
+await timers();
+out.after = [fields().length, fields().includes(old), buffer().value];
+process.stdout.write(JSON.stringify(out));
+"#;
+    let updated = |text: &str| composing(text)["composition"].clone();
+    let committed = |text: &str| json!({ "Committed": { "text": text } });
+    assert_eq!(
+        in_an_editor(&format!("{SAFARI}{script}")),
+        json!({
+            "press": [committed("に"), "に", "PointerDown", "Click"],
+            "fields": [2, true, true, " aに", " ", -1, "true"],
+            "typed": ["PointerDown", "Click", "b", "Started", updated("ほ")],
+            "late": [],
+            "word": [updated("ほん"), committed("ほん"), "ほん", "c"],
+            "kept": 2,
+            "gone": [1, true],
+            "left": [committed("か"), "か", "FocusLost"],
+            "ends": 0,
+            "emptied": [1, false, ""],
+            "back": ["d", "Started", updated("く"), committed("く"), "く", "PointerDown", "Click", "e"],
+            "open": [true, true, 3],
+            "both": ["f"],
+            "last": [1, true],
+            "after": [1, false, ""],
+        })
+    );
+}
+
+/// U41b round 6: a field whose word was given up is over for good, whatever
+/// gave it up: a node that takes no text now, a window that was left with the
+/// focus in it, or another host in the place of the one it was typed in. The
+/// keyboard is in another field then, what the old one says is told to nobody,
+/// and it goes when its composition does, however late.
+#[test]
+fn a_field_whose_word_was_given_up_is_over_for_good() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+const out = {};
+for (const way of ["readOnly", "window", "host"]) {
+  const the = safari();
+  const { root, node, on, buffer, host, heard, did, compose, key } = the;
+  const shadow = node.shadowRoot;
+  const old = buffer();
+  compose("か");
+  const said = out[way] = {};
+  said.given = did(() => {
+    if (way === "readOnly") { node.takes = false; host.edit(); node.takes = true; host.edit(); }
+    // The focus is where it was for the page.
+    if (way === "window") { old.fire("focusout", { relatedTarget: null }); root.fire("focusout", { type: "focusout", target: node }); }
+    if (way === "host") { host.end(); island(root, heard); }
+  });
+  await timers();
+  const place = () => [shadow.activeElement === buffer(), buffer() !== old, shadow.contains(old)];
+  said.open = place();
+  if (way === "window") on("focusin");
+  said.ended = did(() => endedBy(on)(old));
+  await timers();
+  said.over = place();
+  said.next = did(() => key("a"));
+}
+process.stdout.write(JSON.stringify(out));
+"#;
+    let expected = |given: Value| json!({ "given": given, "open": [true, true, true], "ended": [], "over": [true, true, false], "next": ["a"] });
+    assert_eq!(
+        in_an_editor(&format!("{SAFARI}{script}")),
+        json!({
+            "readOnly": expected(json!(["Cancelled"])),
+            "window": expected(json!([{ "Committed": { "text": "か" } }, "か", "FocusLost"])),
+            "host": expected(json!(["FocusGained"])),
+        })
+    );
+}
+
+/// Safari's first run, C: a Backspace takes of what is typed what it takes in
+/// any field, in Hangul a letter of the syllable. With nothing typed there,
+/// or where the session has a command for the key, it is the key as before.
+/// (The island took a syllable, a live editor one from the second on.)
+#[test]
+fn a_backspace_takes_of_what_is_typed_what_the_browsers_own_field_does() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+globalThis.addEventListener = () => {};
+globalThis.requestAnimationFrame = () => {};
+globalThis.innerWidth = globalThis.innerHeight = 600;
+globalThis.getComputedStyle = () => ({});
+const live = (root, heard) => {
+  const host = new rn.LiveIsland({ i: 0, s: null }, root);
+  host.socket = { readyState: 1, close() {}, send(text) { const { event } = JSON.parse(text); if (event) heard.push(event.composition?.Committed ?? { type: event.key ? "KeyDown" : event.event, key: event.key }); } };
+  host.receive({ frame: "welcome", session: "s", secret: "t" });
+  host.listen();
+  return host;
+};
+const out = [];
+for (const kind of [island, live]) {
+  const { node, on, press, key, did, change, host, iphone } = safari(kind);
+  document.activeElement = node;
+  // As the log has it: the syllable goes, and what is left of it comes.
+  const back = (left = "") => { const prevented = press("Backspace"); if (!prevented) { change("deleteContentBackward", 1, ""); if (left) change("insertText", 0, left); } return prevented; };
+  // The component's text, from what it hears.
+  let text = [];
+  const shown = (act) => { for (const heard of did(act)) if (heard === "Backspace") text.pop(); else if (!/^[A-Z]/.test(heard)) text.push(...heard); return text.join(""); };
+  const said = {};
+  said.typed = shown(() => { key("한"); key("글"); });
+  said.backs = [shown(() => back("그")), shown(() => back("ㄱ")), shown(() => back()), shown(() => back("하"))];
+  // Held, the browser takes words from some time on.
+  said.held = shown(() => { key("a"); key(" "); key("b"); key("c"); press("Backspace"); change("deleteWordBackward", 2, ""); });
+  // Nothing is typed there any more: the key itself, once.
+  iphone();
+  said.past = did(() => { said.prevented = back(); });
+  key("d");
+  said.withCtrl = did(() => { press("Backspace", { ctrlKey: true }); });
+  // Nor is it the field's where the node takes no text for now, or is not the
+  // one that has the key. What the field was given then is told to nobody.
+  key("g");
+  const button = { id: "i0-add", localName: "button", parentNode: node.parentNode, getAttribute: () => null, matches: () => false };
+  said.elsewhere = did(() => { press("Backspace", { target: button }); });
+  node.takes = false;
+  said.readOnly = did(() => { back(); change("insertText", 0, "x"); });
+  node.takes = true;
+  said.again = did(() => { key("h"); });
+  if (kind === live) {
+    host.shortcuts = [["Backspace", { shift: false, ctrl: false, alt: false, meta: false }]];
+    key("e");
+    said.declared = did(() => { said.command = back(); });
+  }
+  out.push(said);
+}
+process.stdout.write(JSON.stringify(out));
+process.exit();
+"#;
+    let mut expected = json!({
+        "typed": "한글",
+        "backs": ["한그", "한ㄱ", "한", "하"],
+        "held": "하a ",
+        "past": ["Backspace"],
+        "prevented": true,
+        "withCtrl": ["Backspace"],
+        "elsewhere": ["Backspace"],
+        "readOnly": ["Backspace"],
+        "again": ["h"],
+    });
+    let island = expected.clone();
+    // A session has no command for either: the field's change tells it.
+    expected["prevented"] = json!(false);
+    for key in ["withCtrl", "elsewhere", "readOnly"] {
+        expected[key] = json!([]);
+    }
+    expected["declared"] = json!(["Backspace"]);
+    expected["command"] = json!(true);
+    assert_eq!(in_an_editor(&format!("{SAFARI}{script}")), json!([island, expected]));
 }
 
 /// What is composed is `text`, with the caret after it.

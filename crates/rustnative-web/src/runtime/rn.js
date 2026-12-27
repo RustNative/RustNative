@@ -2054,6 +2054,10 @@ function sameNode(old, next) {
   return old.t === next.t && (old.k ?? null) === (next.k ?? null);
 }
 
+/// Told of each node that `patch` takes from the page, before it does.
+/** @type {(dom: any) => void} */
+let going = () => {};
+
 /// Patches `dom` (realizing `old`) to realize `next`; returns the node now
 /// in its place.
 /** @param {any} dom @param {any} old @param {any} next @param {boolean} [svg] */
@@ -2064,6 +2068,7 @@ export function patch(dom, old, next, svg = false) {
   }
   if (!sameNode(old, next)) {
     const replacement = create(next, svg);
+    going(dom);
     dom.replaceWith(replacement);
     return replacement;
   }
@@ -2151,7 +2156,7 @@ function patchChildren(parent, old, next, svg) {
   // moved, and never the child holding the focus: a moved element loses its
   // focus and scroll position, and a frame in it loads again (L7-F31).
   const ours = new Set(placed);
-  for (const dom of doms) if (!ours.has(dom)) dom.remove();
+  for (const dom of doms) if (!ours.has(dom)) { going(dom); dom.remove(); }
   /** @type {Map<Node, number>} */
   const places = new Map([...parent.childNodes].map((dom, index) => [dom, index]));
   const active = parent.getRootNode().activeElement;
@@ -2350,6 +2355,171 @@ const letters = (text) => {
   return [...own, ...(Segmenter ? Array.from(new Segmenter().segment(rest), (/** @type {any} */ { segment }) => segment) : rest)];
 };
 
+/// A field nobody sees, for what is typed in the node `shadow` is of. The
+/// first one there is the keyboard's. A composition may still be open in it
+/// when its text is of no use any more (a press, the focus gone). Safari takes
+/// no more text then if that field is changed, or is gone before it has said
+/// that the composition is over: so the field is retired. It stays as it is
+/// until then, however long that is, another is the first, and what it says
+/// goes nowhere, for good. To end the word Safari gives it the focus back for
+/// a moment, which is no person's coming (`gate`): what the person was in gets
+/// it again (`person`). The word is right however long that takes (`refuse`).
+/** @param {any} shadow */
+const hiddenField = (shadow) => {
+  const field = create(el("textarea", { spellcheck: false, autocorrect: "off", autocapitalize: "off" }));
+  // Whether no composition is open in it.
+  field.rests = true;
+  field.retire = () => {
+    if (field.rests || field.retired) return;
+    field.retired = true;
+    given = field;
+    // The Tab key and a screen reader pass it, and it keeps no room (`edit`).
+    field.tabIndex = -1;
+    field.ariaHidden = "true";
+    field.style.left = field.style.top = "";
+    const next = hiddenField(shadow);
+    shadow.prepend(next);
+    if (shadow.activeElement === field) person = next;
+  };
+  // A field that goes with the focus takes an iPhone's keyboard with it.
+  field.settle = () => {
+    // The page may have taken it out, or moved it, with the focus.
+    if (shadow.activeElement === field || person && document.activeElement === document.body) {
+      person?.focus({ preventScroll: true });
+      field.blur();
+    }
+    if (field.rests) field.remove();
+  };
+  field.addEventListener("focus", (/** @type {any} */ { relatedTarget }) => {
+    if (!field.retired) return;
+    given = field;
+    if (person === undefined) person = relatedTarget;
+    // Nothing need follow. A person sees by then where they are, though they
+    // do nothing; no text depends on it.
+    setTimeout(field.settle, 100);
+  });
+  field.addEventListener("focusout", (/** @type {any} */ { relatedTarget }) => {
+    if (shadow.contains(relatedTarget)) return;
+    field.retire();
+    // What was typed does not stay in the page when the focus leaves, whether
+    // or not a host still listens, nor does the field keep room there.
+    const { firstChild } = shadow;
+    firstChild.style.left = firstChild.style.top = firstChild.value = "";
+    // The window left, and the focus is here still when it comes back.
+    if (field.retired) setTimeout(field.settle, 0);
+  });
+  for (const type of ["compositionstart", "input", "compositionend", "keydown", "keyup"]) field.addEventListener(type, (/** @type {Event} */ event) => {
+    if (type[0] === "c") field.rests = type === "compositionend";
+    if (!field.retired) return;
+    event.stopPropagation();
+    // What a key types goes where the focus is once this is over, and there it
+    // is told. Told only: a browser would do for a copy what it does for the
+    // key itself (Safari's engine goes back a page for a Backspace).
+    if (type === "keydown") {
+      field.settle();
+      let at = document.activeElement;
+      while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+      const told = new KeyboardEvent(type, /** @type {any} */ (event));
+      told.preventDefault();
+      Object.defineProperties(told, { defaultPrevented: { get: () => event.defaultPrevented }, preventDefault: { value: () => event.preventDefault() } });
+      if (at !== field) at?.dispatchEvent(told);
+    }
+    if (field.rests) setTimeout(field.settle, 0);
+  });
+  // Not scrolled by a person: a bar that takes room would leave a browser
+  // nothing of it to show.
+  field.style.cssText = "position:absolute;overflow:hidden;opacity:0;width:1px;padding:0;border:0;font-size:16px";
+  return field;
+};
+
+/// The field whose word was given up last, or that Safari is ending one in,
+/// until that word has ended.
+/** @type {any} */
+let given = null;
+
+/// Where the word is that was begun last, while it is open.
+/** @type {any} */
+let open = null;
+
+/// Safari takes a word that was given up out, and puts it in, wherever the
+/// focus is by then. It goes into no field but a retired one, and is over with
+/// that. A word that is open where the focus is has the same said of it.
+/// What it takes out first cannot be refused on an iPhone, and is the person's
+/// selection if they are elsewhere by then: so no render moves the focus while
+/// an old field has it (`edit`).
+/** @param {any} event */
+const refuse = (event) => {
+  const { type, inputType } = event;
+  const [target] = event.composedPath();
+  if (type === "compositionstart") open = target;
+  else if (type === "compositionend") {
+    if (given === target) given = null;
+    if (open === target) open = null;
+  } else if (given && !target.retired && target !== open && /^(insertFrom|deleteBy)Composition/.test(inputType)) {
+    event.preventDefault();
+    if (inputType[0] === "d") return;
+    given.rests = true;
+    given.settle();
+    given = null;
+  }
+};
+
+/// Where the person is while an old field has the focus, or is about to be
+/// given it: an element, or `null` for nowhere. `undefined` while none has it.
+/** @type {any} */
+let person;
+/// Whether nobody was told that the focus went from there.
+let hushed = false;
+
+/// Whether `field` is an old one, and the person is not in its editor.
+/** @param {any} field @returns {boolean} */
+const lent = (field) => field.retired && !field.getRootNode().contains(person);
+
+/// Lets nobody hear of the focus that Safari gives a retired field, nor of its
+/// way back. Whose doing it was that the focus went to a node with a retired
+/// field that is composed in is seen where it arrives, and told then. What a
+/// page's own script sends is not the browser's.
+/** @param {any} event */
+const gate = (event) => {
+  if (!event.isTrusted) return;
+  const [target] = event.composedPath();
+  const { type, relatedTarget } = event;
+  const out = type === "focusout";
+  const silent = out ? lent(target) : target.retired || hushed && target === person;
+  const held = out && !silent && [...relatedTarget?.shadowRoot?.children ?? []].some((/** @type {any} */ field) => field.retired && !field.rests);
+  if (silent || held) event.stopImmediatePropagation();
+  if (held) {
+    if (!target.retired) person = target;
+    hushed = true;
+  } else if (out ? !silent || !relatedTarget : !target.retired) {
+    const left = hushed && (silent || !out) && person;
+    hushed = false;
+    // The window was left, and the focus comes back to the old field with it.
+    if (!out || target.getRootNode().activeElement !== target) person = undefined;
+    if (left && left !== target) left.dispatchEvent(new FocusEvent("focusout", { bubbles: true, composed: true, relatedTarget: out ? null : target }));
+  }
+};
+
+/// The shadow `element` has its hidden fields in.
+/** @param {any} element @returns {any} */
+const shadowOf = (element) => {
+  if (!element.shadowRoot) {
+    const shadow = element.attachShadow({ mode: "open", delegatesFocus: true });
+    shadow.append(hiddenField(shadow), document.createElement("slot"));
+    for (const type of ["focusin", "focusout"]) element.getRootNode().addEventListener(type, gate, true);
+    for (const type of ["beforeinput", "compositionstart", "compositionend"]) document.addEventListener(type, refuse, true);
+  }
+  return element.shadowRoot;
+};
+
+/// The element of `root`, a document or a shadow, that a person is in.
+/** @param {any} root */
+const inFocus = (root) => {
+  let at = root.activeElement;
+  if (at?.shadowRoot?.activeElement?.retired) for (at = person; at && at.getRootNode() !== root;) at = at.getRootNode().host;
+  return at;
+};
+
 /// An island on the page, wherever its logic runs: its element, which of
 /// its nodes an event is for, and what the person does there as the
 /// framework's events, each given to `dispatch`.
@@ -2395,6 +2565,15 @@ class Host {
     // Where the nodes that draw their own text draw it (`caret`).
     /** @type {Map<string, number[]>} */
     this.carets = new Map();
+    // The node that is pressed, until the focus comes or will not, and the
+    // key and the caret of the last that was, until it has another caret.
+    /** @type {any} */
+    this.pressed = null;
+    /** @type {any[]} */
+    this.before = [];
+    // Where hidden fields lie (`lay`).
+    /** @type {any[]} */
+    this.laid = [];
   }
 
   /// Keeps `release` to call when the host ends, or calls it at once if it
@@ -2425,6 +2604,7 @@ class Host {
     if (this.ended) return;
     this.ended = true;
     this.listening.abort();
+    this.unlay();
     for (const release of [...this.held]) release();
     for (const [pointer, element] of this.captures) {
       // May fail: already released.
@@ -2448,9 +2628,31 @@ class Host {
   replace(root) {
     if (root === this.root) { this.edit(); return; }
     root.setAttribute("data-rn-i", String(this.index));
+    going(this.root);
     if (this.root.parentNode) this.root.replaceWith(root);
     this.root = root;
     this.listen();
+  }
+
+  /// Makes the page show `element`. A word that is composed in a node that
+  /// is taken from the page ends before that, whatever the browser says of it:
+  /// it is committed if the node is still there under its key (in another
+  /// one, or moved) and takes text, for the person has seen it; or else it is
+  /// cancelled.
+  /** @this {any} @param {any} element */
+  draw(element) {
+    /** @param {any} next @returns {boolean} */
+    const takes = (next) => getAttr(next, "id") === this.composing.element.id
+      ? getAttr(next, "role") === "textbox" && !["readonly", "disabled"].some((name) => getAttr(next, `aria-${name}`) === "true")
+      : (next.c || []).some(takes);
+    going = (dom) => {
+      const at = this.composing;
+      if (!at?.raw || !dom.contains(at.element)) return;
+      this.finish(takes(element) ? at.text : "");
+      this.drop(at.element);
+    };
+    try { this.replace(this.tree ? patch(this.root, this.tree, element) : create(element)); } finally { going = () => {}; }
+    this.tree = element;
   }
 
   /// Gives the node in focus the browser's input method, and its keyboard
@@ -2461,13 +2663,25 @@ class Host {
   /** @this {any} */
   edit() {
     const at = this.composing;
-    if (at?.raw && !(at.element.isConnected && typedIn(at.element))) {
+    if (at?.raw && !typedIn(at.element)) {
       this.finish("");
       this.drop(at.element);
     }
+    // Where a hidden field was, a node that scrolls keeps room for it, also
+    // when its text is shorter now.
+    this.unlay();
     const element = this.root.getRootNode?.().activeElement;
+    if (this.pressed !== element) this.lay(this.pressed);
     const found = typedIn(element) && this.keyOf(element);
     if (!found) return;
+    // Safari has given an old field the focus, to end the word there: it goes
+    // back when that is done (`hiddenField`). A press gives it to a node only
+    // that has it not.
+    const old = element.shadowRoot?.activeElement;
+    if (old && lent(old)) {
+      if (this.pressed) old.settle();
+      return;
+    }
     const drew = element.textContent + element.ariaValueText;
     // One that another host left is that host's: it tells this one nothing.
     if (!this.buffer || this.editor !== element) {
@@ -2475,17 +2689,11 @@ class Host {
         this.buffer = element.editContext = new (/** @type {any} */ (globalThis)).EditContext();
         this.on("compositionstart", () => this.compositionBegan(element), {}, this.buffer);
         this.on("textupdate", () => this.look(), {}, this.buffer);
-        this.on("compositionend", () => this.finish(), {}, this.buffer);
+        this.on("compositionend", () => { this.finish(); this.look(); }, {}, this.buffer);
       } else {
-        if (!element.shadowRoot) {
-          const field = create(el("textarea", { spellcheck: false, autocorrect: "off", autocapitalize: "off" }));
-          // What was typed does not stay in the page when the focus leaves,
-          // whether or not a host still listens.
-          field.onblur = () => { field.value = ""; };
-          field.style.cssText = "position:fixed;opacity:0;width:1px;padding:0;border:0;font-size:16px";
-          element.attachShadow({ mode: "open", delegatesFocus: true }).append(document.createElement("slot"), field);
-        }
-        this.buffer = element.shadowRoot.lastChild;
+        // A word is open in it that was given up, or is another host's.
+        shadowOf(element).firstChild.retire();
+        this.buffer = element.shadowRoot.firstChild;
       }
       this.editor = element;
       this.fill();
@@ -2496,26 +2704,75 @@ class Host {
       this.wrote = this.unacknowledged?.length > 0;
     }
     this.drew = drew;
-    // The input method shows its candidates at the caret the component
-    // names (`InputRequest::SetCaretArea`), or else at the node.
-    const box = element.getBoundingClientRect();
-    const [x, y, width, height] = this.carets.get(found.key) ?? [0, 0, box.width, box.height];
-    const caret = new DOMRect(box.x + x, box.y + y, width, height);
     const field = this.buffer;
     if (field.updateText) {
+      // The input method shows its candidates at the caret the component
+      // names (`InputRequest::SetCaretArea`), or else at the node.
+      const box = element.getBoundingClientRect();
+      const [x, y, width, height] = this.carets.get(found.key) ?? [0, 0, box.width, box.height];
       field.updateControlBounds(box);
-      field.updateSelectionBounds(caret);
+      field.updateSelectionBounds(new DOMRect(box.x + x, box.y + y, width, height));
       return;
     }
+    // Safari puts the caret before the space for a press, once
+    // `pointerdown` has gone by: the next letter would take a character.
+    if (field.selectionStart < 1) this.fill();
+    this.lay(element);
+    field.focus({ preventScroll: true });
+  }
+
+  /// Takes the hidden fields from where they lie.
+  unlay() { for (const style of this.laid.splice(0)) style.left = style.top = ""; }
+
+  /// Puts the hidden field of `element` where its text is typed. It is in the
+  /// node, so that it scrolls with it: a browser shows the place that is typed
+  /// at (over an iPhone's keyboard), and that of a field a press gives the
+  /// focus. So it is at the caret the component names. A caret that is not
+  /// known, or was named before the last press and is out of sight, is taken
+  /// to be at the first of the node that can be seen: nothing moves then.
+  /** @param {any} element */
+  lay(element) {
+    const found = typedIn(element) && this.keyOf(element);
+    if (!found || "editContext" in element) return;
+    const field = shadowOf(element).firstChild;
     field.ariaLabel = element.ariaLabel;
     field.ariaLabelledByElements = element.ariaLabelledByElements;
-    Object.assign(field.style, { left: `${caret.x}px`, top: `${caret.y}px`, height: `${height}px` });
-    field.focus();
+    const box = element.getBoundingClientRect();
+    const named = this.carets.get(found.key);
+    const { before } = this;
+    if (before[0] === found.key && before[1] !== String(named)) before[0] = null;
+    let [x, y, , height] = named ?? [0, 0, 0, box.height];
+    height = minOf(height, 20);
+    if (!named || before[0] === found.key) {
+      let [left, top, right, bottom] = [0, 0, innerWidth, innerHeight];
+      for (let at = element; at = at.parentElement;) {
+        const seen = at.getBoundingClientRect();
+        left = maxOf(left, seen.x + at.clientLeft);
+        top = maxOf(top, seen.y + at.clientTop);
+        // The page's own box is not what is seen of it.
+        if (!at.parentElement) continue;
+        right = minOf(right, seen.x + at.clientLeft + at.clientWidth);
+        bottom = minOf(bottom, seen.y + at.clientTop + at.clientHeight);
+      }
+      // Safari shows a caret with the pixel before it.
+      left = minOf(left + 1, box.right - 20) - box.x;
+      top = minOf(top, box.bottom - 20) - box.y;
+      x = x > right - 20 - box.x ? left : maxOf(x, left);
+      y = y > bottom - 20 - box.y ? top : maxOf(y, top);
+    }
+    Object.assign(field.style, {
+      left: `calc(${element.scrollLeft}px + clamp(0px,${x}px,100% - 1px))`,
+      top: `calc(${element.scrollTop}px + clamp(0px,${y}px,100% - ${height}px))`,
+      height: `${height}px`,
+    });
+    this.laid.push(field.style);
   }
 
   /** @param {any} element */
   drop(element) {
     this.buffer = null;
+    // A browser may say nothing of an element that goes.
+    element.shadowRoot?.firstChild?.retire?.();
     if (element.editContext) element.editContext = null;
   }
 
@@ -2546,7 +2803,9 @@ class Host {
   look() {
     const { buffer, typed, composing: at } = this;
     const found = buffer && typedIn(this.editor) && this.keyOf(this.editor);
-    if (!found) return;
+    // Nothing is told of what a node that takes no text now was typed, also
+    // once it takes text again.
+    if (!found) { this.fill(); return; }
     const text = buffer.text ?? buffer.value;
     let kept = typed;
     let gone = 0;
@@ -2679,7 +2938,15 @@ class Host {
   /** @this {any} @param {string} type */
   key(type) {
     return (/** @type {any} */ event) => {
+      // A press that was no click (a drag, a long one) moved the caret too.
+      if (type === "KeyDown") this.edit();
       if (event.isComposing || event.keyCode === 229) return;
+      const { key, altKey, ctrlKey, metaKey } = event;
+      // What a Backspace takes of what is typed in the hidden field is the
+      // browser's to say (of a Hangul syllable a letter), and the component
+      // hears of the change (`look`). Not one a session has a command for, nor
+      // one in another node, or in one that takes no text now.
+      if (type === "KeyDown" && key === "Backspace" && typedIn(event.target) && this.buffer?.value?.[1] && !(altKey || ctrlKey || metaKey || event.shiftKey || json([this.shortcuts]).includes(key))) return;
       const found = this.keyOf(event.target);
       const unheard = this.dispatch({ type, target: found?.key ?? null, key: keyCode(event), modifiers: modifiersOf(event) }, event);
       // The keys that edit or move the caret are the component's, not the
@@ -2688,7 +2955,6 @@ class Host {
       // forward, home and another tab are the browser's. On a Mac these
       // letters with Ctrl move and delete in any field, also in one nobody
       // sees; H is its Backspace.
-      const { key, altKey, ctrlKey, metaKey } = event;
       const mac = /^(Mac|iP)/.test(navigator.platform);
       if (type !== "KeyDown" || !typedIn(event.target) || !(/^(Arrow|Back|Del|En|Home|Page)/.test(key) || (ctrlKey || metaKey) && (mac && !metaKey ? /^[abdefhknopt]$/i : /^a$/i).test(key))) return;
       const left = altKey && /^[AH]/.test(key) || ctrlKey && key[0] === "P" ? !mac : unheard && /^(Backspace|h)$/i.test(key);
@@ -2728,28 +2994,39 @@ class Host {
     });
     this.at("input", (/** @type {any} */ found) => {
       const { type, value } = found.element;
-      if (typedIn(found.element)) this.look();
+      if (found.element === this.editor) this.look();
       if (["textarea", "text", "search", "email", "password"].includes(type)) { this.say("TextChanged", found.key, { value }); return; }
       const number = type === "date" ? null : said(found.element);
       if (number != null) this.say("ValueChanged", found.key, { value: number });
     });
     this.on("focusout", (/** @type {any} */ event) => {
+      if (event.target === this.pressed) this.pressed = null;
       // Left with what no event says, it shows its value again.
       if (said(event.target) === null) this.later(() => this.putBack(), 0);
       this.finish();
       this.drop(event.target);
     });
-    this.on("focusin", () => this.edit());
+    this.on("focusin", () => { this.pressed = null; this.edit(); });
     this.on("compositionstart", (/** @type {any} */ { target }) => this.compositionBegan(target));
-    this.on("compositionend", () => { this.look(); this.finish(); });
+    // The second look forgets what a node that takes no text was composed,
+    // which stays in the field until the word is over.
+    this.on("compositionend", () => { this.look(); this.finish(); this.look(); });
     // A press may move the caret: what is composed is committed first, where
     // it was, and what the input method still says of it is of no node.
-    this.on("pointerdown", () => {
+    // The field of the node that is pressed lies in sight before the browser
+    // gives it the focus.
+    this.on("pointerdown", (/** @type {any} */ { target }) => {
       const at = this.composing;
-      if (at?.raw) { this.finish(); this.drop(at.element); this.edit(); } else this.fill();
+      if (at?.raw) { this.finish(); this.drop(at.element); } else this.fill();
+      this.pressed = target.closest?.("[role=textbox]");
+      const key = this.keyOf(this.pressed)?.key;
+      this.before = [key, String(this.carets.get(key))];
+      this.edit();
     });
+    for (const type of ["click", "pointercancel"]) this.on(type, () => { this.pressed = null; this.edit(); });
     // The hidden field takes text, and none of the browser's own commands.
-    // Safari deletes what is composed (`deleteByComposition`) to commit it.
+    // Safari deletes what is composed to commit it (`deleteByComposition`, on
+    // an iPhone `deleteCompositionText`).
     this.on("beforeinput", (/** @type {any} */ event) => {
       if (typedIn(event.target) && !/^(insert(T|Rep|Com|FromC)|delete([CW]|ByCo))/.test(event.inputType)) event.preventDefault();
     });
@@ -2806,6 +3083,10 @@ export class Island extends Host {
     this.effects = [];
     this.scheduled = false;
     this.renders = 0;
+    // Where the component was told the focus is: the node's key, and the
+    // element in it.
+    /** @type {any} */
+    this.focused = null;
     // Whether the page's markup shows another state than the island's.
     this.fresh = false;
     // Where a persistent island keeps its state (`localStorage`), if it is one.
@@ -2851,8 +3132,36 @@ export class Island extends Host {
     // The person may be in one of its fields already (they typed before the
     // page's code arrived), and `focusin` has come and gone: every kind of
     // island hears where the focus is here, as it takes over.
-    const found = this.keyOf(/** @type {any} */ (this.root.getRootNode()).activeElement);
-    if (found) this.say("FocusGained", found.key);
+    const target = inFocus(this.root.getRootNode());
+    const found = this.keyOf(target);
+    if (found) this.gained(found, target);
+  }
+
+  /// The focus is at `target`, in the node `found`.
+  /** @param {any} found @param {any} target */
+  gained({ key }, target) {
+    this.focused = { key, target };
+    this.say("FocusGained", key);
+  }
+
+  /// The focus is no longer where the component was told, once however many
+  /// say so: an event, and a render that took the element away, of which
+  /// Safari has no event.
+  lost() {
+    const { focused } = this;
+    this.focused = null;
+    if (focused) this.say("FocusLost", focused.key);
+  }
+
+  /// The island was taken from its place, by the page, and may be put in
+  /// another one: a word that is composed ends as it is, and the component
+  /// hears that the focus went, of which a browser may say nothing.
+  gone() {
+    if (this.root.contains(inFocus(this.root.getRootNode()))) return;
+    const at = this.composing;
+    this.finish();
+    if (at) this.drop(at.element);
+    this.lost();
   }
 
   /// Keeps the state a step returns: `update`, `message` and `init` take
@@ -2913,12 +3222,12 @@ export class Island extends Host {
 
   render() {
     const element = this.realize();
-    this.replace(patch(this.root, this.tree, element));
-    this.tree = element;
+    this.draw(element);
     this.renders++;
     this.masked ||= hasSecret(element);
     this.syncControlled(this.root, element);
     this.keep();
+    if (this.focused?.target.isConnected === false) this.lost();
   }
 
   /// Keeps the state of a persistent island, or nothing of a `masked` one.
@@ -2942,8 +3251,8 @@ export class Island extends Host {
     super.listen();
     const on = this.on.bind(this);
     on("keyup", this.key("KeyUp"));
-    this.at("focusin", (/** @type {any} */ { key }) => this.say("FocusGained", key));
-    this.at("focusout", (/** @type {any} */ { key }) => this.say("FocusLost", key));
+    this.at("focusin", (/** @type {any} */ found, /** @type {any} */ { target }) => this.gained(found, target));
+    this.on("focusout", () => this.lost());
     // Within a tab bar the pointer is the browser's.
     /** @param {string} type @param {(found: any, event: any) => void} handler @param {any} [options] */
     const pointed = (type, handler, options) => this.at(type, (/** @type {any} */ found, /** @type {any} */ event) => { if (found.tab === undefined) handler(found, event); }, options);
@@ -3510,8 +3819,7 @@ export class LiveIsland extends Host {
     }
     this.owed = false;
     const element = echo(this.shown, this.unanswered());
-    this.replace(this.tree === null ? create(element) : patch(this.root, this.tree, element));
-    this.tree = element;
+    this.draw(element);
     // A value the server refused is in no attribute that changed.
     this.syncControlled(this.root, element);
   }
@@ -3661,7 +3969,7 @@ export class LiveIsland extends Host {
       viewport: [Math.round(innerWidth), Math.round(innerHeight)],
       safe_area: [px(inset.paddingTop), rtl ? left : right, px(inset.paddingBottom), rtl ? right : left],
       sizes,
-      focused: this.keyOf(document.activeElement)?.key ?? null,
+      focused: this.keyOf(inFocus(document))?.key ?? null,
     };
     const text = json(facts);
     if (text === this.lastHost) return;
@@ -4604,6 +4912,7 @@ export async function defineElement(tag, make, initial, fns = {}, css = "") {
 
     /** @this {any} */
     disconnectedCallback() {
+      this.island?.gone();
       // Not one that only moves within the document.
       queueMicrotask(() => { if (!this.isConnected) this.island?.end(); });
     }

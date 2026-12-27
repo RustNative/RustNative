@@ -435,13 +435,7 @@ fn component_rules(selector: &str, style: &ComponentStyle) -> String {
         let _ = write!(rules, "{selector}{{{normal}}}");
     }
     for (state, pseudo) in STATE_SELECTORS {
-        let state_style = match state {
-            rustnative_core::ControlState::Hovered => style.hovered.as_ref(),
-            rustnative_core::ControlState::Focused => style.focused.as_ref(),
-            rustnative_core::ControlState::Pressed => style.pressed.as_ref(),
-            _ => style.disabled.as_ref(),
-        };
-        if let Some(state_style) = state_style {
+        if let Some(state_style) = state_style(style, state) {
             let declarations = visual_declarations(state_style);
             if !declarations.is_empty() {
                 let _ = write!(rules, "{selector}{pseudo}{{{declarations}}}");
@@ -451,11 +445,46 @@ fn component_rules(selector: &str, style: &ComponentStyle) -> String {
     rules
 }
 
+const fn state_style(
+    style: &ComponentStyle,
+    state: rustnative_core::ControlState,
+) -> Option<&VisualStyle> {
+    match state {
+        rustnative_core::ControlState::Hovered => style.hovered.as_ref(),
+        rustnative_core::ControlState::Focused => style.focused.as_ref(),
+        rustnative_core::ControlState::Pressed => style.pressed.as_ref(),
+        _ => style.disabled.as_ref(),
+    }
+}
+
+/// Safari on an iPhone zooms the page to a control whose text is smaller
+/// than this when a person taps it, and does not zoom back.
+const UNZOOMED: u16 = 16;
+
+/// The theme's sizes below [`UNZOOMED`] raised to it, for the native controls
+/// `selector` matches. One the theme gives no size has the browser's, which
+/// is smaller too.
+fn unzoomed_rules(selector: &str, style: &ComponentStyle) -> String {
+    let size = |style: &VisualStyle| style.typography_override().map(|font| font.size);
+    let mut rules = String::new();
+    if size(&style.normal).is_none_or(|size| size < UNZOOMED) {
+        let _ = write!(rules, "{selector}{{font-size:{UNZOOMED}px}}");
+    }
+    for (state, pseudo) in STATE_SELECTORS {
+        if state_style(style, state).and_then(size).is_some_and(|size| size < UNZOOMED) {
+            let _ = write!(rules, "{selector}{pseudo}{{font-size:{UNZOOMED}px}}");
+        }
+    }
+    rules
+}
+
 /// The cascade layers' order, declared first: base, theme, then the four
 /// class families. A page's own unlayered CSS comes after all of them.
 pub const LAYER_ORDER: &str = "@layer rn-base,rn-theme,rn-l,rn-v,rn-d,rn-n;";
 
-/// The fixed base rules every page with framework content carries.
+/// The fixed base rules every page with framework content carries. A text box
+/// is positioned for the field the browser runtime puts in it (`hiddenField`
+/// in `rn.js`).
 pub const BASE_CSS: &str = "*,*::before,*::after{box-sizing:border-box}\
 html,body{margin:0}\
 body{display:flex;flex-direction:column;min-height:100vh}\
@@ -469,6 +498,7 @@ body{display:flex;flex-direction:column;min-height:100vh}\
 .rn-tabs{display:flex;flex-direction:row}\
 .rn-check{display:inline-flex;align-items:center;gap:6px}\
 .rn-canvas>svg{display:block;width:100%;height:100%}\
+.rn[role=textbox]{position:relative}\
 .rn-virtual{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}\
 [data-gestures=exclusive]{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}\
 dialog.rn{position:static;border:0;padding:0}";
@@ -484,6 +514,12 @@ pub fn theme_css(theme: &Theme) -> String {
         ".rn-col,.rn-row,.rn-grid,.rn-canvas,.rn-surface",
         theme.container(),
     ));
+    let unzoomed = unzoomed_rules(".rn-input", theme.text_input())
+        + &unzoomed_rules(":is(input,select).rn-control", theme.button());
+    if !unzoomed.is_empty() {
+        // Only Safari on an iPhone or iPad has the property.
+        let _ = write!(out, "@supports (-webkit-touch-callout:none){{{unzoomed}}}");
+    }
     out
 }
 
@@ -828,6 +864,30 @@ impl StyleSheet {
 mod tests {
     use super::*;
     use rustnative_core::{Constraints, GridPlacement, classes};
+
+    /// Safari's first run, E: the theme's text controls are no smaller than the
+    /// size below which an iPhone zooms the page to them, there and nowhere
+    /// else.
+    #[test]
+    fn an_iphone_has_no_reason_to_zoom_to_a_text_control() {
+        let sized =
+            |size| VisualStyle::new().typography(Typography { size, ..Typography::default() });
+        let raised = |normal, focused| {
+            let style = ComponentStyle { normal, focused, ..ComponentStyle::default() };
+            let css =
+                theme_css(&Theme::default().with_text_input(style.clone()).with_button(style));
+            css.split_once("@supports ").map(|(_, raised)| raised.to_owned())
+        };
+        let input = ".rn-input{font-size:16px}";
+        let select = ":is(input,select).rn-control{font-size:16px}";
+        let both = Some(format!("(-webkit-touch-callout:none){{{input}{select}}}"));
+        assert_eq!(raised(sized(14), None), both);
+        // The browser's own size is smaller too.
+        assert_eq!(raised(VisualStyle::new(), None), both);
+        assert_eq!(raised(sized(16), Some(sized(20))), None);
+        let focused = raised(sized(20), Some(sized(12))).unwrap();
+        assert!(focused.contains("{.rn-input:focus{font-size:16px}:is("), "{focused}");
+    }
 
     // L7-F17
     #[test]

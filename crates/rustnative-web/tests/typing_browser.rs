@@ -1,0 +1,845 @@
+//! Typing in editors that draw their own text, in a real browser without an
+//! `EditContext` (as Safari and Firefox are), where a hidden field takes what
+//! is typed: where that field lies, and that no order of what a keyboard, the
+//! pointer and the focus do loses a letter.
+
+#![allow(clippy::unwrap_used, reason = "a failed step in an integration test is the test failing")]
+
+use std::time::Duration;
+
+use rustnative_web_testing::{Browser, Page, Response, StaticServer, browser_or_skip};
+use serde_json::{Value, json};
+
+const WAIT: Duration = Duration::from_secs(10);
+const EDITORS: &str = include_str!("fixtures/typing/editors.js");
+const RANDOM: &str = include_str!("fixtures/typing/random.js");
+const REMOVED: &str = include_str!("fixtures/typing/removed.js");
+
+/// A page with the island `module` in `state`, as `host`.
+fn island(browser: &Browser, module: &str, state: &Value) -> (StaticServer, Page) {
+    let server = StaticServer::start().unwrap();
+    for (path, script) in [("/rn.js", rustnative_web::runtime::RUNTIME_JS), ("/m.js", module)] {
+        server.set(path, Response::ok("text/javascript", script));
+    }
+    let island = json!({ "i": 0, "kind": "client", "name": "editors", "m": "/m.js", "fresh": true, "s": state });
+    let data = json!({ "config": { "version": "v1" }, "islands": [island] });
+    let html = format!(
+        "<!doctype html><html lang=\"en\" data-rn-build=\"v1\"><head><title>editors</title>\
+         <link rel=\"icon\" href=\"data:,\"><style>body{{margin:0}}{}</style></head>\
+         <body><div data-rn-i=\"0\"></div>\
+         <script type=\"application/json\" id=\"rn-data\">{data}</script>\
+         <script type=\"module\" src=\"/rn.js\"></script></body></html>",
+        rustnative_web::css::BASE_CSS
+    );
+    server.set("/", Response::ok("text/html; charset=utf-8", html));
+    let page = browser.page().unwrap();
+    page.call("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).unwrap();
+    let without = "delete HTMLElement.prototype.editContext; delete globalThis.EditContext;";
+    page.goto(&server.url("/")).unwrap();
+    // Safari has none to take away, and its driver no such call.
+    if page.eval("'EditContext' in globalThis").unwrap() == true {
+        page.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": without })).unwrap();
+        page.goto(&server.url("/")).unwrap();
+    }
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    page.eval("(async () => { globalThis.host = (await import('/rn.js')).islands[0]; })()")
+        .unwrap();
+    (server, page)
+}
+
+/// The page with the two editors of [`EDITORS`].
+fn editors(browser: &Browser) -> (StaticServer, Page) {
+    let state = json!({
+        "text": ["", ""], "composed": ["", ""], "gone": [false, false], "elsewhere": 0, "heard": 0,
+        "focus": null,
+    });
+    let (server, page) = island(browser, EDITORS, &state);
+    page.eval(
+        "(() => { globalThis.editor = document.getElementById('i0-e0'); \
+           globalThis.shows = async (text) => { host.deliver((state) => { state.text[0] = text; }); \
+             await new Promise((done) => setTimeout(done, 5)); }; })()",
+    )
+    .unwrap();
+    (server, page)
+}
+
+// U41b round 4, 1: the field that lay at the end of a scrolled editor kept the
+// room there, and the shorter text was out of sight.
+#[test]
+fn a_scrolled_editor_shows_its_text_when_that_gets_shorter() {
+    let Some(browser) = browser_or_skip("a_scrolled_editor_shows_its_text_when_that_gets_shorter")
+    else {
+        return;
+    };
+    let (_server, page) = editors(&browser);
+    page.eval(
+        "editor.style.cssText = 'height:100px;overflow:auto;flex:none'; \
+         editor.firstChild.style.cssText = 'white-space:pre;flex:none;line-height:20px'",
+    )
+    .unwrap();
+    // Whether the caret is named, whether the editor has the focus still, and
+    // whether a word was begun in it that no browser ends (the last one: its
+    // field stays).
+    for (named, stays, open) in
+        [(false, true, false), (true, true, false), (false, false, false), (false, false, true)]
+    {
+        let shown = page
+            .eval(&format!(
+                "(async () => {{ \
+                   host.carets = new Map({named} ? [['e0', [0, 75, 1, 20]]] : []); \
+                   await shows('x\\n'.repeat(200)); \
+                   editor.focus(); editor.scrollTop = 99999; host.edit(); \
+                   const before = editor.scrollTop; \
+                   if ({open}) editor.shadowRoot.firstChild.dispatchEvent( \
+                     new CompositionEvent('compositionstart', {{ bubbles: true, composed: true }})); \
+                   if (!{stays}) document.activeElement.blur(); \
+                   await shows('new'); \
+                   return [before > 3000, editor.scrollTop, editor.scrollHeight]; }})()"
+            ))
+            .unwrap();
+        assert_eq!(shown, json!([true, 0, 100]), "named {named}, focused {stays}, begun {open}");
+    }
+    // Shorter without a render, as in a window that gets wider: a field that is
+    // left, also in the middle of a word, or that was pressed and got no focus
+    // (from a host that has ended, or as the browser made a scroll of the press
+    // or the page kept the focus from it, or gave it to another), keeps no room
+    // for that long. Nor does one that was pressed with the focus in it, and
+    // then left.
+    for how in ["left", "drawn", "begun", "pointercancel", "click", "again", "other", "ended"] {
+        let shown = page
+            .eval(&format!(
+                "(async () => {{ \
+                   const how = '{how}'; const text = editor.firstChild.style; \
+                   document.activeElement.blur(); text.lineHeight = '20px'; \
+                   await shows('x\\n'.repeat(200)); editor.scrollTop = 99999; \
+                   const before = editor.scrollTop; \
+                   editor.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true }})); \
+                   if (how === 'ended') host.end(); \
+                   else if (how === 'other') document.getElementById('i0-e1').focus(); \
+                   else if (/^[pc]/.test(how)) editor.dispatchEvent(new PointerEvent(how, {{ bubbles: true }})); \
+                   else editor.focus({{ preventScroll: true }}); \
+                   if (how === 'again') editor.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true }})); \
+                   if (how === 'begun') editor.shadowRoot.firstChild.dispatchEvent( \
+                     new CompositionEvent('compositionstart', {{ bubbles: true, composed: true }})); \
+                   document.activeElement.blur(); \
+                   if (!/^(left|begun|ended)/.test(how)) host.edit(); \
+                   text.lineHeight = '0'; \
+                   return [before > 3000, editor.scrollTop, editor.scrollHeight]; }})()"
+            ))
+            .unwrap();
+        assert_eq!(shown, json!([true, 0, 100]), "without a render: {how}");
+    }
+}
+
+// U41b round 4, 4: the first letter in a wide editor whose caret is not known
+// scrolled its list back to the side the editor begins at.
+#[test]
+fn a_wide_editor_stays_where_it_is_scrolled_to() {
+    let Some(browser) = browser_or_skip("a_wide_editor_stays_where_it_is_scrolled_to") else {
+        return;
+    };
+    let (_server, page) = editors(&browser);
+    for (direction, to) in [("ltr", 900), ("rtl", -900)] {
+        page.eval(&format!(
+            "document.activeElement.blur(); \
+             host.root.style.cssText = \
+               'flex:none;width:300px;height:200px;overflow:auto;border:7px solid;direction:{direction}'; \
+             editor.style.cssText = 'width:2000px;height:900px;flex:none'; \
+             editor.focus({{ preventScroll: true }}); \
+             host.root.scrollLeft = {to}; host.root.scrollTop = 300; host.edit()"
+        ))
+        .unwrap();
+        // Several: Safari went a pixel on with each.
+        for (letter, text) in [("a", "a"), ("b", "ab"), ("c", "abc")] {
+            page.call("Input.insertText", json!({ "text": letter })).unwrap();
+            page.wait_until(&format!("host.state.text[0] === '{text}'"), WAIT).unwrap();
+        }
+        // A scroll, if there is one, comes soon. No frame is waited for: none
+        // is drawn while the screen is locked.
+        let at = page
+            .eval(
+                "new Promise((done) => setTimeout(() => \
+                   done([host.root.scrollLeft, host.root.scrollTop]), 100))",
+            )
+            .unwrap();
+        assert_eq!(at, json!([to, 300]), "{direction}");
+        // Safari shows a caret with the pixel before it, and went on by one
+        // with each letter.
+        let inside = page
+            .eval(
+                "editor.shadowRoot.firstChild.getBoundingClientRect().x \
+                   > host.root.getBoundingClientRect().x + host.root.clientLeft",
+            )
+            .unwrap();
+        assert_eq!(inside, json!(true), "{direction}");
+        page.eval("shows('')").unwrap();
+    }
+}
+
+// U41b round 6: the hidden field was where the caret was before a press as the
+// press gave it the focus, and Safari's page went there. It lies in sight by
+// then: at the caret, if that can be seen, or at the first of the editor that
+// can. A caret that is named after the press is followed again.
+#[test]
+fn a_press_finds_the_hidden_field_in_sight() {
+    let Some(browser) = browser_or_skip("a_press_finds_the_hidden_field_in_sight") else {
+        return;
+    };
+    let (_server, page) = editors(&browser);
+    page.eval(
+        "host.root.style.cssText = 'padding:2000px 0 3000px;height:auto'; \
+         editor.style.cssText = 'flex:none;height:2500px'; \
+         globalThis.lies = () => Math.round(editor.shadowRoot.firstChild.getBoundingClientRect().y); \
+         globalThis.inside = () => lies() >= 0 && lies() + 20 <= innerHeight; \
+         addEventListener('focusin', () => { globalThis.met = editor.shadowRoot && lies(); }, true)",
+    )
+    .unwrap();
+    // The press comes from another editor, whose caret says nothing of this one's.
+    page.eval("(host.caret('e1', [1, 2, 3, 4]), 0)").unwrap();
+    // What the caret was: not known, or far above, in sight or far below, in
+    // the editor's own measure. Its top is 900 above the window.
+    for (caret, met) in [("null", 0), ("5", 0), ("1000", 100), ("2300", 0)] {
+        page.eval(&format!(
+            "(() => {{ document.getElementById('i0-e1').focus({{ preventScroll: true }}); \
+               const caret = {caret}; if (caret) host.caret('e0', [20, caret, 1, 14]); \
+               scrollTo(0, scrollY + editor.getBoundingClientRect().top + 900); \
+               globalThis.was = scrollY; }})()"
+        ))
+        .unwrap();
+        let left = page.eval("editor.getBoundingClientRect().left + 40").unwrap().as_f64().unwrap();
+        page.mouse("mouseMoved", left, 200.0, 0).unwrap();
+        page.mouse("mousePressed", left, 200.0, 1).unwrap();
+        page.mouse("mouseReleased", left, 200.0, 1).unwrap();
+        page.wait_until("document.activeElement === editor", WAIT).unwrap();
+        assert_eq!(page.eval("[met, scrollY - was]").unwrap(), json!([met, 0]), "caret {caret}");
+        // The component draws for the press, and the caret is still that of before.
+        page.eval("shows('drawn')").unwrap();
+        assert_eq!(page.eval("inside()").unwrap(), json!(true), "caret {caret}");
+        page.eval("(host.caret('e0', [40, 1100, 1, 14]), 0)").unwrap();
+        assert_eq!(page.eval("lies()").unwrap(), json!(200), "caret {caret}");
+        page.eval("(host.caret('e0', [40, 30, 1, 14]), 0)").unwrap();
+        assert_eq!(page.eval("lies()").unwrap(), json!(-870), "caret {caret}");
+        // Also where it was before the press, once it has been elsewhere.
+        if let Ok(caret) = caret.parse::<i32>() {
+            page.eval(&format!("(host.caret('e0', [20, {caret}, 1, 14]), 0)")).unwrap();
+            assert_eq!(page.eval("lies()").unwrap(), json!(caret - 900), "caret {caret} again");
+        }
+    }
+}
+
+// U41b round 4, 3, and all that Safari's first run found: in no order of keys,
+// words, presses, moves of the focus and late ends does an editor have another
+// text than what was typed. With seed 2298 a word of one editor ends late,
+// while another is composed in the other.
+#[test]
+fn no_order_of_what_a_keyboard_does_loses_a_letter() {
+    let Some(browser) = browser_or_skip("no_order_of_what_a_keyboard_does_loses_a_letter") else {
+        return;
+    };
+    let seeds: Vec<u32> = (1..=2400).collect();
+    for live in [false, true] {
+        let (_server, page) = editors(&browser);
+        let failed = page.eval(&format!("({RANDOM})({live}, {})", json!(seeds))).unwrap();
+        assert_eq!(failed, Value::from(""), "live: {live}");
+    }
+}
+
+// U41b round 6: a tap while a word is composed, as Safari has it. Whatever is
+// tapped and whenever Safari ends the word, that word is there once, the focus
+// is where the person went, no field is left over, and nobody is told of the
+// end, for which Safari gives the old field the focus back, however long it
+// takes for that.
+#[test]
+fn a_tap_ends_a_word_once_and_the_focus_stays_where_the_person_went() {
+    let Some(browser) =
+        browser_or_skip("a_tap_ends_a_word_once_and_the_focus_stays_where_the_person_went")
+    else {
+        return;
+    };
+    let mut runs: Vec<Value> =
+        (0..4).flat_map(|what| (0..5).map(move |when| json!([[what, when]]))).collect();
+    // One page for a delay: what follows a word that came late is seen too.
+    runs.extend(
+        [60, 95, 105, 150, 400]
+            .map(|delay| json!((0..16).map(|tap| [tap / 4, tap % 4, delay]).collect::<Vec<_>>())),
+    );
+    runs.push(json!((1..=2400).collect::<Vec<u32>>()));
+    let mut failed = Vec::new();
+    for live in [false, true] {
+        // A run that failed is not to be seen in the next: a page for each.
+        for seeds in &runs {
+            let (_server, page) = editors(&browser);
+            let failure = page.eval(&format!("({RANDOM})({live}, {seeds}, true)")).unwrap();
+            if failure != "" {
+                failed.push(format!("live: {live}: {}", failure.as_str().unwrap()));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+// The same with a browser's own keys and presses, for what its events alone do
+// not show. An input method's are sent, since a driver has none.
+#[test]
+fn a_browsers_own_keys_and_presses_reach_the_editor_they_are_for() {
+    const NAME: &str = "a_browsers_own_keys_and_presses_reach_the_editor_they_are_for";
+    let Some(browser) = browser_or_skip(NAME) else { return };
+    let (_server, page) = editors(&browser);
+    let shown = |text: [&str; 2], elsewhere: u32| {
+        let state = "JSON.stringify([host.state.text, host.state.elsewhere])";
+        let want = json!([text, elsewhere]).to_string();
+        page.wait_until(&format!("{state} === {}", json!(want)), WAIT)
+            .unwrap_or_else(|_| panic!("{} is not {want}", page.eval(state).unwrap()));
+    };
+
+    // A press on the editor that has the focus already, and then a letter.
+    page.click("#i0-e0").unwrap();
+    page.press("a").unwrap();
+    page.press("b").unwrap();
+    shown(["ab", ""], 0);
+    for (key, text) in [("c", "abc"), ("d", "abcd")] {
+        page.click("#i0-e0").unwrap();
+        page.press(key).unwrap();
+        shown([text, ""], 0);
+    }
+
+    // A Backspace on the button after it is the button's, and the next one in
+    // the editor the editor's.
+    page.focus("#i0-b").unwrap();
+    page.press("Backspace").unwrap();
+    shown(["abcd", ""], 1);
+    page.click("#i0-e0").unwrap();
+    page.press("Backspace").unwrap();
+    shown(["abc", ""], 1);
+
+    // Left by a press in the middle of a word, for a word in the other at once.
+    // What the input method says late of the first is of neither.
+    page.eval(
+        "(() => { globalThis.fieldOf = (index) => document.getElementById(`i0-e${index}`).shadowRoot.firstChild; \
+           globalThis.send = (at, type, data) => at.dispatchEvent(new (type === 'input' ? InputEvent : CompositionEvent)(type, \
+             { bubbles: true, composed: true, data, isComposing: type === 'input' })); \
+           globalThis.compose = (at, text) => { send(at, 'compositionstart', ''); at.value += text; send(at, 'input', text); }; \
+           globalThis.first = fieldOf(0); compose(first, 'に'); })()",
+    )
+    .unwrap();
+    page.wait_until("host.state.composed[0] === 'に'", WAIT).unwrap();
+    page.click("#i0-e1").unwrap();
+    page.eval("(globalThis.second = fieldOf(1), compose(second, 'ほ'), 0)").unwrap();
+    page.wait_until("host.state.composed[1] === 'ほ'", WAIT).unwrap();
+    page.eval(
+        "(() => { first.value += 'x'; send(first, 'input', 'x'); send(first, 'compositionend', 'に'); })()",
+    )
+    .unwrap();
+    // After a press its field is another and this one goes.
+    page.wait_until("!first.isConnected", WAIT).unwrap();
+    shown(["abcに", ""], 1);
+    assert_eq!(page.eval("host.state.composed").unwrap(), json!(["", "ほ"]));
+    page.eval("(second.value += 'ん', send(second, 'input', 'ほん'), send(second, 'compositionend', 'ほん'), 0)")
+        .unwrap();
+    shown(["abcに", "ほん"], 1);
+    page.press("e").unwrap();
+    shown(["abcに", "ほんe"], 1);
+
+    // Pressed at the end of a text that scrolls, cleared, and typed in.
+    page.eval(
+        "(async () => { editor.style.cssText = 'height:100px;overflow:auto;flex:none'; \
+           editor.firstChild.style.cssText = 'white-space:pre;flex:none;line-height:20px'; \
+           await shows('x\\n'.repeat(200)); editor.scrollTop = 99999; })()",
+    )
+    .unwrap();
+    page.click("#i0-e0").unwrap();
+    assert_eq!(page.eval("editor.scrollTop > 3000").unwrap(), true);
+    page.eval("shows('')").unwrap();
+    assert_eq!(page.eval("[editor.scrollTop, editor.scrollHeight]").unwrap(), json!([0, 100]));
+    page.press("n").unwrap();
+    shown(["n", "ほんe"], 1);
+    assert_eq!(page.eval("[editor.scrollTop, editor.scrollHeight]").unwrap(), json!([0, 100]));
+}
+
+// What a browser says of an element that is removed with the focus is its own:
+// nothing in Safari. The component hears once that the focus is lost, whatever
+// the element was and however it went, and nothing of one that is only moved.
+#[test]
+fn a_component_hears_once_that_a_render_took_the_focus() {
+    let Some(browser) = browser_or_skip("a_component_hears_once_that_a_render_took_the_focus")
+    else {
+        return;
+    };
+    let nodes =
+        json!([["a", "button"], ["x", "button"], ["i", "input"], ["g", "group"], ["z", "label"]]);
+    // The element with the focus, what the render makes of the nodes, whether
+    // something is composed, and what is heard. A word is committed if its
+    // editor is still there, whatever the browser says of its element, and
+    // else it goes with it.
+    let cases = [
+        ("x", "s.nodes.splice(1, 1)", false, json!(["FocusLost x"])),
+        ("i", "s.nodes.splice(2, 1)", false, json!(["FocusLost i"])),
+        ("e", "s.nodes.splice(3, 1)", false, json!(["FocusLost e"])),
+        ("e", "s.nodes.splice(3, 1)", true, json!(["Cancelled", "FocusLost e"])),
+        // Another kind with the same key, and another root.
+        ("x", "s.nodes[1][1] = 'input'", false, json!(["FocusLost x"])),
+        ("e", "s.nodes[3] = ['e', 'editor']", false, json!(["FocusLost e"])),
+        ("e", "s.nodes[3] = ['e', 'editor']", true, json!(["Committed", "FocusLost e"])),
+        ("e", "s.nodes[3] = ['e', 'button']", true, json!(["Cancelled", "FocusLost e"])),
+        ("e", "s.nodes[3] = ['e', 'still']", true, json!(["Cancelled", "FocusLost e"])),
+        ("e", "s.nodes[3][0] = 'h'", true, json!(["Committed", "FocusLost e"])),
+        ("e", "s.root = 'other'", true, json!(["Committed", "FocusLost e"])),
+        ("e", "s.root = 'other'; s.nodes.splice(3, 1)", true, json!(["Cancelled", "FocusLost e"])),
+        ("i", "s.root = 'other'", false, json!(["FocusLost i"])),
+        // Moved, and others about it.
+        ("x", "s.nodes.reverse()", false, json!([])),
+        ("e", "s.nodes.reverse()", false, json!([])),
+        ("e", "s.nodes.reverse()", true, json!([])),
+        ("i", "s.nodes = [s.nodes[4], s.nodes[2], s.nodes[0]]", false, json!([])),
+    ];
+    let mut failed = Vec::new();
+    for browsers in ["own", "silent", "loud"] {
+        for (focused, change, composing, heard) in &cases {
+            let state = json!({ "root": "root", "nodes": nodes, "heard": [] });
+            let (_server, page) = island(&browser, REMOVED, &state);
+            // `silent`: no event comes of a removal, and nothing moves with its
+            // focus. `loud`: the focus goes before the element, with its events.
+            let got = page
+                .eval(&format!(
+                    "(async () => {{ \
+                       const browsers = '{browsers}'; let removing = false; \
+                       if (browsers !== 'own') delete Element.prototype.moveBefore; \
+                       for (const name of browsers === 'own' ? [] : ['remove', 'replaceWith']) {{ \
+                         const was = Element.prototype[name]; \
+                         Element.prototype[name] = function (...more) {{ \
+                           if (browsers === 'loud' && this.contains(document.activeElement)) document.activeElement.blur(); \
+                           removing = browsers === 'silent'; \
+                           try {{ was.apply(this, more); }} finally {{ removing = false; }} }}; }} \
+                       for (const type of ['blur', 'focusout']) addEventListener(type, (event) => {{ if (removing) event.stopImmediatePropagation(); }}, true); \
+                       const node = document.getElementById('i0-{focused}'); node.focus(); \
+                       if ({composing}) {{ const field = node.shadowRoot.firstChild; \
+                         field.dispatchEvent(new CompositionEvent('compositionstart', {{ bubbles: true, composed: true }})); \
+                         field.value += 'x'; field.dispatchEvent(new InputEvent('input', {{ bubbles: true, composed: true }})); }} \
+                       await new Promise((done) => setTimeout(done, 5)); \
+                       const before = host.state.heard.length; \
+                       host.deliver((s) => {{ {change}; }}); \
+                       await new Promise((done) => setTimeout(done, 20)); \
+                       host.deliver(() => {{}}); \
+                       await new Promise((done) => setTimeout(done, 5)); \
+                       return [host.state.heard.slice(before), node === document.activeElement]; }})()"
+                ))
+                .unwrap();
+            if got != json!([heard, *heard == json!([])]) {
+                failed
+                    .push(format!("{browsers}: {focused}: {change}: composing {composing}: {got}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A page in which a word was given up in each of `editors_with_a_word`, and
+/// the person is in what `then` gives the focus. No time passes unless it is
+/// told to: `after` is what waits for it.
+fn old_fields(browser: &Browser, editors_with_a_word: &str, then: &str) -> (StaticServer, Page) {
+    let (server, page) = editors(browser);
+    page.eval(&format!(
+        "(async () => {{ \
+           globalThis.after = []; const set = setTimeout; \
+           globalThis.setTimeout = (run, wait) => wait < 50 ? set(run, wait) : after.push(run); \
+           globalThis.settled = () => new Promise((done) => {{ for (const run of after.splice(0)) run(); set(done, 20); }}); \
+           globalThis.settledSoon = () => new Promise((done) => set(done, 20)); \
+           customElements.define('x-two', class extends HTMLElement {{ connectedCallback() {{ \
+             this.attachShadow({{ mode: 'open' }}).append(document.createElement('input'), document.createElement('input')); }} }}); \
+           document.body.append(document.createElement('x-two')); \
+           globalThis.two = document.querySelector('x-two').shadowRoot; \
+           globalThis.at = (id) => document.getElementById(`i0-${{id}}`); \
+           globalThis.old = {editors_with_a_word}.map((id) => {{ \
+             at(id).dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true }})); \
+             at(id).focus(); at(id).dispatchEvent(new MouseEvent('click', {{ bubbles: true }})); \
+             const field = at(id).shadowRoot.activeElement; \
+             field.dispatchEvent(new CompositionEvent('compositionstart', {{ bubbles: true, composed: true }})); \
+             return field; }}); \
+           ({then}).focus(); \
+           await new Promise((done) => set(done, 20)); \
+           globalThis.heard = []; \
+           const {{ dispatch }} = host; \
+           host.dispatch = function (event) {{ heard.push(`${{event.type}} ${{event.target}}`); dispatch.call(this, event); }}; }})()"
+    ))
+    .unwrap();
+    (server, page)
+}
+
+// U41b round 6, review: what is left of a word that was given up, and the
+// moment in which Safari gives its field the focus back, take nothing from the
+// person: not where they are, a press, a key, nor what the page hears.
+#[test]
+fn the_focus_a_browser_gives_an_old_field_is_nobodys() {
+    let Some(browser) = browser_or_skip("the_focus_a_browser_gives_an_old_field_is_nobodys") else {
+        return;
+    };
+    let page = |words: &str, then: &str| old_fields(&browser, words, then);
+
+    // It goes back to what had it: in the shadow of another element, and also
+    // after two old fields one after the other.
+    for (words, then) in [
+        ("['e0']", "two.lastChild"),
+        ("['e0', 'e1']", "at('o')"),
+        ("['e0', 'e1']", "two.lastChild"),
+        ("['e0', 'e0']", "at('o')"),
+        ("['e0', 'e0', 'e1', 'e0']", "two.lastChild"),
+        ("['e1', 'e0', 'e0']", "at('e1').shadowRoot.firstChild"),
+    ] {
+        let (_server, page) = page(words, then);
+        let got = page
+            .eval(&format!(
+                "(async () => {{ for (const field of old) field.focus(); await settled(); \
+                   const {{ activeElement }} = ({then}).getRootNode(); \
+                   return [activeElement === {then}, heard]; }})()"
+            ))
+            .unwrap();
+        assert_eq!(got, json!([true, []]), "{words}, then {then}");
+    }
+
+    // Nowhere is a place too.
+    for words in ["['e0', 'e1']", "['e0', 'e0']"] {
+        let (_server, page) = page(words, "({ focus: () => document.activeElement.blur() })");
+        let got = page
+            .eval(
+                "(async () => { for (const field of old) field.focus(); await settled(); \
+                   return [document.activeElement === document.body, heard]; })()",
+            )
+            .unwrap();
+        assert_eq!(got, json!([true, []]), "{words}, then nowhere");
+    }
+    // The window is left in that moment, and come back to: the person was told
+    // that the focus went, and is told that it is where it was. (A Chromium
+    // without a screen never leaves one.)
+    let (_server, page_) = page("['e0']", "at('o')");
+    page_
+        .eval("(addEventListener('blur', (event) => { globalThis.gone ||= event.target === window; }), old[0].focus(), 0)")
+        .unwrap();
+    browser.page().unwrap().eval("new Promise((done) => setTimeout(done, 50))").unwrap();
+    let got = page_
+        .eval(
+            "(async () => { await settledSoon(); await settled(); \
+               const told = heard.filter((event) => event.startsWith('Focus')); \
+               return [document.activeElement === at('o'), told.join() === (globalThis.gone ? 'FocusLost o,FocusGained o' : ''), told]; })()",
+        )
+        .unwrap();
+    assert_eq!([&got[0], &got[1]], [true, true], "the window is left: {got}");
+    // An old field that a render takes away with the focus, of which Safari
+    // says nothing.
+    let (_server, page_) = page("['e0']", "at('o')");
+    let got = page_
+        .eval(
+            "(async () => { old[0].focus(); \
+               for (const type of ['blur', 'focusout']) addEventListener(type, (event) => event.stopImmediatePropagation(), { capture: true, once: true }); \
+               host.deliver((state) => { state.gone[0] = true; }); \
+               while (old[0].isConnected) await settledSoon(); await settled(); \
+               return [old[0].isConnected, document.activeElement === at('o'), heard]; })()",
+        )
+        .unwrap();
+    assert_eq!(got, json!([false, true, []]), "removed with the focus");
+    // One that the page takes out or moves with the focus, of which Safari says
+    // nothing either, unless the page gave the focus to another element since:
+    // in a window that is not in front no browser says anything of that.
+    for (how, then) in [
+        ("node.remove()", "o"),
+        ("document.body.prepend(node)", "o"),
+        ("document.body.prepend(node); at('b').focus()", "b"),
+    ] {
+        let (_server, page_) = page("[]", "at('b')");
+        let got = page_
+            .eval(&format!(
+                "(async () => {{ const rn = await import('/rn.js'); \
+                   await rn.defineElement('x-ed', (await import('/m.js')).default, host.state); \
+                   const node = document.body.appendChild(document.createElement('x-ed')); \
+                   const editor = node.querySelector('[role=textbox]'); \
+                   editor.focus(); const field = editor.shadowRoot.activeElement; \
+                   field.dispatchEvent(new CompositionEvent('compositionstart', {{ bubbles: true, composed: true }})); \
+                   at('o').focus(); field.focus(); \
+                   const hush = (event) => event.stopImmediatePropagation(); \
+                   const types = ['blur', 'focusout', 'focus', 'focusin']; \
+                   for (const type of types) addEventListener(type, hush, true); \
+                   {how}; \
+                   for (const type of types) removeEventListener(type, hush, true); \
+                   await settled(); \
+                   return document.activeElement.id; }})()"
+            ))
+            .unwrap();
+        assert_eq!(got, format!("i0-{then}"), "moved with the focus: {how}");
+    }
+    // An editor in a shadow of the page's: what the person was in is outside
+    // it, so it was told that the focus went, and is told that it came back.
+    let (_server, page_) = page("['e0']", "at('b')");
+    let got = page_
+        .eval(
+            "(async () => { const rn = await import('/rn.js'); \
+               await rn.defineElement('x-ed', (await import('/m.js')).default, host.state); \
+               const shadow = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }); \
+               const node = shadow.appendChild(document.createElement('x-ed')).querySelector('[role=textbox]'); \
+               node.focus(); const field = node.shadowRoot.activeElement; \
+               field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, composed: true })); \
+               at('o').focus(); field.focus(); await settled(); \
+               return [document.activeElement === at('o'), heard]; })()",
+        )
+        .unwrap();
+    let told = ["FocusLost b", "FocusGained o", "FocusLost o", "FocusGained o"];
+    assert_eq!(got, json!([true, told]), "in another shadow");
+
+    // A press on the editor whose old field has it, and a letter.
+    let (_server, page_) = page("['e0']", "at('o')");
+    page_.eval("(old[0].focus(), 0)").unwrap();
+    page_.click("#i0-e0").unwrap();
+    page_.press("a").unwrap();
+    page_
+        .wait_until("host.state.text[0] === 'a' && host.state.focus === 'e0'", WAIT)
+        .unwrap_or_else(|_| {
+            panic!("pressed: {}", page_.eval("JSON.stringify([host.state, heard])").unwrap())
+        });
+
+    // A key that goes down there is no key of the editor's, and what it types
+    // is where the person is.
+    let (_server, page_) = page("['e0']", "at('o')");
+    page_
+        .eval(
+            "(old[0].focus(), old[0].dispatchEvent(new KeyboardEvent('keyup', { key: 'b', bubbles: true, composed: true })), 0)",
+        )
+        .unwrap();
+    page_.press("a").unwrap();
+    page_
+        .wait_until("['TextChanged o', 'KeyUp o'].every((one) => heard.includes(one))", WAIT)
+        .unwrap_or_else(|_| panic!("a key: {}", page_.eval("JSON.stringify(heard)").unwrap()));
+    assert_eq!(page_.eval("heard.filter((event) => !event.endsWith(' o'))").unwrap(), json!([]));
+
+    // Also a key that types nothing is told where the person is, and what they
+    // or the page do with it is done to the key itself. A browser does nothing
+    // for the copy that is told: this page is still there after a Backspace.
+    for (then, target, key, prevented) in [
+        ("at('o')", "o", "Enter", false),
+        ("at('o')", "o", "ArrowLeft", false),
+        ("at('o')", "o", "Tab", false),
+        ("at('e1')", "e1", "Enter", true),
+        ("at('e1')", "e1", "ArrowLeft", true),
+        ("at('b')", "b", "Backspace", false),
+    ] {
+        let (_server, page) = page("['e0']", then);
+        page.eval(
+            "(() => { globalThis.keys = []; globalThis.found = []; \
+               addEventListener('keydown', (event) => { if (event.isTrusted) keys.push(event); }, true); \
+               host.root.addEventListener('keydown', (event) => found.push(event.defaultPrevented)); \
+               const { dispatch } = host; host.dispatch = function (event, from) { \
+                 if (event.type === 'KeyDown') heard.push(JSON.stringify(event.key)); return dispatch.call(this, event, from); }; \
+               old[0].focus(); })()",
+        )
+        .unwrap();
+        page.press(key).unwrap();
+        page.wait_until(&format!("heard.includes('KeyDown {target}')"), WAIT).unwrap_or_else(
+            |_| panic!("{key} in {target}: {}", page.eval("JSON.stringify(heard)").unwrap()),
+        );
+        let got =
+            page.eval("[heard[0], found, keys.map((event) => event.defaultPrevented)]").unwrap();
+        let named = json!(key).to_string();
+        assert_eq!(got, json!([named, [prevented], [prevented]]), "{key} in {target}");
+    }
+
+    // What the page's own listeners are told of the way: where the focus went,
+    // nothing if it left the page, and what a script sends at once.
+    let (_server, page_) = page("['e0']", "at('o')");
+    let told = page_
+        .eval(
+            "(() => { const told = []; \
+               at('o').addEventListener('focusout', (event) => told.push([event.relatedTarget?.id ?? null, event.isTrusted])); \
+               at('o').dispatchEvent(new FocusEvent('focusout', { bubbles: true, composed: true, relatedTarget: at('e0') })); \
+               const sent = told.length; \
+               at('e0').focus(); at('o').focus(); old[0].focus(); old[0].blur(); \
+               return [sent, told]; })()",
+        )
+        .unwrap();
+    assert_eq!(told, json!([1, [["i0-e0", false], ["i0-e0", false], [null, false]]]));
+
+    // An island that begins meanwhile hears where the person is.
+    let (_server, page_) = page("['e0']", "at('o')");
+    let heard = page_
+        .eval(
+            "(async () => { const rn = await import('/rn.js'); \
+               const module = (await import('/m.js')).default(rn); \
+               old[0].focus(); host.end(); \
+               const next = new rn.Island(0, module, host.state, host.root, { t: 'root' }); \
+               const said = []; const { dispatch } = next; \
+               next.dispatch = function (event) { said.push(`${event.type} ${event.target}`); dispatch.call(this, event); }; \
+               next.attach(); await settled(); at('b').focus(); \
+               return said; })()",
+        )
+        .unwrap();
+    assert_eq!(heard, json!(["FocusGained o", "FocusLost o", "FocusGained b"]));
+    // Also one that is not the old field's.
+    let (_server, page_) = page("['e0']", "at('o')");
+    let heard = page_
+        .eval(
+            "(async () => { const rn = await import('/rn.js'); const said = []; \
+               document.body.append(document.createElement('div')); \
+               const begin = (root, fresh) => { const next = new rn.Island(1, { name: 'two', \
+                   update: (state, event) => { said.push(`${event.type} ${event.target}`); }, \
+                   view: () => rn.column('root', [rn.textInput('q', '')]) }, {}, root, { t: 'root' }); \
+                 next.attach(fresh); return next; }; \
+               const first = begin(document.body.lastChild, true); first.end(); \
+               document.getElementById('i1-q').focus(); old[0].focus(); \
+               begin(first.root, false); await settled(); at('o').focus(); \
+               return said; })()",
+        )
+        .unwrap();
+    assert_eq!(heard, json!(["FocusGained q", "FocusLost q"]));
+}
+
+// U41b rounds 6 and 7, review: whether a word that Safari puts in the ordinary
+// field now, or takes out there, is refused.
+#[test]
+fn a_word_that_was_given_up_goes_into_no_field_but_its_own() {
+    let Some(browser) = browser_or_skip("a_word_that_was_given_up_goes_into_no_field_but_its_own")
+    else {
+        return;
+    };
+    let page = |words: &str, then: &str| old_fields(&browser, words, then);
+    // Of an editor that a render took away and no event told of, and of one
+    // that was ended late, after another was begun and ended elsewhere.
+    let put = "const put = (inputType = 'insertFromComposition', at_ = at('o')) => { \
+        const event = new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true }); \
+        Object.defineProperty(event, 'inputType', { value: inputType }); \
+        at_.dispatchEvent(event); return event.defaultPrevented; }; \
+        const say = (field, type) => field.dispatchEvent(new CompositionEvent(type, { bubbles: true, composed: true }));";
+    let (_server, page_) = page("[]", "at('e0')");
+    let refused = page_
+        .eval(&format!(
+            "(async () => {{ {put} const field = at('e0').shadowRoot.activeElement; \
+               say(field, 'compositionstart'); \
+               addEventListener('focusout', (event) => event.stopImmediatePropagation(), true); \
+               host.deliver((state) => {{ state.gone[0] = true; }}); await settled(); at('o').focus(); \
+               return [field.isConnected, put()]; }})()"
+        ))
+        .unwrap();
+    assert_eq!(refused, json!([false, true]), "removed");
+    let (_server, page_) = page("['e0']", "at('e1')");
+    let refused = page_
+        .eval(&format!(
+            "(async () => {{ {put} const field = at('e1').shadowRoot.activeElement; \
+               say(field, 'compositionstart'); say(field, 'compositionend'); at('o').focus(); \
+               old[0].focus(); await settled(); \
+               const got = [document.activeElement === at('o'), put()]; await settled(); \
+               return [...got, old[0].isConnected]; }})()"
+        ))
+        .unwrap();
+    assert_eq!(refused, json!([true, true, false]), "late");
+    // Of two old ones it is the one that has the focus that is over with that.
+    let (_server, page_) = page("['e0', 'e1']", "at('o')");
+    let got = page_
+        .eval(&format!(
+            "(async () => {{ {put} old[0].focus(); await settled(); \
+               return [put(), ...old.map((field) => field.isConnected)]; }})()"
+        ))
+        .unwrap();
+    assert_eq!(got, json!([true, false, true]), "which one");
+    // Not a word that is open where it is put in: begun while the old one had
+    // not ended, in an editor or an ordinary field. Once that is over, the old
+    // one is refused there still, until it has ended itself.
+    for (then, field) in [("at('o')", "at('o')"), ("at('e1')", "at('e1').shadowRoot.firstChild")] {
+        let (_server, page) = page("['e0']", then);
+        let refused = page
+            .eval(&format!(
+                "(async () => {{ {put} const field = {field}; say(field, 'compositionstart'); \
+                   old[0].focus(); await settled(); const got = ['deleteByComposition', undefined].map((type) => put(type, field)); \
+                   say(field, 'compositionend'); got.push(put('deleteByComposition', field)); \
+                   say(old[0], 'compositionend'); got.push(put(undefined, field)); \
+                   return got; }})()"
+            ))
+            .unwrap();
+        assert_eq!(refused, json!([false, false, true, false]), "a word is open: {then}");
+    }
+    // Nor is what the person selected in the ordinary field taken out for the
+    // word, which is refused after that all the same. While Safari is at it a
+    // render moves nothing.
+    let (_server, page_) = page("['e0']", "at('o')");
+    let refused = page_
+        .eval(&format!(
+            "(async () => {{ {put} old[0].focus(); host.deliver(() => {{}}); await settledSoon(); \
+               const stays = at('e0').shadowRoot.activeElement === old[0]; await settled(); \
+               return [stays, document.activeElement === at('o'), put('deleteByComposition'), put(), put()]; }})()"
+        ))
+        .unwrap();
+    assert_eq!(refused, json!([true, true, true, true, false]), "taken out");
+}
+
+// U41b round 7, 1: a custom element that the page takes out or moves while a
+// word is composed in it lost the word where no event tells of that, and went
+// on believing that it had the focus. The word ends as it is. Where the focus
+// goes along with a move, both go on.
+#[test]
+fn a_custom_element_that_is_moved_keeps_its_word_and_knows_where_the_focus_is() {
+    const NAME: &str = "a_custom_element_that_is_moved_keeps_its_word_and_knows_where_the_focus_is";
+    let Some(browser) = browser_or_skip(NAME) else { return };
+    let ended = json!(["に", "", null]);
+    for silent in [false, true] {
+        for (how, after) in [
+            ("node.remove()", &ended),
+            ("node.remove(); document.body.append(node)", &ended),
+            ("document.body.prepend(node)", &ended),
+            ("document.body.moveBefore(node, document.body.firstChild)", &json!(["", "に", "e0"])),
+        ] {
+            let (_server, page) = editors(&browser);
+            if how.contains("moveBefore")
+                && page.eval("'moveBefore' in Element.prototype").unwrap() == false
+            {
+                continue;
+            }
+            let got = page
+                .eval(&format!(
+                    "(async () => {{ const rn = await import('/rn.js'); let removing = false; \
+                       await rn.defineElement('x-ed', (await import('/m.js')).default, JSON.parse(JSON.stringify(host.state))); \
+                       if ({silent}) for (const type of ['blur', 'focusout']) addEventListener(type, (event) => {{ if (removing) event.stopImmediatePropagation(); }}, true); \
+                       const node = document.createElement('x-ed'); document.body.append(node); \
+                       const editor = node.querySelector('[role=textbox]'); editor.focus(); \
+                       const field = editor.shadowRoot.activeElement; const send = (Kind, type) => field.dispatchEvent(new Kind(type, {{ bubbles: true, composed: true }})); \
+                       send(CompositionEvent, 'compositionstart'); field.value += 'に'; send(InputEvent, 'input'); \
+                       const {{ island }} = node; const now = () => [island.state.text[0], island.state.composed[0], island.state.focus]; \
+                       removing = true; {how}; removing = false; const got = [now()]; \
+                       await new Promise((done) => setTimeout(done, 20)); \
+                       if (field.isConnected) send(CompositionEvent, 'compositionend'); \
+                       got.push(node.isConnected ? now()[0] : 'に'); \
+                       if (!node.isConnected || got[0][1]) return [...got, true]; \
+                       editor.focus(); return [...got, editor.shadowRoot.activeElement !== field]; }})()"
+                ))
+                .unwrap();
+            assert_eq!(got, json!([after, "に", true]), "{how}, silent: {silent}");
+        }
+    }
+}
+
+// A Live session that starts from another view than the page's markup: a word
+// that is composed in that goes with its editor, by the same rule.
+#[test]
+fn a_first_frame_that_replaces_the_page_ends_a_word_by_the_same_rule() {
+    let Some(browser) =
+        browser_or_skip("a_first_frame_that_replaces_the_page_ends_a_word_by_the_same_rule")
+    else {
+        return;
+    };
+    for (left, ended) in [("['e', 'editor']", "Committed"), ("['i', 'input']", "Cancelled")] {
+        let state = json!({ "root": "root", "nodes": [["e", "editor"]], "heard": [] });
+        let (_server, page) = island(&browser, REMOVED, &state);
+        let told = page
+            .eval(&format!(
+                "(async () => {{ const rn = await import('/rn.js'); \
+                   host.state.root = 'other'; host.state.nodes = [{left}]; const element = host.realize(); \
+                   host.end(); \
+                   const live = new rn.LiveIsland({{ i: 0, s: null }}, host.root); const told = []; \
+                   live.socket = {{ readyState: 1, close() {{}}, send(frame) {{ \
+                     const {{ event }} = JSON.parse(frame); \
+                     if (event?.event === 'composition') told.push(Object.keys(event.composition)[0] === '0' ? event.composition : Object.keys(event.composition)[0]); }} }}; \
+                   live.receive({{ frame: 'welcome', session: 's', secret: 't' }}); live.listen(); \
+                   const node = document.getElementById('i0-e'); node.focus(); \
+                   const field = node.shadowRoot.activeElement; \
+                   field.dispatchEvent(new CompositionEvent('compositionstart', {{ bubbles: true, composed: true }})); \
+                   field.value += 'x'; field.dispatchEvent(new InputEvent('input', {{ bubbles: true, composed: true }})); \
+                   live.receive({{ frame: 'dom', acknowledged: 0, element }}); \
+                   return [told, node.isConnected]; }})()"
+            ))
+            .unwrap();
+        assert_eq!(told, json!([["Started", "Updated", ended], false]), "{left}");
+    }
+}

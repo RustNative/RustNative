@@ -6,15 +6,18 @@ target = "web"
 
 [budget]
 # The JavaScript the home route (one island) loads: the runtime and the
-# island's module.
-route_script_kb = { max = 140, tolerance = 0.05 }            # 132.6
+# island's module. 140 until 2026-12: it follows the runtime's limit below
+# (the runtime and the least island are 146.7 KB).
+route_script_kb = { max = 147, tolerance = 0.05 }            # 132.6
 # The browser runtime alone, as shipped: what every island page shares.
 # The limit is the next half KB above the measured size: one byte under a
 # limit, the next honest change would fail for nothing.
 # 139.5: raw-text editors, which a browser gives no input method of its own:
 # composing, what a keyboard changes of the text it typed (Hangul on an iPhone,
 # a corrected word), and text composed without a connection (U41b).
-runtime_js_kb = { max = 139.5, tolerance = 0 }               # 139.44
+# 146.5: the hidden field that stands in for `EditContext` in Safari and
+# Firefox: its place, the word a press gives up in it, the focus (U41b).
+runtime_js_kb = { max = 146.5, tolerance = 0 }               # 146.23
 # What ten unrelated routes with a heavy module add to it: nothing, since
 # each route loads only its own modules.
 unrelated_routes_script_growth_kb = { max = 0, tolerance = 0 }  # 0
