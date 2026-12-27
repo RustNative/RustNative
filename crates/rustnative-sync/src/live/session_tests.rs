@@ -159,7 +159,9 @@ impl Talk {
         let renders = Arc::<AtomicU32>::default();
         let (ticks, ticked) = mpsc::channel();
         let app = BeatApp(Mutex::new(Seen { renders: Arc::clone(&renders), ticked: ticks }));
-        std::thread::spawn(move || run_session(&app, None, &mut None, &scheduler, inbox));
+        std::thread::spawn(move || {
+            run_session(&app, Services::default(), None, &mut None, &scheduler, inbox);
+        });
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
         let mut talk = Self {
             commands,

@@ -1530,6 +1530,8 @@ impl Sealing {
 /// The server side of server-interactive mode.
 pub struct LiveServer<A: LiveApp> {
     app: Arc<A>,
+    /// What a session that begins now renders with ([`Self::set_services`]).
+    services: Mutex<Services>,
     sessions: Mutex<HashMap<String, SessionHandle>>,
     grace: Duration,
     draining: AtomicBool,
@@ -1592,6 +1594,7 @@ fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts) {
 /// rendered all of its tree 40 times a second (`L3-F30`).
 fn run_session<A: LiveApp>(
     app: &A,
+    services: Services,
     snapshot: Option<Value>,
     sealing: &mut Option<Sealing>,
     scheduler: &Scheduler,
@@ -1600,7 +1603,7 @@ fn run_session<A: LiveApp>(
     inbox.wakes_for(scheduler);
     let mut tree = ComponentTree::with_scheduler(
         app.root(snapshot),
-        Services::default(),
+        services,
         Theme::default(),
         scheduler.clone(),
     );
@@ -1841,6 +1844,7 @@ impl<A: LiveApp> LiveServer<A> {
     pub fn new(app: A, grace: Duration) -> Arc<Self> {
         Arc::new(Self {
             app: Arc::new(app),
+            services: Mutex::new(Services::default()),
             sessions: Mutex::new(HashMap::new()),
             grace,
             draining: AtomicBool::new(false),
@@ -2075,6 +2079,10 @@ impl<A: LiveApp> LiveServer<A> {
         };
         let joined = handle.attach(&id, arrival);
         let app = Arc::clone(&self.app);
+        // Numbers and dates as the page around the session has them.
+        let services = self.services.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let services =
+            services.or_locale_service(Arc::new(rustnative_core::i18n::CldrLocale::new()));
         let mut sealing = seal.map(|seal| Sealing {
             seal,
             session: id.clone(),
@@ -2092,7 +2100,7 @@ impl<A: LiveApp> LiveServer<A> {
         // bound their number ([`Self::set_max_sessions`]).
         let spawned =
             std::thread::Builder::new().name("rustnative-live".to_owned()).spawn(move || {
-                run_session(&*app, snapshot, &mut sealing, &Scheduler::new(), inbox);
+                run_session(&*app, services, snapshot, &mut sealing, &Scheduler::new(), inbox);
                 if let Some(sealing) = &sealing {
                     sealing.ended();
                 }
@@ -2231,6 +2239,14 @@ impl<A: LiveApp> LiveServer<A> {
     /// counted.
     pub fn set_max_sessions_per_client(&self, max: usize) {
         self.max_sessions_per_client.store(max, Ordering::SeqCst);
+    }
+
+    /// The services the sessions that begin from now on render with: the
+    /// message catalogues above all, without which a message shows its key.
+    /// Give it what the pages have (`ServerApp::page_services`), so that a
+    /// session writes what the page around it was served with.
+    pub fn set_services(&self, services: Services) {
+        *self.services.lock().unwrap_or_else(PoisonError::into_inner) = services;
     }
 
     /// How browsers get the tree ([`ServerFrame::Dom`]): the web
@@ -3456,7 +3472,7 @@ mod tests {
         commands.send(Command::Drain("ws://new".into(), 5)).unwrap();
         let (ended, end) = mpsc::channel();
         std::thread::spawn(move || {
-            run_session(&Plain, None, &mut None, &Scheduler::new(), inbox);
+            run_session(&Plain, Services::default(), None, &mut None, &Scheduler::new(), inbox);
             ended.send(())
         });
         let waited = end.recv_timeout(std::time::Duration::from_secs(10));
@@ -3483,7 +3499,7 @@ mod tests {
         let (commands, inbox) = Inbox::new();
         let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
         let session = std::thread::spawn(move || {
-            run_session(&Tally(0), None, &mut None, &Scheduler::new(), inbox);
+            run_session(&Tally(0), Services::default(), None, &mut None, &Scheduler::new(), inbox);
         });
         commands.send(Command::Attach(1, outbound, None)).unwrap();
         settled(&commands);
@@ -3596,7 +3612,14 @@ mod tests {
         let (commands, inbox) = Inbox::new();
         let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
         std::thread::spawn(move || {
-            run_session(&Editors(false), None, &mut None, &Scheduler::new(), inbox);
+            run_session(
+                &Editors(false),
+                Services::default(),
+                None,
+                &mut None,
+                &Scheduler::new(),
+                inbox,
+            );
         });
         commands.send(Command::Attach(1, outbound, Some(Box::new(browser)))).unwrap();
         settled(&commands);
@@ -3915,7 +3938,14 @@ mod tests {
         }
         commands.send(Command::Attach(2, after, None)).unwrap();
         commands.send(Command::Stop).unwrap();
-        run_session(&Tally(0), None, &mut Some(sealing(0)), &Scheduler::new(), inbox);
+        run_session(
+            &Tally(0),
+            Services::default(),
+            None,
+            &mut Some(sealing(0)),
+            &Scheduler::new(),
+            inbox,
+        );
         let first = frames.try_recv().unwrap().into_iter().next();
         let Some(ServerFrame::Tree { sealed: Some(sealed), .. }) = first else {
             panic!("no tree with a seal");

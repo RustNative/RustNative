@@ -151,6 +151,12 @@ Application::new(RemoteView::new(client), window)
   let go or replaced may take some seconds to end, and is not counted.) Clicks, text, toggles,
   values, and a virtual list's scrolled range travel; other events stay in
   the browser.
+- **Services.** A session renders with what `LiveServer::set_services` was
+  given: the message catalogues above all, without which a message shows its
+  key (`⟦id⟧`). Give it the `Services` the pages have
+  (`ServerApp::page_services`), so that a session writes what the page around
+  it was served with. Numbers, money, and dates are the locale's as on a page
+  ([`i18n.md`](i18n.md#formatting)).
 - **Events.** Events travel back numbered, and each tree says the last
   event it reflects. An event not yet reflected is sent again after a
   reconnect, and the server applies each number once. Nothing is lost or

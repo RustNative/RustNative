@@ -2167,3 +2167,69 @@ async fn a_page_is_told_the_caret_a_session_names_on_every_connection() {
     assert_eq!(next_frame(&mut page, "welcome").await.unwrap()["session"], welcome["session"]);
     assert_eq!(next_frame(&mut page, "caret").await.unwrap()["area"], json!([24, 3, 2, 20]));
 }
+
+/// A message with a number, in German.
+struct Mailbox;
+impl Component for Mailbox {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("mailbox", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        context.provide_env(&rustnative_core::keys::LOCALE, rustnative_core::Locale::new("de"));
+        let mail = context.child_with_props::<Mail, _>("mail", (), Mail::new);
+        Node::column("mailbox", [mail])
+    }
+}
+
+struct Mail;
+impl Component for Mail {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("mail", rustnative_core::i18n::Message::new("mail").arg("n", 1234))
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+struct MailboxApp;
+impl LiveApp for MailboxApp {
+    type Root = Mailbox;
+    fn root(&self, _: Option<Value>) -> Mailbox {
+        Mailbox
+    }
+}
+
+// L2-F15, the web's half: a session had no catalogues, so a message became
+// its key once the session's tree took the place of the page's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_shows_messages_and_numbers_as_its_page_does() {
+    let files = [("en", "mail = { $n } messages\n"), ("de", "mail = { $n } Nachrichten\n")];
+    let catalogues = rustnative_core::i18n::Catalogues::parse("en", &files).unwrap();
+    let server = LiveServer::new(MailboxApp, Duration::from_secs(30));
+    server.set_services(
+        rustnative_core::Services::default().with_catalogues(std::sync::Arc::new(catalogues)),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(std::sync::Arc::clone(&server).serve(listener));
+    let client = LiveClient::connect(&url);
+    until("the first tree", || label(&client, "mail").is_some()).await;
+    assert_eq!(label(&client, "mail").as_deref(), Some("\u{2068}1.234\u{2069} Nachrichten"));
+}
