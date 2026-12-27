@@ -9,7 +9,7 @@
     reason = "tests"
 )]
 
-use rustnative_style::design_tokens::import;
+use rustnative_style::design_tokens::{BEGIN, END, host_roles, import, replace_block};
 use rustnative_style::model::{StyleProperty, StyleValue};
 use rustnative_style::web::value_css;
 
@@ -81,4 +81,35 @@ fn a_token_value_cannot_inject_into_the_style_file() {
         "{:?}",
         imported.warnings
     );
+}
+
+#[test]
+fn a_quoted_name_is_no_host_note_and_no_end_of_the_token_block() {
+    // L1-F16, second half: both were looked for in the text, quotes or not.
+    let family = |name: &str| {
+        let tokens = serde_json::json!({
+            "font": { "$type": "fontFamily", "body": { "$value": [name, "serif"] } },
+        });
+        import(&tokens.to_string()).unwrap().css
+    };
+    let forged = family("x /* host: accent */");
+    assert!(forged.contains("/* host: accent */"), "the name is kept: {forged}");
+    assert_eq!(host_roles(&forged), []);
+
+    // Nor is what a string or a comment goes on with on its next line.
+    for text in [
+        "--font-a: \"x\\\n--color-accent: red\"; /* host: accent */",
+        "/*\n--color-accent: red; /* host: accent */",
+        "--color-accent: red; /* see /* host: accent */",
+    ] {
+        assert!(!host_roles(text).iter().any(|(name, _)| name == "color-accent"), "{text}");
+    }
+    let noted = "@theme {\r\n  --color-a: \"/*\"; /* mine */ /* host: accent */\r\n  --color-b: red /* host: muted */;\n}";
+    let role = |name: &str, role: &str| (name.to_owned(), role.to_owned());
+    assert_eq!(host_roles(noted), [role("color-a", "accent"), role("color-b", "muted")]);
+
+    let (first, second) = (family(&format!("x {END} y {BEGIN}")), family("Inter"));
+    let own = "@utility headline { @apply font-bold; }\n";
+    let style = replace_block(own, &first);
+    assert_eq!(replace_block(&style, &second), replace_block(own, &second), "nothing is left over");
 }
