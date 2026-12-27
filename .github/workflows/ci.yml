@@ -1109,6 +1109,24 @@ jobs:
           docker compose restart
           healthy
           ask -H "authorization: Bearer $token" -d 'null' "$base/_fn/notes/list" | jq -e 'any(.title == "kept over a restart")'
+      - name: sign in through the page's form, and write with its session
+        run: |
+          # What a browser sends: the cookies, the page's forgery token, and
+          # a form's fields. A post without the token is refused.
+          base=http://127.0.0.1:8080
+          jar=$(mktemp)
+          status() { curl -sS -o /dev/null -w '%{http_code}' -b "$jar" -c "$jar" "$@"; }
+          token=$(curl -fsS -c "$jar" "$base/" | sed -n 's/.*name="_csrf" value="\([^"]*\)".*/\1/p')
+          test -n "$token"
+          ada=(--data-urlencode name=ada --data-urlencode 'password=analytical engine')
+          note=(-H 'content-type: application/json' "$base/_fn/notes/create")
+          test "$(status "${ada[@]}" "$base/sign-in")" = 403
+          test "$(status "${ada[@]}" --data-urlencode "_csrf=$token" "$base/sign-in")" = 303
+          test "$(status -d '{"title":"forged"}' "${note[@]}")" = 403
+          test "$(status -d '{"title":"written by a browser"}' -H "x-csrf-token: $token" "${note[@]}")" = 200
+          page=$(curl -fsS -b "$jar" "$base/")
+          grep -qF 'written by a browser' <<< "$page"
+          test "$(grep -cF 'forged' <<< "$page" || true)" = 0
       - name: the Kubernetes description fits its schemas
         run: docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary < "$DEMO/deploy/kubernetes.yaml"
       - name: systemd accepts the unit
