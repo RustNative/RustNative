@@ -127,6 +127,24 @@ pub(crate) fn normalized(path: &Path) -> String {
     text.replace('\\', "/")
 }
 
+/// The template of a new project called `name`, which is its folder's name
+/// and its executable's too.
+fn named(name: &str) -> Result<Config> {
+    let refused =
+        |problem: &str| Error::Usage(format!("`{name}` cannot be a project name: {problem}"));
+    let config = Config::template(name);
+    config.validate().map_err(|error| match error {
+        config::ConfigError::Invalid { field: "app.name", problem } => refused(&problem),
+        other => Error::Config(other),
+    })?;
+    // Of a new project only: one that has such a name works where Windows
+    // is not among its targets.
+    if rustnative_core::crash::is_device_name(name) {
+        return Err(refused("Windows keeps it for a device, and has no file of that name"));
+    }
+    Ok(config)
+}
+
 /// Creates a new project called `name` in `parent`, returning its folder.
 ///
 /// # Errors
@@ -139,13 +157,7 @@ pub fn create(
     framework: &FrameworkSource,
     syntax: Syntax,
 ) -> Result<PathBuf> {
-    let config = Config::template(name);
-    config.validate().map_err(|error| match error {
-        config::ConfigError::Invalid { field: "app.name", problem } => {
-            Error::Usage(format!("`{name}` cannot be a project name: {problem}"))
-        }
-        other => Error::Config(other),
-    })?;
+    let config = named(name)?;
 
     let root = parent.join(name);
     if root.exists() {
@@ -195,13 +207,7 @@ pub fn create(
 ///
 /// As [`create`].
 pub fn create_web(parent: &Path, name: &str, framework: &FrameworkSource) -> Result<PathBuf> {
-    let mut config = Config::template(name);
-    config.validate().map_err(|error| match error {
-        config::ConfigError::Invalid { field: "app.name", problem } => {
-            Error::Usage(format!("`{name}` cannot be a project name: {problem}"))
-        }
-        other => Error::Config(other),
-    })?;
+    let mut config = named(name)?;
     config.app.description = Some(format!("{name}, a Rust Native web application"));
     config.web = Some(crate::web::WebConfig {
         address: Some("127.0.0.1:3000".to_owned()),
@@ -349,6 +355,53 @@ mod tests {
         .expect_err("refused");
         assert_eq!(error.exit_code(), 2);
         assert!(!parent.join("not a name").exists());
+    }
+
+    // Task 9.3: a name is a folder in `parent`, and nothing else.
+    #[test]
+    fn a_name_that_leaves_its_folder_or_is_a_device_is_refused_and_writes_nothing() {
+        let outer = scratch("escaping-name");
+        let parent = outer.join("in/here");
+        std::fs::create_dir_all(&parent).unwrap();
+        let absolute = outer.join("absolute");
+        let absolute = absolute.to_str().unwrap();
+        let names = [
+            "../../x",
+            "..\\..\\x",
+            "a/b",
+            "..",
+            ".",
+            "",
+            "/x",
+            "C:x",
+            "C:\\x",
+            absolute,
+            "con",
+            "NUL",
+            "Aux",
+            "prn",
+            "com1",
+            "LPT9",
+        ];
+        for name in names {
+            let published = FrameworkSource::Published("0.1".to_owned());
+            for created in [
+                create(&parent, name, &published, Syntax::Builder),
+                create(&parent, name, &published, Syntax::Markup),
+                create_web(&parent, name, &published),
+            ] {
+                let error = created.expect_err(name);
+                assert_eq!(error.exit_code(), 2, "{name}");
+                assert!(error.to_string().contains("cannot be a project name"), "{name}: {error}");
+            }
+        }
+        let inside = |folder: &Path| -> Vec<_> {
+            std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name()).collect()
+        };
+        assert_eq!(inside(&outer), ["in"]);
+        assert_eq!(inside(&outer.join("in")), ["here"]);
+        assert_eq!(inside(&parent), [] as [std::ffi::OsString; 0]);
+        std::fs::remove_dir_all(&outer).unwrap();
     }
 
     #[test]
