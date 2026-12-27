@@ -17,8 +17,9 @@ use std::process::Command;
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, CalendarDate, Color, ColumnStyle, Constraints, Cursor,
-    DrawList, EdgeInsets, GridPlacement, GridStyle, ItemExtent, LayoutDirection, LayoutStyle, Node,
-    Paint, RectF, RowStyle, SizeMode, Track, Typography, VirtualListStyle, VisualStyle, classes,
+    DrawList, EdgeInsets, GridPlacement, GridStyle, HttpRequest, ItemExtent, LayoutDirection,
+    LayoutStyle, Method, Node, Paint, RectF, RowStyle, SizeMode, Track, Typography,
+    VirtualListStyle, VisualStyle, classes,
 };
 use rustnative_web::css::StyleSheet;
 use rustnative_web::dom::Realizer;
@@ -690,6 +691,191 @@ process.stdout.write(JSON.stringify(out));
             "unsent": [503, r#"{"error":"offline: the call was not sent"}"#, null],
             "full": [200, "page", null],
         })
+    );
+}
+
+/// The worker an application is served, in Node, before a server the test
+/// writes (`pages`: a path's text, headers and status) and the caches and
+/// the database a browser has. `offline` takes the network away.
+const SERVED_WORKER: &str = r#"
+import { readFileSync } from "node:fs";
+const input = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const at = (request) => new URL(request.url ?? request, "https://example.test");
+const handlers = {};
+const pages = {};
+const sent = [];
+let offline = false;
+globalThis.self = {
+  location: at("/_rn/sw.js"),
+  addEventListener: (type, run) => { handlers[type] = run; },
+  clients: { matchAll: async () => [] },
+  registration: { sync: { register: async () => {} } },
+};
+globalThis.fetch = async (request, init) => {
+  if (offline) throw new TypeError("no network");
+  if (init?.method === "POST") sent.push(init.body);
+  const [text, headers, status] = pages[at(request).pathname] ?? ["an asset", {}, 200];
+  return new Response(text, { headers, status });
+};
+const kept = new Map();
+const cache = (name) => {
+  if (!kept.has(name)) kept.set(name, new Map());
+  const held = kept.get(name);
+  const put = async (request, response) => { held.set(at(request).pathname, await response.text()); };
+  return { put, addAll: async (all) => { for (const one of all) await put(one, await fetch(one)); } };
+};
+globalThis.caches = {
+  open: async (name) => cache(name),
+  match: async (request, { cacheName }) => {
+    const text = kept.get(cacheName)?.get(at(request).pathname);
+    return text === undefined ? undefined : new Response(text);
+  },
+};
+// Two stores; a request is answered, and then its transaction completes.
+const calls = new Map();
+const owner = new Map([["owner", "ada"]]);
+let id = 0;
+const stores = {
+  meta: { get: (key) => owner.get(key) },
+  calls: {
+    add: (call) => { id += 1; calls.set(id, { ...call, id }); },
+    count: () => calls.size,
+    getAll: () => [...calls.values()],
+    delete: (key) => { calls.delete(key); },
+  },
+};
+const transaction = (name) => {
+  const made = {
+    objectStore: () => Object.fromEntries(
+      Object.entries(stores[name]).map(([act, run]) => [act, (...given) => ({ result: run(...given) })]),
+    ),
+  };
+  setImmediate(() => made.oncomplete());
+  return made;
+};
+globalThis.indexedDB = { open() {
+  const open = { result: { close() {}, transaction } };
+  setImmediate(() => open.onsuccess());
+  return open;
+} };
+new Function(input.worker)();
+/// Runs the worker's `type` event, and all it keeps the worker awake for.
+const event = async (type, fields = {}) => {
+  const waits = [];
+  await handlers[type]({ ...fields, waitUntil: (work) => waits.push(work) });
+  await Promise.all(waits);
+};
+const ask = async (request) => {
+  let answer;
+  const waits = [];
+  handlers.fetch({ request, respondWith: (response) => { answer = response; }, waitUntil: (work) => waits.push(work) });
+  const response = await answer;
+  await Promise.all(waits);
+  return response;
+};
+const visit = async (path) => {
+  const request = new Request(at(path));
+  Object.defineProperty(request, "mode", { value: "navigate" });
+  return (await ask(request)).text();
+};
+"#;
+
+/// [`SERVED_WORKER`]'s input: the worker of an application that keeps
+/// `precache` for offline use.
+fn served_worker(precache: &[&str]) -> Value {
+    let pwa = precache
+        .iter()
+        .fold(rustnative_web::pwa::Pwa::new("Notes"), |pwa, path| pwa.precache(*path));
+    json!({
+        "worker": pwa.service_worker("b", &["/_rn/rn.b.js".to_owned()]),
+        "lifetime": rustnative_core::server_fn::DEFERRED_LIFETIME.as_millis(),
+    })
+}
+
+/// L7-F24, L7-F7: the start page and the precached ones open offline
+/// without a visit, and a page the server does not mark is kept neither at
+/// install nor when it is visited.
+#[test]
+fn the_worker_keeps_the_pages_it_is_given_and_no_page_that_is_not_marked() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = [
+        SERVED_WORKER,
+        r#"
+const keep = { "x-rn-offline": "keep" };
+Object.assign(pages, {
+  "/_rn/offline": ["offline", {}, 200],
+  "/": ["start", keep, 200],
+  "/about": ["about", keep, 200],
+  "/account": ["Ada's account", {}, 200],
+  "/gone": ["not found", keep, 404],
+  "/visited": ["visited", keep, 200],
+  "/inbox": ["Ada's inbox", {}, 200],
+});
+await event("install");
+offline = true;
+const out = {};
+for (const path of ["/", "/about", "/account", "/gone", "/visited"]) out[path] = await visit(path);
+offline = false;
+out.online = [await visit("/visited"), await visit("/inbox")];
+offline = true;
+out.after = [await visit("/visited"), await visit("/inbox")];
+process.stdout.write(JSON.stringify(out));
+"#,
+    ]
+    .concat();
+    assert_eq!(rustnative_web::pwa::OFFLINE, "/_rn/offline", "the page the script serves");
+    assert_eq!(
+        run_node(&script, &served_worker(&["/about", "/account", "/gone"])),
+        json!({
+            "/": "start",
+            "/about": "about",
+            "/account": "offline",
+            "/gone": "offline",
+            "/visited": "offline",
+            "online": ["visited", "Ada's inbox"],
+            "after": ["visited", "offline"],
+        })
+    );
+}
+
+/// L7-F6: a call made offline is dropped unsent once its lifetime is over,
+/// and sent until then.
+#[test]
+fn a_queued_call_is_sent_until_its_lifetime_ends_and_dropped_after_it() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = [
+        SERVED_WORKER,
+        r#"
+let clock = 1_700_000_000_000;
+Date.now = () => clock;
+globalThis.setTimeout = () => 0;
+const call = async (body) => {
+  const response = await ask(new Request(at("/_fn/save"), { method: "POST", body, headers: { "idempotency-key": body } }));
+  return [response.status, response.headers.get("x-rn-queued")];
+};
+offline = true;
+const out = { first: await call("first") };
+clock += 1;
+out.second = await call("second");
+offline = false;
+clock += input.lifetime - 1;
+await event("message", { data: "rn:replay" });
+out.sent = sent;
+out.left = calls.size;
+process.stdout.write(JSON.stringify(out));
+"#,
+    ]
+    .concat();
+    assert_eq!(
+        run_node(&script, &served_worker(&[])),
+        json!({ "first": [503, "1"], "second": [503, "1"], "sent": ["second"], "left": 0 }),
+        "at the end of the first call's lifetime, a millisecond before the second's"
     );
 }
 
@@ -2104,4 +2290,38 @@ process.stdout.write(JSON.stringify(same));
         run_node(script, &Value::Null),
         json!({ "fetch": true, "stored": true, "old": true, "rewritten": true, "removed": true })
     );
+}
+
+/// L7-F14: `fetch` is given the verb the request has, one of the
+/// application's own too.
+#[test]
+fn a_subtrees_request_is_sent_with_its_own_verb() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import { readFileSync } from "node:fs";
+import * as rn from "./rn.mjs";
+const wasm = (await import("./rn-wasm.mjs")).default(rn);
+globalThis.location = new URL("http://app.test/");
+const sent = [];
+globalThis.fetch = async (_, options) => { sent.push(options.method); return new Response(""); };
+for (const request of JSON.parse(readFileSync(process.argv[2], "utf8"))) {
+  const answer = await wasm.serviceRequest(request);
+  if (answer.error) sent.push(answer.error);
+}
+process.stdout.write(JSON.stringify(sent));
+"#;
+    let verbs = [
+        "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "PROPFIND", "M-SEARCH", "Purge",
+    ];
+    let requests: Vec<Value> = verbs
+        .iter()
+        .map(|verb| {
+            let verb = Method::parse(verb).unwrap();
+            rustnative_web::wasm::fetch(&HttpRequest::new(verb, "http://api.test/"))
+        })
+        .collect();
+    assert_eq!(run_node(script, &json!(requests)), json!(verbs));
 }

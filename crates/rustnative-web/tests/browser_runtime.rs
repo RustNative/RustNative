@@ -1023,6 +1023,46 @@ fn a_page_fetched_ahead_on_one_page_is_not_shown_from_another() {
     assert_eq!(page.eval("document.querySelector('h1').textContent").unwrap(), "new");
 }
 
+/// Holds back a page's timers of a second and more: `elapse(millis)` runs
+/// those that are due that long after they were set.
+const HELD_TIMERS: &str = "(() => {
+  const real = window.setTimeout.bind(window);
+  let held = [];
+  window.setTimeout = (run, delay = 0, ...given) => (delay < 1000 ? real(run, delay, ...given) : -held.push([run, delay]));
+  window.elapse = (millis) => {
+    const due = held.filter(([, delay]) => delay <= millis);
+    held = held.filter(([, delay]) => delay > millis);
+    for (const [run] of due) run();
+  };
+})();";
+
+// L7-F16: a page fetched ahead is shown for half a minute; after it the
+// server is asked again.
+#[test]
+fn a_page_fetched_ahead_is_not_shown_once_half_a_minute_is_over() {
+    let Some(site) = Site::start("a_page_fetched_ahead_is_not_shown_once_half_a_minute_is_over")
+    else {
+        return;
+    };
+    site.page("/p", "<h1>P</h1><a href=\"/q\">go</a>", &[]);
+    let shown_after = |millis: u32| {
+        site.page("/q", "<h1>old</h1>", &[]);
+        let page = site.browser.page().unwrap();
+        page.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": HELD_TIMERS }))
+            .unwrap();
+        page.goto(&site.server.url("/p")).unwrap();
+        ready(&page);
+        let fetched = "performance.getEntriesByType('resource').some((it) => it.name.endsWith('/q') && it.responseEnd > 0)";
+        page.wait_until(fetched, WAIT).unwrap();
+        site.page("/q", "<h1>new</h1>", &[]);
+        page.eval(&format!("elapse({millis})")).unwrap();
+        page.eval("import('/rn.js').then((rn) => rn.go('/q'))").unwrap();
+        page.eval("document.querySelector('h1').textContent").unwrap()
+    };
+    assert_eq!(shown_after(29_999), "old");
+    assert_eq!(shown_after(30_000), "new");
+}
+
 // L7-F16
 #[test]
 fn a_page_whose_body_does_not_arrive_is_loaded_by_the_browser() {

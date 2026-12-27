@@ -191,6 +191,8 @@ fn serve(delivered: Arc<AtomicUsize>) -> (String, AppService) {
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let service = ServerApp::new()
         .route("/", get(home).public())
+        .route("/about", get(tinted).public())
+        .route("/other", get(home).public())
         .function::<sender::Record>(
             server_fn::<sender::Record, _, _>(move |count: i32| {
                 let delivered = Arc::clone(&delivered);
@@ -201,13 +203,25 @@ fn serve(delivered: Arc<AtomicUsize>) -> (String, AppService) {
             })
             .public(),
         )
-        .pwa(Pwa::new("Offline test").short_name("Offline"))
+        .pwa(Pwa::new("Offline test").short_name("Offline").precache("/about"))
         .into_service();
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
     let served = service.clone();
     std::thread::spawn(move || runtime.block_on(served.serve(listener, std::future::pending())));
     (format!("http://localhost:{port}"), service)
+}
+
+/// The body of `path` at `origin`, asked for without a browser.
+fn body_of(origin: &str, path: &str) -> String {
+    let port = origin.strip_prefix("http://localhost:").unwrap();
+    let mut stream = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{path}: {head}");
+    body.to_owned()
 }
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -362,6 +376,46 @@ fn an_application_whose_storage_is_refused_works_online_without_a_worker() {
         .filter(|line| line.starts_with("error") && !line.ends_with("/favicon.ico)"))
         .collect();
     assert!(told.is_empty(), "nobody is told of an error: {told:?}");
+}
+
+// L7-F24
+#[test]
+fn the_start_page_and_the_precached_ones_open_offline_without_a_visit() {
+    let _alone = one_at_a_time();
+    let Some(browser) =
+        browser_or_skip("the_start_page_and_the_precached_ones_open_offline_without_a_visit")
+    else {
+        return;
+    };
+    let (origin, _service) = serve(Arc::default());
+    let page = browser.page().unwrap();
+    // The worker installs from another page.
+    page.goto(&format!("{origin}/other")).unwrap();
+    page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+    page.set_offline_everywhere(true).unwrap();
+    let text = |path: &str| {
+        page.goto(&format!("{origin}{path}")).unwrap();
+        page.eval("document.body.textContent").unwrap().as_str().unwrap().to_owned()
+    };
+    assert!(text("/").contains("Send"), "the start page");
+    assert!(text("/about").contains("Tinted"), "the precached page");
+    assert!(text("/other").contains("You are offline"), "a page the worker never saw");
+}
+
+// L7-F23: a browser that finds other bytes at the worker's address takes
+// them for a new build.
+#[test]
+fn the_worker_is_the_same_text_in_every_process_until_the_build_changes() {
+    let worker = |origin: &str| body_of(origin, rustnative_web::pwa::SERVICE_WORKER);
+    let (one, service) = serve(Arc::default());
+    let (another, _) = serve(Arc::default());
+    let first = worker(&one);
+    assert!(first.contains("rn-assets-"), "{first}");
+    assert_eq!(worker(&another), first, "another process of the build");
+    assert!(body_of(&one, "/").contains("/_rn/m/"), "a page brings a client module");
+    assert_eq!(worker(&one), first, "after a page brought its module");
+    service.set_version("build-2");
+    assert_ne!(worker(&one), first, "another build");
 }
 
 // ------------------------------------------------- deferred writes ----

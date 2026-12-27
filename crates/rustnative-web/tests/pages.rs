@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use rustnative_core::i18n::{Catalogues, InvariantLocale, Message};
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, KeyCode,
-    KeyModifiers, KeyNames, Locale, Node, Services, Shortcut, keys,
+    AccessibilityInfo, AccessibilityRole, CalendarDate, Component, ComponentContext, Event,
+    KeyCode, KeyModifiers, KeyNames, Locale, Node, Services, Shortcut, keys,
 };
 use rustnative_web::form::form;
 use rustnative_web::live::{Live, LiveProps};
@@ -1163,7 +1163,8 @@ fn a_form_posts_without_javascript() {
 }
 
 /// A form's fields as a component of their own: two questions, a check
-/// box, a slider, a choice, and a counter that runs in the browser.
+/// box, a slider, a choice, a text of several lines, a number, a date, and
+/// a counter that runs in the browser.
 struct Fields;
 impl Component for Fields {
     type Props = ();
@@ -1191,6 +1192,9 @@ impl Component for Fields {
                 Node::checkbox("pinned", "Pinned", false),
                 Node::slider("volume", 3, 0, 10),
                 Node::select("size", ["S", "M"], Some(1)),
+                Node::multiline_text("notes", "one\ntwo"),
+                Node::spinner("guests", 4, 1, 9),
+                Node::date_picker("day", CalendarDate::new(2026, 2, 28).unwrap()),
                 context.child_with_props::<Client<counter::Counter>, _>(
                     "counter",
                     counter::Counter::default(),
@@ -1235,9 +1239,17 @@ fn posted(html: &str) -> Vec<(String, String)> {
         Some(value.split_once('"')?.0.to_owned())
     };
     html.split('<')
-        .filter(|tag| ["input ", "select ", "button "].iter().any(|name| tag.starts_with(name)))
+        .filter(|tag| {
+            ["input ", "select ", "textarea ", "button "].iter().any(|name| tag.starts_with(name))
+        })
         .filter_map(|tag| {
-            Some((attribute(tag, "name")?, attribute(tag, "value").unwrap_or_default()))
+            // A text of several lines is the element's, not an attribute's.
+            let text = tag.strip_prefix("textarea ").and_then(|tag| tag.split_once('>'));
+            let value = match text {
+                Some((_, text)) => text.trim_start_matches('\n').to_owned(),
+                None => attribute(tag, "value").unwrap_or_default(),
+            };
+            Some((attribute(tag, "name")?, value))
         })
         .filter(|(name, _)| name != "_csrf")
         .collect()
@@ -1257,6 +1269,9 @@ fn a_field_posts_under_its_components_path_in_the_form() {
     for name in ["fields.pinned", "fields.volume", "fields.size"] {
         assert_eq!(values(name).len(), 1, "{name}: {fields:?}");
     }
+    assert_eq!(values("fields.notes"), ["one\ntwo"]);
+    assert_eq!(values("fields.guests"), ["4"]);
+    assert_eq!(values("fields.day"), ["2026-02-28"]);
     assert_eq!(values("fields.save"), ["save"]);
     // The browser runs the counter with no form around it: its button does
     // not submit this one.

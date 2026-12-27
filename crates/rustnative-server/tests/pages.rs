@@ -709,6 +709,10 @@ async fn greeting(Visitor(name): Visitor) -> Page {
     Page::new::<Greeting>(head(), name).partial()
 }
 
+async fn hello(Visitor(name): Visitor) -> Page {
+    Page::new::<Greeting>(head(), name)
+}
+
 async fn note() -> Page {
     Page::new::<Greeting>(head(), "reader".to_owned()).partial()
 }
@@ -766,5 +770,30 @@ fn a_prerendered_shell_never_carries_one_visitors_props_to_another() {
     assert!(bob.contains("Hello bob") && !bob.contains("alice"), "{bob}");
     for id in 0..300 {
         assert!(fetch(address, &format!("/notes/{id}"), "x=1").contains("Hello reader"));
+    }
+}
+
+// L7-F7: the service worker keeps the pages the server marks, on a device
+// other people may use too.
+#[test]
+fn a_page_that_read_who_is_visiting_does_not_say_it_may_be_kept() {
+    let address = serve(
+        ServerApp::new()
+            .route("/greeting", get(greeting).public())
+            .route("/hello", get(hello).public())
+            .route("/note", get(note).public())
+            .route("/picture/:id", get(picture).public()),
+    );
+    let kept = |path: &str| {
+        let response = fetch(address, path, "name=alice");
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 200"), "{path}: {head}");
+        (head.to_ascii_lowercase().contains("\r\nx-rn-offline: keep"), body.contains("alice"))
+    };
+    for path in ["/greeting", "/hello"] {
+        assert_eq!(kept(path), (false, true), "{path}: marked, personal");
+    }
+    for path in ["/note", "/picture/1"] {
+        assert_eq!(kept(path), (true, false), "{path}: marked, personal");
     }
 }
