@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// `rustnative.toml`'s text, and what both readers find: the file's name,
 /// `None` for no style file, or an error.
@@ -30,8 +30,18 @@ const TABLE: &[(&str, Result<Option<&str>, ()>)] = &[
     ("schema = 2\n[style]\nfile = \"theme.css\"\n", Err(())),
 ];
 
+fn scratch(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("rustnative-style-config-{name}-{}", std::process::id()))
+}
+
+/// The file's name, or that there was an error.
+fn name<E>(found: &Result<Option<PathBuf>, E>) -> Result<Option<String>, ()> {
+    let name = |path: &PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+    found.as_ref().map(|path| path.as_ref().map(name)).map_err(|_| ())
+}
+
 fn project(index: usize, config: &str) -> PathBuf {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("style-config-{index}"));
+    let root = scratch(&index.to_string());
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("rustnative.toml"), config).unwrap();
     std::fs::write(root.join("theme.css"), ".x { color: red; }\n").unwrap();
@@ -43,17 +53,8 @@ fn project(index: usize, config: &str) -> PathBuf {
 fn the_translator_and_the_build_read_rustnative_toml_alike() {
     for (index, (config, expected)) in TABLE.iter().enumerate() {
         let root = project(index, config);
-        let translator = rustnative_webgen::style_file_in(&root);
+        let translator = crate::style::style_file_in(&root);
         let build = rustnative_build::styles::style_file(&root);
-        let name = |found: &Result<Option<PathBuf>, String>| {
-            found
-                .as_ref()
-                .map(|path| {
-                    path.as_ref()
-                        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
-                })
-                .map_err(|_| ())
-        };
         assert_eq!(name(&translator), name(&build), "{config:?}: {translator:?} / {build:?}");
         assert_eq!(
             name(&translator),
@@ -66,12 +67,12 @@ fn the_translator_and_the_build_read_rustnative_toml_alike() {
 
 #[test]
 fn without_rustnative_toml_both_take_app_css() {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("style-config-none");
+    let root = scratch("none");
     std::fs::create_dir_all(&root).unwrap();
-    assert_eq!(rustnative_webgen::style_file_in(&root).unwrap(), None);
+    assert_eq!(crate::style::style_file_in(&root).unwrap(), None);
     assert_eq!(rustnative_build::styles::style_file(&root).unwrap(), None);
     std::fs::write(root.join("app.css"), ".y { color: blue; }\n").unwrap();
-    assert_eq!(rustnative_webgen::style_file_in(&root).unwrap(), Some(root.join("app.css")));
+    assert_eq!(crate::style::style_file_in(&root).unwrap(), Some(root.join("app.css")));
     assert_eq!(rustnative_build::styles::style_file(&root).unwrap(), Some(root.join("app.css")));
     std::fs::remove_dir_all(&root).unwrap();
 }

@@ -11,6 +11,7 @@
 
 /// Why an icon could not be prepared.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum IconError {
     /// The file could not be read.
     Unreadable(std::io::Error),
@@ -46,7 +47,16 @@ impl std::fmt::Display for IconError {
     }
 }
 
-impl std::error::Error for IconError {}
+impl std::error::Error for IconError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unreadable(error) => Some(error),
+            Self::UnknownFormat | Self::Truncated | Self::BadDirectory | Self::TooLarge { .. } => {
+                None
+            }
+        }
+    }
+}
 
 /// The eight bytes every PNG starts with.
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];

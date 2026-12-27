@@ -16,6 +16,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::BuildError;
+
 /// The package a build script builds, and where its outputs go.
 #[derive(Debug, Clone)]
 pub(crate) struct Script {
@@ -27,16 +29,16 @@ pub(crate) struct Script {
 
 impl Script {
     /// The package and output directory Cargo gives a build script.
-    pub(crate) fn from_env() -> Result<Self, String> {
+    pub(crate) fn from_env() -> Result<Self, BuildError> {
         Ok(Self { project: variable("CARGO_MANIFEST_DIR")?, out: variable("OUT_DIR")? })
     }
 }
 
-fn variable(name: &str) -> Result<PathBuf, String> {
+fn variable(name: &'static str) -> Result<PathBuf, BuildError> {
     std::env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| format!("{name} is not set: this runs from a build script"))
+        .ok_or(BuildError::NotABuildScript(name))
 }
 
 /// Tells Cargo to rerun the build script when `path` changes — or appears.
@@ -133,23 +135,24 @@ pub(crate) fn read_to_string(path: &Path) -> std::io::Result<String> {
 /// watches what it reads.
 pub(crate) fn config<T: serde::de::DeserializeOwned + Default>(
     project: &Path,
-) -> Result<T, String> {
+) -> Result<T, BuildError> {
     let path = project.join("rustnative.toml");
     if !is_file(&path) {
         return Ok(T::default());
     }
-    let text = read_to_string(&path).map_err(|error| error.to_string())?;
-    parsed(&text).map_err(|error| format!("{}: {error}", path.display()))
+    let text = read_to_string(&path).map_err(BuildError::ManifestUnreadable)?;
+    parsed(&text).map_err(|cause| BuildError::Manifest { path, cause })
 }
 
 /// `text`, a `rustnative.toml`, as `T`: its `schema` is looked at first.
-pub(crate) fn parsed<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+pub(crate) fn parsed<T: serde::de::DeserializeOwned>(
+    text: &str,
+) -> Result<T, Box<dyn std::error::Error + Send + Sync>> {
     // What is no TOML at all is said by the second reading, with its place.
     if let Ok(table) = text.parse::<toml::Table>() {
-        rustnative_style::schema::check("rustnative.toml", table.get("schema"))
-            .map_err(|error| error.to_string())?;
+        rustnative_style::schema::check("rustnative.toml", table.get("schema"))?;
     }
-    toml::from_str(text).map_err(|error| error.to_string())
+    Ok(toml::from_str(text)?)
 }
 
 /// Every file under `directory`, sorted, skipping names that start with a
@@ -311,7 +314,10 @@ pub(crate) mod tests {
         // L2-RP2. Read through `variable`, not `from_env`, so the test
         // needs no change to the process environment.
         let error = variable("RUSTNATIVE_BUILD_TEST_NEVER_SET").expect_err("unset");
-        assert!(error.contains("RUSTNATIVE_BUILD_TEST_NEVER_SET is not set"), "{error}");
+        assert!(
+            error.to_string().contains("RUSTNATIVE_BUILD_TEST_NEVER_SET is not set"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -282,7 +282,7 @@ pub fn prepare(root: &Path, config: &Config, options: &Options) -> Result<PathBu
         // server listens on the device's loopback: a socket needs INTERNET.
         project.permissions.push("android.permission.INTERNET".to_owned());
     }
-    for (path, contents) in project.files().map_err(usage)? {
+    for (path, contents) in project.files().map_err(Error::usage)? {
         let path = project_dir.join(path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(io(format!("create {}", parent.display())))?;

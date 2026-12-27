@@ -74,7 +74,7 @@ pub fn cell_over(place: &str) -> String {
 
 impl Cx<'_> {
     /// Tests `value` (a JavaScript expression of type `ty`) against `pat`.
-    pub fn pattern(
+    pub(crate) fn pattern(
         &mut self,
         pat: &syn::Pat,
         value: &str,

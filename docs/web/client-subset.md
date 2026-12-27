@@ -340,7 +340,7 @@ indexes) the place first, then evaluates the right side.
 server uses: `rustnative.toml`'s `[style] file`, or `app.css` beside the
 crate. The translator reads `rustnative.toml` with the `toml` crate, as
 `rustnative-build` and `rustnative-macros` do, and
-`crates/rustnative-webgen/tests/style_config.rs` holds the readers to the
+`crates/rustnative-webgen/src/style_config.rs` holds the readers to the
 same answer. A `rustnative.toml` that does not parse, a `style` that is not
 a table, a `file` that is not a string, or one naming no file is a compile
 error, never a fall back to the default classes.

@@ -38,6 +38,85 @@
 
 use std::fmt::Write as _;
 
+/// What in a project cannot be written as it is ([`AndroidProject::files`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AndroidError {
+    /// More widgets or tiles than [`SURFACE_SLOTS`].
+    TooManySurfaces,
+    /// Two widgets whose ids become the same resource name.
+    SharedResourceName {
+        /// The first widget's id.
+        first: String,
+        /// The second widget's id.
+        second: String,
+    },
+    /// An asset pack's name is not a Gradle project name.
+    AssetPackName(String),
+    /// An asset pack's delivery is not one.
+    AssetPackDelivery {
+        /// The pack's name.
+        name: String,
+        /// Its delivery.
+        delivery: String,
+    },
+    /// A password variable is not an environment variable's name.
+    PasswordVariable(String),
+    /// An explicit version code that Google Play does not accept.
+    VersionCode(u32),
+    /// This version is a pre-release, which no version code orders.
+    PreRelease(String),
+    /// This version is not `major.minor.patch`.
+    NotAVersion(String),
+    /// A part of this version is beyond what a version code holds.
+    VersionTooLarge(String),
+}
+
+/// What to do about a version that gives no version code.
+const EXPLICIT: &str = "set the version code explicitly ([android] version-code)";
+
+impl std::fmt::Display for AndroidError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooManySurfaces => write!(
+                f,
+                "an application may declare at most {SURFACE_SLOTS} widgets and {SURFACE_SLOTS} tiles"
+            ),
+            Self::SharedResourceName { first, second } => write!(
+                f,
+                "widgets `{first}` and `{second}` would share the resource name `rn_widget_{}`",
+                resource_name(second)
+            ),
+            Self::AssetPackName(name) => {
+                write!(f, "asset pack `{name}`: a name is a letter, then letters, digits, and `_`")
+            }
+            Self::AssetPackDelivery { name, delivery } => write!(
+                f,
+                "asset pack `{name}`: delivery `{delivery}` is not install-time, fast-follow, or on-demand"
+            ),
+            Self::PasswordVariable(variable) => {
+                write!(f, "`{variable}` is not an environment variable's name")
+            }
+            Self::VersionCode(code) => write!(
+                f,
+                "[android] version-code {code} is outside 1..={MAX_VERSION_CODE}, the codes Google \
+                 Play accepts"
+            ),
+            Self::PreRelease(version) => {
+                write!(f, "version `{version}` is a pre-release: {EXPLICIT}")
+            }
+            Self::NotAVersion(version) => {
+                write!(f, "version `{version}` is not major.minor.patch: {EXPLICIT}")
+            }
+            Self::VersionTooLarge(version) => {
+                write!(f, "version `{version}` is beyond 2099.999.999 in some part: {EXPLICIT}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AndroidError {}
+
 /// A home-screen widget the application declares (`[[android.widgets]]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AndroidWidget {
@@ -177,7 +256,7 @@ impl AndroidProject {
     /// the same, an asset pack whose name is not a Gradle project name or
     /// whose delivery is unknown, a password variable that is not an
     /// environment variable's name, or a version with no version code.
-    pub fn files(&self) -> Result<Vec<(String, String)>, String> {
+    pub fn files(&self) -> Result<Vec<(String, String)>, AndroidError> {
         let version_code = self.check()?;
         let plugin = groovy(&self.gradle_plugin);
         let mut files = vec![
@@ -222,20 +301,17 @@ impl AndroidProject {
 
     /// Refuses what [`files`](Self::files) cannot write faithfully; returns
     /// the version code.
-    fn check(&self) -> Result<u32, String> {
+    fn check(&self) -> Result<u32, AndroidError> {
         if self.widgets.len() > SURFACE_SLOTS || self.tiles.len() > SURFACE_SLOTS {
-            return Err(format!(
-                "an application may declare at most {SURFACE_SLOTS} widgets and {SURFACE_SLOTS} tiles"
-            ));
+            return Err(AndroidError::TooManySurfaces);
         }
         let mut names = std::collections::BTreeMap::new();
         for widget in &self.widgets {
             if let Some(other) = names.insert(resource_name(&widget.id), &widget.id) {
-                return Err(format!(
-                    "widgets `{other}` and `{}` would share the resource name `rn_widget_{}`",
-                    widget.id,
-                    resource_name(&widget.id)
-                ));
+                return Err(AndroidError::SharedResourceName {
+                    first: other.clone(),
+                    second: widget.id.clone(),
+                });
             }
         }
         for pack in &self.asset_packs {
@@ -244,16 +320,13 @@ impl AndroidProject {
             if !chars.next().is_some_and(|first| first.is_ascii_alphabetic())
                 || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
             {
-                return Err(format!(
-                    "asset pack `{}`: a name is a letter, then letters, digits, and `_`",
-                    pack.name
-                ));
+                return Err(AndroidError::AssetPackName(pack.name.clone()));
             }
             if !matches!(pack.delivery.as_str(), "install-time" | "fast-follow" | "on-demand") {
-                return Err(format!(
-                    "asset pack `{}`: delivery `{}` is not install-time, fast-follow, or on-demand",
-                    pack.name, pack.delivery
-                ));
+                return Err(AndroidError::AssetPackDelivery {
+                    name: pack.name.clone(),
+                    delivery: pack.delivery.clone(),
+                });
             }
         }
         if let Some(signing) = &self.signing {
@@ -262,17 +335,14 @@ impl AndroidProject {
                 if !chars.next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
                     || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
                 {
-                    return Err(format!("`{variable}` is not an environment variable's name"));
+                    return Err(AndroidError::PasswordVariable(variable.clone()));
                 }
             }
         }
         match self.version_code {
             None => version_code(&self.version_name),
             Some(code @ 1..=MAX_VERSION_CODE) => Ok(code),
-            Some(code) => Err(format!(
-                "[android] version-code {code} is outside 1..={MAX_VERSION_CODE}, \
-                 the codes Google Play accepts"
-            )),
+            Some(code) => Err(AndroidError::VersionCode(code)),
         }
     }
 
@@ -596,11 +666,10 @@ pub fn application_id_from(id: &str) -> String {
 /// keeps every pre-release distinct and below its release), a part beyond
 /// the scheme (minor or patch over 999, major over 2099), or a version that
 /// is not `major.minor.patch`: set the code explicitly (L2-F18).
-pub fn version_code(version: &str) -> Result<u32, String> {
+pub fn version_code(version: &str) -> Result<u32, AndroidError> {
     let core = version.split('+').next().unwrap_or_default();
-    let explicit = "set the version code explicitly ([android] version-code)";
     if core.contains('-') {
-        return Err(format!("version `{version}` is a pre-release: {explicit}"));
+        return Err(AndroidError::PreRelease(version.to_owned()));
     }
     let numbers: Vec<u32> = core
         .split('.')
@@ -610,10 +679,10 @@ pub fn version_code(version: &str) -> Result<u32, String> {
         .collect::<Option<_>>()
         .unwrap_or_default();
     let &[major, minor, patch] = numbers.as_slice() else {
-        return Err(format!("version `{version}` is not major.minor.patch: {explicit}"));
+        return Err(AndroidError::NotAVersion(version.to_owned()));
     };
     if major > 2099 || minor > 999 || patch > 999 {
-        return Err(format!("version `{version}` is beyond 2099.999.999 in some part: {explicit}"));
+        return Err(AndroidError::VersionTooLarge(version.to_owned()));
     }
     Ok(major * 1_000_000 + minor * 1_000 + patch + 1)
 }
@@ -705,7 +774,8 @@ mod tests {
         for refused in [0, 2_100_000_001, u32::MAX] {
             project.version_code = Some(refused);
             let error = project.files().expect_err("outside Play's range");
-            assert!(error.contains("version-code"), "{error}");
+            assert_eq!(error, AndroidError::VersionCode(refused));
+            assert!(error.to_string().contains("version-code"), "{error}");
         }
         project.version_code = Some(2_100_000_000);
         assert!(project.files().is_ok(), "Play's largest");
@@ -743,7 +813,9 @@ mod tests {
         assert!(project.files().is_err(), "a fifth widget names a class that does not exist");
         let mut project = base.clone();
         project.widgets = vec![widget("a-b"), widget("a_b")];
-        assert!(project.files().unwrap_err().contains("rn_widget_a_b"));
+        let error = project.files().unwrap_err();
+        assert!(matches!(error, AndroidError::SharedResourceName { .. }));
+        assert!(error.to_string().contains("rn_widget_a_b"), "{error}");
         for (name, delivery) in
             [("../escape", "on-demand"), ("pack'x", "on-demand"), ("pack", "never")]
         {

@@ -71,17 +71,50 @@ pub struct Version {
     numbers: [u16; 4],
 }
 
+/// Why a version cannot be a Windows version ([`Version::parse`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum VersionError {
+    /// It has more than four numbers.
+    TooManyNumbers {
+        /// The version as it was written.
+        version: String,
+    },
+    /// A part is not a number from 0 to 65535.
+    NotANumber {
+        /// The version as it was written.
+        version: String,
+        /// The part.
+        part: String,
+    },
+}
+
+impl std::fmt::Display for VersionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooManyNumbers { version } => {
+                write!(f, "version `{version}` has more than four numbers")
+            }
+            Self::NotANumber { version, part } => {
+                write!(f, "version `{version}`: `{part}` is not a number from 0 to 65535")
+            }
+        }
+    }
+}
+
+impl std::error::Error for VersionError {}
+
 impl Version {
     /// Reads `text`.
     ///
     /// # Errors
     ///
     /// Why the version cannot be a Windows version.
-    pub fn parse(text: &str) -> Result<Self, String> {
+    pub fn parse(text: &str) -> Result<Self, VersionError> {
         let numeric = text.split(['-', '+']).next().unwrap_or_default();
         let parts: Vec<&str> = numeric.split('.').collect();
         if parts.len() > 4 {
-            return Err(format!("version `{text}` has more than four numbers"));
+            return Err(VersionError::TooManyNumbers { version: text.to_owned() });
         }
         let mut numbers = [0; 4];
         for (number, part) in numbers.iter_mut().zip(&parts) {
@@ -90,8 +123,9 @@ impl Version {
                 .all(|byte| byte.is_ascii_digit())
                 .then(|| part.parse::<u16>().ok())
                 .flatten()
-                .ok_or_else(|| {
-                    format!("version `{text}`: `{part}` is not a number from 0 to 65535")
+                .ok_or_else(|| VersionError::NotANumber {
+                    version: text.to_owned(),
+                    part: (*part).to_owned(),
                 })?;
         }
         Ok(Self { text: text.to_owned(), numbers })

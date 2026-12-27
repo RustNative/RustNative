@@ -48,6 +48,8 @@ mod methods;
 mod pat;
 pub mod server;
 mod style;
+#[cfg(test)]
+mod style_config;
 mod ty;
 
 use proc_macro2::{Span, TokenStream};
@@ -64,10 +66,6 @@ pub fn framework_types() -> impl Iterator<Item = (&'static str, bool)> {
 /// The path of the framework's type called `name`, for the same test.
 #[doc(hidden)]
 pub use framework::path as framework_path;
-/// How the translator finds the style file, for the test that holds it to
-/// the other two readers (L7-F17).
-#[doc(hidden)]
-pub use style::style_file_in;
 
 /// The message every refusal ends with.
 pub const WAYS_FORWARD: &str = "Ways forward: mark the function `#[server]` to run it on the server \

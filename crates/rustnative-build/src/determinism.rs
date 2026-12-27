@@ -153,8 +153,8 @@ fn a_malformed_configuration_stops_every_reader() {
     let script = Script { project: project.clone(), out: project.join("out") };
     let errors = [
         crate::prepare(&script).map(|_| ()).map_err(|error| error.to_string()),
-        crate::styles::compile_styles_in(&script),
-        crate::messages::compile_messages_in(&script),
+        crate::styles::compile_styles_in(&script).map_err(|error| error.to_string()),
+        crate::messages::compile_messages_in(&script).map_err(|error| error.to_string()),
     ];
     for error in errors {
         let error = error.expect_err("refused");

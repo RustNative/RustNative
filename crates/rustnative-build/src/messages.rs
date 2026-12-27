@@ -45,7 +45,7 @@ use crate::script::Script;
 /// # Errors
 ///
 /// `rustnative.toml` does not parse, or `source` is not a string (L2.17).
-fn source_locale(project: &Path) -> Result<String, String> {
+fn source_locale(project: &Path) -> Result<String, crate::BuildError> {
     #[derive(serde::Deserialize, Default)]
     struct Config {
         #[serde(default)]
@@ -284,13 +284,15 @@ pub fn catalogues() -> ::std::sync::Arc<::rustnative_core::i18n::Catalogues> {{
 /// documentation) — the build fails with each problem — and when
 /// `rustnative.toml` is malformed or the output cannot be written.
 pub fn compile_messages() {
-    if let Err(error) = Script::from_env().and_then(|script| compile_messages_in(&script)) {
+    if let Err(error) =
+        Script::from_env().map_err(Into::into).and_then(|script| compile_messages_in(&script))
+    {
         panic!("{error}");
     }
 }
 
 /// [`compile_messages`] for one package and output directory.
-pub(crate) fn compile_messages_in(script: &Script) -> Result<(), String> {
+pub(crate) fn compile_messages_in(script: &Script) -> Result<(), Box<dyn std::error::Error>> {
     let locales = script.project.join("locales");
     crate::script::watch(&locales);
     crate::script::watch(&script.project.join("rustnative.toml"));
@@ -299,8 +301,7 @@ pub(crate) fn compile_messages_in(script: &Script) -> Result<(), String> {
     let mut bundles = BTreeMap::new();
     let mut errors = Vec::new();
     let entries: Vec<PathBuf> = if crate::script::is_dir(&locales) {
-        crate::script::files(&locales)
-            .map_err(|error| error.to_string())?
+        crate::script::files(&locales)?
             .into_iter()
             .filter(|path| path.parent() == Some(locales.as_path()))
             .filter(|path| path.extension().is_some_and(|extension| extension == "ftl"))
@@ -311,7 +312,7 @@ pub(crate) fn compile_messages_in(script: &Script) -> Result<(), String> {
     for path in entries {
         let locale =
             path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-        let text = crate::script::read_to_string(&path).map_err(|error| error.to_string())?;
+        let text = crate::script::read_to_string(&path)?;
         match rustnative_i18n::parse(&text) {
             Ok(bundle) => {
                 bundles.insert(locale.clone(), bundle);
@@ -330,11 +331,11 @@ pub(crate) fn compile_messages_in(script: &Script) -> Result<(), String> {
         crate::script::warn(&warning);
     }
     if !errors.is_empty() {
-        return Err(format!("the message catalogues do not compile:\n{}", errors.join("\n")));
+        return Err(format!("the message catalogues do not compile:\n{}", errors.join("\n")).into());
     }
     let generated = generate(&script.project, &source, &files, &bundles);
-    crate::script::write(&script.out.join("messages.rs"), generated.as_bytes())
-        .map_err(|error| error.to_string())
+    crate::script::write(&script.out.join("messages.rs"), generated.as_bytes())?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -549,7 +549,7 @@ fn result_of(ty: &Ty) -> Ty {
 impl Cx<'_> {
     // ------------------------------------------------------------ paths ----
 
-    pub fn path_value(&mut self, path: &mut syn::ExprPath, expect: Option<&Ty>) -> R<V> {
+    pub(crate) fn path_value(&mut self, path: &mut syn::ExprPath, expect: Option<&Ty>) -> R<V> {
         let span = path.span();
         if path.qself.is_some() {
             return self.fail(span, "a qualified path", "call through the type");
@@ -691,7 +691,7 @@ impl Cx<'_> {
 
     // ------------------------------------------------------------ calls ----
 
-    pub fn call(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
+    pub(crate) fn call(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let syn::Expr::Call(call) = expr else { return Err(()) };
         let span = call.span();
         let (own, segments, qself_ty) = match &*call.func {
@@ -1425,7 +1425,7 @@ impl Cx<'_> {
 
     // ----------------------------------------------------- method calls ----
 
-    pub fn method_call(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
+    pub(crate) fn method_call(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let syn::Expr::MethodCall(call) = expr else { return Err(()) };
         let span = call.method.span();
         let method = unraw(&call.method);
@@ -2920,7 +2920,7 @@ impl Cx<'_> {
 
     // ------------------------------------------------------------ macros ----
 
-    pub fn macro_expr(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
+    pub(crate) fn macro_expr(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let syn::Expr::Macro(mac) = expr else { return Err(()) };
         let span = mac.span();
         let name = last_segment(&mac.mac.path);
@@ -3233,7 +3233,7 @@ impl Cx<'_> {
 
     /// A format string and its arguments: the JavaScript string, and the
     /// arguments' Rust rewritten.
-    pub fn format_args(&mut self, tokens: TokenStream, span: Span) -> R<(V, TokenStream)> {
+    pub(crate) fn format_args(&mut self, tokens: TokenStream, span: Span) -> R<(V, TokenStream)> {
         let parsed = syn::parse::Parser::parse2(
             |input: syn::parse::ParseStream<'_>| {
                 let literal: syn::LitStr = input.parse()?;
@@ -3441,7 +3441,7 @@ pub enum Piece {
 
 /// Parses a format string (`std::fmt`'s grammar, without `*` and `name$`
 /// widths).
-pub fn parse_format(text: &str) -> Result<Vec<Piece>, String> {
+pub(crate) fn parse_format(text: &str) -> Result<Vec<Piece>, String> {
     let mut pieces = Vec::new();
     let mut literal = String::new();
     let mut chars = text.chars().peekable();
@@ -3544,7 +3544,7 @@ fn parse_spec(text: &str) -> Result<Spec, String> {
 
 /// A struct literal of a framework type (or, for data from outside the
 /// module, an object with the fields as written).
-pub fn framework_struct(
+pub(crate) fn framework_struct(
     cx: &mut Cx<'_>,
     literal: &mut syn::ExprStruct,
     owner: &str,

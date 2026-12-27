@@ -22,7 +22,7 @@ use crate::items::{Cx, FLOAT_SUFFIX, Shape, writable};
 use crate::refuse;
 use crate::ty::{FloatK, IntK, Ty, is_own, last_segment};
 
-pub type R<T> = Result<T, ()>;
+pub(crate) type R<T> = Result<T, ()>;
 
 const RT: &str = "::rustnative_web::client::rt";
 
@@ -50,7 +50,7 @@ pub fn seq(pre: Vec<String>, js: impl Into<String>, ty: Ty) -> V {
 
 impl Cx<'_> {
     /// Records a refusal and fails the current expression.
-    pub fn fail<T>(&mut self, span: Span, what: &str, why: &str) -> R<T> {
+    pub(crate) fn fail<T>(&mut self, span: Span, what: &str, why: &str) -> R<T> {
         self.error(refuse(span, what, why));
         Err(())
     }
@@ -364,7 +364,7 @@ impl Cx<'_> {
 
     /// A by-value read of `expr`: a `Copy` value read from a place is a
     /// copy, where JavaScript would share the object (L7-F12).
-    pub fn expr(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
+    pub(crate) fn expr(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let value = self.expr_ref(expr, expect)?;
         if let Some(expect) = expect {
             // A variable that holds a literal is what is expected of it.
@@ -426,7 +426,7 @@ impl Cx<'_> {
 
     /// `expr` without the copy a by-value read makes: for what is read
     /// through (a field's base, a receiver, a scrutinee).
-    pub fn expr_ref(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
+    pub(crate) fn expr_ref(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let value = self.expr_any(expr, expect)?;
         // `None` is `null`: `Some(x)` is `x`, so an `x` that can itself be
         // `null` (`()`, an `Option`) would read as `None` (L7-F12).
@@ -456,7 +456,7 @@ impl Cx<'_> {
 
     /// `expr` as a `&mut` borrow: `&mut place`, a `&mut` variable, or a
     /// value that is a `&mut` (`v.get_mut(0)`, unwrapped).
-    pub fn mut_place(&mut self, expr: &mut syn::Expr) -> R<V> {
+    pub(crate) fn mut_place(&mut self, expr: &mut syn::Expr) -> R<V> {
         match expr {
             syn::Expr::Paren(inner) => self.mut_place(&mut inner.expr),
             syn::Expr::Group(inner) => self.mut_place(&mut inner.expr),
@@ -481,7 +481,7 @@ impl Cx<'_> {
     /// A place whose JavaScript reads and writes the same location however
     /// often and whenever it is evaluated: an index is read once, here, and
     /// checked here, as Rust checks it when it borrows.
-    pub fn stable_place(&mut self, expr: &mut syn::Expr) -> R<V> {
+    pub(crate) fn stable_place(&mut self, expr: &mut syn::Expr) -> R<V> {
         let span = expr.span();
         match expr {
             syn::Expr::Paren(inner) => self.stable_place(&mut inner.expr),
@@ -831,7 +831,7 @@ impl Cx<'_> {
     }
 
     /// Like [`Self::capture`], for a step that returns a type.
-    pub fn capture_result(&mut self, f: impl FnOnce(&mut Self) -> R<Ty>) -> R<(String, Ty)> {
+    pub(crate) fn capture_result(&mut self, f: impl FnOnce(&mut Self) -> R<Ty>) -> R<(String, Ty)> {
         let mut result = Err(());
         let text = self.capture(|cx| result = f(cx));
         result.map(|ty| (text, ty))
@@ -924,7 +924,7 @@ impl Cx<'_> {
 
     /// An assignable place: its statements, then its JavaScript, and its
     /// type.
-    pub fn place(&mut self, expr: &mut syn::Expr) -> R<V> {
+    pub(crate) fn place(&mut self, expr: &mut syn::Expr) -> R<V> {
         let span = expr.span();
         match expr {
             syn::Expr::Paren(inner) => self.place(&mut inner.expr),
@@ -973,7 +973,7 @@ impl Cx<'_> {
         }
     }
 
-    pub fn field(&mut self, base: &V, member: &syn::Member, span: Span) -> R<V> {
+    pub(crate) fn field(&mut self, base: &V, member: &syn::Member, span: Span) -> R<V> {
         let ty = base.ty.clone();
         let js = base.js.clone();
         // The field of `base`: its statements, a new expression and type.
@@ -1319,7 +1319,7 @@ impl Cx<'_> {
 
     /// An `if`, writing its branches; each branch's value goes to
     /// `target` when there is one.
-    pub fn if_expr(
+    pub(crate) fn if_expr(
         &mut self,
         expr: &mut syn::Expr,
         target: Option<&str>,
@@ -1437,7 +1437,7 @@ impl Cx<'_> {
         }
     }
 
-    pub fn match_expr(
+    pub(crate) fn match_expr(
         &mut self,
         expr: &mut syn::Expr,
         target: Option<&str>,
@@ -1524,7 +1524,7 @@ impl Cx<'_> {
         Ok(result)
     }
 
-    pub fn loop_expr(&mut self, expr: &mut syn::Expr, target: Option<&str>) -> R<Ty> {
+    pub(crate) fn loop_expr(&mut self, expr: &mut syn::Expr, target: Option<&str>) -> R<Ty> {
         let span = expr.span();
         match expr {
             syn::Expr::Loop(looped) => {
@@ -1682,7 +1682,7 @@ impl Cx<'_> {
 
     // ---------------------------------------------------- closures ----
 
-    pub fn closure(&mut self, closure: &mut syn::ExprClosure, expect: Option<&Ty>) -> R<V> {
+    pub(crate) fn closure(&mut self, closure: &mut syn::ExprClosure, expect: Option<&Ty>) -> R<V> {
         let span = closure.span();
         let params: Vec<Ty> = match expect {
             // A closure passed where a function of known parameters goes
@@ -1735,7 +1735,7 @@ impl Cx<'_> {
     }
 
     /// A closure whose parameters have `params`' types.
-    pub fn closure_with(
+    pub(crate) fn closure_with(
         &mut self,
         closure: &mut syn::ExprClosure,
         params: &[Ty],

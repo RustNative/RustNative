@@ -10,7 +10,7 @@ use rustnative_style::{DeclarationSet, SetKind, Vocabulary};
 /// The project's style file, as `rustnative-build`'s `compile_styles` and
 /// `rustnative-macros`' `classes!` find it: `rustnative.toml`'s `[style]
 /// file`, or `app.css`.
-pub fn style_file() -> Result<Option<PathBuf>, String> {
+pub(crate) fn style_file() -> Result<Option<PathBuf>, String> {
     let Some(root) = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from) else {
         return Ok(None);
     };
@@ -23,7 +23,7 @@ pub fn style_file() -> Result<Option<PathBuf>, String> {
 /// parse, a `style` that is not a table, a `file` that is not a string, or
 /// one naming no file is an error, never a fall back to the default
 /// vocabulary.
-pub fn style_file_in(root: &Path) -> Result<Option<PathBuf>, String> {
+pub(crate) fn style_file_in(root: &Path) -> Result<Option<PathBuf>, String> {
     let manifest = root.join("rustnative.toml");
     let style = match std::fs::read_to_string(&manifest) {
         Ok(text) => {
@@ -84,7 +84,7 @@ pub struct Compiled {
 }
 
 /// Compiles `text` as classes (`declarations: false`) or declarations.
-pub fn compile(text: &str, declarations: bool) -> Result<Compiled, String> {
+pub(crate) fn compile(text: &str, declarations: bool) -> Result<Compiled, String> {
     let vocabulary = vocabulary()?;
     let resolved = if declarations {
         vocabulary.resolve_declarations(text)

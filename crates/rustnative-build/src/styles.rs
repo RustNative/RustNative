@@ -10,8 +10,9 @@
 use std::path::{Path, PathBuf};
 
 use quote::quote;
-use rustnative_style::Vocabulary;
+use rustnative_style::{StyleError, Vocabulary};
 
+use crate::BuildError;
 use crate::script::{self, Script};
 
 /// Where the project's style file is, whether or not it exists:
@@ -20,12 +21,12 @@ use crate::script::{self, Script};
 /// # Errors
 ///
 /// `rustnative.toml` cannot be read or does not parse (L2-F8).
-pub fn style_path(project: &Path) -> Result<PathBuf, String> {
+pub fn style_path(project: &Path) -> Result<PathBuf, BuildError> {
     Ok(project.join(configured_style(project)?.unwrap_or_else(|| PathBuf::from("app.css"))))
 }
 
 /// `rustnative.toml`'s `[style] file`.
-fn configured_style(project: &Path) -> Result<Option<PathBuf>, String> {
+fn configured_style(project: &Path) -> Result<Option<PathBuf>, BuildError> {
     #[derive(serde::Deserialize, Default)]
     struct Config {
         #[serde(default)]
@@ -46,15 +47,33 @@ fn configured_style(project: &Path) -> Result<Option<PathBuf>, String> {
 /// `rustnative.toml` does not parse, or its `[style] file` names a file
 /// that does not exist — a mistake, never a silent fall back to the default
 /// theme (L2-F8).
-pub fn style_file(project: &Path) -> Result<Option<PathBuf>, String> {
+pub fn style_file(project: &Path) -> Result<Option<PathBuf>, BuildError> {
     let named = configured_style(project)?;
     let path = project.join(named.clone().unwrap_or_else(|| PathBuf::from("app.css")));
     if script::is_file(&path) {
         Ok(Some(path))
     } else if named.is_some() {
-        Err(format!("rustnative.toml's [style] file is {}, which does not exist", path.display()))
+        Err(BuildError::MissingStyleFile(path))
     } else {
         Ok(None)
+    }
+}
+
+/// One problem in a style file ([`BuildError::StyleFile`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StyleProblem {
+    /// Its line, from 1.
+    pub line: usize,
+    /// Its column in characters, from 1.
+    pub column: usize,
+    /// What is wrong.
+    pub error: StyleError,
+}
+
+impl std::fmt::Display for StyleProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}: {}", self.line, self.column, self.error)
     }
 }
 
@@ -62,18 +81,20 @@ pub fn style_file(project: &Path) -> Result<Option<PathBuf>, String> {
 ///
 /// # Errors
 ///
-/// Every problem in the file, as `path:line:column: message` lines.
-pub fn theme_source(path: &Path, source: &str) -> Result<String, String> {
-    let vocabulary = Vocabulary::with_style_file(source).map_err(|errors| {
-        errors
-            .iter()
-            .map(|error| {
-                let (line, column) = error.line_column(source);
-                format!("{}:{line}:{column}: {}", path.display(), error.message)
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    })?;
+/// Every problem in the file ([`BuildError::StyleFile`]), which its
+/// `Display` writes as `path:line:column: message` lines.
+pub fn theme_source(path: &Path, source: &str) -> Result<String, BuildError> {
+    let vocabulary =
+        Vocabulary::with_style_file(source).map_err(|errors| BuildError::StyleFile {
+            path: path.to_path_buf(),
+            problems: errors
+                .into_iter()
+                .map(|error| {
+                    let (line, column) = error.line_column(source);
+                    StyleProblem { line, column, error }
+                })
+                .collect(),
+        })?;
     let tokens = rustnative_style::tokens::token_table(
         &vocabulary.project_theme(),
         &quote!(::rustnative_core),
@@ -110,13 +131,17 @@ pub fn theme_source(path: &Path, source: &str) -> Result<String, String> {
 /// must stop the build — with every error by file, line, and column; when
 /// `rustnative.toml` is malformed; or when the theme cannot be written.
 pub fn compile_styles() {
-    if let Err(error) = Script::from_env().and_then(|script| compile_styles_in(&script)) {
-        panic!("{error}");
+    match Script::from_env().and_then(|script| compile_styles_in(&script)) {
+        Ok(()) => {}
+        Err(error @ BuildError::StyleFile { .. }) => {
+            panic!("the style file does not compile:\n{error}");
+        }
+        Err(error) => panic!("{error}"),
     }
 }
 
 /// [`compile_styles`] for one package and output directory.
-pub(crate) fn compile_styles_in(script: &Script) -> Result<(), String> {
+pub(crate) fn compile_styles_in(script: &Script) -> Result<(), BuildError> {
     script::watch(&script.project.join("rustnative.toml"));
     // The expected file is watched whether or not it exists, so creating
     // it later rebuilds the theme the `classes!` macros already read
@@ -124,14 +149,12 @@ pub(crate) fn compile_styles_in(script: &Script) -> Result<(), String> {
     script::watch(&style_path(&script.project)?);
     let source = match style_file(&script.project)? {
         Some(path) => {
-            let text = script::read_to_string(&path).map_err(|error| error.to_string())?;
-            theme_source(&path, &text)
-                .map_err(|errors| format!("the style file does not compile:\n{errors}"))?
+            let text = script::read_to_string(&path).map_err(BuildError::Io)?;
+            theme_source(&path, &text)?
         }
         None => "::rustnative_core::Theme::default()".to_owned(),
     };
-    script::write(&script.out.join("app_theme.rs"), source.as_bytes())
-        .map_err(|error| error.to_string())
+    script::write(&script.out.join("app_theme.rs"), source.as_bytes()).map_err(BuildError::Io)
 }
 
 #[cfg(test)]
@@ -174,8 +197,10 @@ mod tests {
 
     #[test]
     fn a_mistake_is_reported_at_its_position() {
-        let errors = theme_source(Path::new("app.css"), "\n.button { color: red; }\n").unwrap_err();
-        assert!(errors.starts_with("app.css:2:1:"), "{errors}");
+        let error = theme_source(Path::new("app.css"), "\n.button { color: red; }\n").unwrap_err();
+        assert!(error.to_string().starts_with("app.css:2:1:"), "{error}");
+        let BuildError::StyleFile { problems, .. } = &error else { panic!("{error}") };
+        assert_eq!((problems[0].line, problems[0].column), (2, 1), "{error}");
     }
 
     #[test]
@@ -184,7 +209,10 @@ mod tests {
         let project = crate::script::tests::scratch("styles-malformed");
         std::fs::write(project.join("rustnative.toml"), "[style\nfile = 3").expect("write");
         let error = style_file(&project).expect_err("malformed");
-        assert!(error.contains("rustnative.toml"), "{error}");
+        assert!(error.to_string().contains("rustnative.toml"), "{error}");
+        // ERR-1: with the parser's own error.
+        let cause = std::error::Error::source(&error);
+        assert!(cause.is_some_and(<dyn std::error::Error>::is::<toml::de::Error>), "{error:?}");
         std::fs::write(project.join("rustnative.toml"), "[style]\nfile = 3\n").expect("write");
         assert!(style_file(&project).is_err(), "a file that is not a path is an error");
     }
@@ -196,7 +224,10 @@ mod tests {
         std::fs::write(project.join("rustnative.toml"), "[style]\nfile = \"theme.css\"\n")
             .expect("write");
         let error = style_file(&project).expect_err("missing");
-        assert!(error.contains("theme.css"), "{error}");
+        assert!(
+            matches!(&error, BuildError::MissingStyleFile(path) if path.ends_with("theme.css"))
+        );
+        assert!(error.to_string().contains("theme.css"), "{error}");
     }
 
     #[test]

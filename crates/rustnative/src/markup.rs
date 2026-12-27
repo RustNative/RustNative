@@ -238,7 +238,7 @@ pub fn crate_folder(path: &Path) -> Option<&Path> {
 ///
 /// The style file cannot be read or does not compile, at its position.
 pub fn vocabulary(project: &Path) -> Result<rustnative_style::Vocabulary> {
-    let Some(path) = rustnative_build::styles::style_file(project).map_err(Error::Usage)? else {
+    let Some(path) = rustnative_build::styles::style_file(project).map_err(Error::usage)? else {
         return Ok(rustnative_style::Vocabulary::defaults());
     };
     let source = read(&path)?;

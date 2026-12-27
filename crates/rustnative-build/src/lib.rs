@@ -31,7 +31,7 @@
 //!
 //! # Migration (layer-solidity U34)
 //!
-//! - `styles::style_file` returns `Result<Option<PathBuf>, String>`: a
+//! - `styles::style_file` returns a `Result`: a
 //!   malformed `rustnative.toml`, or a `[style] file` that does not exist,
 //!   is an error instead of the default theme. `styles::style_path` gives
 //!   the expected path whether or not the file exists.
@@ -68,6 +68,20 @@
 //! - [`embed_resources`] links what the package links with `/Brepro` for
 //!   MSVC, so its time stamp is a digest and not a time: linking the same
 //!   objects again with Cargo gives the same file.
+//!
+//! # Migration (2026-12, typed errors)
+//!
+//! No function answers with a text for an error; each error says what the
+//! text said.
+//!
+//! - [`BuildError`] may grow (`#[non_exhaustive]`). `Manifest` holds the
+//!   file's path and the cause, a file that cannot be read is
+//!   `ManifestUnreadable`, and a missing build-script variable is
+//!   `NotABuildScript`. `styles::style_path`, `style_file`, and
+//!   `theme_source` return it, with `MissingStyleFile` and `StyleFile`.
+//! - `android::AndroidProject::files` and `android::version_code` return an
+//!   [`android::AndroidError`], and `manifest::Version::parse` a
+//!   [`manifest::VersionError`].
 //!
 //! # Paths of the building machine
 //!
@@ -130,12 +144,34 @@ struct App {
     icon: Option<PathBuf>,
 }
 
-/// Why resources could not be embedded.
+/// Why a build script's step failed.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum BuildError {
-    /// `rustnative.toml` is missing, unreadable, or not valid.
-    Manifest(String),
-    /// A file could not be written into the build directory.
+    /// This environment variable, which Cargo gives a build script, is not
+    /// set.
+    NotABuildScript(&'static str),
+    /// `rustnative.toml` is missing or unreadable.
+    ManifestUnreadable(std::io::Error),
+    /// `rustnative.toml` is not valid.
+    Manifest {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong with it: a TOML error, a [`manifest::VersionError`],
+        /// or the style crate's `OtherSchema`.
+        cause: Box<dyn std::error::Error + Send + Sync>,
+    },
+    /// `rustnative.toml`'s `[style] file` is not there.
+    MissingStyleFile(PathBuf),
+    /// The style file does not compile.
+    StyleFile {
+        /// The file.
+        path: PathBuf,
+        /// Every problem in it, in the file's order.
+        problems: Vec<styles::StyleProblem>,
+    },
+    /// An input could not be read, or a file not be written into the build
+    /// directory.
     Io(std::io::Error),
     /// The icon could not be prepared.
     Icon(icon::IconError),
@@ -146,15 +182,44 @@ pub enum BuildError {
 impl std::fmt::Display for BuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Manifest(message) => write!(f, "rustnative.toml: {message}"),
-            Self::Io(error) => write!(f, "{error}"),
+            Self::NotABuildScript(variable) => {
+                write!(f, "{variable} is not set: this runs from a build script")
+            }
+            Self::Manifest { path, cause } => write!(f, "{}: {cause}", path.display()),
+            Self::MissingStyleFile(path) => write!(
+                f,
+                "rustnative.toml's [style] file is {}, which does not exist",
+                path.display()
+            ),
+            Self::StyleFile { path, problems } => {
+                for (index, problem) in problems.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str("\n")?;
+                    }
+                    write!(f, "{}:{problem}", path.display())?;
+                }
+                Ok(())
+            }
+            Self::Io(error) | Self::ManifestUnreadable(error) => write!(f, "{error}"),
             Self::Icon(error) => write!(f, "{error}"),
             Self::ResourceCompiler(message) => write!(f, "rc.exe: {message}"),
         }
     }
 }
 
-impl std::error::Error for BuildError {}
+impl std::error::Error for BuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Manifest { cause, .. } => Some(&**cause),
+            Self::Io(error) | Self::ManifestUnreadable(error) => Some(error),
+            Self::Icon(error) => Some(error),
+            Self::StyleFile { problems, .. } => problems.first().map(|problem| &problem.error as _),
+            Self::NotABuildScript(_) | Self::MissingStyleFile(_) | Self::ResourceCompiler(_) => {
+                None
+            }
+        }
+    }
+}
 
 /// Embeds the application's resources, printing a Cargo warning and
 /// carrying on if the Windows SDK is not installed. A target other than
@@ -183,7 +248,11 @@ pub fn embed_resources() {
     match try_embed_resources() {
         Ok(true) => {}
         Ok(false) => script::warn(NO_RESOURCE_COMPILER),
-        Err(error @ BuildError::Manifest(_)) => panic!("{error}"),
+        Err(
+            error @ (BuildError::Manifest { .. }
+            | BuildError::ManifestUnreadable(_)
+            | BuildError::NotABuildScript(_)),
+        ) => panic!("{error}"),
         Err(error) => script::warn(&format!("resources were not embedded: {error}")),
     }
 }
@@ -212,7 +281,7 @@ fn embeds_for(target_os: Option<&str>, target_env: Option<&str>) -> bool {
 /// [`BuildError`] for a bad `rustnative.toml`, a file that could not be written, an
 /// unusable icon, or a failing `rc.exe`.
 pub fn try_embed_resources() -> Result<bool, BuildError> {
-    let script = Script::from_env().map_err(BuildError::Manifest)?;
+    let script = Script::from_env()?;
     let resources = prepare(&script)?;
 
     let Some(compiler) = resource_compiler() else {
@@ -251,7 +320,8 @@ fn resource_compiler() -> Option<PathBuf> {
 ///
 /// # Errors
 ///
-/// [`BuildError::Manifest`], [`BuildError::Io`], or [`BuildError::Icon`].
+/// [`BuildError::ManifestUnreadable`], [`BuildError::Manifest`],
+/// [`BuildError::Io`], or [`BuildError::Icon`].
 fn prepare(script: &Script) -> Result<rc::Resources, BuildError> {
     script::watch(&script.project.join("rustnative.toml"));
     let resources = read_manifest(&script.project)?;
@@ -279,11 +349,12 @@ fn prepare(script: &Script) -> Result<rc::Resources, BuildError> {
 /// Reads `rustnative.toml` into the resource description.
 fn read_manifest(project: &Path) -> Result<rc::Resources, BuildError> {
     let path = project.join("rustnative.toml");
-    let text =
-        script::read_to_string(&path).map_err(|error| BuildError::Manifest(error.to_string()))?;
-    let manifest: Manifest = script::parsed(&text).map_err(BuildError::Manifest)?;
+    let text = script::read_to_string(&path).map_err(BuildError::ManifestUnreadable)?;
+    let manifest: Manifest = script::parsed(&text)
+        .map_err(|cause| BuildError::Manifest { path: path.clone(), cause })?;
     let app = manifest.app;
-    let version = manifest::Version::parse(&app.version).map_err(BuildError::Manifest)?;
+    let version = manifest::Version::parse(&app.version)
+        .map_err(|error| BuildError::Manifest { path, cause: error.into() })?;
     Ok(rc::Resources {
         display_name: app.display_name.clone().unwrap_or_else(|| app.name.clone()),
         company: app.publisher.clone().unwrap_or_else(|| app.name.clone()),
@@ -423,6 +494,6 @@ mod tests {
     #[test]
     fn a_missing_manifest_is_reported_rather_than_guessed() {
         let project = scratch("no-manifest");
-        assert!(matches!(read_manifest(&project), Err(BuildError::Manifest(_))));
+        assert!(matches!(read_manifest(&project), Err(BuildError::ManifestUnreadable(_))));
     }
 }

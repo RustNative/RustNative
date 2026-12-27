@@ -122,20 +122,26 @@ pub fn assets_source(project: &Path, directory: &Path) -> std::io::Result<String
 /// that cannot embed its assets must not produce an artifact without them.
 #[allow(clippy::panic, reason = "a build script reports failure by panicking")]
 pub fn embed_assets(directory: &str) {
-    if let Err(error) = Script::from_env().and_then(|script| embed_assets_in(&script, directory)) {
+    if let Err(error) = Script::from_env()
+        .map_err(Into::into)
+        .and_then(|script| embed_assets_in(&script, directory))
+    {
         panic!("{error}");
     }
 }
 
 /// [`embed_assets`] for one package and output directory. Unchanged
 /// output is not rewritten, so nothing rebuilds for it.
-pub(crate) fn embed_assets_in(script: &Script, directory: &str) -> Result<(), String> {
+pub(crate) fn embed_assets_in(
+    script: &Script,
+    directory: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let directory = script.project.join(directory);
     script::watch(&directory);
     let source = assets_source(&script.project, &directory)
         .map_err(|error| format!("assets {}: {error}", directory.display()))?;
-    script::write(&script.out.join("assets.rs"), source.as_bytes())
-        .map_err(|error| error.to_string())
+    script::write(&script.out.join("assets.rs"), source.as_bytes())?;
+    Ok(())
 }
 
 #[cfg(test)]

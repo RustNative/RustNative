@@ -62,10 +62,10 @@ pub fn compile_rsx() {
 ///
 /// Every file that did not compile.
 pub fn try_compile_rsx() -> Result<Vec<PathBuf>, Vec<RsxFailure>> {
-    let script = crate::script::Script::from_env().map_err(|message| {
+    let script = crate::script::Script::from_env().map_err(|error| {
         vec![RsxFailure {
             path: PathBuf::from("build script"),
-            errors: vec![RsxError { line: 1, column: 1, message }],
+            errors: vec![RsxError { line: 1, column: 1, message: error.to_string() }],
         }]
     })?;
     compile_rsx_in(&script)
