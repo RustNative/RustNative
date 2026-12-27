@@ -798,17 +798,15 @@ fn cgi_env(
 
 /// The response a CGI program wrote.
 fn parse_cgi(output: &[u8]) -> Outcome {
+    let refused =
+        |why: &str| Outcome { status: 502, headers: Vec::new(), body: why.as_bytes().to_vec() };
     let split = output
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
         .map(|at| (at, 4))
         .or_else(|| output.windows(2).position(|window| window == b"\n\n").map(|at| (at, 2)));
     let Some((at, gap)) = split else {
-        return Outcome {
-            status: 502,
-            headers: Vec::new(),
-            body: b"the module wrote no CGI headers".to_vec(),
-        };
+        return refused("the module wrote no CGI headers");
     };
     let head = String::from_utf8_lossy(&output[..at]);
     let mut status = None;
@@ -817,7 +815,13 @@ fn parse_cgi(output: &[u8]) -> Outcome {
         let Some((name, value)) = line.split_once(':') else { continue };
         let (name, value) = (name.trim().to_ascii_lowercase(), value.trim().to_owned());
         if name == "status" {
-            status = value.split_whitespace().next().and_then(|code| code.parse().ok());
+            // Taken for none, it would be a `200`, and hide the mistake.
+            let code = value.split_whitespace().next().filter(|code| code.len() == 3);
+            let code = code.and_then(|code| code.parse().ok());
+            let Some(code) = code.filter(|code| (100..600).contains(code)) else {
+                return refused("the module's Status header is no status");
+            };
+            status = Some(code);
         } else {
             headers.push((name, value));
         }
@@ -1013,12 +1017,43 @@ pub fn serve_on(listener: &TcpListener, module: &Path, options: WagiOptions) -> 
 mod tests {
     use super::*;
 
+    // The sources of the output here are in
+    // `tests/fixtures/serverless/README.md`.
     #[test]
     fn cgi_output_becomes_a_response() {
-        let outcome = parse_cgi(b"Status: 404 Not Found\r\ncontent-type: text/plain\r\n\r\nnope");
-        assert_eq!(outcome.status, 404);
-        assert_eq!(outcome.body, b"nope");
-        assert_eq!(parse_cgi(b"Location: /x\n\n").status, 302);
+        let plain = |status| (status, vec![("content-type".to_owned(), "text/plain".to_owned())]);
+        for (output, expected, body) in [
+            // Wagi's two examples.
+            ("Content-Type: text/plain\n\nhello world\n", plain(200), "hello world\n"),
+            ("Content-Type: text/plain\nStatus: 404\n\nNot Found\n", plain(404), "Not Found\n"),
+            // RFC 3875's status, with its reason, and lines as HTTP ends them.
+            ("Status: 404 Not Found\r\ncontent-type: text/plain\r\n\r\nnope", plain(404), "nope"),
+            (
+                "Location: http://example.com/foo\n\n",
+                (302, vec![("location".to_owned(), "http://example.com/foo".to_owned())]),
+                "",
+            ),
+        ] {
+            let outcome = parse_cgi(output.as_bytes());
+            assert_eq!((outcome.status, outcome.headers), expected, "{output:?}");
+            assert_eq!(outcome.body, body.as_bytes(), "{output:?}");
+        }
+    }
+
+    // L10-F17: a status that cannot be read was a `200`.
+    #[test]
+    fn cgi_output_that_cannot_be_read_is_refused() {
+        for output in [
+            "",
+            "Content-Type: text/plain",
+            "Content-Type: text/plain\nStatus: Not Found\n\n",
+            "Content-Type: text/plain\nStatus: 99\n\n",
+            "Content-Type: text/plain\nStatus: 70000\n\n",
+            "Content-Type: text/plain\nStatus: +40\n\n",
+            "Content-Type: text/plain\nStatus:\n\n",
+        ] {
+            assert_eq!(parse_cgi(output.as_bytes()).status, 502, "{output:?}");
+        }
     }
 
     #[test]

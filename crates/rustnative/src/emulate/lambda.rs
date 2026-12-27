@@ -415,9 +415,9 @@ type Response = (u16, Vec<(String, String)>, Vec<u8>);
 ///
 /// # Errors
 ///
-/// It is not a reply the host accepts: not JSON, or a status or a body that
-/// cannot be read. The host answers `502`-like to those; an empty `200`
-/// would hide the mistake.
+/// It is not a reply: not JSON, or a status or a body that cannot be read.
+/// What the host makes of those is not documented; an empty `200` would hide
+/// the mistake.
 pub fn http_response(reply: &[u8]) -> std::result::Result<Response, String> {
     let json: Value = serde_json::from_slice(reply).map_err(|error| {
         let why = rustnative_core::log::json_error(&error);
@@ -603,23 +603,51 @@ mod tests {
         }
     }
 
+    // The sources of the replies here are in
+    // `tests/fixtures/serverless/README.md`.
     #[test]
     fn a_reply_becomes_a_response() {
-        let reply = json!({
-            "statusCode": 303,
-            "headers": { "location": "/notes" },
-            "cookies": ["a=1; Path=/", "b=2"],
-            "body": "aGk=",
-            "isBase64Encoded": true,
-        });
-        let (status, headers, body) = http_response(reply.to_string().as_bytes()).unwrap();
-        assert_eq!(status, 303);
-        assert_eq!(body, b"hi");
-        assert_eq!(headers.iter().filter(|(name, _)| name == "set-cookie").count(), 2);
+        for (encoded, body) in [(false, "Hello from Lambda!"), (true, "SGVsbG8gZnJvbSBMYW1iZGEh")] {
+            let reply = json!({
+                "cookies": ["cookie1", "cookie2"],
+                "isBase64Encoded": encoded,
+                "statusCode": 303,
+                "headers": { "headername": "headervalue" },
+                "body": body,
+            });
+            let (status, headers, body) = http_response(reply.to_string().as_bytes()).unwrap();
+            assert_eq!((status, body.as_slice()), (303, &b"Hello from Lambda!"[..]));
+            let expected = [
+                ("headername", "headervalue"),
+                ("set-cookie", "cookie1"),
+                ("set-cookie", "cookie2"),
+            ];
+            assert_eq!(headers, expected.map(|(name, value)| (name.to_owned(), value.to_owned())));
+        }
     }
 
-    // L10-F17: a mistake in a reply is an error here, as it is at the host,
-    // not an empty page.
+    // Task 9.3: a reply without a status is read as the provider documents.
+    #[test]
+    fn a_reply_without_a_status_is_read_as_documented() {
+        let documented: Vec<Value> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/serverless/api-gateway-v2-inferred.json"
+        ))
+        .unwrap();
+        assert_eq!(documented.len(), 2);
+        for example in documented {
+            let output = example["output"].as_str().unwrap();
+            let (status, headers, body) = http_response(output.as_bytes()).unwrap();
+            let interpretation = &example["interpretation"];
+            assert_eq!(json!(status), interpretation["statusCode"], "{output}");
+            assert_eq!(json!(String::from_utf8(body).unwrap()), interpretation["body"], "{output}");
+            let headers: serde_json::Map<_, _> =
+                headers.into_iter().map(|(name, value)| (name, json!(value))).collect();
+            assert_eq!(Value::Object(headers), interpretation["headers"], "{output}");
+        }
+    }
+
+    // L10-F17: a mistake in a reply is an error here, not an empty page. No
+    // source says what the host makes of these.
     #[test]
     fn a_reply_the_host_would_refuse_is_refused() {
         for reply in [
@@ -632,10 +660,6 @@ mod tests {
         ] {
             assert!(http_response(reply).is_err(), "{}", reply.escape_ascii());
         }
-        // What the host does with a reply that has no status.
-        let (status, _, body) = http_response(br#"{"message":"Hello from Lambda!"}"#).unwrap();
-        assert_eq!((status, body.as_slice()), (200, &br#"{"message":"Hello from Lambda!"}"#[..]));
-        assert_eq!(http_response(b"\"Hello from Lambda!\"").unwrap().2, b"Hello from Lambda!");
     }
 
     /// `documented` has nothing that `ours` lacks, but for `absent`.

@@ -1,0 +1,24 @@
+[
+  {
+    "output": "\"Hello from Lambda!\"",
+    "interpretation": {
+      "isBase64Encoded": false,
+      "statusCode": 200,
+      "body": "Hello from Lambda!",
+      "headers": {
+        "content-type": "application/json"
+      }
+    }
+  },
+  {
+    "output": "{ \"message\": \"Hello from Lambda!\" }",
+    "interpretation": {
+      "isBase64Encoded": false,
+      "statusCode": 200,
+      "body": "{ \"message\": \"Hello from Lambda!\" }",
+      "headers": {
+        "content-type": "application/json"
+      }
+    }
+  }
+]
