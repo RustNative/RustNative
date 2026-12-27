@@ -531,6 +531,97 @@ fn a_press_finds_the_hidden_field_in_sight() {
     }
 }
 
+// U41b: with a word open in one editor, a press on another gave the focus to a
+// new field of the first, and Safari on an iPhone scrolled the page there
+// under the finger: the press landed on what was there then. The focus is left
+// alone until the press is over, whatever ends it, and then it is right.
+#[test]
+fn a_press_elsewhere_moves_no_focus_before_it_is_over() {
+    const NAME: &str = "a_press_elsewhere_moves_no_focus_before_it_is_over";
+    let Some(browser) = browser_or_skip(NAME) else { return };
+    let (_server, page) = editors(&browser);
+    page.eval(
+        "(() => { \
+           globalThis.wait = (time) => new Promise((done) => setTimeout(done, time)); \
+           globalThis.fires = (id, type) => document.getElementById(id) \
+             .dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true })); \
+           globalThis.press = async (id) => { \
+             document.activeElement.blur(); editor.focus(); await wait(5); \
+             globalThis.old = editor.shadowRoot.firstChild; \
+             old.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, composed: true })); \
+             fires(id, 'pointerdown'); }; \
+           globalThis.stays = () => editor.shadowRoot.activeElement === old \
+             && old !== editor.shadowRoot.firstChild; \
+           globalThis.goes = () => document.activeElement === editor \
+             && editor.shadowRoot.activeElement === editor.shadowRoot.firstChild; })()",
+    )
+    .unwrap();
+    for pressed in ["i0-e1", "i0-b"] {
+        // What a session or the window does in the meantime ends no press.
+        let kept = page
+            .eval(&format!(
+                "(async () => {{ await press('{pressed}'); const seen = [stays()]; \
+                   await shows('drawn ' + Math.random()); seen.push(stays()); \
+                   editor.dispatchEvent(new Event('rn:size', {{ bubbles: true }})); seen.push(stays()); \
+                   return seen; }})()"
+            ))
+            .unwrap();
+        assert_eq!(kept, json!([true, true, true]), "{pressed} is pressed");
+        for ends in ["click", "pointercancel"] {
+            let over = page
+                .eval(&format!(
+                    "(async () => {{ await press('{pressed}'); const seen = [stays()]; \
+                       fires('{pressed}', '{ends}'); return [...seen, goes()]; }})()"
+                ))
+                .unwrap();
+            assert_eq!(over, json!([true, true]), "{pressed}: {ends}");
+        }
+        // A finger that moved a little lifts with neither, also elsewhere.
+        for lifts in [pressed, "rn-data"] {
+            let over = page
+                .eval(&format!(
+                    "(async () => {{ await press('{pressed}'); fires('{lifts}', 'pointerup'); \
+                       await wait(40); const seen = [stays()]; \
+                       await wait(600); return [...seen, goes()]; }})()"
+                ))
+                .unwrap();
+            assert_eq!(over, json!([true, true]), "{pressed}: lifted over {lifts}");
+        }
+        // The end is heard also where the page keeps it from the island.
+        for ends in ["pointercancel", "pointerup"] {
+            let over = page
+                .eval(&format!(
+                    "(async () => {{ const keeps = (event) => event.stopPropagation(); \
+                       document.body.addEventListener('{ends}', keeps); \
+                       await press('{pressed}'); const seen = [stays()]; \
+                       document.body.dispatchEvent(new PointerEvent('{ends}', {{ bubbles: true }})); \
+                       await wait(600); document.body.removeEventListener('{ends}', keeps); \
+                       return [...seen, goes()]; }})()"
+                ))
+                .unwrap();
+            assert_eq!(over, json!([true, true]), "{pressed}: {ends} is kept by the page");
+        }
+        // The next press is not ended by the lift of the one before.
+        let next = page
+            .eval(&format!(
+                "(async () => {{ await press('{pressed}'); fires('{pressed}', 'pointerup'); \
+                   fires('{pressed}', 'pointerdown'); await wait(600); return stays(); }})()"
+            ))
+            .unwrap();
+        assert_eq!(next, json!(true), "{pressed} is pressed again");
+        page.eval("(fires('i0-b', 'pointercancel'), 0)").unwrap();
+    }
+    // The focus itself comes to the editor that is pressed.
+    let came = page
+        .eval(
+            "(async () => { await press('i0-e1'); const other = document.getElementById('i0-e1'); \
+               other.focus(); await wait(5); return [document.activeElement === other, \
+                 other.shadowRoot.activeElement === other.shadowRoot.firstChild]; })()",
+        )
+        .unwrap();
+    assert_eq!(came, json!([true, true]));
+}
+
 // U41b round 4, 3, and all that Safari's first run found: in no order of keys,
 // words, presses, moves of the focus and late ends does an editor have another
 // text than what was typed. With seed 2298 a word of one editor ends late,

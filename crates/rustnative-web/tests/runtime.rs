@@ -1067,6 +1067,7 @@ fn an_island_hears_the_focus_it_finds_and_composed_text_as_a_change() {
     }
     let script = r#"
 import * as rn from "./rn.mjs";
+globalThis.addEventListener = () => {};
 const wasm = (await import("./rn-wasm.mjs")).default(rn);
 const heardBy = (make) => {
   const handlers = {};
@@ -1113,6 +1114,7 @@ on_a("Win32");
 globalThis.DOMRect = class { constructor(x, y, width, height) { Object.assign(this, { x, y, width, height }); } };
 globalThis.CSSStyleSheet = class {};
 globalThis.innerWidth = globalThis.innerHeight = 600;
+globalThis.addEventListener = () => {};
 const listeners = () => {
   const handlers = {};
   return {

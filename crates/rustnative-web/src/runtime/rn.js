@@ -2639,6 +2639,10 @@ class Host {
     // key and the caret of the last that was, until it has another caret.
     /** @type {any} */
     this.pressed = null;
+    // Whether any node is, and what ends the wait for a lifted finger's click.
+    this.down = false;
+    /** @type {(() => void) | undefined} */
+    this.lifted = undefined;
     /** @type {any[]} */
     this.before = [];
     // Where hidden fields lie (`lay`).
@@ -2788,8 +2792,19 @@ class Host {
     // `pointerdown` has gone by: the next letter would take a character.
     if (field.selectionStart < 1) this.fill();
     this.lay(element);
-    // Again, it would not be shown over an iPhone's keyboard.
-    if (old !== field) field.focus({ preventScroll: true });
+    // Again, it would not be shown over an iPhone's keyboard. Nor while
+    // another node is pressed: Safari would scroll the page under the finger,
+    // to the field of the word that the press gave up, and the press would
+    // land on what is there then.
+    if (old !== field && (!this.down || this.pressed === element)) field.focus({ preventScroll: true });
+  }
+
+  /// A press is over: the focus came, or a click did, or neither will.
+  over() {
+    this.lifted?.();
+    this.down = false;
+    this.pressed = null;
+    this.edit();
   }
 
   /// Takes the hidden fields from where they lie.
@@ -3080,7 +3095,7 @@ class Host {
       this.finish();
       this.drop(event.target);
     });
-    this.on("focusin", () => { this.pressed = null; this.edit(); });
+    this.on("focusin", () => this.over());
     this.on("rn:size", () => this.edit());
     this.on("compositionstart", (/** @type {any} */ { target }) => this.compositionBegan(target));
     // The second look forgets what a node that takes no text was composed,
@@ -3093,12 +3108,23 @@ class Host {
     this.on("pointerdown", (/** @type {any} */ { target, clientY }) => {
       const at = this.composing;
       if (at?.raw) { this.finish(); this.drop(at.element); } else this.fill();
+      this.lifted?.();
+      this.down = true;
       this.pressed = target.closest?.("[role=textbox]");
       const key = this.keyOf(this.pressed)?.key;
       this.before = [key, String(this.carets.get(key)), clientY - this.pressed?.getBoundingClientRect().y];
       this.edit();
     });
-    for (const type of ["click", "pointercancel"]) this.on(type, () => { this.pressed = null; this.edit(); });
+    this.on("click", () => this.over());
+    // The end of a press may come to another node, or be kept from this one: a
+    // press without an end keeps the focus from the field that is typed in.
+    this.on("pointercancel", () => { if (this.down) this.over(); }, { capture: true }, globalThis);
+    // A finger that moved a little lifts with neither: Safari has given the
+    // focus and the click long before this, if there are any.
+    this.on("pointerup", () => {
+      this.lifted?.();
+      if (this.down) this.lifted = this.later(() => this.over(), 400);
+    }, { capture: true }, globalThis);
     // The hidden field takes text, and none of the browser's own commands.
     // Safari deletes what is composed to commit it (`deleteByComposition`, on
     // an iPhone `deleteCompositionText`).
