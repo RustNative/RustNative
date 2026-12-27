@@ -1182,6 +1182,8 @@ mod tests {
     }
 
     /// How far a transaction on `db` comes at once, asked for on this thread.
+    /// One that is to wait needs something to wait for: with nobody writing,
+    /// it may be done before it is looked at.
     fn asked_here(db: &Db) -> String {
         let scope = RequestScope::default();
         let asked = pin!(db.transaction(&scope, |_| Ok(())));
@@ -1200,6 +1202,7 @@ mod tests {
             let other = Db::memory("queue-nested-other", 2).unwrap();
             db.writer().unwrap().execute_batch("CREATE TABLE t (n INTEGER)").unwrap();
             let (same, another) = (db.clone(), other.clone());
+            let writing = other.writer().unwrap();
             let (first, again, another) = db
                 .transaction(&scope, move |transaction| {
                     transaction.execute("INSERT INTO t VALUES (1)", [])?;
@@ -1207,6 +1210,7 @@ mod tests {
                 })
                 .await
                 .unwrap();
+            drop(writing);
             assert!(first.contains("would wait for itself"), "{first}");
             assert_eq!(first, again, "a refusal does not take the outer one's mark");
             let count = |db: &mut Connection| {
@@ -1218,6 +1222,7 @@ mod tests {
             let work = |_: &rusqlite::Transaction<'_>| -> Result<(), DbError> { panic!("work") };
             assert!(db.transaction(&scope, work).await.is_err());
             let after = db.clone();
+            let _writing = db.writer().unwrap();
             assert_eq!(db.run(move |_| Ok(asked_here(&after))).await.unwrap(), "waits");
         });
     }
