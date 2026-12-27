@@ -3,7 +3,7 @@
 //! | Service | Android |
 //! |---|---|
 //! | [`AndroidClipboard`] | `ClipboardManager` (Android lets only the focused application read it) |
-//! | [`AndroidFileDialogs`] | the Storage Access Framework: `ACTION_OPEN_DOCUMENT`, `ACTION_CREATE_DOCUMENT`, `ACTION_OPEN_DOCUMENT_TREE`; the answer is a `content://` URI, read and written with [`read_document`] and [`write_document`] |
+//! | [`AndroidFileDialogs`] | the Storage Access Framework: `ACTION_OPEN_DOCUMENT`, `ACTION_CREATE_DOCUMENT`, `ACTION_OPEN_DOCUMENT_TREE`; the answer is a `content://` URI, read and written with [`read_document`] and [`write_document`]; what a crash cut off is finished at the next start, or listed by [`unsettled_documents`] |
 //! | [`AndroidSystem`] | `ACTION_VIEW` for URLs; notifications on a channel, with actions returning as `Event::SurfaceAction`; the share sheet ([`AndroidSystem::share`]) |
 //! | [`AndroidHttp`] | `HttpsURLConnection` with the system trust store and the application's network security config; pins checked in the handshake, on every hop, before a byte is written |
 //! | [`AndroidPrinting`] | a PDF (`PdfDocument`) written to a file, or handed to `PrintManager`'s print UI |
@@ -27,6 +27,7 @@
 //! out, and resolves the waiting future ([`pending`]).
 
 mod answers;
+mod documents;
 mod hosts;
 mod state_store;
 
@@ -57,6 +58,8 @@ mod work;
 #[cfg(target_os = "android")]
 pub use data::{AndroidConditions, BitmapDecoder};
 #[cfg(target_os = "android")]
+pub use documents::UnsettledDocument;
+#[cfg(target_os = "android")]
 pub use http::AndroidHttp;
 #[cfg(target_os = "android")]
 pub use industrial::{AndroidPrinting, AndroidSerial};
@@ -69,9 +72,11 @@ pub use product::{AndroidPush, AndroidStore};
 #[cfg(target_os = "android")]
 pub use secure_storage::AndroidSecureStorage;
 #[cfg(target_os = "android")]
+pub(crate) use system::settle_documents;
+#[cfg(target_os = "android")]
 pub use system::{
     AndroidClipboard, AndroidDocuments, AndroidFileDialogs, AndroidSystem, read_document,
-    write_document,
+    unsettled_documents, write_document,
 };
 #[cfg(all(target_os = "android", feature = "device-tests"))]
 pub(crate) use work::job_id;
@@ -79,6 +84,8 @@ pub(crate) use work::job_id;
 pub(crate) use work::run as run_job;
 #[cfg(target_os = "android")]
 pub use work::{AndroidWork, JobHandler};
+#[cfg(all(target_os = "android", feature = "device-tests"))]
+pub(crate) use {documents::Documents, system::JavaDocuments};
 
 #[cfg(target_os = "android")]
 pub(crate) use plumbing::*;

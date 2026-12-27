@@ -113,6 +113,17 @@ pub trait DocumentService: Send + Sync {
     /// The document's bytes.
     async fn read(&self, location: String) -> Result<Vec<u8>, ServiceError>;
     /// Replaces the document's contents.
+    ///
+    /// When this fails, or the process ends before it answers, the document
+    /// holds its old contents or the new ones, and not a part of either. A
+    /// host that cannot replace a document in one step (Android) keeps both
+    /// until that is so again, and its error says when it is not yet. Of a
+    /// document it may write and not read it can keep the new ones alone.
+    ///
+    /// # Errors
+    ///
+    /// The document could not be written, or on such a host no copy of it
+    /// could be made first, and then it was not touched.
     async fn write(&self, location: String, bytes: Vec<u8>) -> Result<(), ServiceError>;
 }
 

@@ -103,14 +103,22 @@ fn who_says(what: &str) -> Vec<String> {
 // refuses this application's own documents.
 #[test]
 fn only_one_class_opens_what_another_application_sent() {
-    for opening in ["openInputStream(", "openOutputStream(", "coerceToText(", "Intent.EXTRA_STREAM"]
+    for opening in
+        ["openInputStream(", "openAssetFileDescriptor(", "coerceToText(", "Intent.EXTRA_STREAM"]
     {
         assert_eq!(who_says(opening), ["RnDocuments"], "{opening}");
     }
-    for never in
-        ["openFileDescriptor(", "openAssetFileDescriptor(", "openTypedAssetFileDescriptor("]
-    {
+    for never in ["openFileDescriptor(", "openOutputStream(", "openTypedAssetFileDescriptor("] {
         assert_eq!(who_says(never), [""; 0], "{never}");
+    }
+    // The two that copy a document take an address as it is, so nobody gives
+    // them one that was not asked about first.
+    let services = code(include_str!("../java/dev/rustnative/android/RnServices.java"));
+    for copy in ["copyOut(", "copyIn("] {
+        assert_eq!(who_says(copy), ["RnDocuments", "RnServices"], "{copy}");
+        let asked = format!("RnDocuments.{copy}context, RnDocuments.named(context, uri), file)");
+        assert_eq!(services.matches(copy).count(), 1, "{copy}");
+        assert!(services.contains(&asked), "{asked}");
     }
 }
 

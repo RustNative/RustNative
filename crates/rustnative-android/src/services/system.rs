@@ -1,11 +1,14 @@
 //! The clipboard, documents through the Storage Access Framework, URLs,
 //! notifications, and the share sheet.
 
+use std::path::Path;
+
 use rustnative_core::{
     ClipboardService, FileDialogKind, FileDialogRequest, FileDialogService, ServiceError,
     SystemService, UrlPolicy,
 };
 
+use super::documents::{Documents, Provider, Unread, UnsettledDocument};
 use super::{Answer, abandon, checked, java, off_thread, pending};
 use crate::jni_host::{Arg, Class, Ret};
 
@@ -69,12 +72,84 @@ impl FileDialogService for AndroidFileDialogs {
     }
 }
 
+/// The documents of the class that copies them: `RnServices`, which refuses
+/// the application's own, or the device suite's.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct JavaDocuments(pub(crate) Class);
+
+impl JavaDocuments {
+    fn copy(self, method: &str, uri: &str, file: &Path) -> Result<Option<String>, ServiceError> {
+        let file = file.to_string_lossy();
+        java(
+            self.0,
+            method,
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[Arg::Str(uri), Arg::Str(&file)],
+        )
+        .map(Ret::string)
+    }
+}
+
+impl Provider for JavaDocuments {
+    fn copy_out(&self, uri: &str, to: &Path) -> Result<(), Unread> {
+        match self.copy("documentOut", uri, to) {
+            Ok(None) => Ok(()),
+            // `RnDocuments.CLOSED`.
+            Ok(Some(error)) => Err(match error.strip_prefix("closed: ") {
+                Some(error) => Unread::Closed(error.to_owned()),
+                None => Unread::Broken(error),
+            }),
+            Err(error) => Err(Unread::Broken(error.to_string())),
+        }
+    }
+
+    fn copy_in(&self, uri: &str, from: &Path) -> Result<(), ServiceError> {
+        self.copy("documentIn", uri, from)?.map_or(Ok(()), |error| Err(ServiceError::new(error)))
+    }
+}
+
+/// Other applications' documents, and what is kept of a write to one.
+fn documents() -> Result<Documents<JavaDocuments>, ServiceError> {
+    let directory = java(Class::Services, "noBackupDir", "()Ljava/lang/String;", &[])?
+        .string()
+        .ok_or_else(|| ServiceError::new("the application has no files directory yet"))?;
+    let directory = Path::new(&directory).join("rustnative").join("documents");
+    Ok(Documents::new(directory, JavaDocuments(Class::Services)))
+}
+
+/// Settles what the last process was cut off in, on a thread of its own: the
+/// start does not wait for a provider, nor for the disk.
+pub(crate) fn settle_documents() {
+    let started = std::thread::Builder::new().name("rustnative-documents".into()).spawn(|| {
+        if let Ok(documents) = documents() {
+            documents.settle_all();
+        }
+    });
+    if let Err(error) = started {
+        rustnative_core::log::error(&format!("rustnative: no thread for documents: {error}"));
+    }
+}
+
+/// The writes to documents that were cut off or failed, and could be neither
+/// finished nor taken back, oldest first: the grant or the document is gone,
+/// or somebody has changed it since. Offer the person the two versions, and
+/// [`discard`](UnsettledDocument::discard) what they have seen to.
+///
+/// # Errors
+///
+/// The process has no Android context yet.
+pub fn unsettled_documents() -> Result<Vec<UnsettledDocument>, ServiceError> {
+    Ok(documents()?.unsettled())
+}
+
 /// The bytes of a document a file dialog chose (a `content://` URI).
 ///
 /// # Errors
 ///
-/// The document's provider refused to open it.
+/// The document's provider refused to open it, or it holds a part of a write
+/// that was cut off and cannot be finished ([`unsettled_documents`]).
 pub fn read_document(uri: &str) -> Result<Vec<u8>, ServiceError> {
+    documents()?.before_reading(uri)?;
     match java(Class::Services, "readUri", "(Ljava/lang/String;)[B", &[Arg::Str(uri)])? {
         Ret::Bytes(Some(bytes)) => Ok(bytes),
         _ => Err(ServiceError::new(format!("could not read {uri}"))),
@@ -83,16 +158,23 @@ pub fn read_document(uri: &str) -> Result<Vec<u8>, ServiceError> {
 
 /// Replaces the contents of a document a file dialog chose.
 ///
+/// A provider empties the document and then takes the new bytes, so both
+/// versions are first put into the application's private files, which take
+/// that much room for as long. A write that fails puts the old contents
+/// back (where the grant does not let the application read the document,
+/// there are none to put back); what a crash cuts off is finished at the next start, or when the
+/// document is next read or written. What can be neither is kept, up to 16
+/// of them, and listed by [`unsettled_documents`]. A provider that fails
+/// only after it took every byte does not say so to anybody.
+///
 /// # Errors
 ///
-/// The document's provider refused to open or write it.
+/// The document has its old contents: its provider refused it or failed, or
+/// there was no room for the copies, and then it was not touched. Where the
+/// old contents could not be put back, or the grant does not let the
+/// application read them, the error says so.
 pub fn write_document(uri: &str, bytes: &[u8]) -> Result<(), ServiceError> {
-    checked(java(
-        Class::Services,
-        "writeUri",
-        "(Ljava/lang/String;[B)Ljava/lang/String;",
-        &[Arg::Str(uri), Arg::Bytes(bytes)],
-    )?)
+    documents()?.write(uri, bytes)
 }
 
 /// Documents through the Storage Access Framework: the `content://` URIs

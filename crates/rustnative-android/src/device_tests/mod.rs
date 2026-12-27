@@ -15,6 +15,7 @@
 mod accessibility;
 mod budget;
 mod conformance;
+mod documents;
 mod graphics;
 pub(crate) mod harness;
 mod input;
@@ -27,6 +28,7 @@ mod surfaces;
 pub(crate) use harness::activity_ready;
 
 use crate::jni_host::{Arg, JavaRef, call};
+pub(crate) use documents::write_document_in_this_process;
 use harness::Instrumentation;
 
 type Test = fn(&Instrumentation);
@@ -348,6 +350,9 @@ const TESTS: &[(&str, Test)] = &[
     ("conformance::a_refused_close_keeps_the_window_and_the_looper_running", conformance::a_refused_close_keeps_the_window_and_the_looper_running),
     ("conformance::an_activity_let_go_reaches_no_other_application", conformance::an_activity_let_go_reaches_no_other_application),
     ("services::redirects_are_followed_as_far_as_the_request_allows", services::redirects_are_followed_as_far_as_the_request_allows),
+    ("documents::a_write_that_fails_half_way_leaves_the_old_document", documents::a_write_that_fails_half_way_leaves_the_old_document),
+    ("documents::a_write_cut_off_with_its_process_is_finished_at_the_next_start", documents::a_write_cut_off_with_its_process_is_finished_at_the_next_start),
+    ("documents::a_write_cut_off_without_a_grant_is_kept_until_there_is_one", documents::a_write_cut_off_without_a_grant_is_kept_until_there_is_one),
 ];
 
 fn report(instrumentation: &JavaRef, name: &str, status: i32, message: Option<&str>) {

@@ -124,6 +124,11 @@ impl rustnative_core::services::WorkScheduler for AndroidWork {
 /// `RnJobService` runs job `name` (on its own thread): its handler's
 /// answer, or `false` when none is registered.
 pub(crate) fn run(name: &str) -> bool {
+    #[cfg(feature = "device-tests")]
+    if name == "rn.suite.write-document" {
+        crate::device_tests::write_document_in_this_process();
+        return false;
+    }
     let handler = HANDLERS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

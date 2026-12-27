@@ -442,10 +442,11 @@ impl AndroidProject {
             out.push_str("        <activity\n            android:name=\"dev.rustnative.android.RnTestActivity\"\n            android:exported=\"false\"\n");
             let _ = writeln!(out, "            android:configChanges=\"{CONFIG_CHANGES}\"");
             out.push_str("            android:windowSoftInputMode=\"adjustResize\" />\n");
+            // The writer in a process of its own, which a test ends (L3-F37).
             let _ = writeln!(
                 out,
-                "        <provider\n            android:name=\"dev.rustnative.android.RnTestProvider\"\n            android:authorities=\"{}.rn.test\"\n            android:exported=\"false\" />",
-                xml(&self.application_id)
+                "        <provider\n            android:name=\"dev.rustnative.android.RnTestProvider\"\n            android:authorities=\"{id}.rn.test\"\n            android:exported=\"false\" />\n        <provider\n            android:name=\"dev.rustnative.android.RnTestWriter\"\n            android:authorities=\"{id}.rn.writer\"\n            android:process=\":writer\"\n            android:exported=\"false\" />",
+                id = xml(&self.application_id)
             );
         }
         // Where a tap on a notification, a widget, a tile, or a shortcut

@@ -243,7 +243,7 @@ pub use services::{
     AndroidClipboard, AndroidConditions, AndroidDocuments, AndroidFileDialogs, AndroidHttp,
     AndroidLocale, AndroidPermissions, AndroidPrinting, AndroidPush, AndroidSecureStorage,
     AndroidSerial, AndroidStore, AndroidSystem, AndroidWork, BitmapDecoder, JobHandler,
-    read_document, write_document,
+    UnsettledDocument, read_document, unsettled_documents, write_document,
 };
 pub use surface::{SurfaceHandle, native_surface};
 

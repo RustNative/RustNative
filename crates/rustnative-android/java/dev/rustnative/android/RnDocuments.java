@@ -5,7 +5,13 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ProviderInfo;
+import android.content.res.AssetFileDescriptor;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import android.system.Os;
+import android.system.OsConstants;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -138,21 +144,69 @@ final class RnDocuments {
         }
     }
 
-    /** Replaces a document's contents; an error message, or null. */
-    static String write(Context context, String uri, byte[] bytes) {
-        try (OutputStream out =
-                 context.getContentResolver().openOutputStream(named(context, uri), "wt")) {
-            if (out == null) {
-                return "the provider refused to open " + uri;
-            }
-            out.write(bytes);
+    /** What {@link #copyOut} starts with when the document was not opened at all. */
+    static final String CLOSED = "closed: ";
+
+    /**
+     * Copies {@code document}, one that {@link #named} let through, into
+     * {@code file} and flushes it; an error message, or null.
+     */
+    static String copyOut(Context context, Uri document, String file) {
+        InputStream opened;
+        try {
+            opened = context.getContentResolver().openInputStream(document);
+        } catch (Exception refused) {
+            return CLOSED + refused;
+        }
+        if (opened == null) {
+            return CLOSED + "the provider refused to open " + document;
+        }
+        try (InputStream in = opened; FileOutputStream out = new FileOutputStream(file)) {
+            copy(in, out);
+            out.getFD().sync();
             return null;
-        } catch (Exception e) {
-            return e.toString();
+        } catch (Exception failed) {
+            return failed.toString();
         }
     }
 
-    private static Uri named(Context context, String uri) throws IOException {
+    /**
+     * Replaces {@code document}, one that {@link #named} let through, with
+     * {@code file}; an error message, or null.
+     */
+    static String copyIn(Context context, Uri document, String file) {
+        try (InputStream in = new FileInputStream(file);
+             AssetFileDescriptor opened =
+                 context.getContentResolver().openAssetFileDescriptor(document, "wt")) {
+            if (opened == null) {
+                return "the provider refused to open " + document;
+            }
+            ParcelFileDescriptor descriptor = opened.getParcelFileDescriptor();
+            try (OutputStream out = opened.createOutputStream()) {
+                copy(in, out);
+                if (OsConstants.S_ISREG(Os.fstat(descriptor.getFileDescriptor()).st_mode)) {
+                    descriptor.getFileDescriptor().sync();
+                } else if (descriptor.canDetectErrors()) {
+                    // What a provider at the other end of a pipe has said so far.
+                    descriptor.checkError();
+                }
+            }
+            return null;
+        } catch (Exception failed) {
+            return failed.toString();
+        }
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        for (int read = in.read(buffer); read >= 0; read = in.read(buffer)) {
+            out.write(buffer, 0, read);
+        }
+        out.flush();
+    }
+
+    /** The document {@code uri} names, when it is another application's. */
+    static Uri named(Context context, String uri) throws IOException {
         Uri document = foreign(context, Uri.parse(uri));
         if (document == null) {
             throw new IOException(uri + " is not another application's document");

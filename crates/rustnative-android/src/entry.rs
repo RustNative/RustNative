@@ -48,6 +48,7 @@ pub(crate) fn init(context: JavaRef) {
     rustnative_core::log::set_error_log(crate::log::error);
     crate::looper::install();
     CONTEXT.with(|slot| *slot.borrow_mut() = Some(context));
+    crate::services::settle_documents();
 }
 
 /// The application context, once the library is loaded.

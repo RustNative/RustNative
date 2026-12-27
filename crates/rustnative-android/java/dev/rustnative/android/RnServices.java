@@ -128,6 +128,11 @@ final class RnServices {
         return context.getFilesDir().getAbsolutePath();
     }
 
+    /** Private files that no backup and no transfer to another device takes along. */
+    static String noBackupDir() {
+        return context.getNoBackupFilesDir().getAbsolutePath();
+    }
+
     static String cacheDir() {
         return context.getCacheDir().getAbsolutePath();
     }
@@ -479,9 +484,22 @@ final class RnServices {
         return RnDocuments.read(context, uri);
     }
 
-    /** Writes another application's document; an error message, or null. */
-    static String writeUri(String uri, byte[] bytes) {
-        return RnDocuments.write(context, uri, bytes);
+    /** Copies another application's document into {@code file} ({@link RnDocuments#copyOut}). */
+    static String documentOut(String uri, String file) {
+        try {
+            return RnDocuments.copyOut(context, RnDocuments.named(context, uri), file);
+        } catch (java.io.IOException refused) {
+            return RnDocuments.CLOSED + refused.getMessage();
+        }
+    }
+
+    /** Replaces another application's document with {@code file}; an error message, or null. */
+    static String documentIn(String uri, String file) {
+        try {
+            return RnDocuments.copyIn(context, RnDocuments.named(context, uri), file);
+        } catch (java.io.IOException refused) {
+            return refused.getMessage();
+        }
     }
 
     // ---- Permissions. ----

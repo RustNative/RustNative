@@ -5,6 +5,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -28,6 +29,34 @@ final class RnProbe {
         }
         view.getWindowInsetsController().show(android.view.WindowInsets.Type.ime());
         return true;
+    }
+
+    /** {@code RnServices.documentOut} for the suite's own provider, which that refuses. */
+    static String documentOut(String uri, String file) {
+        return RnDocuments.copyOut(RnServices.context(), android.net.Uri.parse(uri), file);
+    }
+
+    /** {@code RnServices.documentIn} for the suite's own provider. */
+    static String documentIn(String uri, String file) {
+        return RnDocuments.copyIn(RnServices.context(), android.net.Uri.parse(uri), file);
+    }
+
+    /** What becomes of the next {@code times} writes to the suite's document ({@link RnTestProvider}). */
+    static void documentFault(String fault, int times, int after) {
+        RnTestProvider.fault(fault, times, after);
+    }
+
+    /** Writes the suite's document in another process, and says whether that one died of it. */
+    static boolean writerDies() {
+        Uri writer = Uri.parse("content://" + RnServices.packageName() + ".rn.writer");
+        // Unstable: a provider that dies would take this process along.
+        try (android.content.ContentProviderClient client = RnServices.context()
+                 .getContentResolver().acquireUnstableContentProviderClient(writer)) {
+            client.call("write", null, null);
+            return false;
+        } catch (android.os.RemoteException died) {
+            return true;
+        }
     }
 
     /**
