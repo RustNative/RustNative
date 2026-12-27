@@ -177,13 +177,15 @@ fn app() -> ServerApp {
 
 /// Serves `app` on a runtime of its own; the address.
 fn serve(app: ServerApp) -> std::net::SocketAddr {
+    serve_service(app.into_service())
+}
+
+fn serve_service(service: rustnative_server::AppService) -> std::net::SocketAddr {
     let runtime =
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let address = listener.local_addr().unwrap();
-    std::thread::spawn(move || {
-        runtime.block_on(app.into_service().serve(listener, std::future::pending()))
-    });
+    std::thread::spawn(move || runtime.block_on(service.serve(listener, std::future::pending())));
     address
 }
 
@@ -670,11 +672,7 @@ async fn album() -> Page {
 #[test]
 fn a_page_with_more_images_than_the_server_keeps_drops_no_other_shell() {
     let address = gallery();
-    let render = || {
-        let html = fetch(address, "/numbered", "x=1");
-        let (_, rest) = html.split_once("render ").unwrap();
-        rest.split_once('.').unwrap().0.to_owned()
-    };
+    let render = || render_of(address, "/numbered");
     let first = render();
     assert_eq!(render(), first, "its shell is kept");
     for _ in 0..3 {
@@ -755,12 +753,7 @@ async fn a_shell_answers_only_the_method_it_was_rendered_for() {
 #[test]
 fn a_prerendered_shell_never_carries_one_visitors_props_to_another() {
     let address = serve(
-        ServerApp::new()
-            // Past the default rate limit's 120 a minute from one address.
-            .security(rustnative_server::Security {
-                rate_limit: None,
-                ..rustnative_server::Security::default()
-            })
+        unlimited()
             .route("/greeting", get(greeting).public())
             .route("/notes/:id", get(note).public()),
     );
@@ -796,4 +789,44 @@ fn a_page_that_read_who_is_visiting_does_not_say_it_may_be_kept() {
     for path in ["/note", "/picture/1"] {
         assert_eq!(kept(path), (true, false), "{path}: marked, personal");
     }
+}
+
+/// Which render of [`Numbered`] `GET path` shows.
+fn render_of(address: std::net::SocketAddr, path: &str) -> String {
+    let html = fetch(address, path, "x=1");
+    let (_, rest) = html.split_once("render ").unwrap();
+    rest.split_once('.').unwrap().0.to_owned()
+}
+
+/// Without the rate limit of 120 requests a minute from one address.
+fn unlimited() -> ServerApp {
+    ServerApp::new().security(rustnative_server::Security {
+        rate_limit: None,
+        ..rustnative_server::Security::default()
+    })
+}
+
+// L9-F38: an address is the visitor's to choose, so the shells are bounded.
+#[test]
+fn no_more_than_256_shells_are_kept() {
+    let address = serve(unlimited().route("/numbered/:id", get(numbered).public()));
+    let first = render_of(address, "/numbered/0");
+    for id in 1..256 {
+        render_of(address, &format!("/numbered/{id}"));
+    }
+    assert_eq!(render_of(address, "/numbered/0"), first, "the 256th leaves the first");
+    let last = render_of(address, "/numbered/256");
+    assert_ne!(render_of(address, "/numbered/0"), first, "one more takes the place of all");
+    assert_eq!(render_of(address, "/numbered/256"), last, "and is kept itself");
+}
+
+// L9-F38: a shell names its build's assets.
+#[test]
+fn a_new_version_renders_its_own_shells() {
+    let service = unlimited().route("/numbered", get(numbered).public()).into_service();
+    let address = serve_service(service.clone());
+    let first = render_of(address, "/numbered");
+    assert_eq!(render_of(address, "/numbered"), first, "its shell is kept");
+    service.set_version("build-2");
+    assert_ne!(render_of(address, "/numbered"), first, "the old build's shell");
 }

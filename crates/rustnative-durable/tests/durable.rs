@@ -171,6 +171,29 @@ fn a_function_batch_reports_its_partial_failures() {
     assert_eq!(*handler.seen.lock().unwrap(), ["m1#1", "e9#3"]);
 }
 
+// L9-F31: a producer that sent one event twice.
+#[test]
+fn an_event_in_two_records_is_handled_once_and_fails_both() {
+    let handler = Arc::new(Orders { seen: Mutex::new(Vec::new()) });
+    let hook = rustnative_durable::events::sqs_batch(handler.clone());
+    let record = |message: &str, event: &str, poison: bool| {
+        let data = json!({ "poison": poison });
+        let envelope = EventEnvelope::new(event, "shop", "order.placed", data);
+        json!({ "messageId": message, "body": serde_json::to_string(&envelope).unwrap() })
+    };
+    let records = [
+        record("m1", "e9", true),
+        record("m2", "e1", false),
+        record("m3", "e9", true),
+        record("m4", "e1", false),
+    ];
+    let reply = hook(json!({ "Records": records }), Duration::from_secs(30));
+    assert_eq!(*handler.seen.lock().unwrap(), ["e9#1", "e1#1"]);
+    // A message left out would be deleted from the queue, its event undone.
+    let failures = json!([{ "itemIdentifier": "m1" }, { "itemIdentifier": "m3" }]);
+    assert_eq!(reply, json!({ "batchItemFailures": failures }));
+}
+
 #[tokio::test]
 async fn a_batch_with_partial_failures_is_settled_per_event() {
     let handler = Arc::new(Orders { seen: Mutex::new(Vec::new()) });

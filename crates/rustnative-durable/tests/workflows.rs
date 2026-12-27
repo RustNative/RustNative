@@ -1105,3 +1105,71 @@ async fn a_journal_that_failed_for_a_moment_undoes_nothing() {
         assert_eq!(released.load(Ordering::SeqCst), 0, "way {way}: undone");
     }
 }
+
+/// [`Priced`], changed between its first two steps: it asks for the version,
+/// the first time while `table` cannot be read.
+struct Repriced {
+    db: Db,
+    table: &'static str,
+    asked: AtomicU32,
+    versions: Arc<Mutex<Vec<Option<u32>>>>,
+}
+
+#[async_trait::async_trait]
+impl Workflow for Repriced {
+    const KIND: &'static str = "priced";
+    type Input = u32;
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, _: u32) -> Result<(), WorkflowError> {
+        let rename = |from: &str, to: &str| {
+            let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+            self.db.writer().unwrap().execute_batch(&sql).unwrap();
+        };
+        context.step("reserve", |_| async { Ok(()) }).await?;
+        let fails = self.asked.fetch_add(1, Ordering::SeqCst) == 0;
+        if fails {
+            rename(self.table, "away");
+        }
+        let version = context.version("fees", 1, 2);
+        if fails {
+            rename("away", self.table);
+        }
+        self.versions.lock().unwrap().push(version.as_ref().ok().copied());
+        version.map(drop)
+    }
+}
+
+// L9-F39: a version that could not be read was taken for one that is not
+// there yet, and the newest was recorded for an execution of the old code.
+#[tokio::test]
+async fn a_version_that_cannot_be_read_is_not_guessed() {
+    for table in ["_workflow_versions", "_workflow_steps"] {
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let db = Db::memory(&format!("workflow-unread{table}"), 2).unwrap();
+        let engine = |db| LocalEngine::new(db).unwrap().with_clock(Arc::clone(&clock));
+        let old = engine(db.clone())
+            .register(Priced::<u32> { released: Arc::default(), handled: ways()[0] });
+        old.start::<Priced<u32>>("p", &7).unwrap();
+        old.run_until_idle().await;
+        clock.fetch_add(3_600_000, Ordering::SeqCst);
+        let versions = Arc::new(Mutex::new(Vec::new()));
+        let new = engine(db.clone()).register(Repriced {
+            db: db.clone(),
+            table,
+            asked: AtomicU32::new(0),
+            versions: Arc::clone(&versions),
+        });
+        new.run_until_idle().await;
+        assert_eq!(new.status("p").unwrap(), Some(Status::Running), "{table}: tried again");
+        let recorded: i64 = db
+            .get()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM _workflow_versions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(recorded, 0, "{table}");
+        clock.fetch_add(3_600_000, Ordering::SeqCst);
+        new.run_until_idle().await;
+        assert_eq!(*versions.lock().unwrap(), [None, Some(1)], "{table}: it ran the old code");
+    }
+}

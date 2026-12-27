@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustnative_sync::{
-    Access, Channel, ConflictPolicy, Filter, HlcClock, InMemory, LocalHub, Presence, Record,
-    SyncError, SyncServer, SyncedCollection,
+    Access, Change, Channel, ConflictPolicy, Filter, Hlc, HlcClock, InMemory, LocalHub, Presence,
+    Pull, PullReply, Push, Record, SyncError, SyncServer, SyncedCollection,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -165,6 +165,51 @@ impl Record for NoteV2 {
             Err(format!("no upgrade from {from}"))
         }
     }
+}
+
+// L9-F34: a pushed record the server cannot bring up to its schema is
+// refused, never stored as it is, and holds up none of the others.
+#[test]
+fn a_write_that_cannot_be_upgraded_is_refused_by_itself() {
+    let mut server =
+        SyncServer::new().collection::<NoteV2>(ConflictPolicy::LastWriterWins, 0, Access::Owner);
+    let mut push = |wall: u64, writes: &[(&str, u32, Value)]| {
+        let changes = writes.iter().map(|(id, version, value)| Change {
+            collection: "notes".into(),
+            id: (*id).into(),
+            value: Some(value.clone()),
+            stamp: Hlc { wall, ..Hlc::default() },
+            version: *version,
+            base: 0,
+            sequence: 0,
+        });
+        let push = Push { changes: changes.collect(), versions: [].into(), epoch: 0 };
+        let reply = server.push("ada", push).unwrap();
+        let pull = Pull {
+            collection: "notes".into(),
+            since: 0,
+            filter: None,
+            version: 2,
+            epoch: server.epoch(),
+        };
+        let PullReply::Changes { changes, .. } = server.pull("ada", &pull).unwrap() else {
+            unreachable!("the reader is at the server's version")
+        };
+        let told = |changes: Vec<Change>| -> Vec<(String, Option<Value>)> {
+            changes.into_iter().map(|change| (change.id, change.value)).collect()
+        };
+        (told(reply.accepted), told(reply.refused), told(changes))
+    };
+    let old = |id: &str| json!({ "id": id, "owner": "ada", "text": "Older than any upgrade" });
+    let new = json!({ "id": "n1", "owner": "ada", "title": "Kept", "pinned": true });
+    let kept = vec![("n1".to_owned(), Some(new.clone()))];
+    let (accepted, refused, stored) = push(1, &[("n0", 0, old("n0")), ("n1", 2, new)]);
+    assert_eq!(accepted, kept, "the write behind it is taken");
+    assert_eq!(refused, [("n0".to_owned(), None)], "there is no such record");
+    assert_eq!(stored, kept);
+    // Of a record the server has, its writer is told what it is.
+    let (accepted, refused, stored) = push(2, &[("n1", 0, old("n1"))]);
+    assert_eq!((accepted, refused, stored), (vec![], kept.clone(), kept));
 }
 
 #[tokio::test]

@@ -31,7 +31,11 @@ type HmacSha256 = Hmac<Sha256>;
 /// Seconds since the Unix epoch; `None` for a clock before it, which
 /// verifies nothing rather than everything (`L9-F21`).
 pub(crate) fn now() -> Option<u64> {
-    SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|since| since.as_secs())
+    seconds(SystemTime::now())
+}
+
+fn seconds(clock: SystemTime) -> Option<u64> {
+    clock.duration_since(UNIX_EPOCH).ok().map(|since| since.as_secs())
 }
 
 impl TokenSigner {
@@ -62,11 +66,15 @@ impl TokenSigner {
     /// with a new token that has others is another person's, and runs again.
     #[must_use]
     pub fn issue(&self, subject: impl Into<String>, lifetime: Duration) -> String {
+        self.issue_at(now(), subject.into(), lifetime)
+    }
+
+    fn issue_at(&self, now: Option<u64>, subject: String, lifetime: Duration) -> String {
         let engine = &base64::engine::general_purpose::URL_SAFE_NO_PAD;
         // A clock before the epoch or a lifetime past the end of time
         // issues a token that is already expired, never one that wraps.
-        let expires = now().map_or(0, |now| now.saturating_add(lifetime.as_secs()));
-        let claims = Claims { subject: subject.into(), expires };
+        let expires = now.map_or(0, |now| now.saturating_add(lifetime.as_secs()));
+        let claims = Claims { subject, expires };
         let payload = engine.encode(serde_json::to_vec(&claims).unwrap_or_default());
         let signature = engine.encode(self.sign(&payload).unwrap_or_default());
         format!("{payload}.{signature}")
@@ -75,6 +83,10 @@ impl TokenSigner {
     /// The claims of a genuine, unexpired token.
     #[must_use]
     pub fn verify(&self, token: &str) -> Option<Claims> {
+        self.verify_at(now(), token)
+    }
+
+    fn verify_at(&self, now: Option<u64>, token: &str) -> Option<Claims> {
         let engine = &base64::engine::general_purpose::URL_SAFE_NO_PAD;
         let (payload, signature) = token.split_once('.')?;
         let expected = self.sign(payload)?;
@@ -83,7 +95,7 @@ impl TokenSigner {
             return None;
         }
         let claims: Claims = serde_json::from_slice(&engine.decode(payload).ok()?).ok()?;
-        (claims.expires > now()?).then_some(claims)
+        (claims.expires > now?).then_some(claims)
     }
 }
 
@@ -99,5 +111,20 @@ mod tests {
         assert_eq!(signer.verify(&token).map(|claims| claims.expires), Some(u64::MAX));
         let expired = signer.issue("ada", Duration::ZERO);
         assert_eq!(signer.verify(&expired), None);
+    }
+
+    // L9-F21: a clock before 1970 read as the year 1970, when every token
+    // ever issued was still good.
+    #[test]
+    fn a_clock_before_1970_is_no_clock() {
+        let hour = Duration::from_secs(3600);
+        assert_eq!(seconds(UNIX_EPOCH + hour), Some(3600));
+        assert_eq!(seconds(UNIX_EPOCH - hour), None);
+        let signer = TokenSigner::new(Secret::new([3; 32]));
+        let token = signer.issue_at(Some(1_000), "ada".into(), hour);
+        assert!(signer.verify_at(Some(1_001), &token).is_some());
+        assert_eq!(signer.verify_at(None, &token), None, "nothing is verified");
+        let token = signer.issue_at(None, "ada".into(), hour);
+        assert_eq!(signer.verify_at(Some(0), &token), None, "what is issued has expired");
     }
 }
