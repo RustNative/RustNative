@@ -1059,8 +1059,12 @@ mod tests {
         // Its name is longer than what the kernel keeps, which ends inside `é`.
         let name = format!("peak-{:09}é-of-a-process", std::process::id() % 1_000_000_000);
         let link = std::env::temp_dir().join(&name);
-        std::os::unix::fs::symlink("/bin/sleep", &link).unwrap();
-        let mut running = Command::new(&link).arg0("sleep").arg("60").spawn().unwrap();
+        // The shell, which ends with the pipe: `sleep` is one program with other
+        // tools on some systems, and looks for its own name in this one.
+        std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
+        let mut waiting = Command::new(&link);
+        waiting.arg0("sh").args(["-c", "read line"]).stdin(std::process::Stdio::piped());
+        let mut running = waiting.spawn().unwrap();
         let peak = peak_resident_linux(&name);
         running.kill().unwrap();
         running.wait().unwrap();
