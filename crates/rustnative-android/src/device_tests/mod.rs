@@ -41,6 +41,7 @@ const TESTS: &[(&str, Test)] = &[
     ("input::a_focus_that_never_rests_leaves_the_looper_its_turns", input::a_focus_that_never_rests_leaves_the_looper_its_turns),
     ("input::a_target_a_render_gives_the_focus_is_typed_into", input::a_target_a_render_gives_the_focus_is_typed_into),
     ("input::a_tap_gives_a_custom_text_target_the_focus", input::a_tap_gives_a_custom_text_target_the_focus),
+    ("input::the_centre_key_shows_the_keyboard_for_a_custom_text_target", input::the_centre_key_shows_the_keyboard_for_a_custom_text_target),
     ("input::a_new_activity_has_no_keyboard_of_the_last", input::a_new_activity_has_no_keyboard_of_the_last),
     (
         "realization::a_field_a_render_hides_hears_that_it_lost_the_focus",
@@ -246,6 +247,7 @@ const TESTS: &[(&str, Test)] = &[
     ),
     ("services::the_clipboard_round_trips", services::the_clipboard_round_trips),
     ("services::a_url_nothing_opens_says_so", services::a_url_nothing_opens_says_so),
+    ("services::a_url_the_policy_allows_reaches_what_opens_it", services::a_url_the_policy_allows_reaches_what_opens_it),
     (
         "services::a_notification_posts_on_its_channel_with_its_actions",
         services::a_notification_posts_on_its_channel_with_its_actions,

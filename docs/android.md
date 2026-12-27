@@ -134,7 +134,9 @@ shortcuts list shows them). Game controllers are `KeyEvent` buttons and
 `MotionEvent` axes delivered as `Event::Gamepad` to nodes that ask for
 them. The soft keyboard is the system's: platform text fields keep their
 own, and a focused canvas or column with the text-input role is a custom
-text target whose `InputConnection` reports composition as on the desktops.
+text target whose `InputConnection` reports composition as on the desktops. A
+tap on it shows the keyboard, or the centre key of a remote while it has the
+focus.
 A press of the pointer, or any key that reaches the activity except a modifier
 by itself, a key that sets the keyboard (Caps Lock, the language key, Kana) and
 the system's keys, commits what is being composed there before

@@ -50,6 +50,29 @@ pub(super) fn a_url_nothing_opens_says_so(_: &Instrumentation) {
     assert!(error.to_string().contains("not opened"), "{error}");
 }
 
+// U45 review R14: only a refusal was tested, so an opener that was never
+// called would have passed.
+pub(super) fn a_url_the_policy_allows_reaches_what_opens_it(instrumentation: &Instrumentation) {
+    let watch = |on| {
+        call(&instrumentation.0, "watchUrls", "(Z)V", &[Arg::Bool(on)]).expect("watched");
+    };
+    let urls =
+        ["https://example.com/a?b=c&d#e", "mailto:someone@example.com", "file:///etc/passwd"];
+    watch(true);
+    let answers = urls.map(|url| {
+        let answer = block_on(AndroidSystem::default().open_url(url.into()));
+        let opened = call(&instrumentation.0, "opened", "()[Ljava/lang/String;", &[]);
+        (answer.is_ok(), opened.expect("what was opened").strings())
+    });
+    watch(false);
+    for (url, (answered, opened)) in urls.into_iter().zip(answers) {
+        let allowed = !url.starts_with("file:");
+        assert_eq!(answered, allowed, "{url}");
+        let expected = if allowed { vec!["android.intent.action.VIEW", url] } else { Vec::new() };
+        assert_eq!(opened, expected, "what {url} opened");
+    }
+}
+
 pub(super) fn a_notification_posts_on_its_channel_with_its_actions(
     instrumentation: &Instrumentation,
 ) {

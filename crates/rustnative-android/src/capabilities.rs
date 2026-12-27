@@ -205,7 +205,7 @@ mod tests {
         (Capability::MediaPlayback, GRAPHICS, "a_media_file_is_ready_to_play_in_a_video_view"),
         (Capability::Clipboard, SERVICES, "the_clipboard_round_trips"),
         (Capability::FileDialogs, SERVICES, "a_dismissed_document_picker_answers_none"),
-        (Capability::UrlLaunch, SERVICES, "a_url_nothing_opens_says_so"),
+        (Capability::UrlLaunch, SERVICES, "a_url_the_policy_allows_reaches_what_opens_it"),
         (
             Capability::Notifications,
             SERVICES,

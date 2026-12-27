@@ -439,8 +439,8 @@ mod platform {
         Ok(())
     }
 
-    /// A tap showed the soft keyboard for a custom text target
-    /// (`RnInput.touched`). It goes when the focus goes elsewhere, which may
+    /// A tap, or the centre key of a remote, showed the soft keyboard for a
+    /// custom text target (`RnInput.show`). It goes when the focus goes elsewhere, which may
     /// have happened already.
     pub(crate) fn keyboard_asked(
         registry: &mut WindowRegistry,

@@ -362,6 +362,31 @@ mod tests {
         }
     }
 
+    // L6-F37: a theme is 26.8 KB as text. In the key it was written out for
+    // each node, and for each frame of an animated colour.
+    #[test]
+    fn two_themes_give_one_key_and_a_changed_theme_empties_the_sheet() {
+        let mut sheet = StyleSheet::default();
+        let plain = StyleOverride::default();
+        let light = Theme::default();
+        let dark = Theme::default().with_button(rustnative_core::ComponentStyle {
+            normal: VisualStyle::default().background(Color::rgb(0, 0, 0)),
+            ..Default::default()
+        });
+        let mut keys_under = |theme: &Theme, kinds: &[NodeKind]| {
+            for kind in kinds {
+                sheet.spec_for(*kind, &plain, theme);
+            }
+            let mut keys: Vec<String> = sheet.cache.keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        let button = keys_under(&light, &[NodeKind::Button]);
+        assert_eq!(button.len(), 1);
+        assert_eq!(keys_under(&light, &[NodeKind::Label]).len(), 2);
+        assert_eq!(keys_under(&dark, &[NodeKind::Button]), button, "the theme is not in the key");
+    }
+
     #[test]
     fn another_theme_is_another_look() {
         let mut sheet = StyleSheet::default();

@@ -616,6 +616,41 @@ public class RnInstrumentation extends Instrumentation {
         });
     }
 
+    private ActivityMonitor opener;
+    private volatile String[] opened = new String[0];
+
+    /** Keeps what opens a URL from starting, and has {@link #opened} say what it was asked, or no longer. */
+    void watchUrls(boolean on) {
+        if (!on) {
+            removeMonitor(opener);
+            return;
+        }
+        opener = new ActivityMonitor() {
+            @Override
+            public ActivityResult onStartActivity(Intent intent) {
+                if (!Intent.ACTION_VIEW.equals(intent.getAction())) {
+                    return null;
+                }
+                opened = new String[] {intent.getAction(), intent.getDataString()};
+                return new ActivityResult(Activity.RESULT_CANCELED, null);
+            }
+        };
+        addMonitor(opener);
+    }
+
+    /** What was last asked to open a URL since it was last asked here: the action, and the URL. */
+    String[] opened() {
+        String[] last = opened;
+        opened = new String[0];
+        return last;
+    }
+
+    /** Presses {@code code}, or lets it go. */
+    void key(int code, boolean down) {
+        sendKeySync(new android.view.KeyEvent(
+            down ? android.view.KeyEvent.ACTION_DOWN : android.view.KeyEvent.ACTION_UP, code));
+    }
+
     private ActivityMonitor chooser;
 
     /** Keeps the share sheet from opening, and counts it ({@link #choosers}). */

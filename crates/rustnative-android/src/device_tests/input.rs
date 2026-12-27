@@ -1026,6 +1026,54 @@ pub(super) fn a_focus_that_never_rests_leaves_the_looper_its_turns(
     });
 }
 
+// Only a tap showed the keyboard: with a remote or a D-pad nothing did, where
+// a native field shows it for the centre key.
+pub(super) fn the_centre_key_shows_the_keyboard_for_a_custom_text_target(
+    instrumentation: &Instrumentation,
+) {
+    const KEYCODE_DPAD_CENTER: i32 = 23;
+    let _keys = instrumentation.touch_mode(false);
+    // An emulator has a hardware keyboard, and shows none then.
+    let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
+    launch_targets(instrumentation);
+    let focus = |key: &'static str| {
+        on_main(move || {
+            with_kept(|harness| {
+                let view = harness.expect(key);
+                java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&view)]);
+                harness.pump();
+                assert_eq!(focused(harness), harness.node(key), "{key} has the focus");
+            });
+        });
+        instrumentation.wait_idle();
+    };
+    let press = |down| {
+        let args = [Arg::Int(KEYCODE_DPAD_CENTER), Arg::Bool(down)];
+        call(&instrumentation.0, "key", "(IZ)V", &args).expect("a key");
+        instrumentation.wait_idle();
+    };
+    for key in ["editor", "canvas"] {
+        no_keyboard(instrumentation);
+        focus(key);
+        on_main(|| with_kept(forget_keyboard));
+        press(true);
+        assert!(!told_of_keyboard(), "{key}: not before it is let go");
+        press(false);
+        assert!(keyboard_is(instrumentation, true), "{key}: the centre key shows the keyboard");
+        assert!(told_of_keyboard(), "{key}: and the backend is told");
+    }
+    no_keyboard(instrumentation);
+    focus("inside");
+    on_main(|| with_kept(forget_keyboard));
+    press(true);
+    focus("editor");
+    press(false);
+    // Long enough for one that was asked for to be there.
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!told_of_keyboard(), "a key that went down on a button asks for none");
+    assert!(keyboard_is(instrumentation, false), "and none comes");
+}
+
 // On a phone without a keyboard a custom text target never had the focus:
 // it could not take it in touch mode, and no tap gave it.
 pub(super) fn a_tap_gives_a_custom_text_target_the_focus(instrumentation: &Instrumentation) {

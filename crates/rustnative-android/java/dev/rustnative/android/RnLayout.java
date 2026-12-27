@@ -1,6 +1,7 @@
 package dev.rustnative.android;
 
 import android.content.Context;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -284,6 +285,16 @@ public class RnLayout extends ViewGroup {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         return RnInput.touched(this, event) || super.onTouchEvent(event);
+    }
+
+    @Override
+    public boolean onKeyDown(int code, KeyEvent event) {
+        return RnInput.centred(this, code, event) || super.onKeyDown(code, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int code, KeyEvent event) {
+        return RnInput.centred(this, code, event) || super.onKeyUp(code, event);
     }
 
     @Override

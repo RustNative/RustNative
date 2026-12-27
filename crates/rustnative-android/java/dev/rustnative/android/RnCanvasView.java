@@ -10,6 +10,7 @@ import android.graphics.RectF;
 import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import java.nio.ByteBuffer;
@@ -247,6 +248,16 @@ final class RnCanvasView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         return RnInput.touched(this, event) || super.onTouchEvent(event);
+    }
+
+    @Override
+    public boolean onKeyDown(int code, KeyEvent event) {
+        return RnInput.centred(this, code, event) || super.onKeyDown(code, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int code, KeyEvent event) {
+        return RnInput.centred(this, code, event) || super.onKeyUp(code, event);
     }
 
     @Override

@@ -5,6 +5,7 @@ import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.os.Build;
 import android.text.InputType;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -208,8 +209,27 @@ final class RnInput extends BaseInputConnection implements ViewTreeObserver.OnPr
     }
 
     /**
-     * Shows the soft keyboard for {@code view}, which the person tapped, and
-     * says so. Android refuses it while it serves the view no input method:
+     * The centre key of a remote or a D-pad, pressed or let go on {@code
+     * view}, which has the focus: for a text target it is what a tap is, as
+     * for a native field. One that went down elsewhere was meant for what
+     * had the focus then. Whether the key was for a text target.
+     */
+    static boolean centred(View view, int code, KeyEvent event) {
+        if (code != KeyEvent.KEYCODE_DPAD_CENTER || RnViews.tagOf(view) == null
+            || !view.isFocusableInTouchMode()) {
+            return false;
+        }
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            event.startTracking();
+        } else if (event.isTracking() && !event.isCanceled()) {
+            show(view);
+        }
+        return true;
+    }
+
+    /**
+     * Shows the soft keyboard for {@code view}, for which the person asked,
+     * and says so. Android refuses it while it serves the view no input method:
      * its window has not got the focus, or the keyboard is only starting.
      * The view still wants it then ({@link #askAgain}).
      */
