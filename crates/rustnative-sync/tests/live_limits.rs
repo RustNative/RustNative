@@ -3,7 +3,9 @@
 //!
 //! The clock is the test's own: it stands while anything runs, and goes on to
 //! the next deadline when all wait. (A session is a thread, for which it does
-//! not wait: a test that needs what one does stops the clock after that.)
+//! not wait: a test that needs what one does stops the clock after that. One
+//! stopped before runs from ping to ping meanwhile, and their answers are more
+//! frames in a second of the server's than a client may send.)
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
 use std::sync::{Arc, Mutex, mpsc};
@@ -126,23 +128,25 @@ async fn a_client_that_does_not_read_gives_its_place_back() {
     drop(client);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_client_that_says_nothing_gives_its_place_back() {
     let server = server(ScreenApp(LONG, None));
     let (mut client, serving) = connect(&server, &Value::Null).await;
     // It has read everything, so no write waits, and then its network is gone.
     next(&mut client, "shortcuts").await;
+    tokio::time::pause();
     let ended = tokio::time::timeout(Duration::from_secs(600), serving).await;
     ended.expect("it holds its place for good").unwrap();
     assert_eq!(server.sessions(), 1, "the session waits for it to come back");
     drop(client);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_client_that_only_reads_keeps_its_place() {
     let server = server(ScreenApp(LONG, None));
     let (mut client, serving) = connect(&server, &Value::Null).await;
     next(&mut client, "shortcuts").await;
+    tokio::time::pause();
     let mut asked = 0;
     while asked < 100 {
         match client.next().await {
@@ -150,6 +154,7 @@ async fn a_client_that_only_reads_keeps_its_place() {
             other => panic!("after {asked} pings: {other:?}"),
         }
     }
+    tokio::time::resume();
     client.send(click(1, 0)).await.unwrap();
     assert_eq!(next(&mut client, "tree").await["acknowledged"], 1);
     assert!(!serving.is_finished());
@@ -183,7 +188,7 @@ async fn a_connection_that_is_replaced_in_its_write_ends_at_once() {
 
 // What a client sends faster than its session deals with it waited for that
 // without end, too.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_client_faster_than_its_session_is_held_up() {
     let (open, gate) = mpsc::channel();
     let server = server(ScreenApp(LONG, Some(Arc::new(Mutex::new(gate)))));
@@ -207,8 +212,11 @@ async fn a_client_faster_than_its_session_is_held_up() {
             }
         }
     });
+    // Whatever the session is at: no ping is due in these ten seconds.
+    tokio::time::pause();
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert!(!sending.is_finished(), "all of it waits in the server");
+    tokio::time::resume();
     // The session goes on, and takes everything after all.
     drop(open);
     let _sink = sending.await.unwrap();
