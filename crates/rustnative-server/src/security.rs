@@ -212,8 +212,29 @@ impl crate::request::FromRequest for CsrfToken {
     }
 }
 
-/// The cookie that carries the request-forgery token.
+/// The cookie that carries the request-forgery token. In a page the runtime
+/// reads it (`csrfToken` in `rn.js`), by the same rule as [`cookie_name`].
 pub(crate) const CSRF_COOKIE: &str = "__Host-csrf";
+
+/// The session's cookie (public as `auth::session::COOKIE`).
+pub(crate) const SESSION_COOKIE: &str = "__Host-session";
+
+/// What the cookie `name` is called in this run. A browser takes a `__Host-`
+/// cookie from this host alone, over `https`; Safari takes none over
+/// `http://localhost`, though it keeps other `Secure` cookies there. So under
+/// `rustnative dev`, and never in a release build, the framework's own two
+/// begin with `dev-` instead. Nothing of the request decides it: whoever sent
+/// that could choose the name a sibling domain can set.
+pub(crate) fn cookie_name(name: &str) -> &str {
+    if !rustnative_core::dev::is_dev() {
+        return name;
+    }
+    match name {
+        CSRF_COOKIE => "dev-csrf",
+        SESSION_COOKIE => "dev-session",
+        _ => name,
+    }
+}
 
 /// Whether a method changes something (and so needs the token).
 pub(crate) fn is_unsafe(method: &Method) -> bool {
@@ -289,6 +310,7 @@ impl Cookie {
     /// seal is).
     pub fn new(name: impl Into<String>, value: impl Into<String>) -> Result<Self, ServerError> {
         let (name, value) = (name.into(), value.into());
+        let name = cookie_name(&name).to_owned();
         // RFC 6265 `cookie-name` is an RFC 2616 token: printable ASCII
         // but separators.
         let token = !name.is_empty()

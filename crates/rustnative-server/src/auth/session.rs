@@ -64,8 +64,12 @@ use crate::request::{FromRequest, RequestContext};
 use crate::response::{Response, ServerError};
 use crate::security::Cookie;
 
-/// The session cookie's name.
-pub const COOKIE: &str = "__Host-session";
+/// The session cookie's name. Under `rustnative dev` the browser has it as
+/// `dev-session` (Safari keeps no `__Host-` cookie over `http://localhost`), and
+/// [`RequestContext::cookie`] and [`Cookie`] take this name for it there too.
+/// Only code that reads the `Cookie` or `Set-Cookie` header itself sees the
+/// difference.
+pub const COOKIE: &str = crate::security::SESSION_COOKIE;
 
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Data {

@@ -68,7 +68,7 @@ A call is `POST {base}/_fn/{path}` with the input as its JSON body, and:
 |---|---|
 | `content-type` | `application/json` |
 | `accept` | `application/json` |
-| `x-csrf-token` | The `__Host-csrf` cookie's value (request-forgery protection). |
+| `x-csrf-token` | The value of the `__Host-csrf` cookie, or of `dev-csrf` when the page data says `dev` (request-forgery protection). |
 | `x-rn-fn-version` | The page's build version, when the application sets one. |
 
 The answer is `200` with the output as JSON, or an error status with

@@ -2643,7 +2643,7 @@ export class Island extends Host {
 
 function csrfToken() {
   if (config.csrf) return config.csrf;
-  const match = /(?:^|;\s*)__Host-csrf=([^;]+)/.exec(typeof document === "undefined" ? "" : document.cookie);
+  const match = (config.dev ? /(?:^|;\s*)dev-csrf=([^;]+)/ : /(?:^|;\s*)__Host-csrf=([^;]+)/).exec(typeof document === "undefined" ? "" : document.cookie);
   return match ? match[1] : null;
 }
 

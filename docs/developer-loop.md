@@ -114,6 +114,17 @@ component panic shows the panic message and where it happened. When the code
 was lowered from markup, the position is in the `.rsx` file, found through
 the source map the build writes (`rustnative_core::dev`).
 
+### Cookies
+
+Under `rustnative dev` a server's session and forgery cookies are named
+`dev-session` and `dev-csrf`, with `dev-` in place of the `__Host-` they have
+everywhere else:
+Safari keeps no `__Host-` cookie over `http://localhost`. Outside a
+development run (`rustnative run web`, say) Safari over plain `http` has no
+session: use `https` there. Applications in development on `localhost` share
+their cookies, whatever their ports: signing in to one signs you out of
+another.
+
 ### Tests on save
 
 `rustnative test --watch` runs the tests again on every save under `src/` or

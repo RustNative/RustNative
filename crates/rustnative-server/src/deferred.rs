@@ -583,14 +583,13 @@ pub(crate) fn owner(request: &RequestContext, fallback: &Secret<[u8; 32]>) -> St
             .get::<serde_json::Value>(crate::auth::PRINCIPAL_KEY)
             .map_or_else(|| "signed out".to_owned(), |principal| format!("principal:{principal}"))
     } else {
+        let csrf = format!("{}=", crate::security::cookie_name(crate::security::CSRF_COOKIE));
         let mut cookies: Vec<&str> = request
             .header("cookie")
             .unwrap_or_default()
             .split(';')
             .map(str::trim)
-            .filter(|pair| {
-                !pair.is_empty() && !pair.starts_with(&format!("{}=", crate::security::CSRF_COOKIE))
-            })
+            .filter(|pair| !pair.is_empty() && !pair.starts_with(&csrf))
             .collect();
         cookies.sort_unstable();
         format!("cookies:{}", cookies.join("; "))

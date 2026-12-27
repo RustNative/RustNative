@@ -224,6 +224,11 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   `println!("cargo:rerun-if-changed=migrations");`. A column that an outer
   join or an aggregate can leave `NULL` is now an `Option`. A column named
   as a keyword is a raw identifier (`row.r#type`).
+- Under `rustnative dev` the session and forgery cookies are named `dev-session`
+  and `dev-csrf`, not `__Host-session` and `__Host-csrf`. `auth::session::COOKIE`
+  still names the session's for `RequestContext::cookie` and `Cookie`; code or
+  a test that reads the `Cookie` or `Set-Cookie` header itself, and runs under
+  `rustnative dev`, looks for the other name there.
 - `param` and `Query::new` take and return a `Result` for each parameter: a
   value SQLite cannot hold is an error, not `NULL`.
 - `Db::get` returns a `Result`: add `?`. A handler that returns the error

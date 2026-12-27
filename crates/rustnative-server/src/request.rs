@@ -298,6 +298,7 @@ fn pairs_to<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> Result<T, Serv
 
 /// Cookie `name`'s value in `headers`' `Cookie` lines.
 pub(crate) fn cookie_in<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let name = crate::security::cookie_name(name);
     headers.get_all(http::header::COOKIE).iter().find_map(|value| {
         value.to_str().ok()?.split(';').find_map(|pair| {
             let (key, value) = pair.trim().split_once('=')?;

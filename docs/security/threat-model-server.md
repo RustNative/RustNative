@@ -5,7 +5,7 @@
 | Entry point | Threat | Mitigation |
 |---|---|---|
 | Every request | Forgery, injection, clickjacking, sniffing | The secure defaults and their tests: `docs/server/security-checklist.md` |
-| Authentication | Credential stuffing, session theft, token forgery | Rate limiting; Argon2id; sealed `__Host-` session cookies; HMAC tokens; passkeys (counter check) |
+| Authentication | Credential stuffing, session theft, token forgery | Rate limiting; Argon2id; sealed `__Host-` session cookies (`dev-` in place of the prefix under `rustnative dev` only, a debug build; Safari over plain `http` outside a development run has no session: use `https` there); HMAC tokens; passkeys (counter check) |
 | Authorization | Reaching another person's data | Access in each route's type; row policies for reads (`C39`); the admin surface behind a policy |
 | Database | SQL injection, schema drift | Bound parameters only; `query!` checked at compile time; migrations with a dry run |
 | Background work | Duplicate effects, poison messages | Idempotency keys, exactly-once transactional steps, dead letters (Milestones 49, 56) |
