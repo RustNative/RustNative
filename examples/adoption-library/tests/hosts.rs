@@ -1,6 +1,6 @@
 //! The library rung, end to end (`PLAN.md` Milestone 40): the shared
 //! library this crate builds is driven by a C program compiled against the
-//! generated header (MSVC on Windows, the system C compiler on Linux), and
+//! generated header (MSVC on Windows, the system C compiler on Linux and macOS), and
 //! on Windows by a C# program compiled with the .NET Framework compiler
 //! against the generated bindings. Each host exits 0 only when every
 //! expectation in it holds.
@@ -11,12 +11,12 @@
     reason = "test helpers: a failure is the test failing"
 )]
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use std::path::{Path, PathBuf};
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use std::process::Command;
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -29,7 +29,7 @@ fn workspace() -> PathBuf {
 /// returns the directory holding it and its import library: the one named by
 /// `ADOPTION_LIBRARY_DIR`, if it is built already, for a target or with flags
 /// that a build from here would not have.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn build_library() -> PathBuf {
     if let Some(directory) = std::env::var_os("ADOPTION_LIBRARY_DIR") {
         return directory.into();
@@ -43,12 +43,13 @@ fn build_library() -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map_or_else(|| workspace().join("target"), PathBuf::from);
     let directory = target.join("debug");
-    let library = if cfg!(windows) { "counter.dll" } else { "libcounter.so" };
+    let library =
+        format!("{}counter{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
     assert!(directory.join(library).is_file(), "the library is at {}", directory.display());
     directory
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn scratch(name: &str) -> PathBuf {
     let directory = workspace().join("target").join("adoption-library").join(name);
     #[expect(
@@ -60,7 +61,7 @@ fn scratch(name: &str) -> PathBuf {
     directory
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn generate(directory: &Path) {
     let source =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("counter.ril")).unwrap();
@@ -70,7 +71,7 @@ fn generate(directory: &Path) {
         .unwrap();
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn run(program: &Path) {
     let output = Command::new(program).output().expect("the host runs");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -106,9 +107,9 @@ fn a_c_program_drives_the_model_through_the_generated_header() {
     run(&directory.join("host.exe"));
 }
 
-/// The same host on Linux, compiled warning-free by the system's C
+/// The same host on Linux and macOS, compiled warning-free by the system's C
 /// compiler and linked against the shared library.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_c_program_drives_the_model_through_the_generated_header() {
     let library = build_library();
@@ -164,12 +165,12 @@ fn a_c_program_misusing_the_abi_gets_status_codes() {
     run(&directory.join("misuse.exe"));
 }
 
-/// The same misuse host on Linux, under the address and undefined-behaviour
-/// sanitizers: every misuse is a status code and no sanitizer reports
+/// The same misuse host on Linux and macOS, under the address and
+/// undefined-behaviour sanitizers: every misuse is a status code and no sanitizer reports
 /// anything. The library itself is instrumented only in `nightly.yml`'s
 /// `asan` job, for that takes a nightly compiler: here a freed block is
 /// noticed when the library frees it again, not when it reads it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_c_program_misusing_the_abi_gets_status_codes() {
     let library = build_library();

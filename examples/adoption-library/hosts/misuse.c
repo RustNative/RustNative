@@ -4,7 +4,7 @@
    instance, an event handler that reads the instance that raised it, and
    one that removes a later handler or frees the instance before the later
    handler's turn.
-   Every misuse must be a status code, never a crash; on Linux it runs
+   Every misuse must be a status code, never a crash; on Linux and macOS it runs
    under AddressSanitizer and UndefinedBehaviorSanitizer. Exits 0 when
    every expectation holds. */
 #include <stdio.h>

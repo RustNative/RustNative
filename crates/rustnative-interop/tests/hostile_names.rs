@@ -232,7 +232,7 @@ fn the_header_compiles_after_the_c_library_headers_with_msvc() {
     support::compile_header_with_msvc(&support::scratch("hostile-msvc", "hostile_names", PRELUDE));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn the_header_compiles_after_the_c_library_headers_with_cc() {
     support::compile_header_with_cc(&support::scratch("hostile-cc", "hostile_names", PRELUDE));
@@ -556,7 +556,7 @@ fn compile_every_binding(name: &str, source: &str, idl: &rustnative_interop::Idl
         support::compile_header_with_msvc(&directory);
         support::compile_csharp(&directory, "lib");
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     support::compile_header_with_cc(&directory);
 }
 

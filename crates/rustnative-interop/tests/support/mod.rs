@@ -47,7 +47,7 @@ pub fn check_snapshots(stem: &str) {
 /// and `unit.c`: `prelude` (headers whose macros the generated names must
 /// survive), then the generated header, then a `main` returning
 /// `RN_<LIBRARY>_OK`.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn scratch(name: &str, stem: &str, prelude: &str) -> PathBuf {
     // Cargo's own scratch folder for integration tests (`target/tmp`).
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("interop-bindings").join(name);
@@ -112,7 +112,7 @@ pub fn compile_header_with_msvc(directory: &Path) {
 
 /// L5d.2: the header compiles warning-free with the system C compiler, as
 /// C11 and C++, pedantic.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn compile_header_with_cc(directory: &Path) {
     for (compiler, language) in [("cc", "-std=c11"), ("c++", "-std=c++17")] {
         let output = std::process::Command::new(compiler)

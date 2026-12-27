@@ -394,7 +394,7 @@ fn the_generated_header_compiles_strictly_with_msvc() {
 
 /// L5d.2: the header compiles warning-free with the system C compiler, as
 /// C11 and C++, pedantic.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn the_generated_header_compiles_strictly_with_cc() {
     support::compile_header_with_cc(&support::scratch("sink-cc", "kitchen_sink", ""));
