@@ -4108,7 +4108,8 @@ export class LiveIsland extends Host {
       const island = new Island(this.index, module, this.snapshot, this.root, this.flow);
       island.masked = this.masked;
       if (!place(island, page)) return;
-      island.attach();
+      // A client-only page has no markup before the first frame.
+      island.attach(this.spec.fresh && !this.tree);
       // With no session yet no server has what was done, and none will.
       // Text is typed text to it, as core has a commit of no composition.
       if (this.session === null) for (const event of undone) {

@@ -1936,3 +1936,29 @@ fn the_client_keeps_the_conformance_suites_http_promises() {
     let services = Services::default().with_http(Arc::new(Bridge(page)));
     assert_eq!(http(&Bridged { services, origin: site.server.origin() }), Outcome::Passed);
 }
+
+// L7-F17: a client-only page's subtree has no markup before its first frame,
+// so there is nothing to compare the client module's with.
+#[test]
+fn a_client_only_page_hands_over_before_the_first_frame_without_a_mismatch() {
+    let name = "a_client_only_page_hands_over_before_the_first_frame_without_a_mismatch";
+    let Some(site) = Site::start(name) else { return };
+    let told = "<script>globalThis.told = []; document.addEventListener('rn:mismatch', (event) => told.push(event.detail)); \
+                document.addEventListener('rn:handoff', () => told.push('handoff'));</script>";
+    let fake = format!("{told}<script>{FAKE_SESSION}</script>");
+    let island = json!({ "i": 0, "kind": "live", "url": "/live", "s": { "count": 3 }, "m": "/log.js", "fresh": true });
+    site.page("/", &fake, std::slice::from_ref(&island));
+    let page = site.open("/");
+    page.wait_until("document.getElementById('i0-count')?.textContent === '3'", WAIT).unwrap();
+    page.eval("document.getElementById('i0-add').click()").unwrap();
+    page.wait_until("document.getElementById('i0-count').textContent === '4'", WAIT).unwrap();
+    assert_eq!(page.eval("told").unwrap(), json!(["handoff"]), "{:?}", page.console());
+
+    // Markup that is there is compared, whatever the page was.
+    let mut served = island;
+    served["fresh"] = json!(false);
+    site.page("/served", &fake, &[served]);
+    let page = site.open("/served");
+    page.wait_until("document.getElementById('i0-count')?.textContent === '3'", WAIT).unwrap();
+    assert_eq!(page.eval("told.length").unwrap(), 2, "{:?}", page.console());
+}
