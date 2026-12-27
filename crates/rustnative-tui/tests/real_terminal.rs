@@ -502,10 +502,17 @@ fn shell() {
     println!("SHELL {}.", terminal_state());
 }
 
+/// The variable that has the child keep crash reports, in the folder it
+/// names.
+const CRASHES: &str = "RUSTNATIVE_TEST_CRASHES";
+
 /// The child: runs its scenario, then reports how it left the terminal.
 #[test]
 fn child() {
     let Some(scenario) = pty::scenario() else { return };
+    if let Some(folder) = std::env::var_os(CRASHES) {
+        rustnative_core::crash::install_in(folder.into(), "1.0.0").expect("keep crash reports");
+    }
     match scenario.as_str() {
         #[cfg(any(target_os = "linux", windows))]
         "cycles" => return cycles(),
@@ -803,6 +810,69 @@ fn a_panic_outside_every_boundary_restores_the_terminal() {
     assert_restored(&terminal);
     #[cfg(unix)]
     assert_cooked(&terminal);
+}
+
+/// Runs `scenario` with crash capture on: `drive` is the person at the
+/// terminal until the run ends. The reports it left.
+#[cfg(unix)]
+fn reports_of(
+    scenario: &str,
+    drive: impl FnOnce(&mut pty::Pty),
+) -> Vec<rustnative_core::crash::CrashReport> {
+    static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let folder =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("terminal-crashes-{run}"));
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).expect("the last run's reports");
+    }
+    let set = [(CRASHES, folder.to_str().expect("UTF-8"))];
+    let mut terminal = pty::Pty::spawn_with(scenario, 60, 16, &set);
+    drive(&mut terminal);
+    assert!(terminal.wait_exit(WAIT).is_some(), "it ended:\n{}", terminal.screen.text());
+    assert_restored(&terminal);
+    rustnative_core::crash::reports(&folder)
+}
+
+// Plan 6.1 step 3: panics the policy contains, one after the other in the
+// terminal's own callback, are one diagnostic, and the run goes on.
+#[cfg(unix)]
+#[test]
+fn contained_panics_in_a_callback_leave_one_bounded_report() {
+    let reports = reports_of("contained", |terminal| {
+        assert!(terminal.wait_for("hello pty", WAIT), "{}", terminal.screen.text());
+        terminal.send(b"\t"); // focus Boom
+        for typed in ["text [x]", "text [xx]", "text [xxx]"] {
+            terminal.send(b"\rx"); // press it, and the run goes on
+            assert!(terminal.wait_for(typed, WAIT), "{typed}: {}", terminal.screen.text());
+        }
+        terminal.send(&[0x03]);
+        assert!(terminal.wait_for("RESULT ok", WAIT), "{}", terminal.screen.text());
+    });
+    assert_eq!(reports.len(), 1, "three panics within the interval, one report: {reports:#?}");
+    assert!(reports[0].contained && reports[0].dump.is_none(), "{:#?}", reports[0]);
+    let expected = "panicked in the terminal loop: a component panicked on purpose";
+    assert!(reports[0].message.contains(expected), "{:#?}", reports[0]);
+}
+
+// Plan 6.1 step 3: a panic that ends the run is one crash report, whether
+// an event, a render, or nothing the session guards raised it.
+#[cfg(unix)]
+#[test]
+fn a_panic_that_ends_the_run_leaves_one_crash_report() {
+    for (scenario, shown, typed, message) in [
+        ("probe", "hello pty", &b"\t\r"[..], "the terminal loop: a component panicked on purpose"),
+        ("probe", "hello pty", b"P", "the terminal loop: a render panicked on purpose"),
+        ("raw-panic", "held", b"", "raw panic with the terminal held"),
+    ] {
+        let reports = reports_of(scenario, |terminal| {
+            assert!(terminal.wait_for(shown, WAIT), "{}", terminal.screen.text());
+            terminal.send(typed);
+        });
+        assert_eq!(reports.len(), 1, "{message}: {reports:#?}");
+        assert!(!reports[0].contained, "{:#?}", reports[0]);
+        assert!(reports[0].message.contains(message), "{:#?}", reports[0]);
+    }
 }
 
 #[test]

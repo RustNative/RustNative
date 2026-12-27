@@ -1,4 +1,6 @@
 # Fixed findings
+- Found in Task 6.1 step 3 (tui-hosts) — Deliver nothing more to an application whose panic ended the run: a key is several events, and the one after the panic panicked again and left a second crash report (same commit) — `a_panic_that_ends_the_run_leaves_one_crash_report`
+- Task 6.1 step 3, the terminal (tui-hosts) — Show that a panic in a callback leaves one bounded crash report on a real terminal — `contained_panics_in_a_callback_leave_one_bounded_report`, `a_panic_that_ends_the_run_leaves_one_crash_report`
 - L6-F1, the terminal's P1 (tui-hosts) — Take the terminal again when a run goes on after it was given back — `a_turn_never_ends_on_a_terminal_that_was_given_back`, `a_terminal_given_back_under_a_run_that_goes_on_is_taken_again`
 - Found in Task 3.6 step 2 (tui-hosts) — read `C.UTF-8` as no locale, and `sr_RS@latin` as `sr-Latn-RS`, by one rule in the core that Linux and the terminal share: the terminal had rules of its own (same commit) — `a_name_that_asks_for_no_language_is_no_locale`, `posix_names_become_bcp47_tags`
 - Task 3.6 step 2, the terminal (tui-hosts) — Show that each environment key the terminal feeds reaches a component in a real session, and give a component on Windows the person's locale — `every_key_the_terminal_feeds_reaches_a_component`

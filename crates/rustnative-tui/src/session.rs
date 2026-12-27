@@ -689,9 +689,6 @@ impl<T: Terminal> Session<T> {
     /// itself: a key that panics does not lose the ones after it.
     fn inputs(&mut self, events: Vec<InputEvent>) {
         for event in events {
-            if self.failure.is_some() {
-                return;
-            }
             self.contained(|session| session.input(event));
         }
     }
@@ -838,6 +835,11 @@ impl<T: Terminal> Session<T> {
     /// one, this one's answer is the one that counts: a panic it will not
     /// contain is not taken for a contained one (`panic::guarded`).
     fn contained_in<R>(&mut self, window: WindowId, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        // What has failed runs none of the application any more: one key is
+        // several events, and the one after a panic would panic again.
+        if self.failure.is_some() {
+            return None;
+        }
         let contains = self.contains_panics_in(window);
         match rustnative_core::panic::guarded("the terminal loop", contains, || f(&mut *self)) {
             Ok(value) => Some(value),
