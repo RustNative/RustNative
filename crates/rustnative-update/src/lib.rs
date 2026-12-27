@@ -59,6 +59,8 @@ use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, Verifying
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
+pub mod package;
+
 /// A Semantic Versioning 2.0.0 version (`1.2.3`, `1.3.0-beta.1`,
 /// `1.3.0+build.7`), parsed strictly: three numbers without leading zeros
 /// that fit in 64 bits, then optional dot-separated pre-release and build

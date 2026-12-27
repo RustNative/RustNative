@@ -84,9 +84,14 @@ proptest! {
             .iter()
             .map(|file| zip::Entry { name: file.path.clone(), data: file.data.clone() })
             .collect();
-        let (names, data) = read(&reader, &zip::archive(entries).unwrap(), "zip");
+        let package = zip::archive(entries).unwrap();
+        let (names, data) = read(&reader, &package, "zip");
         prop_assert_eq!(&names, &paths);
         prop_assert_eq!(data, contents(&files, &paths));
+        // An installed application unpacks it with the updater's own reader.
+        let unpacked = rustnative_update::package::stored_entries(&package).unwrap();
+        let given: Vec<_> = files.iter().map(|file| (file.path.clone(), file.data.clone())).collect();
+        prop_assert_eq!(unpacked, given);
 
         // A tar holds the folders too.
         let archive = tar(&files, 0).unwrap();

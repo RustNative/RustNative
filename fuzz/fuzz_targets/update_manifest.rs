@@ -1,6 +1,7 @@
-//! The update check: a published envelope as read from the network, and a
+//! The update check: a published envelope as read from the network, a
 //! manifest text signed with the trusted key (so the fuzzer reaches the
-//! manifest's own checks past the signature).
+//! manifest's own checks past the signature), and the reader of the package
+//! itself.
 #![no_main]
 use std::sync::OnceLock;
 use std::time::{Duration, UNIX_EPOCH};
@@ -28,5 +29,9 @@ fuzz_target!(|data: &[u8]| {
         let hex: String = signature.iter().map(|byte| format!("{byte:02x}")).collect();
         let envelope = serde_json::json!({ "manifest": manifest, "signature": hex });
         let _ = installation().check_at(envelope.to_string().as_bytes(), now);
+    }
+    if let Ok(files) = rustnative_update::package::stored_entries(data) {
+        let read: usize = files.iter().map(|(name, bytes)| 30 + name.len() + bytes.len()).sum();
+        assert!(read <= data.len(), "more than the package holds");
     }
 });
