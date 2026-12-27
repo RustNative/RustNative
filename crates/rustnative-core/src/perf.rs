@@ -142,6 +142,17 @@ pub fn mark(phase: StartupPhase) -> bool {
     first
 }
 
+/// Whether a backend ends the run once it has marked
+/// [`StartupPhase::Interactive`]: the scripted startup that
+/// `rustnative build --pgo` profiles and `rustnative bench --build-times`
+/// times, with `RUSTNATIVE_EXIT_AT=interactive`. Never in a release build,
+/// whatever its environment says, unless it was compiled for that with
+/// `--cfg rustnative_scripted_startup`.
+#[must_use]
+pub fn ends_when_interactive() -> bool {
+    crate::env::EXIT_AT.get().is_some_and(|value| value == "interactive")
+}
+
 /// Whether `phase` has been reached.
 #[must_use]
 pub fn reached(phase: StartupPhase) -> bool {

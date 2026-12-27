@@ -1,7 +1,9 @@
 //! `rustnative build <platform> --release --pgo`: a profile-guided release
 //! build from a scripted startup (`PLAN.md` Milestone 42, `C62-2`).
 //!
-//! 1. Build instrumented (`-Cprofile-generate`) into `target/pgo`.
+//! 1. Build instrumented (`-Cprofile-generate`) into `target/pgo`, with
+//!    `--cfg rustnative_scripted_startup`: any other release build ignores
+//!    the variable of the next step.
 //! 2. Run it once with `RUSTNATIVE_EXIT_AT=interactive`: the backend quits
 //!    the moment the application becomes interactive, so the profile is
 //!    exactly the startup path.
@@ -109,6 +111,22 @@ fn effective_rustflags(mut cargo: Command, scratch: &Path) -> Result<Vec<String>
     Ok(flags.split('\u{1f}').filter(|flag| !flag.is_empty()).map(str::to_owned).collect())
 }
 
+/// The cfg that lets a release build end by itself (`rustnative-core`'s
+/// `env.rs`).
+const SCRIPTED_STARTUP: &str = "rustnative_scripted_startup";
+
+/// The rustflags of the build that is run to be profiled, which alone can
+/// be told to end once it is interactive.
+fn instrumented_flags(flags: &[String], profiles: &Path) -> OsString {
+    let scripted = [flags, &["--cfg".to_owned(), SCRIPTED_STARTUP.to_owned()]].concat();
+    encoded(&scripted, "-Cprofile-generate=", profiles)
+}
+
+/// The rustflags of the build that ships.
+fn shipped_flags(flags: &[String], merged: &Path) -> OsString {
+    encoded(flags, "-Cprofile-use=", merged)
+}
+
 /// `flags` and then `option` with `path`, as `CARGO_ENCODED_RUSTFLAGS`
 /// takes them: separated by a character no path has, so one with spaces
 /// stays one flag.
@@ -182,11 +200,7 @@ pub fn build(project: &Project) -> Result<()> {
     let flags = effective_rustflags(probe, &pgo)?;
 
     println!("pgo: instrumented build");
-    cargo_build(
-        &project.root,
-        &pgo.join("instrumented"),
-        &encoded(&flags, "-Cprofile-generate=", &profiles),
-    )?;
+    cargo_build(&project.root, &pgo.join("instrumented"), &instrumented_flags(&flags, &profiles))?;
     let name = format!("{}{}", project.config.app.name, std::env::consts::EXE_SUFFIX);
     println!("pgo: scripted startup");
     scripted_startup(Command::new(pgo.join("instrumented").join("release").join(&name)))?;
@@ -199,7 +213,7 @@ pub fn build(project: &Project) -> Result<()> {
     )?;
 
     println!("pgo: optimized build");
-    cargo_build(&project.root, &target, &encoded(&flags, "-Cprofile-use=", &merged))?;
+    cargo_build(&project.root, &target, &shipped_flags(&flags, &merged))?;
     println!("pgo: built {}", target.join("release").join(name).display());
     Ok(())
 }
@@ -229,6 +243,29 @@ mod tests {
             encoded.split('\u{1f}').collect::<Vec<_>>(),
             ["-Ctarget-cpu=native", "--cfg", "fast", "-Cprofile-use=/my projects/app/merged"]
         );
+    }
+
+    // L6-F23: the build that is profiled ends by itself, and the one that
+    // ships cannot be made to. A name the core does not know would leave the
+    // profiled one running until it is given up.
+    #[test]
+    fn only_the_build_that_is_profiled_can_be_told_to_end() {
+        let flags = ["-Ctarget-cpu=native".to_owned()];
+        let split = |encoded: OsString| {
+            let encoded = encoded.into_string().unwrap();
+            encoded.split('\u{1f}').map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            split(instrumented_flags(&flags, Path::new("/profiles"))),
+            ["-Ctarget-cpu=native", "--cfg", SCRIPTED_STARTUP, "-Cprofile-generate=/profiles"]
+        );
+        assert_eq!(
+            split(shipped_flags(&flags, Path::new("/merged"))),
+            ["-Ctarget-cpu=native", "-Cprofile-use=/merged"]
+        );
+        let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rustnative-core/src/env.rs");
+        let core = std::fs::read_to_string(core).unwrap();
+        assert!(core.contains(&format!("cfg!({SCRIPTED_STARTUP})")), "the core reads this cfg");
     }
 
     // L10-F22: whatever Cargo would use, from a configuration file or from

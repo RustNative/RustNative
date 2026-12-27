@@ -204,7 +204,8 @@ answer assistive technology with the characters.
 
 ## Customizing a widget
 
-Per-property mappers (`register_mapper`) extend or replace how the backend
+Per-property mappers (`register_mapper`, given the application's
+`ui_thread()`) extend or replace how the backend
 applies a node's text, style, accessibility, or visibility to its GTK widget
 — for every node of a kind, or one node by key — with the widget in hand.
 The inspector lists every active mapper.

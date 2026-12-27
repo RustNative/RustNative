@@ -793,7 +793,10 @@ fn mappers_extend_and_replace_what_the_backend_applies() {
     use crate::{MappedProperty, MapperMode, MapperTarget, register_mapper};
     use rustnative_core::NodeKind;
     on_gtk(|| {
+        let mut application =
+            Application::new(Counter::new(()), Window::new("Mappers", Size::new(320, 240)));
         register_mapper(
+            application.ui_thread(),
             MapperTarget::Kind(NodeKind::Button),
             MappedProperty::Text,
             MapperMode::Extend,
@@ -802,6 +805,7 @@ fn mappers_extend_and_replace_what_the_backend_applies() {
             },
         );
         register_mapper(
+            application.ui_thread(),
             MapperTarget::Key("count".into()),
             MappedProperty::Text,
             MapperMode::Replace,
@@ -811,8 +815,6 @@ fn mappers_extend_and_replace_what_the_backend_applies() {
                 }
             },
         );
-        let mut application =
-            Application::new(Counter::new(()), Window::new("Mappers", Size::new(320, 240)));
         // SAFETY: `application` outlives `harness`, declared after it.
         let harness = unsafe { Harness::attach(&mut application) };
         assert_eq!(

@@ -112,6 +112,9 @@ windows-sys = { version = ">=0.59, <=0.61", features = [
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+# Set only by `rustnative build --pgo`, for the instrumented build it runs
+# (`rustnative-core/src/env.rs`).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(rustnative_scripted_startup)"] }
 
 [workspace.lints.clippy]
 # A lint exception must say why it is sound where it stands: an `#[allow]`

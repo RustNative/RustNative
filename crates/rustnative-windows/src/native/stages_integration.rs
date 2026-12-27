@@ -109,7 +109,10 @@ fn a_recycled_control_is_written_by_its_text_mapper() {
     use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowTextW;
     crate::clear_mappers();
     let _mappers = Mappers;
+    let (mut application, _) =
+        application(|stage| rows(stage, |key, index| Node::label(key, format!("{index}"))));
     crate::register_mapper(
+        application.ui_thread(),
         crate::MapperTarget::Kind(rustnative_core::NodeKind::Label),
         crate::MappedProperty::Text,
         crate::MapperMode::Replace,
@@ -119,8 +122,6 @@ fn a_recycled_control_is_written_by_its_text_mapper() {
             unsafe { SetWindowTextW(context.hwnd as HWND, text.as_ptr()) };
         },
     );
-    let (mut application, _) =
-        application(|stage| rows(stage, |key, index| Node::label(key, format!("{index}"))));
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     let before: Vec<HWND> = (0..3).map(|row| control(&harness, &format!("row-{row}"))).collect();
@@ -176,9 +177,13 @@ fn is_shown(hwnd: HWND) -> bool {
     style & isize::try_from(WS_VISIBLE).unwrap() != 0
 }
 
-fn replace(property: crate::MappedProperty, mapper: impl Fn(&crate::MapperContext<'_>) + 'static) {
+fn replace(
+    ui: &rustnative_core::UiThread,
+    property: crate::MappedProperty,
+    mapper: impl Fn(&crate::MapperContext<'_>) + 'static,
+) {
     let labels = crate::MapperTarget::Kind(rustnative_core::NodeKind::Label);
-    crate::register_mapper(labels, property, crate::MapperMode::Replace, mapper);
+    crate::register_mapper(ui, labels, property, crate::MapperMode::Replace, mapper);
 }
 
 // Review B1: a Replace mapper runs instead of the code that gives a
@@ -189,13 +194,13 @@ fn a_recycled_control_whose_style_a_mapper_replaces_names_no_freed_font() {
     use windows_sys::Win32::Graphics::Gdi::{GetObjectType, OBJ_FONT};
     crate::clear_mappers();
     let _mappers = Mappers;
-    replace(crate::MappedProperty::Style, |_| ());
-    replace(crate::MappedProperty::Text, |_| ());
     let (mut application, _) = application(|stage| {
         rows(stage, |key, index| {
             Node::label(key, format!("{index}")).with_class(classes!("font-mono font-bold"))
         })
     });
+    replace(application.ui_thread(), crate::MappedProperty::Style, |_| ());
+    replace(application.ui_thread(), crate::MappedProperty::Text, |_| ());
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     let before: Vec<HWND> = (0..3).map(|row| control(&harness, &format!("row-{row}"))).collect();
@@ -234,13 +239,14 @@ fn a_control_goes_to_no_row_with_other_mappers() {
             Node::label(key, "row").disabled(last).hidden(last)
         })
     });
+    let ui = application.ui_thread().clone();
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     let first = control(&harness, "row-0");
     assert!(!is_enabled(first) && !is_shown(first));
     // From now on nothing built in enables or shows a row.
-    replace(crate::MappedProperty::Style, |_| ());
-    replace(crate::MappedProperty::Visibility, |_| ());
+    replace(&ui, crate::MappedProperty::Style, |_| ());
+    replace(&ui, crate::MappedProperty::Visibility, |_| ());
     next(&mut harness);
     for row in 3..6 {
         let label = control(&harness, &format!("row-{row}"));
@@ -250,6 +256,7 @@ fn a_control_goes_to_no_row_with_other_mappers() {
     // And one row customised by its key.
     crate::clear_mappers();
     crate::register_mapper(
+        &ui,
         crate::MapperTarget::Key("row-6".to_owned()),
         crate::MappedProperty::Style,
         crate::MapperMode::Extend,
@@ -274,16 +281,17 @@ const fn stage_of(index: usize) -> usize {
 fn a_recycled_field_keeps_nothing_of_the_last_rows_text() {
     crate::clear_mappers();
     let _mappers = Mappers;
+    let (mut application, _) = application(|stage| {
+        rows(stage, |key, index| Node::text_input(key, "hunter2").masked(stage_of(index) == 0))
+    });
     // Nothing writes the fields but their creation.
     crate::register_mapper(
+        application.ui_thread(),
         crate::MapperTarget::Kind(rustnative_core::NodeKind::TextInput),
         crate::MappedProperty::Text,
         crate::MapperMode::Replace,
         |_| (),
     );
-    let (mut application, _) = application(|stage| {
-        rows(stage, |key, index| Node::text_input(key, "hunter2").masked(stage_of(index) == 0))
-    });
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     let before: Vec<HWND> = (0..3).map(|row| control(&harness, &format!("row-{row}"))).collect();

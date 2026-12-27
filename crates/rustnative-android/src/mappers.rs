@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use rustnative_core::{NodeKind, TreeNode};
+use rustnative_core::{NodeKind, TreeNode, UiThread};
 
 use crate::Error;
 use crate::jni_host::JavaRef;
@@ -108,8 +108,12 @@ thread_local! {
 
 /// Registers `mapper` for `property` on `target`. A later registration for
 /// the same target, property, and mode replaces an earlier one. Mappers
-/// are per main thread: register them from `main` before `run`.
+/// are kept by the main thread, and one registered on any other would never
+/// run (`L6-F23`): `ui` is the proof of being there
+/// (`Application::ui_thread`). Register them in `main`, between building the
+/// application and `run`.
 pub fn register_mapper(
+    _ui: &UiThread,
     target: MapperTarget,
     property: MappedProperty,
     mode: MapperMode,

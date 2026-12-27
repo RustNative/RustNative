@@ -44,8 +44,12 @@ impl Component for Panel {
     }
 }
 
+fn application() -> Application {
+    Application::new(Panel, Window::new("Conformance", Size::new(320, 240)))
+}
+
 fn launch() -> Harness {
-    Harness::launch(Application::new(Panel, Window::new("Conformance", Size::new(320, 240))))
+    Harness::launch(application())
 }
 
 pub(super) fn a_node_s_cursor_is_its_view_s_pointer_icon(_: &Instrumentation) {
@@ -83,7 +87,9 @@ impl Drop for Mappers {
 pub(super) fn mappers_extend_and_replace_what_the_backend_applies(_: &Instrumentation) {
     on_main(|| {
         let _mappers = Mappers;
+        let application = application();
         register_mapper(
+            application.ui_thread(),
             MapperTarget::Kind(NodeKind::Button),
             MappedProperty::Text,
             MapperMode::Extend,
@@ -97,6 +103,7 @@ pub(super) fn mappers_extend_and_replace_what_the_backend_applies(_: &Instrument
             },
         );
         register_mapper(
+            application.ui_thread(),
             MapperTarget::Key("count".into()),
             MappedProperty::Text,
             MapperMode::Replace,
@@ -109,7 +116,7 @@ pub(super) fn mappers_extend_and_replace_what_the_backend_applies(_: &Instrument
                 );
             },
         );
-        let harness = launch();
+        let harness = Harness::launch(application);
         let tooltip = java(
             Class::Views,
             "tooltip",

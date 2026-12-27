@@ -749,17 +749,16 @@ fn scroll_on(harness: &Harness) {
 pub(super) fn a_row_whose_text_a_mapper_writes_is_handed_on_empty(_: &Instrumentation) {
     on_main(|| {
         let _mappers = Mappers;
+        let application = Application::new(Fields::new(()), Window::new("F", Size::new(360, 600)));
         // Writes nothing, so what is left is seen.
         crate::register_mapper(
+            application.ui_thread(),
             crate::MapperTarget::Kind(NodeKind::TextInput),
             crate::MappedProperty::Text,
             crate::MapperMode::Replace,
             |_| {},
         );
-        let harness = Harness::launch(Application::new(
-            Fields::new(()),
-            Window::new("F", Size::new(360, 600)),
-        ));
+        let harness = Harness::launch(application);
         let first: Vec<_> = (0..7).map(|row| identity(&harness, &format!("row-{row}"))).collect();
         scroll_on(&harness);
         let mut handed_on = 0;
@@ -777,7 +776,9 @@ pub(super) fn a_row_whose_text_a_mapper_writes_is_handed_on_empty(_: &Instrument
 pub(super) fn a_row_is_handed_on_with_nothing_of_the_last_one(_: &Instrumentation) {
     on_main(|| {
         let _mappers = Mappers;
+        let application = Application::new(Fields::new(()), Window::new("F", Size::new(360, 600)));
         crate::register_mapper(
+            application.ui_thread(),
             crate::MapperTarget::Key("row-0".into()),
             crate::MappedProperty::Style,
             crate::MapperMode::Extend,
@@ -790,10 +791,7 @@ pub(super) fn a_row_is_handed_on_with_nothing_of_the_last_one(_: &Instrumentatio
                 );
             },
         );
-        let harness = Harness::launch(Application::new(
-            Fields::new(()),
-            Window::new("F", Size::new(360, 600)),
-        ));
+        let harness = Harness::launch(application);
         let rows = |from: i32| {
             (from..from + 7)
                 .map(|row| identity(&harness, &format!("row-{row}")))

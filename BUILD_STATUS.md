@@ -1710,7 +1710,8 @@ templates, with generated items, build and pass their tests.
     `GetProcessTimes`. The headless backend marks them too.
   - `RUSTNATIVE_STARTUP_TRACE=1` prints the phases.
   - `RUSTNATIVE_EXIT_AT=interactive` quits at interactive: the scripted
-    startup.
+    startup. A release build ignores it unless `rustnative build --pgo`
+    compiled it to be profiled.
   - Frame times and realization times are recorded for the harness.
 - **Harness**: `examples/bench-app` runs the scenarios: startup, interaction
   (`BM_CLICK` posted to the real button, timed until the change is realized),

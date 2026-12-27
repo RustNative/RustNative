@@ -63,11 +63,9 @@ pub(crate) enum LoopStep {
 
 pub(crate) fn run_message_loop() -> Result<(), Error> {
     let mut message = MSG::default();
-    let exit_when_interactive =
-        std::env::var("RUSTNATIVE_EXIT_AT").is_ok_and(|value| value == "interactive");
 
     loop {
-        mark_interactive_when_idle(exit_when_interactive);
+        mark_interactive_when_idle();
         // SAFETY: `message` is a valid, exclusively borrowed `MSG` for
         // `GetMessageW` to write into; a null `hWnd` filter is the
         // documented way to retrieve messages for every window owned by
@@ -93,10 +91,9 @@ pub(crate) fn run_message_loop() -> Result<(), Error> {
 
 /// Marks the startup model's "interactive" the first time the queue is
 /// empty after the first window painted — the application has nothing left
-/// to do and will answer the next input at once. With
-/// `RUSTNATIVE_EXIT_AT=interactive` it then quits: the scripted startup a
-/// profile-guided build and the startup budget run (`PLAN.md` Milestone 42).
-fn mark_interactive_when_idle(exit: bool) {
+/// to do and will answer the next input at once. In a scripted startup
+/// (`perf::ends_when_interactive`) it then quits.
+fn mark_interactive_when_idle() {
     use rustnative_core::perf::{self, StartupPhase};
     if perf::reached(StartupPhase::Interactive) || !perf::reached(StartupPhase::FirstContent) {
         return;
@@ -106,7 +103,7 @@ fn mark_interactive_when_idle(exit: bool) {
     // was.
     let pending =
         unsafe { PeekMessageW(&raw mut peeked, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) } != 0;
-    if !pending && perf::mark(StartupPhase::Interactive) && exit {
+    if !pending && perf::mark(StartupPhase::Interactive) && perf::ends_when_interactive() {
         // SAFETY: plain call on this thread.
         unsafe { PostQuitMessage(0) };
     }

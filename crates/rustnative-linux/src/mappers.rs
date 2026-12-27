@@ -10,7 +10,8 @@
 //! **replace** it (its function runs instead). A mapper may target every
 //! node of a kind, or one node by the key its author wrote.
 //!
-//! Registrations are per GTK thread, made before or during `run`, and are
+//! Registrations are per GTK thread, made once the application is built,
+//! before or during `run`, with its proof of that thread, and are
 //! listed by [`active_mappers`] — what the inspector reports (`C24-2`).
 //!
 //! ```no_run
@@ -20,7 +21,20 @@
 //!
 //! // Every button also gets a tooltip, which the portable model does not
 //! // declare.
+//! # use rustnative_core::{Application, Component, Event, Node, Size, Window};
+//! # struct Hello;
+//! # impl Component for Hello {
+//! #     type Props = ();
+//! #     type Message = ();
+//! #     fn new((): ()) -> Self { Self }
+//! #     fn props(&self) -> &() { &() }
+//! #     fn set_props(&mut self, (): ()) {}
+//! #     fn view(&self) -> Node { Node::label("hello", "Hello") }
+//! #     fn update(&mut self, _: Event) {}
+//! # }
+//! let application = Application::new(Hello, Window::new("Hello", Size::new(320, 200)));
 //! register_mapper(
+//!     application.ui_thread(),
 //!     MapperTarget::Kind(NodeKind::Button),
 //!     MappedProperty::Text,
 //!     MapperMode::Extend,
@@ -31,7 +45,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rustnative_core::{NodeKind, TreeNode};
+use rustnative_core::{NodeKind, TreeNode, UiThread};
 
 /// A property the backend applies to widgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -89,7 +103,22 @@ thread_local! {
 
 /// Registers `mapper` for `property` on `target`. A later registration for
 /// the same target, property, and mode replaces an earlier one.
+///
+/// `ui` is the proof of being on the application's thread
+/// (`Application::ui_thread`): a mapper is kept by the thread that registers
+/// it, and one registered on any other would never run (`L6-F23`). So this
+/// does not compile:
+///
+/// ```compile_fail
+/// use rustnative_linux::{MappedProperty, MapperMode, MapperTarget, register_mapper};
+///
+/// std::thread::spawn(|| {
+///     let target = MapperTarget::Key("go".to_owned());
+///     register_mapper(target, MappedProperty::Text, MapperMode::Extend, |_| ());
+/// });
+/// ```
 pub fn register_mapper(
+    _ui: &UiThread,
     target: MapperTarget,
     property: MappedProperty,
     mode: MapperMode,

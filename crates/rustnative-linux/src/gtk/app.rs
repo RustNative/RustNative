@@ -132,10 +132,8 @@ pub(crate) fn run_application(
 
 /// Marks the startup model's "first content" when `window` (the primary
 /// window) first paints, and "interactive" at the first idle after it —
-/// nothing left to do, so the next input is answered at once. With
-/// `RUSTNATIVE_EXIT_AT=interactive` the run then ends: the scripted startup
-/// a profile-guided build and the startup budget run (`PLAN.md` Milestone
-/// 42).
+/// nothing left to do, so the next input is answered at once. A scripted
+/// startup (`perf::ends_when_interactive`) then ends the run.
 pub(crate) fn watch_startup(window: &gtk::Window) {
     use rustnative_core::perf::{self, StartupPhase};
     if perf::reached(StartupPhase::FirstContent) {
@@ -163,9 +161,9 @@ pub(crate) fn watch_startup(window: &gtk::Window) {
                             None,
                             || gtk::glib::ControlFlow::Break,
                             move || {
-                                let exit = std::env::var("RUSTNATIVE_EXIT_AT")
-                                    .is_ok_and(|value| value == "interactive");
-                                if perf::mark(StartupPhase::Interactive) && exit {
+                                if perf::mark(StartupPhase::Interactive)
+                                    && perf::ends_when_interactive()
+                                {
                                     if let Some(backend) = super::backend::current() {
                                         backend.quit();
                                     }

@@ -1201,7 +1201,10 @@ fn native_handle_validates_and_goes_stale() {
 fn native_text_mapper_replaces_one_control() {
     use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowTextW;
     crate::clear_mappers();
+    let log = log();
+    let mut application = Application::new(Recorder::new(log.clone()), window("mapper"));
     crate::register_mapper(
+        application.ui_thread(),
         crate::MapperTarget::Key("go".into()),
         crate::MappedProperty::Text,
         crate::MapperMode::Replace,
@@ -1214,8 +1217,6 @@ fn native_text_mapper_replaces_one_control() {
             };
         },
     );
-    let log = log();
-    let mut application = Application::new(Recorder::new(log.clone()), window("mapper"));
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     harness.pump();

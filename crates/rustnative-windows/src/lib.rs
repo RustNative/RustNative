@@ -96,6 +96,14 @@
 //! - A window whose component answers a close request with `keep_open` stays
 //!   open, whatever asked for the close.
 //!
+//! # Migration (2026-12, U15b)
+//!
+//! - `register_mapper` takes the application's proof of its thread first:
+//!   `register_mapper(application.ui_thread(), …)`, once the application is
+//!   built. To register during the run, give a component a clone of the
+//!   proof. A mapper registered on another thread used to be kept and never
+//!   run; it no longer compiles.
+//!
 //! # Documentation coverage
 //!
 //! Every public item — fields and enum variants included — carries a doc

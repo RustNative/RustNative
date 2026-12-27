@@ -395,8 +395,8 @@ impl Backend {
         self.error.borrow_mut().take()
     }
 
-    /// Ends the run as the last window closing would (the scripted startup
-    /// of `RUSTNATIVE_EXIT_AT=interactive`).
+    /// Ends the run as the last window closing would (a scripted startup,
+    /// `perf::ends_when_interactive`).
     pub(crate) fn quit(&self) {
         self.finish(None);
     }

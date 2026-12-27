@@ -390,6 +390,13 @@
 //! - **Virtual elements** nest at most `Node::MAX_DEPTH` levels, as nodes
 //!   do; deeper ones are left out.
 //!
+//! # Migration note (2026-12, `U15b`)
+//!
+//! `RUSTNATIVE_EXIT_AT` does nothing in a release build. A script that ran
+//! one with it compiles that build with `--cfg rustnative_scripted_startup`
+//! in its rustflags, which a build that ships must not have. A backend asks
+//! [`perf::ends_when_interactive`] and does not read the variable.
+//!
 //! # Documentation coverage
 //!
 //! Every public item — including individual struct fields and enum

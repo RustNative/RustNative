@@ -77,6 +77,14 @@
 //!   any other (`smb://`, `sftp://`) is refused.
 //! - A notification's body is text: markup in it is shown, not read.
 //! - `Capability::Storage` is advertised.
+//!
+//! # Migration (2026-12, U15b)
+//!
+//! - `register_mapper` takes the application's proof of its thread first:
+//!   `register_mapper(application.ui_thread(), …)`, once the application is
+//!   built. To register during the run, give a component a clone of the
+//!   proof. A mapper registered on another thread used to be kept and never
+//!   run; it no longer compiles.
 #![deny(missing_docs)]
 
 pub mod desktop;

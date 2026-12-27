@@ -272,7 +272,8 @@ menus are `PopupMenu`s.
 
 ## Customizing a widget
 
-Per-property mappers (`register_mapper`) extend or replace how a node's
+Per-property mappers (`register_mapper`, given the application's
+`ui_thread()`) extend or replace how a node's
 text, style, accessibility, or visibility reaches its `View`, with the
 `View` in hand through JNI (`NativeView`, `java_vm()`).
 

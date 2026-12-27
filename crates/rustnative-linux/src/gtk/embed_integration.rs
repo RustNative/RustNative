@@ -234,6 +234,70 @@ fn a_panic_while_starting_lets_the_next_application_run() {
     });
 }
 
+// L6-F54: what a host may do in safe code with what it is lent leaves
+// nothing that reaches an application that is gone. Forgetting the `&mut`
+// holds nothing; that the guest itself cannot leave the closure is the
+// `compile_fail` example of `LinuxPlatform::with_external`. A GTK object is
+// the host's to keep, so its callbacks must find nothing to call.
+#[test]
+#[allow(
+    forgetting_references,
+    reason = "the point: a reference is all the host is lent, so forgetting it holds nothing"
+)]
+fn what_a_host_forgets_or_keeps_reaches_no_application_that_is_gone() {
+    let titled = |title: &str| {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+            .find(|window| window.title().as_deref() == Some(title))
+    };
+    let counter =
+        |title: &str| Application::new(Counter::new(()), Window::new(title, Size::new(200, 100)));
+    on_gtk(move || {
+        let platform = crate::LinuxPlatform::new();
+        let mut application = counter("Forgotten");
+        platform
+            .with_external(&mut application, |guest| {
+                assert!(titled("Forgotten").is_some());
+                std::mem::forget(guest);
+            })
+            .expect("external");
+        assert!(super::backend::current().is_none(), "the thread names no application");
+        drop(application);
+        assert!(titled("Forgotten").is_none(), "and its window is gone");
+
+        let mut application = counter("Kept");
+        let (root, button) = platform
+            .embed(&mut application, |root| {
+                let kept = root.widget().clone();
+                let button = find::<gtk::Button>(&kept, &|_| true).expect("the button");
+                std::mem::forget(root);
+                (kept, button)
+            })
+            .expect("embedded");
+        assert!(super::backend::current().is_none(), "the thread names no application");
+        drop(application);
+        button.emit_clicked();
+        pump_for(Duration::from_millis(50));
+
+        // Nor does it reach the application that runs next.
+        let mut next = counter("Next");
+        platform
+            .with_external(&mut next, |guest| {
+                button.emit_clicked();
+                pump_for(Duration::from_millis(50));
+                assert!(!guest.finished());
+                let window = titled("Next").expect("the next application's window");
+                let label = find::<gtk::Label>(window.upcast_ref(), &|label| {
+                    label.text().starts_with("count:")
+                });
+                assert_eq!(label.expect("the label").text(), "count: 0");
+            })
+            .expect("external");
+        drop(root);
+    });
+}
+
 // L6-F54: one application runs on a thread at a time. A second would have
 // silenced the first, whose callbacks find the running backend by thread.
 #[test]

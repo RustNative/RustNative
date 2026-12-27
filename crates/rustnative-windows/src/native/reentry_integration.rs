@@ -184,13 +184,20 @@ fn a_text_mappers_write_is_never_reported_as_an_edit() {
             SetWindowTextW(context.hwnd as HWND, text.as_ptr());
         }
     };
+    let log = Log::default();
+    let mut application = Application::new(
+        Shown::new(FieldProps { log: log.clone() }),
+        Window::new("mapped", Size::new(320, 200)),
+    );
     crate::register_mapper(
+        application.ui_thread(),
         crate::MapperTarget::Key("field".into()),
         crate::MappedProperty::Text,
         crate::MapperMode::Replace,
         move |context| write(context, format!("[{}]", context.node.text.as_deref().unwrap_or(""))),
     );
     crate::register_mapper(
+        application.ui_thread(),
         crate::MapperTarget::Key("field".into()),
         crate::MappedProperty::Text,
         crate::MapperMode::Extend,
@@ -198,11 +205,6 @@ fn a_text_mappers_write_is_never_reported_as_an_edit() {
             let text = super::util::window_text(context.hwnd as HWND);
             write(context, format!("{text}!"));
         },
-    );
-    let log = Log::default();
-    let mut application = Application::new(
-        Shown::new(FieldProps { log: log.clone() }),
-        Window::new("mapped", Size::new(320, 200)),
     );
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
@@ -493,7 +495,11 @@ fn a_render_a_contained_panic_interrupted_is_realized_again_whole() {
     let panicked = Rc::new(Cell::new(false));
     let once = panicked.clone();
     crate::clear_mappers();
+    let mut application =
+        Application::new(Grower::new(()), Window::new("grow", Size::new(320, 200)));
+    application.set_panic_policy(PanicPolicy::ReportAndContinue);
     crate::register_mapper(
+        application.ui_thread(),
         crate::MapperTarget::Key("late".to_owned()),
         crate::MappedProperty::Text,
         crate::MapperMode::Extend,
@@ -501,9 +507,6 @@ fn a_render_a_contained_panic_interrupted_is_realized_again_whole() {
             assert!(once.replace(true), "a mapper panicked in the middle of a render");
         },
     );
-    let mut application =
-        Application::new(Grower::new(()), Window::new("grow", Size::new(320, 200)));
-    application.set_panic_policy(PanicPolicy::ReportAndContinue);
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     harness.click(WindowId::PRIMARY, "add");
@@ -805,15 +808,16 @@ fn rebuilding_an_interrupted_render_hands_back_the_windows_the_application_lent(
     let panicked = Rc::new(Cell::new(false));
     let once = panicked.clone();
     crate::clear_mappers();
+    let mut application =
+        Application::new(LendingGrower::new(()), Window::new("lending", Size::new(320, 200)));
+    application.set_panic_policy(PanicPolicy::ReportAndContinue);
     crate::register_mapper(
+        application.ui_thread(),
         crate::MapperTarget::Key("late".to_owned()),
         crate::MappedProperty::Text,
         crate::MapperMode::Extend,
         move |_| assert!(once.replace(true), "a mapper panicked in the middle of a render"),
     );
-    let mut application =
-        Application::new(LendingGrower::new(()), Window::new("lending", Size::new(320, 200)));
-    application.set_panic_policy(PanicPolicy::ReportAndContinue);
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     harness.click(WindowId::PRIMARY, "add");

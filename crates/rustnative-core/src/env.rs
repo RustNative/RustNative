@@ -68,6 +68,14 @@ pub(crate) const I18N_SHOW_KEYS: Var = Var::development("RUSTNATIVE_I18N_SHOW_KE
 /// `RUSTNATIVE_STARTUP_TRACE`: prints the startup phases.
 pub(crate) const STARTUP_TRACE: Var = Var::development("RUSTNATIVE_STARTUP_TRACE");
 
+/// `RUSTNATIVE_EXIT_AT`: ends the run once it is interactive. A release
+/// build reads it only when it was compiled with
+/// `--cfg rustnative_scripted_startup`, as `rustnative build --pgo` compiles
+/// the instrumented build that it runs itself, and not the one it leaves to
+/// ship (`L6-F23`; see [`crate::perf::ends_when_interactive`]).
+pub(crate) const EXIT_AT: Var =
+    Var { name: "RUSTNATIVE_EXIT_AT", in_release: cfg!(rustnative_scripted_startup) };
+
 /// The prefix of a development resource's variable,
 /// `RUSTNATIVE_RESOURCE_<NAME>`.
 const RESOURCE_PREFIX: &str = "RUSTNATIVE_RESOURCE_";
@@ -110,6 +118,9 @@ mod tests {
             assert!(var.honoured(false), "{} is for development", var.name());
         }
         assert_eq!(INSPECT.honoured(true), cfg!(feature = "inspect-in-release"));
+        // L6-F23: it ended a released application once it was idle.
+        assert_eq!(EXIT_AT.honoured(true), cfg!(rustnative_scripted_startup));
+        assert!(EXIT_AT.honoured(false));
         assert!(!Var::development(RESOURCE_PREFIX).honoured(true));
     }
 }
