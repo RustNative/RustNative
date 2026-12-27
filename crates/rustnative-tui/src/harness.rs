@@ -443,8 +443,9 @@ impl TuiHarness {
     ///
     /// # Panics
     ///
-    /// When the application is still changing after 100 rounds: a harness
-    /// that stopped quietly would make it look settled (L7, as L4-F4).
+    /// When the application is still changing after 100 rounds, or has
+    /// components that keep each other stale (named): a harness that stopped
+    /// quietly would make it look settled (L7, as L4-F4).
     pub fn settle(&mut self) {
         let mut busy = 0;
         for _ in 0..100 {
@@ -456,23 +457,36 @@ impl TuiHarness {
                 return;
             }
             // Frames are paced in real use; here every settled change is
-            // drawn, so a test sees the screen its input led to.
+            // drawn, so a test sees the screen its input led to. What was
+            // drawn can have set off more, which another round looks for.
+            let changed = self.session.is_dirty();
             self.session.frame_if_dirty();
             // A pump runs passes within its budget (L3-F22): a task still
             // ready after it waits for the next round. A task that is only
             // waiting (a sleep, a ticker) is quiet: `run_until_stalled` has
             // run whatever could run (R3).
-            let quiet = self.terminal.state.lock().input.is_empty() && !self.session.is_dirty();
-            if !quiet {
+            let read = self.terminal.state.lock().input.is_empty();
+            if changed || !read || self.session.is_dirty() {
                 busy = 0;
                 continue;
             }
             busy += 1;
             if !self.session.application().has_ready_tasks() || busy >= 20 {
-                return;
+                return self.assert_rendered();
             }
         }
-        fail(&Failure::Unsettled)
+        fail(&Failure::Unsettled("still changing after 100 rounds".to_owned()))
+    }
+
+    /// Fails if a window's components were left waiting to render.
+    fn assert_rendered(&self) {
+        let app = self.session.application();
+        for id in app.window_ids() {
+            let tree = app.components_for(id);
+            if let Some(error) = tree.and_then(rustnative_core::ComponentTree::unsettled) {
+                fail(&Failure::Unsettled(error.to_string()));
+            }
+        }
     }
 
     /// Moves virtual time forward by `duration` in frame-sized steps,
@@ -749,8 +763,8 @@ impl TuiHarness {
 /// ([`fail`]), so every failure the harness reports reads the same way.
 #[derive(Debug)]
 enum Failure {
-    /// Still changing after 100 rounds of [`TuiHarness::settle`].
-    Unsettled,
+    /// [`TuiHarness::settle`] gave up, and why.
+    Unsettled(String),
     /// No shown node has this key.
     NoNode(String),
     /// The node with this key has no cell on the screen.
@@ -764,9 +778,7 @@ enum Failure {
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unsettled => {
-                f.write_str("the application did not settle: still changing after 100 rounds")
-            }
+            Self::Unsettled(why) => write!(f, "the application did not settle: {why}"),
             Self::NoNode(key) => write!(f, "no node keyed `{key}` is shown"),
             Self::NotVisible(key) => {
                 write!(f, "the node keyed `{key}` has no cell on the screen to click")
@@ -787,6 +799,8 @@ fn fail(failure: &Failure) -> ! {
 
 #[cfg(test)]
 mod tests {
+    use rustnative_core::{ComponentContext, Event, Node, Size, Store};
+
     use super::*;
 
     // L6-F46: Ctrl was dropped on every character but a letter, Meta on all
@@ -839,6 +853,57 @@ mod tests {
     #[should_panic(expected = "no terminal sends Function(242)")]
     fn a_key_no_terminal_sends_fails() {
         drop(key_bytes(KeyCode::Function(242), KeyModifiers::default()));
+    }
+
+    /// Goes on for ever: each render starts a task that finishes at once and
+    /// renders again, or, if it is `stale`, changes what it has read.
+    struct Restless {
+        ticks: Store<u32>,
+        stale: bool,
+    }
+
+    impl Component for Restless {
+        type Props = bool;
+        type Message = ();
+        fn new(stale: bool) -> Self {
+            Self { ticks: Store::new("ticks", 0), stale }
+        }
+        fn props(&self) -> &bool {
+            &self.stale
+        }
+        fn set_props(&mut self, stale: bool) {
+            self.stale = stale;
+        }
+        fn view(&self) -> Node {
+            Node::label("restless", "restless")
+        }
+        fn update(&mut self, _: Event) {}
+        fn message(&mut self, (): ()) {}
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            if self.stale {
+                let ticks = context.select(&self.ticks, |ticks| *ticks);
+                self.ticks.set(ticks + 1);
+            } else {
+                context.spawn(async {});
+            }
+            self.view()
+        }
+    }
+
+    // L6-F46: it looked for a change after it had drawn it, and so took one
+    // that renders in every round for settled in the first.
+    #[test]
+    #[should_panic(expected = "did not settle: still changing after 100 rounds")]
+    fn an_application_that_never_rests_does_not_settle() {
+        let window = Window::new("restless", Size::new(100, 100));
+        drop(TuiHarness::launch(window, 20, 5, || Restless::new(false)));
+    }
+
+    #[test]
+    #[should_panic(expected = "did not settle: rendering did not settle: component `main`")]
+    fn components_that_keep_each_other_stale_are_named() {
+        let window = Window::new("stale", Size::new(100, 100));
+        drop(TuiHarness::launch(window, 20, 5, || Restless::new(true)));
     }
 
     // U32: every byte the session wrote stayed in memory until a test took
