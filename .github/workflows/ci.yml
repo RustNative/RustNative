@@ -124,10 +124,7 @@ jobs:
       - name: cargo test -p rustnative-linux -p adoption-gtk (Xvfb)
         run: tools/linux-session.sh xvfb cargo test -p rustnative-linux -p adoption-gtk
       - name: the session script stops its display server (L4-F22)
-        run: |
-          tools/linux-session.sh xvfb true
-          sleep 1
-          ! pgrep -af 'Xvfb :9[0-8] -screen 0 1600x1000x24'
+        run: tools/linux-session.sh check xvfb
 
   linux-backend-distros:
     # The same tests on the other two package families: Fedora (RPM) and
@@ -235,6 +232,8 @@ jobs:
           command -v weston
           tools/linux-session.sh wayland bash -c '[[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]'
           tools/linux-session.sh wayland cargo test -p rustnative-linux
+      - name: the session script stops its Weston (L4-F22)
+        run: tools/linux-session.sh check wayland
 
   linux-portal:
     # Task 6.5: xdg-desktop-portal itself, with its GTK dialogs, instead

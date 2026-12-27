@@ -4,6 +4,9 @@
 # gate"):
 #
 #   tools/linux-session.sh <wayland|x11|xvfb> <command> [args...]
+#   tools/linux-session.sh check <wayland|xvfb>
+#
+# `check` runs a session of that kind and fails when its server outlives it.
 #
 # - a private D-Bus session bus, so the AT-SPI2 accessibility bus, fake
 #   portals, and fake notification servers a test registers never reach the
@@ -16,11 +19,20 @@
 # - `GDK_BACKEND` pinned, so GTK cannot quietly pick the other one.
 set -euo pipefail
 
+usage() {
+    echo "usage: $0 <wayland|x11|xvfb> <command> [args...]" >&2
+    echo "       $0 check <wayland|xvfb>" >&2
+    exit 2
+}
+
 server="${1:-}"
 shift || true
-if [[ "$server" != "wayland" && "$server" != "x11" && "$server" != "xvfb" ]] || [[ $# -eq 0 ]]; then
-    echo "usage: $0 <wayland|x11|xvfb> <command> [args...]" >&2
-    exit 2
+check=""
+if [[ "$server" == "check" ]]; then
+    [[ $# -eq 1 && ("$1" == "wayland" || "$1" == "xvfb") ]] || usage
+    check="$1"
+elif [[ "$server" != "wayland" && "$server" != "x11" && "$server" != "xvfb" ]] || [[ $# -eq 0 ]]; then
+    usage
 fi
 
 # Everything this run starts or creates is undone by the one EXIT trap
@@ -33,7 +45,7 @@ cleanup() {
         [[ -n "$pid" ]] && kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null || true
     done
     for path in "${cleanup_paths[@]:-}"; do
-        [[ -n "$path" ]] && rm -rf "$path"
+        if [[ -n "$path" ]]; then rm -rf "$path"; fi
     done
 }
 trap cleanup EXIT
@@ -44,12 +56,24 @@ if [[ ! -d "$XDG_RUNTIME_DIR" ]]; then
     export XDG_RUNTIME_DIR
 fi
 
+# The names of the servers a run starts, from the run's pid. The check below
+# looks for these same names, so that the two cannot drift apart (they had:
+# the check looked for display numbers no longer given out).
+#
+# Of one run alone: two that met on one number shared a server, and the first
+# to end took it from the other.
+display_of() {
+    echo ":$((100 + $1 % 50000))"
+}
+socket_of() {
+    echo "rustnative-test-$1"
+}
+
 x11_reachable() {
     [[ -n "${DISPLAY:-}" ]] && xdotool getdisplaygeometry >/dev/null 2>&1
 }
 
-case "$server" in
-wayland)
+start_weston() {
     # Always a compositor of this run's own, on every machine: on the
     # session's (WSLg's among them) the tests would open their windows on the
     # person's desktop and write to the person's clipboard.
@@ -64,7 +88,8 @@ wayland)
     XDG_RUNTIME_DIR="$(mktemp -d)"
     export XDG_RUNTIME_DIR
     cleanup_paths+=("$XDG_RUNTIME_DIR")
-    socket="rustnative-test-$$"
+    local socket socket_path weston_log weston_pid
+    socket="$(socket_of $$)"
     socket_path="$XDG_RUNTIME_DIR/$socket"
     weston_log="$XDG_RUNTIME_DIR/weston.log"
     weston --backend=headless --no-config --socket="$socket" --idle-time=0 >"$weston_log" 2>&1 &
@@ -81,6 +106,54 @@ wayland)
         exit 1
     fi
     export WAYLAND_DISPLAY="$socket"
+}
+
+start_xvfb() {
+    local display
+    display="$(display_of $$)"
+    Xvfb "$display" -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
+    cleanup_pids+=("$!")
+    export DISPLAY="$display"
+    for _ in $(seq 1 100); do
+        x11_reachable && break
+        sleep 0.05
+    done
+}
+
+# Whether a server of the run with pid $1 is still there; prints it.
+server_left() {
+    local status=0
+    pgrep -fl "(Xvfb $(display_of "$1")|weston .*--socket=$(socket_of "$1"))( |\$)" || status=$?
+    # 1 is "none found"; anything else says nothing about servers.
+    if [[ $status -gt 1 ]]; then
+        echo "linux-session: pgrep failed ($status), so nothing was checked" >&2
+        exit 1
+    fi
+    return "$status"
+}
+
+if [[ -n "$check" ]]; then
+    "$0" "$check" true &
+    run="$!"
+    wait "$run"
+    sleep 1
+    if server_left "$run"; then
+        echo "linux-session: the \`$check\` server above outlived its run (L4-F22)" >&2
+        exit 1
+    fi
+    # The canary: a server started the same way and left running is seen.
+    if [[ "$check" == "wayland" ]]; then start_weston; else start_xvfb; fi
+    if ! server_left $$; then
+        echo "linux-session: a \`$check\` server left running on purpose was not seen; this check can no longer fail" >&2
+        exit 1
+    fi
+    echo "linux-session: \`$check\` stops its server, and one left running is seen"
+    exit 0
+fi
+
+case "$server" in
+wayland)
+    start_weston
     # The session's X server is as much the person's desktop, and an
     # inherited connection would go before the name.
     unset DISPLAY WAYLAND_SOCKET
@@ -91,16 +164,7 @@ x11 | xvfb)
     # inject real input (XTest) and have it land, because no compositor
     # decides focus there. `x11` prefers the session's own server.
     if [[ "$server" == "xvfb" ]] || ! x11_reachable; then
-        # Of this run alone: two that met on one number shared a server, and
-        # the first to end took it from the other.
-        display=":$((100 + $$ % 50000))"
-        Xvfb "$display" -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
-        cleanup_pids+=("$!")
-        export DISPLAY="$display"
-        for _ in $(seq 1 100); do
-            x11_reachable && break
-            sleep 0.05
-        done
+        start_xvfb
     fi
     export GDK_BACKEND=x11
     if [[ "$server" == "xvfb" ]]; then
