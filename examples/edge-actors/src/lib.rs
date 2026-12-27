@@ -44,11 +44,11 @@ impl Actor for Document {
     type Message = Edit;
     type Reply = Result<Snapshot, String>;
 
-    fn start(_: &str, storage: &Storage) -> Result<Self, StorageError> {
+    async fn start(_: &str, storage: &Storage) -> Result<Self, StorageError> {
         Ok(Self {
-            text: storage.get("text")?.unwrap_or_default(),
-            editors: storage.get("editors")?.unwrap_or_default(),
-            reminders: storage.get("reminders")?.unwrap_or_default(),
+            text: storage.get("text").await?.unwrap_or_default(),
+            editors: storage.get("editors").await?.unwrap_or_default(),
+            reminders: storage.get("reminders").await?.unwrap_or_default(),
         })
     }
 
@@ -58,15 +58,15 @@ impl Actor for Document {
                 if !self.editors.contains(&who) {
                     self.editors.push(who);
                 }
-                context.storage().put("editors", &self.editors).map_err(|e| e.to_string())?;
-                context.set_alarm(Duration::ZERO).map_err(|e| e.to_string())?;
+                context.storage().put("editors", &self.editors).await.map_err(|e| e.to_string())?;
+                context.set_alarm(Duration::ZERO).await.map_err(|e| e.to_string())?;
             }
             Edit::Append(who, words) => {
                 // Serialized: a read-modify-write that cannot lose an update.
                 let current = self.text.clone();
                 tokio::task::yield_now().await;
                 self.text = format!("{current}{who}: {words}\n");
-                context.storage().put("text", &self.text).map_err(|e| e.to_string())?;
+                context.storage().put("text", &self.text).await.map_err(|e| e.to_string())?;
             }
             Edit::Read => {}
         }
@@ -83,6 +83,6 @@ impl Actor for Document {
             clippy::let_underscore_must_use,
             reason = "the reminders are kept in memory; storage only survives a restart"
         )]
-        let _ = context.storage().put("reminders", &self.reminders);
+        let _ = context.storage().put("reminders", &self.reminders).await;
     }
 }

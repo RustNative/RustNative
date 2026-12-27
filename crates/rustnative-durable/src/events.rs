@@ -15,6 +15,8 @@
 //!   claimed behind them keep theirs. An event that was given out before runs
 //!   in a batch of its own, and a row that no longer decodes is dead-lettered
 //!   at once, so the events behind them still run.
+//! - With the application's own rows: [`EventRunner::publish_in`] accepts an
+//!   event in a transaction the application began on the same database.
 //! - Each invocation runs in a task scope bounded by the invocation, like a
 //!   request's. Work it spawns is cancelled when the invocation ends.
 
@@ -24,12 +26,14 @@ use std::time::Duration;
 
 use crate::clock::{WallClock, ms_i64 as ms};
 use crate::supervise::unwound;
+use rusqlite::OptionalExtension as _;
 use rustnative_core::panic::catch_async;
 use rustnative_server::RequestScope;
-use rustnative_server::db::{Db, DbError, add_missing_columns};
+use rustnative_server::db::{Db, DbError, OwnTables};
 use rustnative_server::jobs::heartbeat_until;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::time::Instant;
 
 /// An event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -99,21 +103,58 @@ pub struct EventRunner {
 /// `_events_due`, holds only ready events, so finished history does not
 /// slow a claim.
 #[doc(hidden)]
-pub const CLAIM: &str = "SELECT id, envelope, attempts FROM _events
+pub const CLAIM: &str = "SELECT id, envelope FROM _events
     WHERE status = 'ready' AND next_at <= ?1 ORDER BY next_at LIMIT ?2";
+
+/// The queue's tables.
+const TABLES: OwnTables = OwnTables {
+    name: "events",
+    format: 1,
+    create: "CREATE TABLE IF NOT EXISTS _events (
+            id TEXT PRIMARY KEY, envelope TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'ready', next_at INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+            lease TEXT, finished_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS _dead_letters (id TEXT PRIMARY KEY, envelope TEXT NOT NULL, error TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS _events_due ON _events (next_at) WHERE status = 'ready';
+        CREATE INDEX IF NOT EXISTS _events_finished ON _events (finished_at)
+            WHERE status IN ('done', 'dead');",
+    deleted: Some("every waiting event and dead letter is lost, and an event that was handled is handled again if it is sent again"),
+};
+
+/// Stores an event; `false` when its id was seen before.
+fn insert(connection: &rusqlite::Connection, id: &str, envelope: &str) -> rusqlite::Result<bool> {
+    let added = connection
+        .execute("INSERT OR IGNORE INTO _events (id, envelope) VALUES (?1, ?2)", [id, envelope])?;
+    Ok(added == 1)
+}
+
+fn encoded(event: &EventEnvelope) -> Result<String, DbError> {
+    serde_json::to_string(event).map_err(|error| DbError::Task(error.to_string()))
+}
 
 /// A claimed row: its id, its envelope (decoded, or the text that did not
 /// decode), and the number its next attempt has.
 type Claimed = (String, Result<EventEnvelope, String>, u32);
 
+/// What became of a claimed event.
+enum Outcome {
+    Done,
+    /// It failed, with why, and is handled again after a wait.
+    Again(String),
+    /// It is a dead letter, with why.
+    Dead(String),
+}
+
 impl EventRunner {
     /// A runner for `handler`, taking batches of `batch` and trying each
-    /// event `attempts` times. A queue written by an earlier version is
-    /// migrated in place.
+    /// event `attempts` times. Call it once, at the start: it waits for its
+    /// turn to write on the calling thread.
     ///
     /// # Errors
     ///
-    /// The tables cannot be created.
+    /// The tables cannot be created, or are in another format
+    /// ([`DbError::Refused`]; nothing was changed).
     pub fn new(
         db: Db,
         handler: Arc<dyn EventHandler>,
@@ -121,24 +162,11 @@ impl EventRunner {
         attempts: u32,
     ) -> Result<Self, DbError> {
         {
-            let connection = db.blocking_writer()?;
-            connection.execute_batch(
-                "CREATE TABLE IF NOT EXISTS _events (
-                    id TEXT PRIMARY KEY, envelope TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-                    status TEXT NOT NULL DEFAULT 'ready', next_at INTEGER NOT NULL DEFAULT 0, last_error TEXT
-                );
-                CREATE TABLE IF NOT EXISTS _dead_letters (id TEXT PRIMARY KEY, envelope TEXT NOT NULL, error TEXT NOT NULL);",
-            )?;
-            add_missing_columns(
-                &connection,
-                "_events",
-                &[("lease", "TEXT"), ("finished_at", "INTEGER")],
-            )?;
-            connection.execute_batch(
-                "CREATE INDEX IF NOT EXISTS _events_due ON _events (next_at) WHERE status = 'ready';
-                 CREATE INDEX IF NOT EXISTS _events_finished ON _events (finished_at)
-                    WHERE status IN ('done', 'dead');",
-            )?;
+            let mut connection = db.blocking_writer()?;
+            let transaction =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            TABLES.open(&transaction)?;
+            transaction.commit()?;
         }
         Ok(Self {
             db,
@@ -188,62 +216,85 @@ impl EventRunner {
     }
 
     /// Accepts an event. An id seen before (within the retention window)
-    /// is ignored. Returns whether the event was new.
+    /// is ignored. Returns whether the event was new. It waits its turn
+    /// among the database's writers, as [`Db::write`] does: a caller dropped
+    /// before that has published nothing.
     ///
     /// # Errors
     ///
     /// SQLite refused.
-    pub fn publish(&self, event: &EventEnvelope) -> Result<bool, DbError> {
-        let envelope =
-            serde_json::to_string(event).map_err(|error| DbError::Task(error.to_string()))?;
-        let added = self.db.blocking_writer()?.execute(
-            "INSERT OR IGNORE INTO _events (id, envelope) VALUES (?1, ?2)",
-            rusqlite::params![event.id, envelope],
-        )?;
-        Ok(added == 1)
+    pub async fn publish(&self, event: &EventEnvelope) -> Result<bool, DbError> {
+        let (id, envelope) = (event.id.clone(), encoded(event)?);
+        self.db.write(move |connection| Ok(insert(connection, &id, &envelope)?)).await
     }
 
-    /// Claims up to a batch of due events under `lease`.
-    fn claim(&self, lease: &str) -> Result<Vec<Claimed>, DbError> {
+    /// [`Self::publish`] in the caller's own `transaction`, on this queue's
+    /// database: the event is accepted with what else the transaction
+    /// writes, or not at all, and no runner sees it before the commit.
+    ///
+    /// # Errors
+    ///
+    /// SQLite refused.
+    pub fn publish_in(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        event: &EventEnvelope,
+    ) -> Result<bool, DbError> {
+        Ok(insert(transaction, &event.id, &encoded(event)?)?)
+    }
+
+    /// Claims up to a batch of due events under `lease`. Also answers when
+    /// that runs out.
+    async fn claim(&self, lease: &str) -> Result<(Vec<Claimed>, Instant), DbError> {
+        let due = self.due()?;
+        // Nothing is due: it does not wait among the writers.
+        if due.is_empty() {
+            return Ok((Vec::new(), Instant::now()));
+        }
+        let (lease, whole, clock) = (lease.to_owned(), self.lease, self.clock.clone());
+        self.db
+            .transaction(&RequestScope::default(), move |transaction| {
+                // Read once it may write (U51 D2): the wait for that, behind this
+                // process's writers and other ones', would come off the lease.
+                let (now, held_until) = (clock.now_i64(), Instant::now() + whole);
+                let mut claimed = Vec::new();
+                for (id, envelope) in due {
+                    // Its attempts as they are now: another runner may have
+                    // had it while this one waited.
+                    let attempts: Option<u32> = transaction
+                        .query_row(
+                            "UPDATE _events SET next_at = ?3, lease = ?4
+                 WHERE id = ?1 AND status = 'ready' AND next_at <= ?2 RETURNING attempts",
+                            rusqlite::params![id, now, now.saturating_add(ms(whole)), lease],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    let Some(attempts) = attempts else { continue };
+                    let decoded = serde_json::from_str::<EventEnvelope>(&envelope)
+                        .map(|mut event| {
+                            event.attempt = attempts + 1;
+                            event
+                        })
+                        .map_err(|_| envelope);
+                    claimed.push((id, decoded, attempts + 1));
+                }
+                Ok((claimed, held_until))
+            })
+            .await
+    }
+
+    /// The next batch of due events: ids and envelopes.
+    fn due(&self) -> Result<Vec<(String, String)>, DbError> {
         let connection = self.db.get()?;
         let now = self.clock.now_i64();
-        let due: Vec<(String, String, u32)> = connection
+        let due = connection
             .prepare(CLAIM)?
             .query_map(
                 rusqlite::params![now, i64::try_from(self.batch).unwrap_or(i64::MAX)],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?
             .collect::<rusqlite::Result<_>>()?;
-        drop(connection);
-        let mut claimed = Vec::new();
-        // Nothing is due: it does not wait among the writers.
-        if due.is_empty() {
-            return Ok(claimed);
-        }
-        let mut connection = self.db.blocking_writer()?;
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        // Read once it may write (U51 D2): the wait for that, behind this
-        // process's writers and other ones', would come off the lease.
-        let now = self.clock.now_i64();
-        for (id, envelope, attempts) in due {
-            let taken = transaction.execute(
-                "UPDATE _events SET next_at = ?3, lease = ?4
-                 WHERE id = ?1 AND status = 'ready' AND next_at <= ?2",
-                rusqlite::params![id, now, now.saturating_add(ms(self.lease)), lease],
-            )?;
-            if taken == 1 {
-                let decoded = serde_json::from_str::<EventEnvelope>(&envelope)
-                    .map(|mut event| {
-                        event.attempt = attempts + 1;
-                        event
-                    })
-                    .map_err(|_| envelope);
-                claimed.push((id, decoded, attempts + 1));
-            }
-        }
-        transaction.commit()?;
-        Ok(claimed)
+        Ok(due)
     }
 
     /// Runs one batch of ready events. Returns how many it took.
@@ -253,8 +304,12 @@ impl EventRunner {
     /// SQLite refused.
     pub async fn run_batch(&self) -> Result<usize, DbError> {
         let lease = rustnative_server::random_token(16);
-        let claimed = self.claim(&lease)?;
+        // One lease for the whole run: each batch carries on the expiry the
+        // last one left, and a lost lease ends the run, so no batch is
+        // handled after another runner may have reclaimed the events.
+        let (claimed, mut held_until) = self.claim(&lease).await?;
         let taken = claimed.len();
+        let mut lost = Vec::new();
         let mut fresh = Vec::new();
         let mut batches = Vec::new();
         for (id, decoded, attempt) in claimed {
@@ -268,12 +323,15 @@ impl EventRunner {
                         data: Value::String(text),
                         attempt,
                     };
-                    self.dead(&event, &lease, "the stored envelope does not decode")?;
+                    lost.push((event, Outcome::Dead("the stored envelope does not decode".into())));
                 }
                 // Each earlier attempt ended without an outcome: its
                 // handler or runner died.
                 Ok(event) if attempt > self.attempts => {
-                    self.dead(&event, &lease, "its handler stopped without an outcome")?;
+                    lost.push((
+                        event,
+                        Outcome::Dead("its handler stopped without an outcome".into()),
+                    ));
                 }
                 Ok(event) if attempt > 1 => batches.push(vec![event]),
                 Ok(event) => fresh.push(event),
@@ -282,15 +340,12 @@ impl EventRunner {
         if !fresh.is_empty() {
             batches.push(fresh);
         }
+        self.settle(lost, &lease).await?;
         // Every event claimed here stays leased while any batch runs, not
         // only the batch being handled.
         let held: Vec<String> = batches.iter().flatten().map(|event| event.id.clone()).collect();
-        // One lease for the whole run: each batch carries on the expiry the
-        // last one left, and a lost lease ends the run, so no batch is
-        // handled after another runner may have reclaimed the events.
-        let mut held_until = tokio::time::Instant::now() + self.lease;
         for batch in batches {
-            if !self.count_attempt(&batch, &lease, held_until)? {
+            if !self.count_attempt(&batch, &lease, held_until).await? {
                 rustnative_core::log::error(
                     "rustnative-durable: events: the run's lease ran out, or another runner holds its events; stopped",
                 );
@@ -310,31 +365,37 @@ impl EventRunner {
     /// (`L9-F31`). `false`, counting none, when `lease` no longer holds one,
     /// or has run out as `heartbeat_until` sees it, which then begins no
     /// handler.
-    fn count_attempt(
+    async fn count_attempt(
         &self,
         batch: &[EventEnvelope],
         lease: &str,
-        held_until: tokio::time::Instant,
+        held_until: Instant,
     ) -> Result<bool, DbError> {
-        let mut connection = self.db.blocking_writer()?;
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        // Asked once it may write: the wait for that comes off the lease.
-        if tokio::time::Instant::now() >= held_until - self.lease / 8 {
-            return Ok(false);
-        }
-        for event in batch {
-            let counted = transaction.execute(
-                "UPDATE _events SET attempts = attempts + 1
+        let ids: Vec<String> = batch.iter().map(|event| event.id.clone()).collect();
+        let (lease, latest) = (lease.to_owned(), held_until - self.lease / 8);
+        // Not `Db::transaction`, which commits every answer: `false` counts none.
+        self.db
+            .write(move |connection| {
+                let transaction = connection
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                // Asked once it may write: the wait for that comes off the lease.
+                if Instant::now() >= latest {
+                    return Ok(false);
+                }
+                for id in &ids {
+                    let counted = transaction.execute(
+                        "UPDATE _events SET attempts = attempts + 1
                  WHERE id = ?1 AND lease = ?2 AND status = 'ready'",
-                rusqlite::params![event.id, lease],
-            )?;
-            if counted == 0 {
-                return Ok(false);
-            }
-        }
-        transaction.commit()?;
-        Ok(true)
+                        [id, &lease],
+                    )?;
+                    if counted == 0 {
+                        return Ok(false);
+                    }
+                }
+                transaction.commit()?;
+                Ok(true)
+            })
+            .await
     }
 
     async fn handle(
@@ -342,8 +403,8 @@ impl EventRunner {
         batch: &[EventEnvelope],
         held: &[String],
         lease: &str,
-        held_until: tokio::time::Instant,
-    ) -> Result<Option<tokio::time::Instant>, DbError> {
+        held_until: Instant,
+    ) -> Result<Option<Instant>, DbError> {
         let scope = RequestScope::default();
         // On the reserved connection: the handler may hold the whole pool.
         // Every event claimed in this run is renewed; the answer counts
@@ -383,55 +444,68 @@ impl EventRunner {
                 .map(|event| (event.id.clone(), unwound(&*payload, "the handler panicked")))
                 .collect(),
         };
-        for event in batch {
-            let failure = failed.iter().find(|(id, _)| id == &event.id).map(|(_, error)| error);
-            match failure {
-                None => {
-                    let connection = self.db.blocking_writer()?;
-                    let now = self.clock.now_i64();
-                    connection.execute(
-                        "UPDATE _events SET status = 'done', lease = NULL, finished_at = ?3
-                         WHERE id = ?1 AND lease = ?2",
-                        rusqlite::params![event.id, lease, now],
-                    )?;
-                }
-                Some(error) if event.attempt >= self.attempts => self.dead(event, lease, error)?,
-                Some(error) => {
-                    let factor = 2u32.saturating_pow(event.attempt.saturating_sub(1));
-                    let delay = ms(self.base_delay.saturating_mul(factor));
-                    let connection = self.db.blocking_writer()?;
-                    let now = self.clock.now_i64();
-                    connection.execute(
-                        "UPDATE _events SET lease = NULL, last_error = ?3, next_at = ?4
-                         WHERE id = ?1 AND lease = ?2",
-                        rusqlite::params![event.id, lease, error, now.saturating_add(delay)],
-                    )?;
-                }
-            }
-        }
+        let outcome = |event: &EventEnvelope| match failed.iter().find(|(id, _)| id == &event.id) {
+            None => Outcome::Done,
+            Some((_, error)) if event.attempt >= self.attempts => Outcome::Dead(error.clone()),
+            Some((_, error)) => Outcome::Again(error.clone()),
+        };
+        self.settle(batch.iter().map(|event| (event.clone(), outcome(event))).collect(), lease)
+            .await?;
         Ok(Some(held_until))
     }
 
-    /// Moves `event` to the dead letters, if `lease` still holds it.
-    fn dead(&self, event: &EventEnvelope, lease: &str, error: &str) -> Result<(), DbError> {
-        let mut connection = self.db.blocking_writer()?;
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let moved = transaction.execute(
-            "UPDATE _events SET status = 'dead', lease = NULL, last_error = ?3, finished_at = ?4
-             WHERE id = ?1 AND lease = ?2",
-            rusqlite::params![event.id, lease, error, self.clock.now_i64()],
-        )?;
-        if moved == 1 {
-            let envelope =
-                serde_json::to_string(event).map_err(|error| DbError::Task(error.to_string()))?;
-            transaction.execute(
-                "INSERT OR REPLACE INTO _dead_letters (id, envelope, error) VALUES (?1, ?2, ?3)",
-                rusqlite::params![event.id, envelope, error],
-            )?;
+    /// Stores what became of `events`, those that `lease` still holds: all in
+    /// one transaction, so that they wait for their turn once, and no part
+    /// of a batch is handled again because the rest took the lease's time.
+    async fn settle(
+        &self,
+        events: Vec<(EventEnvelope, Outcome)>,
+        lease: &str,
+    ) -> Result<(), DbError> {
+        if events.is_empty() {
+            return Ok(());
         }
-        transaction.commit()?;
-        Ok(())
+        let (lease, clock, base) = (lease.to_owned(), self.clock.clone(), self.base_delay);
+        self.db
+            .transaction(&RequestScope::default(), move |transaction| {
+                let now = clock.now_i64();
+                for (event, outcome) in &events {
+                    let id = &event.id;
+                    match outcome {
+                        Outcome::Done => {
+                            transaction.execute(
+                                "UPDATE _events SET status = 'done', lease = NULL, finished_at = ?3
+                         WHERE id = ?1 AND lease = ?2",
+                                rusqlite::params![id, lease, now],
+                            )?;
+                        }
+                        Outcome::Again(error) => {
+                            let factor = 2u32.saturating_pow(event.attempt.saturating_sub(1));
+                            let next = now.saturating_add(ms(base.saturating_mul(factor)));
+                            transaction.execute(
+                                "UPDATE _events SET lease = NULL, last_error = ?3, next_at = ?4
+                         WHERE id = ?1 AND lease = ?2",
+                                rusqlite::params![id, lease, error, next],
+                            )?;
+                        }
+                        Outcome::Dead(error) => {
+                            let moved = transaction.execute(
+                                "UPDATE _events SET status = 'dead', lease = NULL, last_error = ?3, finished_at = ?4
+                         WHERE id = ?1 AND lease = ?2",
+                                rusqlite::params![id, lease, error, now],
+                            )?;
+                            if moved == 1 {
+                                transaction.execute(
+                                    "INSERT OR REPLACE INTO _dead_letters (id, envelope, error) VALUES (?1, ?2, ?3)",
+                                    [id, &encoded(event)?, error],
+                                )?;
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// Runs batches until none is ready, then deletes the finished rows
@@ -442,10 +516,9 @@ impl EventRunner {
     /// SQLite refused.
     pub async fn run_until_idle(&self) -> Result<(), DbError> {
         while self.run_batch().await? > 0 {}
-        self.db.blocking_writer()?.execute(
-            "DELETE FROM _events WHERE status IN ('done', 'dead') AND finished_at <= ?1",
-            [self.clock.now_i64().saturating_sub(ms(self.retain))],
-        )?;
+        let before = self.clock.now_i64().saturating_sub(ms(self.retain));
+        let expired = "DELETE FROM _events WHERE status IN ('done', 'dead') AND finished_at <= ?1";
+        self.db.write(move |connection| Ok(connection.execute(expired, [before])?)).await?;
         Ok(())
     }
 
@@ -483,11 +556,9 @@ impl EventRunner {
     /// # Errors
     ///
     /// SQLite refused.
-    pub fn expedite(&self) -> Result<(), DbError> {
-        self.db.blocking_writer()?.execute(
-            "UPDATE _events SET next_at = 0 WHERE status = 'ready' AND lease IS NULL",
-            [],
-        )?;
+    pub async fn expedite(&self) -> Result<(), DbError> {
+        let waiting = "UPDATE _events SET next_at = 0 WHERE status = 'ready' AND lease IS NULL";
+        self.db.write(move |connection| Ok(connection.execute(waiting, [])?)).await?;
         Ok(())
     }
 }
@@ -564,14 +635,14 @@ mod tests {
         let db = Db::memory("events-late-count", 2).unwrap();
         let runner = EventRunner::new(db.clone(), Arc::new(Idle), 10, 3).unwrap();
         let event = EventEnvelope::new("e", "test", "tick", Value::Null);
-        assert!(runner.publish(&event).unwrap());
-        assert_eq!(runner.claim("held").unwrap().len(), 1);
-        let (now, lease) = (tokio::time::Instant::now(), runner.lease);
+        assert!(runner.publish(&event).await.unwrap());
+        assert_eq!(runner.claim("held").await.unwrap().0.len(), 1);
+        let (now, lease) = (Instant::now(), runner.lease);
         for (held_until, counts, attempts) in
             [(now, false, 0), (now + lease / 8, false, 0), (now + lease, true, 1)]
         {
             let batch = std::slice::from_ref(&event);
-            assert_eq!(runner.count_attempt(batch, "held", held_until).unwrap(), counts);
+            assert_eq!(runner.count_attempt(batch, "held", held_until).await.unwrap(), counts);
             let sql = "SELECT attempts FROM _events";
             let counted: u32 = db.get().unwrap().query_row(sql, [], |row| row.get(0)).unwrap();
             assert_eq!(counted, attempts);

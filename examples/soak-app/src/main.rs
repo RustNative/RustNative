@@ -491,6 +491,7 @@ fn durable() {
                     &id,
                     &workflow_crash::Order { id: order.to_string(), amount: 1999 },
                 )
+                .await
                 .or_fail("start a workflow");
             engine.run_until_idle().await;
             match engine.status(&id).or_fail("read a workflow's status") {

@@ -75,7 +75,24 @@ pub const fn answer_headers(status: u16) -> &'static [(&'static str, &'static st
 /// with its [`answer_headers`]. `backend`
 /// must also implement alarm reads, through [`AlarmClock`]. A message goes
 /// through only if `authorize` allows it.
+///
+/// It waits on the calling thread until the request is answered: an edge
+/// host runs one request in one instance.
 pub fn answer<A>(
+    backend: &Arc<dyn AlarmClock>,
+    prefix: &str,
+    request: &EdgeRequest<'_>,
+    authorize: &Authorize,
+) -> (u16, String)
+where
+    A: Actor,
+    A::Message: DeserializeOwned,
+    A::Reply: Serialize,
+{
+    rustnative_server::serverless::block_on(answered::<A>(backend, prefix, request, authorize))
+}
+
+async fn answered<A>(
     backend: &Arc<dyn AlarmClock>,
     prefix: &str,
     request: &EdgeRequest<'_>,
@@ -108,11 +125,11 @@ where
             let Ok(message) = serde_json::from_slice::<A::Message>(request.body) else {
                 return error(400, "not a message this actor takes");
             };
-            let mut actor = match A::start(id, &storage) {
+            let mut actor = match A::start(id, &storage).await {
                 Ok(actor) => actor,
                 Err(failure) => return error(503, &failure.to_string()),
             };
-            let reply = rustnative_server::serverless::block_on(actor.handle(message, &context));
+            let reply = actor.handle(message, &context).await;
             match serde_json::to_string(&reply) {
                 Ok(reply) => (200, reply),
                 Err(failure) => {
@@ -129,17 +146,17 @@ where
             // The alarm is cleared only after it has been handled, and only
             // if the actor did not set another meanwhile: a storage error
             // (503) leaves it for the scheduler's next call.
-            let at = match backend.due_alarm(id, WallClock::SYSTEM.now_i64()) {
+            let at = match backend.due_alarm(id, WallClock::SYSTEM.now_i64()).await {
                 Ok(Some(at)) => at,
                 Ok(None) => return (200, serde_json::json!({ "fired": false }).to_string()),
                 Err(failure) => return error(503, &failure.to_string()),
             };
-            let mut actor = match A::start(id, &storage) {
+            let mut actor = match A::start(id, &storage).await {
                 Ok(actor) => actor,
                 Err(failure) => return error(503, &failure.to_string()),
             };
-            rustnative_server::serverless::block_on(actor.alarm(&context));
-            if let Err(failure) = backend.finish_alarm(id, at) {
+            actor.alarm(&context).await;
+            if let Err(failure) = backend.finish_alarm(id, at).await {
                 return error(503, &failure.to_string());
             }
             (200, serde_json::json!({ "fired": true }).to_string())
@@ -150,20 +167,21 @@ where
 
 /// A [`Backend`] whose alarms the adapter can read: an alarm that is due
 /// is handled, then cleared, so it fires at least once.
+#[async_trait::async_trait]
 pub trait AlarmClock: Backend {
     /// The time `actor`'s alarm is set for, if it is due at `now`.
     ///
     /// # Errors
     ///
     /// The store could not be read, or the stored time is not a time.
-    fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, crate::StorageError>;
+    async fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, crate::StorageError>;
 
     /// Clears `actor`'s alarm, if it is still the one set for `at`.
     ///
     /// # Errors
     ///
     /// The store refused.
-    fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), crate::StorageError>;
+    async fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), crate::StorageError>;
 
     /// This, as a plain backend.
     fn as_backend(self: Arc<Self>) -> Arc<dyn Backend>;
@@ -179,8 +197,9 @@ impl From<kv::KvError> for crate::StorageError {
     }
 }
 
+#[async_trait::async_trait]
 impl Backend for KvBackend {
-    fn get(&self, actor: &str, key: &str) -> Result<Option<String>, crate::StorageError> {
+    async fn get(&self, actor: &str, key: &str) -> Result<Option<String>, crate::StorageError> {
         kv::get(&format!("actor/{actor}/{key}"))?
             .map(|bytes| {
                 String::from_utf8(bytes)
@@ -189,17 +208,18 @@ impl Backend for KvBackend {
             .transpose()
     }
 
-    fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), crate::StorageError> {
+    async fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), crate::StorageError> {
         Ok(kv::set(&format!("actor/{actor}/{key}"), value.as_bytes())?)
     }
 
-    fn set_alarm(&self, actor: &str, at: i64) -> Result<(), crate::StorageError> {
+    async fn set_alarm(&self, actor: &str, at: i64) -> Result<(), crate::StorageError> {
         Ok(kv::set(&format!("alarm/{actor}"), at.to_string().as_bytes())?)
     }
 }
 
+#[async_trait::async_trait]
 impl AlarmClock for KvBackend {
-    fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, crate::StorageError> {
+    async fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, crate::StorageError> {
         let Some(bytes) = kv::get(&format!("alarm/{actor}"))? else { return Ok(None) };
         let at = String::from_utf8(bytes)
             .ok()
@@ -208,10 +228,10 @@ impl AlarmClock for KvBackend {
         Ok((at <= now).then_some(at))
     }
 
-    fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), crate::StorageError> {
+    async fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), crate::StorageError> {
         // ponytail: a read then a delete; the host routes one request per
         // actor id at a time, so nothing sets the alarm in between.
-        if self.due_alarm(actor, i64::MAX)? == Some(at) {
+        if self.due_alarm(actor, i64::MAX).await? == Some(at) {
             kv::delete(&format!("alarm/{actor}"))?;
         }
         Ok(())
@@ -265,6 +285,7 @@ mod tests {
 
     use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError};
     use rustnative_data::{Endpoint, HttpClient, MutationError};
+    use rustnative_server::serverless::block_on;
 
     use super::*;
     use crate::StorageError;
@@ -272,29 +293,31 @@ mod tests {
     #[derive(Default)]
     struct Memory(Mutex<HashMap<String, String>>);
 
+    #[async_trait::async_trait]
     impl Backend for Memory {
-        fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError> {
+        async fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError> {
             Ok(self.0.lock().unwrap().get(&format!("{actor}/{key}")).cloned())
         }
-        fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
+        async fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
             self.0.lock().unwrap().insert(format!("{actor}/{key}"), value.to_owned());
             Ok(())
         }
-        fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
+        async fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
             self.0.lock().unwrap().insert(format!("alarm/{actor}"), at.to_string());
             Ok(())
         }
     }
 
+    #[async_trait::async_trait]
     impl AlarmClock for Memory {
-        fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, StorageError> {
+        async fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, StorageError> {
             let map = self.0.lock().unwrap();
             Ok(map
                 .get(&format!("alarm/{actor}"))
                 .and_then(|at| at.parse::<i64>().ok())
                 .filter(|at| *at <= now))
         }
-        fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
+        async fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
             let mut map = self.0.lock().unwrap();
             if map.get(&format!("alarm/{actor}")) == Some(&at.to_string()) {
                 map.remove(&format!("alarm/{actor}"));
@@ -312,17 +335,17 @@ mod tests {
     impl Actor for Counter {
         type Message = u32;
         type Reply = u32;
-        fn start(_: &str, storage: &Storage) -> Result<Self, StorageError> {
-            Ok(Self(storage.get("count")?.unwrap_or_default()))
+        async fn start(_: &str, storage: &Storage) -> Result<Self, StorageError> {
+            Ok(Self(storage.get("count").await?.unwrap_or_default()))
         }
         async fn handle(&mut self, add: u32, context: &ActorContext) -> u32 {
             self.0 += add;
-            context.storage().put("count", &self.0).unwrap();
-            context.set_alarm(std::time::Duration::ZERO).unwrap();
+            context.storage().put("count", &self.0).await.unwrap();
+            context.set_alarm(std::time::Duration::ZERO).await.unwrap();
             self.0
         }
         async fn alarm(&mut self, context: &ActorContext) {
-            context.storage().put("count", &0).unwrap();
+            context.storage().put("count", &0).await.unwrap();
         }
     }
 
@@ -358,11 +381,11 @@ mod tests {
     impl Actor for Unwritable {
         type Message = u32;
         type Reply = HashMap<(u32, u32), u32>;
-        fn start(_: &str, _: &Storage) -> Result<Self, StorageError> {
+        async fn start(_: &str, _: &Storage) -> Result<Self, StorageError> {
             Ok(Self)
         }
         async fn handle(&mut self, add: u32, context: &ActorContext) -> Self::Reply {
-            context.storage().put("count", &add).unwrap();
+            context.storage().put("count", &add).await.unwrap();
             HashMap::from([((add, add), add)])
         }
     }
@@ -376,7 +399,7 @@ mod tests {
         let (status, reply) = ask(b"2");
         assert_eq!(status, 500, "{reply}");
         assert!(reply.contains("was handled"), "{reply}");
-        assert_eq!(backend.get("a", "count").unwrap().as_deref(), Some("2"));
+        assert_eq!(block_on(backend.get("a", "count")).unwrap().as_deref(), Some("2"));
     }
 
     /// An edge host in front of [`Unwritable`], counting what it is sent.
@@ -469,23 +492,25 @@ mod tests {
 
     struct Unreadable;
 
+    #[async_trait::async_trait]
     impl Backend for Unreadable {
-        fn get(&self, _: &str, _: &str) -> Result<Option<String>, StorageError> {
+        async fn get(&self, _: &str, _: &str) -> Result<Option<String>, StorageError> {
             Err(StorageError("the disk is busy".into()))
         }
-        fn put(&self, _: &str, _: &str, _: &str) -> Result<(), StorageError> {
+        async fn put(&self, _: &str, _: &str, _: &str) -> Result<(), StorageError> {
             panic!("an actor that could not read its state wrote it")
         }
-        fn set_alarm(&self, _: &str, _: i64) -> Result<(), StorageError> {
+        async fn set_alarm(&self, _: &str, _: i64) -> Result<(), StorageError> {
             Ok(())
         }
     }
 
+    #[async_trait::async_trait]
     impl AlarmClock for Unreadable {
-        fn due_alarm(&self, _: &str, _: i64) -> Result<Option<i64>, StorageError> {
+        async fn due_alarm(&self, _: &str, _: i64) -> Result<Option<i64>, StorageError> {
             Ok(Some(0))
         }
-        fn finish_alarm(&self, _: &str, _: i64) -> Result<(), StorageError> {
+        async fn finish_alarm(&self, _: &str, _: i64) -> Result<(), StorageError> {
             panic!("an alarm whose actor could not start was cleared")
         }
         fn as_backend(self: Arc<Self>) -> Arc<dyn Backend> {
@@ -520,9 +545,11 @@ mod tests {
             assert_eq!(status, 503, "{path}: {body}");
             assert!(body.contains("key-value store"), "{path}: {body}");
         }
-        assert!(KvBackend.put("a", "count", "1").is_err());
-        assert!(KvBackend.set_alarm("a", 0).is_err());
-        assert!(KvBackend.finish_alarm("a", 0).is_err());
+        block_on(async {
+            assert!(KvBackend.put("a", "count", "1").await.is_err());
+            assert!(KvBackend.set_alarm("a", 0).await.is_err());
+            assert!(KvBackend.finish_alarm("a", 0).await.is_err());
+        });
     }
 
     // I2 (U14 review): an alarm the actor sets again while handling the
@@ -530,8 +557,10 @@ mod tests {
     #[test]
     fn an_alarm_set_again_while_handling_is_kept_on_the_edge() {
         let memory = Arc::new(Memory::default());
-        memory.set_alarm("a", 0).unwrap();
-        memory.put("a", "count", "1").unwrap();
+        block_on(async {
+            memory.set_alarm("a", 0).await.unwrap();
+            memory.put("a", "count", "1").await.unwrap();
+        });
         let backend: Arc<dyn AlarmClock> = memory.clone();
         let request = post("/actors/a/alarm", b"");
         assert_eq!(
@@ -547,12 +576,12 @@ mod tests {
     impl Actor for Rearms {
         type Message = ();
         type Reply = ();
-        fn start(_: &str, _: &Storage) -> Result<Self, StorageError> {
+        async fn start(_: &str, _: &Storage) -> Result<Self, StorageError> {
             Ok(Self)
         }
         async fn handle(&mut self, (): (), _: &ActorContext) {}
         async fn alarm(&mut self, context: &ActorContext) {
-            context.set_alarm(std::time::Duration::from_secs(3600)).unwrap();
+            context.set_alarm(std::time::Duration::from_secs(3600)).await.unwrap();
         }
     }
 }

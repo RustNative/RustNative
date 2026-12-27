@@ -9,10 +9,13 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+mod common;
+
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use common::steady;
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError, SupervisionPolicy};
 use rustnative_durable::operations::{RemoteState, cancel, follow};
 use rustnative_durable::{
@@ -59,7 +62,7 @@ impl Workflow for Approval {
             REFUNDED.fetch_add(1, Ordering::SeqCst);
             Ok(())
         });
-        let fee = if context.version("fees", 1, 2)? == 2 { 5 } else { 0 };
+        let fee = if context.version("fees", 1, 2).await? == 2 { 5 } else { 0 };
         context
             .step("ship", |_| async move {
                 if fail_shipping { Err("the courier refused".to_owned()) } else { Ok(fee) }
@@ -74,16 +77,16 @@ async fn timers_signals_and_compensation_are_durable() {
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let db = Db::memory("workflow-approval", 2).unwrap();
     let engine = LocalEngine::new(db).unwrap().with_clock(Arc::clone(&clock)).register(Approval);
-    engine.start::<Approval>("a", &false).unwrap();
-    engine.start::<Approval>("b", &true).unwrap();
+    engine.start::<Approval>("a", &false).await.unwrap();
+    engine.start::<Approval>("b", &true).await.unwrap();
     engine.run_until_idle().await;
     assert_eq!(engine.status("a").unwrap(), Some(Status::Running), "sleeping");
 
     clock.fetch_add(86_400_000, Ordering::SeqCst);
     engine.run_until_idle().await;
     assert_eq!(engine.status("a").unwrap(), Some(Status::Running), "waiting for approval");
-    engine.signal("a", "approve", &true).unwrap();
-    engine.signal("b", "approve", &true).unwrap();
+    engine.signal("a", "approve", &true).await.unwrap();
+    engine.signal("b", "approve", &true).await.unwrap();
     engine.run_until_idle().await;
     assert_eq!(
         engine.status("a").unwrap(),
@@ -122,7 +125,7 @@ async fn a_diverging_replay_is_parked_loudly() {
     let db = Db::memory("workflow-divergence", 1).unwrap();
     let first =
         LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register(Approval);
-    first.start::<Approval>("c", &false).unwrap();
+    first.start::<Approval>("c", &false).await.unwrap();
     first.run_until_idle().await;
     // Its timer is due, so the changed code replays it.
     clock.fetch_add(86_400_000, Ordering::SeqCst);
@@ -201,13 +204,13 @@ async fn a_batch_with_partial_failures_is_settled_per_event() {
         EventRunner::new(Db::memory("events", 1).unwrap(), handler.clone(), 10, 3).unwrap();
     for (id, poison) in [("e1", false), ("e2", true), ("e3", false)] {
         let event = EventEnvelope::new(id, "shop", "order.placed", json!({ "poison": poison }));
-        assert!(runner.publish(&event).unwrap());
+        assert!(runner.publish(&event).await.unwrap());
     }
     let duplicate = EventEnvelope::new("e1", "shop", "order.placed", json!({}));
-    assert!(!runner.publish(&duplicate).unwrap(), "a duplicate");
+    assert!(!runner.publish(&duplicate).await.unwrap(), "a duplicate");
     runner.run_until_idle().await.unwrap();
     for _ in 0..2 {
-        runner.expedite().unwrap();
+        runner.expedite().await.unwrap();
         runner.run_until_idle().await.unwrap();
     }
     let seen = handler.seen.lock().unwrap().clone();
@@ -236,11 +239,11 @@ impl Actor for Document {
     type Message = Edit;
     type Reply = (String, Vec<String>, u32);
 
-    fn start(_: &str, storage: &Storage) -> Result<Self, StorageError> {
+    async fn start(_: &str, storage: &Storage) -> Result<Self, StorageError> {
         Ok(Self {
-            text: storage.get("text")?.unwrap_or_default(),
-            editors: storage.get("editors")?.unwrap_or_default(),
-            reminders: storage.get("reminders")?.unwrap_or_default(),
+            text: storage.get("text").await?.unwrap_or_default(),
+            editors: storage.get("editors").await?.unwrap_or_default(),
+            reminders: storage.get("reminders").await?.unwrap_or_default(),
         })
     }
 
@@ -250,15 +253,15 @@ impl Actor for Document {
                 if !self.editors.contains(&who) {
                     self.editors.push(who);
                 }
-                context.storage().put("editors", &self.editors).unwrap();
-                context.set_alarm(Duration::ZERO).unwrap();
+                context.storage().put("editors", &self.editors).await.unwrap();
+                context.set_alarm(Duration::ZERO).await.unwrap();
             }
             Edit::Append(who, words) => {
                 // Serialized: a read-modify-write that cannot lose an update.
                 let current = self.text.clone();
                 tokio::task::yield_now().await;
                 self.text = format!("{current}{who}: {words}\n");
-                context.storage().put("text", &self.text).unwrap();
+                context.storage().put("text", &self.text).await.unwrap();
             }
             Edit::Read => {}
         }
@@ -267,13 +270,14 @@ impl Actor for Document {
 
     async fn alarm(&mut self, context: &ActorContext) {
         self.reminders += 1;
-        context.storage().put("reminders", &self.reminders).unwrap();
+        context.storage().put("reminders", &self.reminders).await.unwrap();
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_actor_backed_session_serializes_and_persists() {
     let db = Db::memory("actors", 2).unwrap();
+    steady(&db);
     let system = LocalActorSystem::<Document>::new(db, Duration::from_millis(100)).unwrap();
     system.ask("doc-1", Edit::Join("ada".into())).await.unwrap();
     system.ask("doc-1", Edit::Join("grace".into())).await.unwrap();
@@ -291,7 +295,7 @@ async fn an_actor_backed_session_serializes_and_persists() {
     assert_eq!(text.lines().count(), 20, "no lost update");
     assert_eq!(editors, ["ada", "grace"]);
 
-    assert_eq!(system.fire_alarms().unwrap(), 1);
+    assert_eq!(system.fire_alarms().await.unwrap(), 1);
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(system.running(), 0, "evicted when idle");
     let (again, _, reminders) = system.ask("doc-1", Edit::Read).await.unwrap();

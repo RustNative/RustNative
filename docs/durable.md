@@ -16,7 +16,8 @@ impl Workflow for Fulfil {
     type Output = String;
 
     async fn run(&self, context: &mut WorkflowContext, order: Order) -> Result<String, WorkflowError> {
-        context.transactional_step("charge", |tx| charge(tx, &order))?;  // exactly once
+        let paid = order.clone();
+        context.transactional_step("charge", move |tx| charge(tx, &paid)).await?; // exactly once
         context.sleep(Duration::from_secs(86_400)).await?;            // a durable timer
         let approved: bool = context.signal("approve").await?;       // a person decides
         context.step("ship", |key| book_courier(&order, key)).await?; // with an idempotency key
@@ -26,9 +27,9 @@ impl Workflow for Fulfil {
 }
 
 let engine = LocalEngine::new(db)?.register(Fulfil);
-engine.start::<Fulfil>("order-42", &order)?;
+engine.start::<Fulfil>("order-42", &order).await?;
 engine.run_until_idle().await;
-engine.signal("order-42", "approve", &true)?;
+engine.signal("order-42", "approve", &true).await?;
 ```
 
 - **Replay.** Every step's result is recorded. After a restart the
@@ -39,7 +40,8 @@ engine.signal("order-42", "approve", &true)?;
   - The next run completes, and each step has run exactly once.
 - **Exactly once.**
   - `transactional_step` commits the step's database effect together with
-    its journal entry.
+    its journal entry. Its work runs on the database's own thread, so it
+    owns what it uses.
   - `step` covers effects outside the database. It gives the work an
     idempotency key (`execution:position`) to pass to the system it calls,
     so a retry after a crash repeats the same key. This stays true
@@ -126,12 +128,57 @@ engine.signal("order-42", "approve", &true)?;
   the change shipped gets `oldest`. The answer is recorded, so it never
   changes during an execution.
 
+### Waiting to write
+
+Every write of this crate (`start`, `signal`, `resume`, a step's record,
+`publish`, an actor's `put`) waits for its turn among the writers of its
+database without holding a thread, so other tasks go on meanwhile. Each is
+one transaction: a call whose future is dropped has had its effect whole, or
+none.
+
+To store an execution, an event or a job with the row it is for, use the
+application's own transaction on the same database: `LocalEngine::start_in`,
+`EventRunner::publish_in`, `Jobs::enqueue_in`. All of it is stored, or
+nothing, and no runner sees it before the commit:
+
+```rust
+db.transaction(&scope, move |tx| {
+    insert_order(tx, &order)?;
+    runner.publish_in(tx, &EventEnvelope::new(order.id, "shop", "order.placed", data))?;
+    Ok(())
+})
+.await?;
+```
+
 ### Journal versions
 
-`LocalEngine::new` migrates a version 1 journal (before leases) in place:
-it adds the new columns, and every step version 1 recorded is a success,
-which is all version 1 could record. The frozen version 1 journal is
-`crates/rustnative-durable/tests/fixtures/workflow-journal-v1.sql`.
+The journal is in format 2, which `_formats` records
+([formats.md](formats.md)). `LocalEngine::new` refuses another one and
+changes nothing in it. BREAKING (2026-12): a version 1 journal (before
+leases), which was migrated in place, is refused too; finish its executions
+with the program that wrote them, or start them again in a new database.
+
+Migrating code (breaking, 2026-12, `L9-F40`): these are async now, and wait
+for their turn to write without holding the thread: `LocalEngine::start`,
+`signal`, `resume`, `WorkflowEngine::start_raw`, `signal_raw`,
+`WorkflowContext::transactional_step`, `version`, `EventRunner::publish`,
+`Backend::get`, `put`, `set_alarm`, `AlarmClock::due_alarm`, `finish_alarm`,
+`Storage::get`, `put`, `ActorContext::set_alarm`,
+`LocalActorSystem::fire_alarms`, and `Actor::start`, which every actor
+implements: write `async fn start`, and `.await` after each `storage.get`.
+The work of a `transactional_step` moves to another thread, so it takes what
+it uses along:
+
+```rust
+// before
+context.transactional_step("charge", |tx| charge(tx, &order))?;
+// after: `order` is used again below, so the step gets a clone
+let paid = order.clone();
+context.transactional_step("charge", move |tx| charge(tx, &paid)).await?;
+```
+
+Such work that panics ends the run, which is tried again later; it does not
+unwind into the workflow.
 
 Migrating code (breaking, layer-solidity U14): `WorkflowEngine::status`
 returns `Result<Option<Status>, WorkflowError>` (a read error is not "no
@@ -190,7 +237,7 @@ disallowed-types = [
 
 ```rust
 let runner = EventRunner::new(db, Arc::new(handler), /* batch */ 10, /* attempts */ 3)?;
-runner.publish(&EventEnvelope::new("evt-1", "shop", "order.placed", data))?;
+runner.publish(&EventEnvelope::new("evt-1", "shop", "order.placed", data)).await?;
 runner.run_until_idle().await?;
 ```
 
@@ -235,7 +282,9 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
   cannot lose an update.
 - **Durable storage.** An actor's storage (`context.storage()`) is
   durable. An idle actor is evicted. Its next message starts a new
-  instance, which finds its storage as the last instance left it.
+  instance, which finds its storage as the last instance left it. A `put`
+  whose future is dropped is done whole or not at all, and before the next
+  `get` of the same actor.
 - **Storage errors.** `Actor::start` returns a `Result`, and
   `Storage::get` returns `Result<Option<T>, StorageError>`: a read that
   fails, or a value that does not decode, is an error, never an empty
@@ -264,6 +313,9 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
   `Operations` or a `LocalEngine` a clock that a test moves, in
   milliseconds since the epoch. Leases are renewed on tokio's time, so a
   test of one pauses that as well (`#[tokio::test(start_paused = true)]`).
+  A paused clock moves to the next timer whenever no task can go on, also
+  while a write is under way on the database's thread: let the test wait for
+  what happened, not for a short time.
 - **Two places.** `LocalActorSystem` is the single-process implementation,
   for development and single-node deployments. `edge::serve::<A>` runs the
   same actor on an edge host, an instance per request with its storage in

@@ -9,10 +9,13 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+mod common;
+
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use common::steady;
 use rustnative_durable::{
     LocalEngine, Status, Workflow, WorkflowContext, WorkflowEngine, WorkflowError,
 };
@@ -58,7 +61,7 @@ async fn two_runners_run_each_step_once_and_agree_on_the_outcome() {
     let counters = Counters::default();
     let db = Db::memory("workflow-two-runners", 4).unwrap();
     let engine = LocalEngine::new(db).unwrap().register(Ship(counters.clone()));
-    engine.start::<Ship>("order", &()).unwrap();
+    engine.start::<Ship>("order", &()).await.unwrap();
     let other = engine.clone();
     tokio::join!(engine.run_until_idle(), other.run_until_idle());
     assert_eq!(counters.shipped.load(Ordering::SeqCst), 1, "shipped once");
@@ -110,7 +113,7 @@ async fn a_handled_step_failure_is_replayed_not_rerun() {
         .unwrap()
         .with_clock(Arc::clone(&clock))
         .register(Charge(Arc::clone(&attempts)));
-    engine.start::<Charge>("c", &()).unwrap();
+    engine.start::<Charge>("c", &()).await.unwrap();
     engine.run_until_idle().await;
     assert_eq!(engine.status("c").unwrap(), Some(Status::Running), "sleeping after the decline");
     clock.fetch_add(3_600_000, Ordering::SeqCst);
@@ -146,12 +149,12 @@ async fn a_workflow_waiting_for_a_signal_is_not_replayed_each_tick() {
     let counters = Counters::default();
     let db = Db::memory("workflow-signal-wait", 2).unwrap();
     let engine = LocalEngine::new(db).unwrap().register(Approve(counters.clone()));
-    engine.start::<Approve>("a", &()).unwrap();
+    engine.start::<Approve>("a", &()).await.unwrap();
     for _ in 0..10 {
         engine.run_until_idle().await;
     }
     assert_eq!(counters.runs.load(Ordering::SeqCst), 1, "one run, then waiting");
-    engine.signal("a", "approve", &true).unwrap();
+    engine.signal("a", "approve", &true).await.unwrap();
     engine.run_until_idle().await;
     assert_eq!(counters.runs.load(Ordering::SeqCst), 2);
     assert_eq!(engine.status("a").unwrap(), Some(Status::Completed("true".into())));
@@ -163,8 +166,8 @@ async fn a_workflow_waiting_for_a_signal_is_not_replayed_each_tick() {
 async fn a_signal_that_does_not_decode_is_not_quoted_in_the_failure() {
     let db = Db::memory("workflow-odd-signal", 2).unwrap();
     let engine = LocalEngine::new(db).unwrap().register(Approve(Counters::default()));
-    engine.start::<Approve>("a", &()).unwrap();
-    engine.signal("a", "approve", &"typed").unwrap();
+    engine.start::<Approve>("a", &()).await.unwrap();
+    engine.signal("a", "approve", &"typed").await.unwrap();
     engine.run_until_idle().await;
     let status = engine.status("a").unwrap();
     assert!(matches!(&status, Some(Status::Parked(why)) if why.contains("Data error at line 1")));
@@ -175,7 +178,7 @@ async fn a_signal_that_does_not_decode_is_not_quoted_in_the_failure() {
 async fn an_input_that_does_not_decode_is_not_quoted_in_the_failure() {
     let db = Db::memory("workflow-odd-input", 2).unwrap();
     let engine = LocalEngine::new(db).unwrap().register(Approve(Counters::default()));
-    engine.start_raw(Approve::KIND, "a", r#""typed""#).unwrap();
+    engine.start_raw(Approve::KIND, "a", r#""typed""#).await.unwrap();
     engine.run_until_idle().await;
     let status = engine.status("a").unwrap();
     assert!(matches!(&status, Some(Status::Parked(why)) if why.contains("Data error at line 1")));
@@ -216,7 +219,7 @@ async fn a_failed_compensation_is_retried() {
         .unwrap()
         .with_clock(Arc::clone(&clock))
         .register(Saga(counters.clone()));
-    engine.start::<Saga>("s", &()).unwrap();
+    engine.start::<Saga>("s", &()).await.unwrap();
     engine.run_until_idle().await;
     assert!(
         matches!(engine.status("s").unwrap(), Some(Status::Compensating(ref why)) if why.contains("bank")),
@@ -270,8 +273,8 @@ async fn a_crash_loop_is_parked_and_does_not_stop_other_executions() {
         .with_clock(Arc::clone(&clock))
         .register(Crashes(Arc::clone(&runs)))
         .register(Ship(Counters::default()));
-    engine.start::<Crashes>("bad", &()).unwrap();
-    engine.start::<Ship>("good", &()).unwrap();
+    engine.start::<Crashes>("bad", &()).await.unwrap();
+    engine.start::<Ship>("good", &()).await.unwrap();
     engine.run_until_idle().await;
     assert_eq!(engine.status("good").unwrap(), Some(Status::Completed("\"shipped\"".into())));
     assert_eq!(engine.status("bad").unwrap(), Some(Status::Running), "retried with backoff");
@@ -287,7 +290,7 @@ async fn a_crash_loop_is_parked_and_does_not_stop_other_executions() {
         why,
         "it stopped without an outcome in 5 runs; the last reason noted: interrupted: it panicked"
     );
-    assert!(engine.resume("bad").unwrap());
+    assert!(engine.resume("bad").await.unwrap());
     engine.run_until_idle().await;
     assert_eq!(runs.load(Ordering::SeqCst), 6, "resumed by a person");
 }
@@ -326,11 +329,12 @@ async fn a_dead_runners_lease_expires_and_another_runner_carries_on() {
     let keys = Arc::new(Mutex::new(Vec::new()));
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let db = Db::memory("workflow-lease-expiry", 2).unwrap();
+    steady(&db);
     let engine = LocalEngine::new(db)
         .unwrap()
         .with_clock(Arc::clone(&clock))
         .register(Hangs(Arc::clone(&keys)));
-    engine.start::<Hangs>("h", &()).unwrap();
+    engine.start::<Hangs>("h", &()).await.unwrap();
     let dead = engine.clone();
     #[expect(
         clippy::let_underscore_must_use,
@@ -363,6 +367,11 @@ async fn fixture_v2_still_loads() {
     engine.run_until_idle().await;
     assert_eq!(engine.status("order-2").unwrap(), Some(Status::Completed("8".into())));
     assert_eq!(reserved.load(Ordering::SeqCst), 0, "the recorded step was not run again");
+    let parked = engine.status("order-3").unwrap();
+    assert!(matches!(&parked, Some(Status::Parked(why)) if why.contains("bank")), "{parked:?}");
+    assert!(engine.resume("order-3").await.unwrap());
+    let undoing = engine.status("order-3").unwrap();
+    assert!(matches!(undoing, Some(Status::Compensating(_))), "it was being undone: {undoing:?}");
 }
 
 /// The fixture's workflow: reserve, sleep, ship.
@@ -387,23 +396,6 @@ impl Workflow for Fixture {
     }
 }
 
-// Task 8.5: a version 1 journal is migrated in place and resumes.
-#[tokio::test]
-async fn a_version_1_journal_resumes_after_the_migration() {
-    let reserved = Arc::new(AtomicU32::new(0));
-    let db = Db::memory("workflow-journal-v1", 1).unwrap();
-    db.blocking_writer()
-        .unwrap()
-        .execute_batch(include_str!("fixtures/workflow-journal-v1.sql"))
-        .unwrap();
-    let clock = Arc::new(AtomicU64::new(2000));
-    let engine =
-        LocalEngine::new(db).unwrap().with_clock(clock).register(Fixture(Arc::clone(&reserved)));
-    engine.run_until_idle().await;
-    assert_eq!(engine.status("order-1").unwrap(), Some(Status::Completed("8".into())));
-    assert_eq!(reserved.load(Ordering::SeqCst), 0, "the recorded step was not run again");
-}
-
 // L9-F49 (workflows), Task 8.5: finished executions and their journals
 // are deleted after the retention window, so the journal stays bounded.
 #[tokio::test]
@@ -416,7 +408,7 @@ async fn finished_executions_are_deleted_after_the_retention_window() {
         .retain(Duration::from_secs(60))
         .register(Ship(Counters::default()));
     for index in 0..20 {
-        engine.start::<Ship>(&format!("o{index}"), &()).unwrap();
+        engine.start::<Ship>(&format!("o{index}"), &()).await.unwrap();
     }
     engine.run_until_idle().await;
     assert_eq!(engine.status("o0").unwrap(), Some(Status::Completed("\"shipped\"".into())));
@@ -489,8 +481,8 @@ impl Workflow for Program {
                     }
                 }
                 Op::Transactional => {
-                    let value: usize =
-                        context.transactional_step(&format!("op {index}"), |tx| {
+                    let value: usize = context
+                        .transactional_step(&format!("op {index}"), move |tx| {
                             tx.execute(
                                 "INSERT INTO effects (op) VALUES (?1)",
                                 [i64::try_from(index).unwrap()],
@@ -498,7 +490,8 @@ impl Workflow for Program {
                             .map_err(|error| error.to_string())?;
                             crash(&crash_at);
                             Ok(index)
-                        })?;
+                        })
+                        .await?;
                     write!(output, "t{value} ").unwrap();
                 }
                 Op::Sleep => context.sleep(Duration::from_secs(3600)).await?,
@@ -528,10 +521,10 @@ async fn execute(ops: &[Op], crash_at: u32, name: &str) -> (Option<Status>, Vec<
             effects: Arc::clone(&effects),
             crash_at: Arc::new(AtomicU32::new(crash_at)),
         });
-    engine.start::<Program>("p", &ops.to_vec()).unwrap();
+    engine.start::<Program>("p", &ops.to_vec()).await.unwrap();
     let signals = ops.iter().filter(|op| **op == Op::Signal).count();
     for index in 0..signals {
-        engine.signal("p", "go", &index).unwrap();
+        engine.signal("p", "go", &index).await.unwrap();
     }
     for _ in 0..40 {
         engine.run_until_idle().await;
@@ -605,7 +598,7 @@ async fn a_compensation_that_always_fails_is_parked() {
         .unwrap()
         .with_clock(Arc::clone(&clock))
         .register(HopelessSaga(Arc::clone(&attempts)));
-    engine.start::<HopelessSaga>("h", &()).unwrap();
+    engine.start::<HopelessSaga>("h", &()).await.unwrap();
     for _ in 0..20 {
         engine.run_until_idle().await;
         clock.fetch_add(7_200_000, Ordering::SeqCst);
@@ -615,7 +608,7 @@ async fn a_compensation_that_always_fails_is_parked() {
         panic!("{:?}", engine.status("h").unwrap())
     };
     assert!(why.contains("courier") && why.contains("bank"), "{why}");
-    assert!(engine.resume("h").unwrap());
+    assert!(engine.resume("h").await.unwrap());
     engine.run_until_idle().await;
     assert_eq!(attempts.load(Ordering::SeqCst), 6, "resumed: the compensation runs again");
 }
@@ -656,11 +649,12 @@ async fn a_runner_that_lost_its_lease_changes_nothing() {
     let counters = Counters::default();
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let db = Db::memory("workflow-lost-lease", 4).unwrap();
+    steady(&db);
     let engine = LocalEngine::new(db.clone())
         .unwrap()
         .with_clock(Arc::clone(&clock))
         .register(SlowShip(counters.clone()));
-    engine.start::<SlowShip>("o", &()).unwrap();
+    engine.start::<SlowShip>("o", &()).await.unwrap();
     let slow = engine.clone();
     let first = tokio::spawn(async move { slow.run_until_idle().await });
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -726,7 +720,7 @@ async fn a_journal_key_conflict_interrupts_and_the_replay_takes_the_recorded_ste
         .unwrap()
         .with_clock(Arc::clone(&clock))
         .register(Contended(db, Arc::clone(&runs)));
-    engine.start::<Contended>("p", &()).unwrap();
+    engine.start::<Contended>("p", &()).await.unwrap();
     engine.run_until_idle().await;
     assert_eq!(engine.status("p").unwrap(), Some(Status::Running), "interrupted, not failed");
     clock.fetch_add(60_000, Ordering::SeqCst);
@@ -752,15 +746,15 @@ impl Workflow for Leased {
 
 // U51 D2: the clock was read before the wait for the writer, so a long wait
 // left a lease that another runner could take over at once.
-#[test]
-fn the_wait_for_the_writer_does_not_come_off_an_executions_lease() {
+#[tokio::test]
+async fn the_wait_for_the_writer_does_not_come_off_an_executions_lease() {
     let db = Db::memory("workflow-late-claim", 4).unwrap();
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let engine = LocalEngine::new(db.clone())
         .unwrap()
         .with_clock(Arc::clone(&clock))
         .register(Leased(db.clone()));
-    engine.start::<Leased>("late", &()).unwrap();
+    engine.start::<Leased>("late", &()).await.unwrap();
     let (runner, held) = (engine.clone(), db.blocking_writer().unwrap());
     let running = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -824,9 +818,10 @@ async fn refunding(
     let saga = SlowRefund::default();
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let db = Db::memory(name, 4).unwrap();
+    steady(&db);
     let engine =
         LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register(saga.clone());
-    engine.start::<SlowRefund>("o", &()).unwrap();
+    engine.start::<SlowRefund>("o", &()).await.unwrap();
     let slow = engine.clone();
     let first = tokio::spawn(async move { slow.run_until_idle().await });
     saga.began.notified().await;
@@ -911,8 +906,8 @@ async fn an_undo_that_panics_before_it_returns_a_future_is_retried() {
     let db = Db::memory("workflow-undo-panics", 2).unwrap();
     let engine =
         LocalEngine::new(db).unwrap().register(UndoPanics).register(Ship(Counters::default()));
-    engine.start::<UndoPanics>("a", &()).unwrap();
-    engine.start::<Ship>("b", &()).unwrap();
+    engine.start::<UndoPanics>("a", &()).await.unwrap();
+    engine.start::<Ship>("b", &()).await.unwrap();
     engine.run_until_idle().await;
     assert!(
         matches!(engine.status("a").unwrap(), Some(Status::Compensating(why)) if why.contains("panicked"))
@@ -979,9 +974,9 @@ async fn what_a_new_version_cannot_read_parks_the_execution_and_undoes_nothing()
                 .register(Priced::<u32> { released: Arc::clone(&released), handled: ways()[0] });
             let new = engine(db.clone())
                 .register(Priced::<Vec<u8>> { released: Arc::clone(&released), handled });
-            old.start::<Priced<u32>>("p", &7).unwrap();
+            old.start::<Priced<u32>>("p", &7).await.unwrap();
             old.run_until_idle().await;
-            old.signal("p", "decide", &7_u32).unwrap();
+            old.signal("p", "decide", &7_u32).await.unwrap();
             // What is not to be looked at is written as the new version has it.
             let writer = db.blocking_writer().unwrap();
             for (what, sql) in [
@@ -1010,7 +1005,7 @@ async fn what_a_new_version_cannot_read_parks_the_execution_and_undoes_nothing()
             ] {
                 db.blocking_writer().unwrap().execute(sql, []).unwrap();
             }
-            assert!(new.resume("p").unwrap());
+            assert!(new.resume("p").await.unwrap());
             new.run_until_idle().await;
             assert_eq!(new.status("p").unwrap(), Some(Status::Completed("null".into())));
         }
@@ -1056,7 +1051,7 @@ async fn a_divergence_is_not_the_workflows_to_handle() {
         let engine = |db| LocalEngine::new(db).unwrap().with_clock(Arc::clone(&clock));
         let old = engine(db.clone())
             .register(Priced::<u32> { released: Arc::clone(&touched), handled: ways()[0] });
-        old.start::<Priced<u32>>("p", &7).unwrap();
+        old.start::<Priced<u32>>("p", &7).await.unwrap();
         old.run_until_idle().await;
         clock.fetch_add(3_600_000, Ordering::SeqCst);
         let new = engine(db).register(Reordered(Arc::clone(&touched), handled));
@@ -1111,7 +1106,7 @@ async fn a_journal_that_failed_for_a_moment_undoes_nothing() {
             Arc::clone(&released),
             handled,
         ));
-        engine.start::<Unwritable>("p", &()).unwrap();
+        engine.start::<Unwritable>("p", &()).await.unwrap();
         engine.run_until_idle().await;
         assert_eq!(engine.status("p").unwrap(), Some(Status::Running), "way {way}: tried again");
         assert_eq!(released.load(Ordering::SeqCst), 0, "way {way}: undone");
@@ -1143,7 +1138,7 @@ impl Workflow for Repriced {
         if fails {
             rename(self.table, "away");
         }
-        let version = context.version("fees", 1, 2);
+        let version = context.version("fees", 1, 2).await;
         if fails {
             rename("away", self.table);
         }
@@ -1162,7 +1157,7 @@ async fn a_version_that_cannot_be_read_is_not_guessed() {
         let engine = |db| LocalEngine::new(db).unwrap().with_clock(Arc::clone(&clock));
         let old = engine(db.clone())
             .register(Priced::<u32> { released: Arc::default(), handled: ways()[0] });
-        old.start::<Priced<u32>>("p", &7).unwrap();
+        old.start::<Priced<u32>>("p", &7).await.unwrap();
         old.run_until_idle().await;
         clock.fetch_add(3_600_000, Ordering::SeqCst);
         let versions = Arc::new(Mutex::new(Vec::new()));
@@ -1236,7 +1231,7 @@ async fn work_that_ran_and_was_not_recorded_was_not_declined() {
             .unwrap()
             .with_clock(Arc::clone(&clock))
             .register(Charges { db, keys: Arc::clone(&keys), handled });
-        engine.start::<Charges>("p", &()).unwrap();
+        engine.start::<Charges>("p", &()).await.unwrap();
         engine.run_until_idle().await;
         assert_eq!(engine.status("p").unwrap(), Some(Status::Running), "way {way}");
         clock.fetch_add(3_600_000, Ordering::SeqCst);
@@ -1274,7 +1269,7 @@ async fn a_divergence_that_a_workflow_panics_over_is_parked_as_one() {
     let engine = |db| LocalEngine::new(db).unwrap().with_clock(Arc::clone(&clock));
     let old =
         engine(db.clone()).register(Priced::<u32> { released: Arc::default(), handled: ways()[0] });
-    old.start::<Priced<u32>>("p", &7).unwrap();
+    old.start::<Priced<u32>>("p", &7).await.unwrap();
     old.run_until_idle().await;
     clock.fetch_add(3_600_000, Ordering::SeqCst);
     let new = engine(db).register(Stumbles);
@@ -1319,14 +1314,14 @@ async fn a_wait_is_not_the_workflows_to_handle() {
             slept,
             decided,
         ));
-        engine.start::<Waits>("p", &()).unwrap();
+        engine.start::<Waits>("p", &()).await.unwrap();
         for wait in ["the hour", "the decision"] {
             engine.run_until_idle().await;
             let status = engine.status("p").unwrap();
             assert_eq!(status, Some(Status::Running), "way {way}: {wait}");
             clock.fetch_add(3_600_000, Ordering::SeqCst);
         }
-        engine.signal("p", "decide", &7_u32).unwrap();
+        engine.signal("p", "decide", &7_u32).await.unwrap();
         engine.run_until_idle().await;
         assert_eq!(engine.status("p").unwrap(), Some(Status::Completed("7".into())), "way {way}");
         assert_eq!(undone.load(Ordering::SeqCst), 0, "way {way}");
@@ -1374,7 +1369,7 @@ async fn an_answer_that_cannot_be_stored_parks_the_execution() {
             let db = Db::memory(&format!("workflow-unstorable-{way}-{in_a_step}"), 2).unwrap();
             let workflow = Unstorable { in_a_step, released: Arc::clone(&released), handled };
             let engine = LocalEngine::new(db).unwrap().register(workflow);
-            engine.start::<Unstorable>("p", &()).unwrap();
+            engine.start::<Unstorable>("p", &()).await.unwrap();
             engine.run_until_idle().await;
             let status = engine.status("p").unwrap();
             assert!(
@@ -1444,6 +1439,7 @@ async fn a_step_nobody_waited_for_has_not_failed() {
     for goes_on in [false, true] {
         let clock = Arc::new(AtomicU64::new(1_000_000));
         let db = Db::memory(&format!("workflow-impatient-{goes_on}"), 2).unwrap();
+        steady(&db);
         let (keys, released, told) = (Arc::default(), Arc::default(), Arc::default());
         let engine = LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register(
             Impatient {
@@ -1454,7 +1450,7 @@ async fn a_step_nobody_waited_for_has_not_failed() {
                 goes_on,
             },
         );
-        engine.start::<Impatient>("p", &()).unwrap();
+        engine.start::<Impatient>("p", &()).await.unwrap();
         engine.run_until_idle().await;
         assert_eq!(engine.status("p").unwrap(), Some(Status::Running), "goes on: {goes_on}");
         assert_eq!(released.load(Ordering::SeqCst), 0, "goes on: {goes_on}: undone");
@@ -1481,6 +1477,7 @@ async fn a_step_nobody_waited_for_has_not_failed() {
 async fn a_step_that_is_never_waited_for_long_enough_is_parked_and_undoes_nothing() {
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let db = Db::memory("workflow-always-impatient", 2).unwrap();
+    steady(&db);
     let keys = Arc::new(Mutex::new(Vec::new()));
     let (released, told) = (Arc::new(AtomicU32::new(0)), Arc::default());
     let engine = LocalEngine::new(db).unwrap().with_clock(Arc::clone(&clock)).register(Impatient {
@@ -1490,7 +1487,7 @@ async fn a_step_that_is_never_waited_for_long_enough_is_parked_and_undoes_nothin
         told,
         goes_on: false,
     });
-    engine.start::<Impatient>("p", &()).unwrap();
+    engine.start::<Impatient>("p", &()).await.unwrap();
     // The second of each run, a second at a time.
     let mut runs = Vec::new();
     for second in 0..200 {
@@ -1531,21 +1528,20 @@ impl Workflow for Catches {
             released.fetch_add(1, Ordering::SeqCst);
             Ok(())
         });
-        let charged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            context.transactional_step("charge", |_| {
-                let earlier = self.charges.fetch_add(1, Ordering::SeqCst);
-                assert!(earlier > 0, "a bug in the first charge");
-                Ok(())
-            })
-        }));
-        charged.unwrap_or_else(|_| Err(WorkflowError::Failed("declined".into())))
+        let charges = Arc::clone(&self.charges);
+        let paid = context.transactional_step("charge", move |_| {
+            let earlier = charges.fetch_add(1, Ordering::SeqCst);
+            assert!(earlier > 0, "a bug in the first charge");
+            Ok(())
+        });
+        paid.await.map_err(|_| WorkflowError::Failed("declined".into()))
     }
 }
 
-// L9-F52, one step beside: nor has a transactional step whose panic the
-// workflow caught. No journal says that it failed.
+// L9-F52, one step beside: nor has a transactional step whose work panicked,
+// whatever the workflow makes of that. No journal says that it failed.
 #[tokio::test]
-async fn a_step_whose_panic_was_caught_has_not_failed() {
+async fn a_transactional_step_that_panicked_has_not_failed() {
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let db = Db::memory("workflow-caught-panic", 2).unwrap();
     let (charges, released) = (Arc::default(), Arc::default());
@@ -1553,7 +1549,7 @@ async fn a_step_whose_panic_was_caught_has_not_failed() {
         .unwrap()
         .with_clock(Arc::clone(&clock))
         .register(Catches { charges: Arc::clone(&charges), released: Arc::clone(&released) });
-    engine.start::<Catches>("p", &()).unwrap();
+    engine.start::<Catches>("p", &()).await.unwrap();
     engine.run_until_idle().await;
     assert_eq!(engine.status("p").unwrap(), Some(Status::Running));
     clock.fetch_add(3_600_000, Ordering::SeqCst);
@@ -1622,7 +1618,7 @@ impl Workflow for Trip {
                     .await?;
             }
             Refused::EndsNewTrips => {
-                if context.version("refusals", 1, 2)? == 2 {
+                if context.version("refusals", 1, 2).await? == 2 {
                     return Ok(());
                 }
             }
@@ -1650,7 +1646,7 @@ async fn an_execution_that_is_half_undone_never_completes() {
                     .register(Trip { refused, stuck, done: Arc::clone(&done) })
             };
             let old = version(Refused::Fails, Some(stuck));
-            old.start::<Trip>("t", &()).unwrap();
+            old.start::<Trip>("t", &()).await.unwrap();
             for _ in 0..10 {
                 old.run_until_idle().await;
                 clock.fetch_add(7_200_000, Ordering::SeqCst);
@@ -1660,7 +1656,7 @@ async fn an_execution_that_is_half_undone_never_completes() {
             assert_eq!(*done.lock().unwrap(), undone, "{case}");
 
             let new = version(refused, None);
-            assert!(new.resume("t").unwrap(), "{case}");
+            assert!(new.resume("t").await.unwrap(), "{case}");
             new.run_until_idle().await;
             let status = new.status("t").unwrap();
             assert!(matches!(status, Some(Status::Parked(_))), "{case}: {status:?}");
@@ -1668,7 +1664,7 @@ async fn an_execution_that_is_half_undone_never_completes() {
 
             // The code that failed, its undo mended, undoes the rest.
             let mended = version(Refused::Fails, None);
-            assert!(mended.resume("t").unwrap(), "{case}");
+            assert!(mended.resume("t").await.unwrap(), "{case}");
             mended.run_until_idle().await;
             let status = mended.status("t").unwrap();
             assert_eq!(status, Some(Status::Failed("the courier refused".into())), "{case}");
@@ -1692,12 +1688,12 @@ async fn an_execution_that_is_undone_keeps_the_version_it_failed_with() {
         })
     };
     let old = version(Refused::Fails, Some("refund"));
-    old.start::<Trip>("t", &()).unwrap();
+    old.start::<Trip>("t", &()).await.unwrap();
     old.run_until_idle().await;
     assert!(matches!(old.status("t").unwrap(), Some(Status::Compensating(_))));
     clock.fetch_add(7_200_000, Ordering::SeqCst);
     let new = version(Refused::EndsNewTrips, None);
-    new.start::<Trip>("new", &()).unwrap();
+    new.start::<Trip>("new", &()).await.unwrap();
     new.run_until_idle().await;
     let status = new.status("t").unwrap();
     assert_eq!(status, Some(Status::Failed("the courier refused".into())));
@@ -1739,7 +1735,7 @@ async fn an_end_before_the_last_recorded_step_is_a_divergence() {
         let engine = || LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock));
         let old = engine()
             .register(Priced::<u32> { released: Arc::clone(&released), handled: ways()[0] });
-        old.start::<Priced<u32>>("p", &7).unwrap();
+        old.start::<Priced<u32>>("p", &7).await.unwrap();
         old.run_until_idle().await;
         clock.fetch_add(3_600_000, Ordering::SeqCst);
         let new = engine().register(Shortened { released: Arc::clone(&released), fails });
@@ -1750,8 +1746,8 @@ async fn an_end_before_the_last_recorded_step_is_a_divergence() {
             "fails: {fails}: {status:?}"
         );
         // Nothing was undone, so the version before goes on where it was.
-        old.signal("p", "decide", &7_u32).unwrap();
-        assert!(old.resume("p").unwrap());
+        old.signal("p", "decide", &7_u32).await.unwrap();
+        assert!(old.resume("p").await.unwrap());
         old.run_until_idle().await;
         let status = old.status("p").unwrap();
         assert_eq!(status, Some(Status::Completed("null".into())), "fails: {fails}");

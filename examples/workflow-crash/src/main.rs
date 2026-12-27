@@ -17,7 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A killed run holds its lease until it expires; then this one
     // resumes the order. A worker would poll like this on a timer.
     let engine = LocalEngine::new(db)?.with_lease(Duration::from_secs(1)).register(Fulfil);
-    engine.start::<Fulfil>("order-42", &Order { id: "42".into(), amount: 1999 })?;
+    engine.start::<Fulfil>("order-42", &Order { id: "42".into(), amount: 1999 }).await?;
     for _ in 0..50 {
         engine.run_until_idle().await;
         if engine.status("order-42")? != Some(Status::Running) {

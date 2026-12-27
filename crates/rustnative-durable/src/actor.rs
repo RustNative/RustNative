@@ -44,9 +44,11 @@ use crate::clock::{WallClock, ms_i64};
 #[cfg(feature = "local")]
 use crate::supervise::unwound;
 #[cfg(feature = "local")]
+use rusqlite::OptionalExtension as _;
+#[cfg(feature = "local")]
 use rustnative_core::panic::catch_async;
 #[cfg(feature = "local")]
-use rustnative_server::db::{Db, DbError, add_missing_columns};
+use rustnative_server::db::{Db, DbError, OwnTables};
 #[cfg(feature = "local")]
 use rustnative_server::jobs::Jobs;
 use serde::Serialize;
@@ -78,27 +80,38 @@ impl From<DbError> for StorageError {
 
 /// Where actors keep their state: each actor's values by key (as JSON),
 /// and its alarm.
+///
+/// A call whose future is dropped has either had its effect whole, or has
+/// none. If it still takes effect, it does so before any later call for the
+/// same actor, a read too.
+#[async_trait::async_trait]
 pub trait Backend: Send + Sync + 'static {
     /// `actor`'s value at `key`, or `None` if nothing is stored there.
     ///
     /// # Errors
     ///
     /// The store could not be read.
-    fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError>;
+    async fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError>;
 
-    /// Stores `value` at `key` for `actor`, durably, before returning.
+    /// Stores `value` at `key` for `actor`. After it returns, a `get`
+    /// through the same storage sees the value. It is durable when it
+    /// returns, unless the adapter holds back what a message or an alarm
+    /// writes. Then all of it is stored together before the message is
+    /// answered as handled, or the alarm counts as handled; or none of it
+    /// is, and the message or the alarm has failed.
     ///
     /// # Errors
     ///
     /// The store refused.
-    fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError>;
+    async fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError>;
 
-    /// Sets `actor`'s alarm for `at` (milliseconds since the epoch).
+    /// Sets `actor`'s alarm for `at` (milliseconds since the epoch): durable
+    /// as [`Self::put`] is.
     ///
     /// # Errors
     ///
     /// The store refused.
-    fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError>;
+    async fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError>;
 }
 
 /// An actor's private, durable key-value storage.
@@ -120,9 +133,10 @@ impl Storage {
     /// # Errors
     ///
     /// The store could not be read, or the stored value is not a `T`.
-    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, StorageError> {
+    pub async fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, StorageError> {
         self.backend
-            .get(&self.actor, key)?
+            .get(&self.actor, key)
+            .await?
             .map(|text| {
                 serde_json::from_str(&text).map_err(|error| {
                     StorageError(format!(
@@ -141,57 +155,124 @@ impl Storage {
     /// nothing there that relies on it being stored, such as a request to
     /// another server that names it.
     ///
+    /// `value` is read by the call, not by the wait, so it need not be
+    /// shared among threads (a `Cell` in it is no obstacle). Nothing is
+    /// stored until the answer is awaited.
+    ///
     /// # Errors
     ///
     /// It does not serialize, or the store refused.
-    pub fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<(), StorageError> {
-        let text = serde_json::to_string(value).map_err(|error| StorageError(error.to_string()))?;
-        self.backend.put(&self.actor, key, &text)
+    pub fn put<T: Serialize>(
+        &self,
+        key: &str,
+        value: &T,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send {
+        let text = serde_json::to_string(value).map_err(|error| StorageError(error.to_string()));
+        async move { self.backend.put(&self.actor, key, &text?).await }
     }
 }
 
-/// Actors' storage in SQLite.
+/// Actors' storage in SQLite. Its writes wait for their turn without a
+/// thread, and the calls for one actor through one `SqliteBackend` take
+/// effect in the order they were made: one that is dropped as it is written
+/// is seen by the next.
 #[cfg(feature = "local")]
-pub struct SqliteBackend(Db);
+pub struct SqliteBackend {
+    db: Db,
+    under_way: UnderWay,
+}
+
+/// How many writes for each actor were asked for and are not done.
+#[cfg(feature = "local")]
+type UnderWay = Arc<Mutex<HashMap<ActorId, usize>>>;
+
+/// One of them. The write itself holds it, and nothing waits for it: a call
+/// that is kept and no longer polled may not hold up the others.
+#[cfg(feature = "local")]
+struct Writing {
+    actor: ActorId,
+    under_way: UnderWay,
+}
+
+#[cfg(feature = "local")]
+impl Writing {
+    fn of(under_way: &UnderWay, actor: &str) -> Self {
+        let mut writes = under_way.lock().unwrap_or_else(PoisonError::into_inner);
+        *writes.entry(actor.into()).or_default() += 1;
+        Self { actor: actor.into(), under_way: Arc::clone(under_way) }
+    }
+}
+
+#[cfg(feature = "local")]
+impl Drop for Writing {
+    fn drop(&mut self) {
+        let mut writes = self.under_way.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = writes.get_mut(&self.actor) {
+            *count -= 1;
+            if *count == 0 {
+                writes.remove(&self.actor);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "local")]
+const TABLES: OwnTables = OwnTables {
+    name: "actors",
+    format: 1,
+    // An alarm being delivered is leased, so a second `fire_alarms` does not
+    // deliver it again, and a crash before it is handled delivers it again
+    // once the lease expires: whose the lease is, and how often in a row its
+    // holder did not handle the alarm.
+    create: "CREATE TABLE IF NOT EXISTS _actor_storage (
+            actor TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (actor, key)
+        );
+        CREATE TABLE IF NOT EXISTS _actor_alarms (
+            actor TEXT PRIMARY KEY, at INTEGER NOT NULL, lease_until INTEGER NOT NULL DEFAULT 0,
+            lease TEXT, failures INTEGER NOT NULL DEFAULT 0
+        );",
+    deleted: Some("what every actor has stored, and its alarm, are lost"),
+};
 
 #[cfg(feature = "local")]
 impl SqliteBackend {
-    /// Storage in `db`, creating its tables.
+    /// Storage in `db`, creating its tables. Call it once, at the start: it
+    /// waits for its turn to write on the calling thread.
     ///
     /// # Errors
     ///
-    /// The tables cannot be created.
+    /// The tables cannot be created, or are in another format
+    /// ([`DbError::Refused`]; nothing was changed).
     pub fn new(db: Db) -> Result<Self, DbError> {
-        let connection = db.blocking_writer()?;
-        connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS _actor_storage (actor TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (actor, key));
-             CREATE TABLE IF NOT EXISTS _actor_alarms (actor TEXT PRIMARY KEY, at INTEGER NOT NULL);",
-        )?;
-        // An alarm being delivered is leased, so a second `fire_alarms`
-        // does not deliver it again, and a crash before it is handled
-        // delivers it again once the lease expires.
-        add_missing_columns(
-            &connection,
-            "_actor_alarms",
-            &[
-                ("lease_until", "INTEGER NOT NULL DEFAULT 0"),
-                // Whose the lease is, and how often in a row its holder did
-                // not handle the alarm.
-                ("lease", "TEXT"),
-                ("failures", "INTEGER NOT NULL DEFAULT 0"),
-            ],
-        )?;
-        drop(connection);
-        Ok(Self(db))
+        {
+            let mut connection = db.blocking_writer()?;
+            let transaction =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            TABLES.open(&transaction)?;
+            transaction.commit()?;
+        }
+        Ok(Self { db, under_way: UnderWay::default() })
     }
 
-    fn run(&self, sql: &str, params: impl rusqlite::Params) -> Result<usize, DbError> {
-        Ok(self.0.blocking_writer()?.execute(sql, params)?)
+    /// Runs `work`, one statement or one transaction, for `actor`, whose
+    /// writes are under way until it is done, also when the caller is gone.
+    async fn write<T, F>(&self, actor: &str, work: F) -> Result<T, DbError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut rusqlite::Connection) -> Result<T, DbError> + Send + 'static,
+    {
+        let writing = Writing::of(&self.under_way, actor);
+        self.db
+            .write(move |connection| {
+                let _writing = writing;
+                work(connection)
+            })
+            .await
     }
 
     /// Whether the alarm set for `at` is still to be handled.
     fn has_alarm(&self, actor: &str, at: i64) -> Result<bool, DbError> {
-        Ok(self.0.get()?.query_row(
+        Ok(self.db.get()?.query_row(
             "SELECT EXISTS (SELECT 1 FROM _actor_alarms WHERE actor = ?1 AND at = ?2)",
             rusqlite::params![actor, at],
             |row| row.get(0),
@@ -201,41 +282,47 @@ impl SqliteBackend {
     /// The alarm set for `at` was handled: clears it and stores what its
     /// handler did, both or neither. `false`, and neither, when another
     /// delivery of it finished first.
-    fn finish_alarm(&self, actor: &str, at: i64, done: &Unsaved) -> Result<bool, DbError> {
-        let mut connection = self.0.blocking_writer()?;
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let cleared = transaction.execute(
-            "DELETE FROM _actor_alarms WHERE actor = ?1 AND at = ?2",
-            rusqlite::params![actor, at],
-        )?;
-        if cleared == 0 {
-            return Ok(false);
-        }
-        for (key, value) in &done.values {
-            transaction.execute(PUT, rusqlite::params![actor, key, value])?;
-        }
-        if let Some(next) = done.alarm {
-            transaction.execute(SET_ALARM, rusqlite::params![actor, next])?;
-        }
-        transaction.commit()?;
-        Ok(true)
+    async fn finish_alarm(&self, actor: &str, at: i64, done: Unsaved) -> Result<bool, DbError> {
+        let id = actor.to_owned();
+        let finish = move |connection: &mut rusqlite::Connection| {
+            let transaction =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let cleared = transaction.execute(
+                "DELETE FROM _actor_alarms WHERE actor = ?1 AND at = ?2",
+                rusqlite::params![id, at],
+            )?;
+            if cleared == 0 {
+                return Ok(false);
+            }
+            for (key, value) in &done.values {
+                transaction.execute(PUT, [&id, key, value])?;
+            }
+            if let Some(next) = done.alarm {
+                transaction.execute(SET_ALARM, rusqlite::params![id, next])?;
+            }
+            transaction.commit()?;
+            Ok(true)
+        };
+        self.write(actor, finish).await
     }
 
     /// `firing` was not handled: the alarm is delivered again, at once when
     /// it never reached its actor, else after a wait that doubles. Nothing
     /// changes when its lease ran out and the alarm is another delivery's.
-    fn release_alarm(&self, actor: &str, firing: &Firing, reached: bool, clock: &WallClock) {
+    async fn release_alarm(&self, actor: &str, firing: &Firing, reached: bool, clock: &WallClock) {
         let wait = if reached { ms_i64(Jobs::backoff(firing.failures + 1)) } else { 0 };
-        let released = self.0.blocking_writer().and_then(|connection| {
+        let (id, at, lease, clock) =
+            (actor.to_owned(), firing.at, firing.lease.clone(), clock.clone());
+        let release = move |connection: &mut rusqlite::Connection| {
             let until = clock.now_i64().saturating_add(wait);
             Ok(connection.execute(
                 "UPDATE _actor_alarms
                  SET lease = NULL, lease_until = ?4, failures = failures + ?5
                  WHERE actor = ?1 AND at = ?2 AND lease = ?3",
-                rusqlite::params![actor, firing.at, firing.lease, until, reached],
+                rusqlite::params![id, at, lease, until, reached],
             )?)
-        });
+        };
+        let released = self.write(actor, release).await;
         // A lease that cannot be released runs out on its own, and the
         // alarm is delivered again then.
         if let Err(error) = released {
@@ -267,27 +354,40 @@ struct Firing {
 }
 
 #[cfg(feature = "local")]
+#[async_trait::async_trait]
 impl Backend for SqliteBackend {
-    fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError> {
-        let read = self.0.get()?.query_row(
-            "SELECT value FROM _actor_storage WHERE actor = ?1 AND key = ?2",
-            rusqlite::params![actor, key],
-            |row| row.get(0),
-        );
-        match read {
-            Ok(value) => Ok(Some(value)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(error) => Err(StorageError(error.to_string())),
+    async fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError> {
+        let wanted = [actor.to_owned(), key.to_owned()];
+        let read = move |connection: &rusqlite::Connection| {
+            let sql = "SELECT value FROM _actor_storage WHERE actor = ?1 AND key = ?2";
+            let value = connection.query_row(sql, wanted, |row| row.get::<_, String>(0));
+            value.optional().map_err(DbError::from)
+        };
+        let behind = {
+            let writes = self.under_way.lock().unwrap_or_else(PoisonError::into_inner);
+            writes.contains_key(actor)
+        };
+        // Behind the writes that are under way, though a caller may be gone:
+        // the writers' queue keeps the order.
+        if behind {
+            return Ok(self.db.write(move |connection| read(connection)).await?);
         }
+        let connection = self.db.get()?;
+        Ok(read(&connection)?)
     }
 
-    fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
-        self.run(PUT, rusqlite::params![actor, key, value])?;
+    async fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
+        let row = [actor.to_owned(), key.to_owned(), value.to_owned()];
+        self.write(actor, move |connection| Ok(connection.execute(PUT, row)?)).await?;
         Ok(())
     }
 
-    fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
-        self.run(SET_ALARM, rusqlite::params![actor, at])?;
+    async fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
+        let id = actor.to_owned();
+        let set = move |connection: &mut rusqlite::Connection| {
+            Ok(connection.execute(SET_ALARM, rusqlite::params![id, at])?)
+        };
+        self.write(actor, set).await?;
         Ok(())
     }
 }
@@ -318,26 +418,27 @@ impl ActorStore {
 }
 
 #[cfg(feature = "local")]
+#[async_trait::async_trait]
 impl Backend for ActorStore {
-    fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError> {
+    async fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError> {
         let unsaved = self.unsaved().as_ref().and_then(|unsaved| unsaved.values.get(key).cloned());
-        if unsaved.is_some() { Ok(unsaved) } else { self.sqlite.get(actor, key) }
+        if unsaved.is_some() { Ok(unsaved) } else { self.sqlite.get(actor, key).await }
     }
 
-    fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
+    async fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
         if let Some(unsaved) = self.unsaved().as_mut() {
             unsaved.values.insert(key.to_owned(), value.to_owned());
             return Ok(());
         }
-        self.sqlite.put(actor, key, value)
+        self.sqlite.put(actor, key, value).await
     }
 
-    fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
+    async fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
         if let Some(unsaved) = self.unsaved().as_mut() {
             unsaved.alarm = Some(at);
             return Ok(());
         }
-        self.sqlite.set_alarm(actor, at)
+        self.sqlite.set_alarm(actor, at).await
     }
 }
 
@@ -373,9 +474,9 @@ impl ActorContext {
     /// # Errors
     ///
     /// The store refused.
-    pub fn set_alarm(&self, delay: Duration) -> Result<(), StorageError> {
+    pub async fn set_alarm(&self, delay: Duration) -> Result<(), StorageError> {
         let at = self.clock.now_i64().saturating_add(ms_i64(delay));
-        self.storage.backend.set_alarm(&self.id, at)
+        self.storage.backend.set_alarm(&self.id, at).await
     }
 }
 
@@ -393,7 +494,7 @@ pub trait Actor: Send + 'static {
     ///
     /// Its storage could not be read: the instance does not start, and the
     /// messages for it are answered with the error.
-    fn start(id: &str, storage: &Storage) -> Result<Self, StorageError>
+    async fn start(id: &str, storage: &Storage) -> Result<Self, StorageError>
     where
         Self: Sized;
 
@@ -572,28 +673,26 @@ impl<A: Actor> LocalActorSystem<A> {
     /// stored meanwhile, so one that a crash interrupts is delivered again
     /// on the state before it, and one the actor sets again while handling
     /// is kept. One that its actor does not handle waits longer each time
-    /// (see the module). Returns how many it delivered.
+    /// (see the module). Returns how many it delivered. Dropped halfway, it
+    /// leaves an alarm it had just taken to be delivered when its lease runs
+    /// out, after a minute.
     ///
     /// # Errors
     ///
     /// SQLite refused.
-    pub fn fire_alarms(&self) -> Result<usize, DbError> {
+    pub async fn fire_alarms(&self) -> Result<usize, DbError> {
         let now = self.clock.now_i64();
-        let due: Vec<(String, i64, u32)> = {
+        let due: Vec<(String, i64)> = {
             let connection = self.db.get()?;
             let mut statement = connection.prepare(
-                "SELECT actor, at, failures FROM _actor_alarms WHERE at <= ?1 AND lease_until <= ?1",
+                "SELECT actor, at FROM _actor_alarms WHERE at <= ?1 AND lease_until <= ?1",
             )?;
-            let rows =
-                statement.query_map([now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            let rows = statement.query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         let mut delivered = 0;
-        for (actor, at, failures) in due {
-            let firing = Firing { at, lease: rustnative_server::random_token(16), failures };
-            if !self.claim_alarm(&actor, &firing)? {
-                continue;
-            }
+        for (actor, at) in due {
+            let Some(firing) = self.claim_alarm(&actor, at).await? else { continue };
             let unsent = match self.mailbox(&actor) {
                 Ok(mailbox) => match mailbox.try_send(Input::Alarm(firing)) {
                     Ok(()) => None,
@@ -607,7 +706,7 @@ impl<A: Actor> LocalActorSystem<A> {
             match unsent {
                 None => delivered += 1,
                 Some(Input::Alarm(firing)) => {
-                    self.backend.release_alarm(&actor, &firing, false, &self.clock);
+                    self.backend.release_alarm(&actor, &firing, false, &self.clock).await;
                 }
                 Some(Input::Message(_)) => {}
             }
@@ -617,24 +716,27 @@ impl<A: Actor> LocalActorSystem<A> {
 
     /// Takes the lease of an alarm that is due, from the time it is written:
     /// the clock is read once this may write, not before it waited for that.
-    fn claim_alarm(&self, actor: &str, firing: &Firing) -> Result<bool, DbError> {
-        let mut connection = self.db.blocking_writer()?;
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let now = self.clock.now_i64();
-        let claimed = transaction.execute(
-            "UPDATE _actor_alarms SET lease = ?3, lease_until = ?5
-             WHERE actor = ?1 AND at = ?2 AND lease_until <= ?4",
-            rusqlite::params![
-                actor,
-                firing.at,
-                firing.lease,
-                now,
-                now.saturating_add(ALARM_LEASE_MS)
-            ],
-        )?;
-        transaction.commit()?;
-        Ok(claimed == 1)
+    /// `None` when it is no longer due.
+    async fn claim_alarm(&self, actor: &str, at: i64) -> Result<Option<Firing>, DbError> {
+        let (id, clock) = (actor.to_owned(), self.clock.clone());
+        let claim = move |connection: &mut rusqlite::Connection| {
+            let transaction =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let now = clock.now_i64();
+            let until = now.saturating_add(ALARM_LEASE_MS);
+            let lease = rustnative_server::random_token(16);
+            let failures = transaction
+                .query_row(
+                    "UPDATE _actor_alarms SET lease = ?3, lease_until = ?5
+             WHERE actor = ?1 AND at = ?2 AND lease_until <= ?4 RETURNING failures",
+                    rusqlite::params![id, at, lease, now, until],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            transaction.commit()?;
+            Ok(failures.map(|failures| Firing { at, lease, failures }))
+        };
+        self.backend.write(actor, claim).await
     }
 }
 
@@ -682,21 +784,24 @@ impl<A: Actor> ActorTask<A> {
     }
 
     /// It was not handled, and is delivered again.
-    fn release(&self, firing: &Firing) {
-        self.store.sqlite.release_alarm(&self.context.id, firing, true, &self.context.clock);
+    async fn release(&self, firing: &Firing) {
+        let (id, clock) = (&self.context.id, &self.context.clock);
+        self.store.sqlite.release_alarm(id, firing, true, clock).await;
     }
 
     /// Whether the alarm is still to be handled. A slow one may have been
     /// sent again when its lease ran out, and be done by now.
-    fn is_due(&self, firing: &Firing) -> bool {
+    async fn is_due(&self, firing: &Firing) -> bool {
         let (id, at) = (&self.context.id, firing.at);
-        self.store.sqlite.has_alarm(id, at).unwrap_or_else(|error| {
-            rustnative_core::log::error(&format!(
-                "rustnative-durable: actors: the alarm of {id} at {at} was not read ({error}); it fires again"
-            ));
-            self.release(firing);
-            false
-        })
+        let error = match self.store.sqlite.has_alarm(id, at) {
+            Ok(due) => return due,
+            Err(error) => error,
+        };
+        rustnative_core::log::error(&format!(
+            "rustnative-durable: actors: the alarm of {id} at {at} was not read ({error}); it fires again"
+        ));
+        self.release(firing).await;
+        false
     }
 
     /// Runs the alarm; `false` when the instance is to be started again from
@@ -707,7 +812,7 @@ impl<A: Actor> ActorTask<A> {
         let handled = catch_async(instance.alarm(&self.context)).await;
         let done = self.store.unsaved().take().unwrap_or_default();
         if handled.is_ok() {
-            match sqlite.finish_alarm(id, at, &done) {
+            match sqlite.finish_alarm(id, at, done).await {
                 Ok(true) => return true,
                 // Another process handled it meanwhile.
                 Ok(false) => return false,
@@ -716,16 +821,18 @@ impl<A: Actor> ActorTask<A> {
                 )),
             }
         }
-        self.release(firing);
+        self.release(firing).await;
         false
     }
 
     async fn handle(&self, actor: &mut Option<A>, input: Input<A>) {
-        if matches!(&input, Input::Alarm(firing) if !self.is_due(firing)) {
-            return;
+        if let Input::Alarm(firing) = &input {
+            if !self.is_due(firing).await {
+                return;
+            }
         }
         if actor.is_none() {
-            match A::start(&self.context.id, &self.context.storage) {
+            match A::start(&self.context.id, &self.context.storage).await {
                 Ok(started) => *actor = Some(started),
                 Err(error) => {
                     match input {
@@ -736,7 +843,7 @@ impl<A: Actor> ActorTask<A> {
                             )]
                             let _ = reply.send(Err(error.to_string()));
                         }
-                        Input::Alarm(firing) => self.release(&firing),
+                        Input::Alarm(firing) => self.release(&firing).await,
                     }
                     return;
                 }

@@ -9,10 +9,13 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+mod common;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use common::steady;
 use rustnative_durable::{BatchResult, EventEnvelope, EventHandler, EventRunner};
 use rustnative_server::RequestScope;
 use rustnative_server::db::Db;
@@ -44,7 +47,7 @@ trait Queue {
     /// Runs until idle.
     async fn work(&self);
     /// Makes every waiting retry due.
-    fn expedite(&self);
+    async fn expedite(&self);
     /// Whether `id` finished successfully, and what ran, in order.
     fn ran(&self) -> Vec<String>;
     /// Whether `id` is dead, with its error.
@@ -82,7 +85,7 @@ const ATTEMPTS: u32 = 3;
 async fn drain(queue: &dyn Queue) {
     for _ in 0..=ATTEMPTS {
         queue.work().await;
-        queue.expedite();
+        queue.expedite().await;
     }
 }
 
@@ -113,6 +116,7 @@ async fn an_undecodable_row_is_dead_lettered_and_the_rest_run(queue: &dyn Queue)
 }
 
 async fn a_dead_workers_lease_expires(queue: &dyn Queue, lease: Duration) {
+    steady(queue.db());
     queue.push("hangs", Item::HangsOnce).await;
     #[expect(
         clippy::let_underscore_must_use,
@@ -129,6 +133,7 @@ async fn a_dead_workers_lease_expires(queue: &dyn Queue, lease: Duration) {
 // I4 (U14 review): a live item that runs past its lease keeps it, renewed
 // by its worker, so another worker polling meanwhile does not take it.
 async fn a_live_item_past_its_lease_is_not_taken(queue: &dyn Queue, runs_for: Duration) {
+    steady(queue.db());
     queue.push("slow", Item::Slow).await;
     let other_worker = async {
         for _ in 0..(runs_for.as_millis() + 500) / 50 {
@@ -217,7 +222,7 @@ impl Queue for Events {
             Item::Slow => "slow",
         };
         let event = EventEnvelope::new(id, "test", "item", json!({ "item": item }));
-        assert!(self.runner.publish(&event).unwrap());
+        assert!(self.runner.publish(&event).await.unwrap());
     }
     fn push_undecodable(&self, id: &str) {
         self.db
@@ -229,8 +234,8 @@ impl Queue for Events {
     async fn work(&self) {
         self.runner.run_until_idle().await.unwrap();
     }
-    fn expedite(&self) {
-        self.runner.expedite().unwrap();
+    async fn expedite(&self) {
+        self.runner.expedite().await.unwrap();
     }
     fn ran(&self) -> Vec<String> {
         self.recorder.ran.lock().unwrap().clone()
@@ -399,7 +404,7 @@ impl Queue for JobQueue {
     async fn work(&self) {
         self.jobs.work_until_idle().await.unwrap();
     }
-    fn expedite(&self) {
+    async fn expedite(&self) {
         self.db
             .blocking_writer()
             .unwrap()
@@ -532,7 +537,7 @@ async fn a_lost_lease_ends_the_run_before_the_next_batch() {
     let runner =
         EventRunner::new(db.clone(), handler.clone(), 10, 5).unwrap().lease(Duration::from_secs(1));
     for id in ["first", "second"] {
-        runner.publish(&EventEnvelope::new(id, "test", "item", json!({}))).unwrap();
+        runner.publish(&EventEnvelope::new(id, "test", "item", json!({}))).await.unwrap();
     }
     // `first` failed before, so it runs in a batch of its own, ahead of
     // the batch that holds `second`.
@@ -567,15 +572,15 @@ impl EventHandler for Leased {
 
 // U51 D2: the clock was read before the wait for the writer, so a long wait
 // left a lease that another runner could take over at once.
-#[test]
-fn the_wait_for_the_writer_does_not_come_off_an_events_lease() {
+#[tokio::test]
+async fn the_wait_for_the_writer_does_not_come_off_an_events_lease() {
     let db = Db::memory("q-events-late-claim", 4).unwrap();
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let handler = Arc::new(Leased(db.clone(), AtomicU64::new(0)));
     let runner = EventRunner::new(db.clone(), handler.clone(), 10, 5)
         .unwrap()
         .with_clock(Arc::clone(&clock));
-    runner.publish(&EventEnvelope::new("late", "test", "item", json!({}))).unwrap();
+    runner.publish(&EventEnvelope::new("late", "test", "item", json!({}))).await.unwrap();
     let held = db.blocking_writer().unwrap();
     let running = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -624,7 +629,7 @@ async fn events_behind_one_that_kills_its_runner_keep_their_attempts() {
             .with_clock(Arc::clone(&clock));
     let mut deaths = 0;
     for id in ["killer", "a", "b"] {
-        runner.publish(&EventEnvelope::new(id, "test", "item", json!({}))).unwrap();
+        runner.publish(&EventEnvelope::new(id, "test", "item", json!({}))).await.unwrap();
     }
     loop {
         tokio::select! {

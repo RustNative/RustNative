@@ -31,7 +31,7 @@ async fn a_session_serializes_and_persists_in_a_process() {
     assert_eq!(read.text.lines().count(), 20, "no lost update");
     assert_eq!(read.editors, ["ada", "grace"]);
 
-    assert_eq!(system.fire_alarms().unwrap(), 1);
+    assert_eq!(system.fire_alarms().await.unwrap(), 1);
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(system.running(), 0, "evicted when idle");
     let again = system.ask("doc-1", Edit::Read).await.unwrap().unwrap();
