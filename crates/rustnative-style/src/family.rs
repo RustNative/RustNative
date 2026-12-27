@@ -1,8 +1,8 @@
 //! A `font-family` list, read once (fix round 4): the one parser every
 //! consumer of a family value uses — the native font lookup
 //! (each backend reads a typography's family with [`first_family`]), the
-//! Web writer ([`crate::web::font_families`], which the browser runtime is
-//! handed too) and `@theme` ([`crate::design_tokens`]).
+//! Web writer ([`crate::web::font_families`], which the browser runtime has a
+//! copy of, held equal by a test) and `@theme` ([`crate::design_tokens`]).
 //!
 //! The list is CSS Fonts 4's: families separated by `,`, each either a
 //! quoted string or a run of unquoted names separated by whitespace

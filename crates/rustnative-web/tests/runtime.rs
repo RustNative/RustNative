@@ -209,6 +209,12 @@ fn corpus() -> Vec<Node> {
             size: 18,
             weight: 400,
         })),
+        // L1-F17: a family goes to the runtime as given, and is written once.
+        Node::label("family", "a").with_style(VisualStyle::new().typography(Typography {
+            family: "a\0b".into(),
+            size: 18,
+            weight: 400,
+        })),
     ]
 }
 
@@ -825,6 +831,100 @@ process.stdout.write(JSON.stringify({ floats, text }));
         }
     }
     assert!(failures.is_empty(), "{} differences:\n{}", failures.len(), failures.join("\n"));
+}
+
+// L1-F17: the runtime writes the family a client module gives it.
+#[test]
+fn a_family_list_is_written_alike_in_both_languages() {
+    const PARTS: [&str; 48] = [
+        "Inter",
+        "serif",
+        "SERIF",
+        "ui-",
+        "monospace",
+        "inherit",
+        "revert-layer",
+        "default",
+        "a",
+        "_",
+        "46",
+        "D800",
+        "110000",
+        "é",
+        "日本",
+        "😀",
+        "\u{85}",
+        "\u{feff}",
+        "\u{a0}",
+        "\0",
+        "\u{1}",
+        " ",
+        " ",
+        "\t",
+        "\n",
+        "\r",
+        "\r\n",
+        "\u{c}",
+        ",",
+        ",",
+        ", ",
+        "\"",
+        "\"",
+        "'",
+        "'",
+        "\\",
+        "\\",
+        "\\46 ",
+        "\\0",
+        ";",
+        "{",
+        "}",
+        "(",
+        "/*",
+        "*/",
+        "&",
+        "<",
+        ":",
+    ];
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed >> 33).unwrap() % below
+    };
+    let mut texts = vec![String::new()];
+    for _ in 0..40_000 {
+        // Half of them of what a list is made of, or few would be one.
+        let few = next(2) == 0;
+        let mut text = String::new();
+        for _ in 0..=next(7) {
+            let part = if few {
+                ["Inter", "serif", "\\", "\\73 ", " ", ", ", "\"", "\"A, B\"", "'b'", "é"][next(10)]
+            } else {
+                PARTS[next(PARTS.len())]
+            };
+            text.push_str(part);
+        }
+        texts.push(text);
+    }
+    let lists = texts.iter().filter(|text| rustnative_style::family::parse_families(text).is_ok());
+    assert!(lists.count() > 5000, "too few of the texts are lists");
+    let script = r#"
+import { fontFamilies } from "./rn.mjs";
+import { readFileSync } from "node:fs";
+process.stdout.write(JSON.stringify(JSON.parse(readFileSync(process.argv[2], "utf8")).map(fontFamilies)));
+"#;
+    let written = run_node(script, &json!(texts));
+    let written = written.as_array().unwrap();
+    assert_eq!(written.len(), texts.len());
+    for (text, js) in texts.iter().zip(written) {
+        assert_eq!(js, &json!(rustnative_style::web::font_families(text)), "{text:?}");
+    }
 }
 
 /// U36 R2, R3: every kind of island hears the focus the page has already as

@@ -580,6 +580,49 @@ pub mod gestures {
     }
 }
 
+#[rustnative_web::client]
+pub mod typeset {
+    use rustnative_core::{ControlState, Event, Node, NodeId, Typography, VisualStyle};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    /// A text in a font a person names.
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Typeset {
+        pub family: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    impl Typeset {
+        pub fn update(&mut self, event: Event, fx: &mut Effects<Msg>) {
+            let _ = fx;
+            if let Event::TextChanged { target, value } = event {
+                if target == NodeId::from_key("family") {
+                    self.family = value;
+                }
+            }
+        }
+
+        pub fn view(&self) -> Node {
+            let font = Typography { family: self.family.clone(), size: 18, weight: 600 };
+            Node::column(
+                "root",
+                [
+                    Node::text_input("family", self.family.clone()),
+                    Node::label("sample", "Sample")
+                        .with_style(VisualStyle::new().typography(font.clone()))
+                        .with_state_style(
+                            ControlState::Hovered,
+                            VisualStyle::new().typography(font),
+                        ),
+                ],
+            )
+        }
+    }
+}
+
 /// Polls a future that is ready at once (an effect run with no services).
 fn ready<T>(future: Pin<Box<dyn Future<Output = T> + Send>>) -> T {
     let mut future = future;
@@ -921,6 +964,68 @@ fn an_element_inside_a_canvas_is_acted_on_alike() {
 fn effects_are_requested_and_answered_alike() {
     let events = vec![click("tick"), click("ask"), click("go"), click("tick")];
     agree(effects::Effectful::default(), &events, true);
+}
+
+/// Names of fonts that would add a declaration, a rule, or an element.
+const HOSTILE: [&str; 5] = [
+    "a} *{color:red} x{",
+    "x;background-image:url(/stolen)",
+    "x\"; } * { background-image: url(/stolen) } y {",
+    "x\\",
+    "</style><img src=/stolen>",
+];
+
+// L1-F17
+#[test]
+fn a_font_named_at_run_time_is_written_alike() {
+    let names = HOSTILE.iter().chain(&["Inter", "\"A, B\", serif", ""]);
+    let events: Vec<Event> = names.map(|name| text("family", name)).collect();
+    agree(typeset::Typeset { family: "Black & White, serif".to_owned() }, &events, false);
+}
+
+// L1-F17: the family of a client module's text was written into the page's
+// style as it was, so a `}` in it began rules for every element.
+#[test]
+fn a_font_named_in_the_browser_adds_no_declaration() {
+    use rustnative_web_testing::{Response, StaticServer, browser_or_skip};
+    let Some(browser) = browser_or_skip("a_font_named_in_the_browser_adds_no_declaration") else {
+        return;
+    };
+    let module = <typeset::Typeset as ClientLogic>::MODULE;
+    let server = StaticServer::start().unwrap();
+    server.set("/rn.js", Response::ok("text/javascript", rustnative_web::runtime::RUNTIME_JS));
+    server.set("/typeset.js", Response::ok("text/javascript", module.js));
+    for name in HOSTILE {
+        let island = json!({
+            "i": 0, "kind": "client", "name": module.name, "m": "/typeset.js", "fresh": true,
+            "s": { "family": name },
+        });
+        let data = json!({ "config": { "version": "v1" }, "islands": [island] });
+        let data = data.to_string().replace('<', "\\u003c");
+        let html = format!(
+            "<!doctype html><html lang=\"en\" data-rn-build=\"v1\"><head><meta charset=\"utf-8\"><title>t</title>\
+             <link rel=\"icon\" href=\"data:,\"></head><body><div data-rn-i=\"0\"></div>\
+             <script type=\"application/json\" id=\"rn-data\">{data}</script>\
+             <script type=\"module\" src=\"/rn.js\"></script></body></html>"
+        );
+        server.set("/", Response::ok("text/html; charset=utf-8", html));
+        let page = browser.page().unwrap();
+        page.goto(&server.url("/")).unwrap();
+        let wait = std::time::Duration::from_secs(10);
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", wait).unwrap();
+        let shown = page
+            .eval(
+                "(() => { const style = getComputedStyle(document.getElementById('i0-sample')); \
+                 const other = getComputedStyle(document.body); \
+                 return [style.backgroundImage, style.fontSize, style.fontFamily, other.color]; })()",
+            )
+            .unwrap();
+        assert_eq!(shown[3], json!("rgb(0, 0, 0)"), "a rule for others from {name}: {shown}");
+        assert_eq!([&shown[0], &shown[1]], [&json!("none"), &json!("18px")], "{name}: {shown}");
+        let families = rustnative_style::family::parse_families(shown[2].as_str().unwrap());
+        let named = rustnative_style::family::FontFamily::Named(name.to_owned());
+        assert_eq!(families, Ok(vec![named]), "{name}: {shown}");
+    }
 }
 
 #[test]

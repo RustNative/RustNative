@@ -1128,6 +1128,42 @@ export function layoutCss(layout, flow, container) {
   return out;
 }
 
+/// The ten generic families, and the words that are no family.
+const FAMILY_WORDS = "system-ui serif sans-serif monospace cursive fantasy ui-serif ui-sans-serif ui-monospace ui-rounded inherit initial unset revert revert-layer default".split(" ");
+
+/// `web::css_string`: `text` quoted, with nothing in it that ends a string.
+/** @param {string} text */
+const cssString = (text) => `"${text.replace(/["\\]/g, "\\$&").replace(/[\0-\x1f\x7f-\x9f<>&]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)}"`;
+
+/// `web::font_families`: a family list as CSS that cannot end its
+/// declaration (L1-F17). Each family is a quoted string or a run of names,
+/// decoded and written anew; a text that is no such list is one name.
+/** @param {string} list */
+export function fontFamilies(list) {
+  const family = /[ \t\n\r\f]*(["'])((?:\\(?:\r\n|[^])|(?!\1)[^\\\n\r\f])*)\1[ \t\n\r\f]*(,|$)|((?:\\[^\n\r\f]|[-\w\x80-\uffff \t\n\r\f])+)(,|$)/y;
+  const out = [];
+  for (;;) {
+    const found = family.exec(list);
+    if (!found) break;
+    const [, quote, quoted, last, names, end = last] = found;
+    let dangling = false;
+    const name = (quoted ?? names.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, "")).replace(
+      /\\(?:([\da-f]{1,6})(?:\r\n|[ \t\n\r\f])?|(\r\n|[\n\r\f])|([^]?))|\0|[ \t\n\r\f]+/gi,
+      (all, hex, line, plain) => {
+        if (hex) return charFromU32(parseInt(hex, 16) || 0xfffd) ?? "\ufffd";
+        if (line) return "";
+        if (all[0] === "\\") { dangling ||= !plain; return plain; }
+        return all === "\0" ? "\ufffd" : quote ? all : " ";
+      },
+    );
+    const word = quote ? -1 : FAMILY_WORDS.indexOf(name.toLowerCase());
+    if (!name || dangling || word > 9) break;
+    out.push(FAMILY_WORDS[word] ?? cssString(name));
+    if (!end) return out.join(",");
+  }
+  return cssString(trim(list));
+}
+
 /** @param {any} style */
 function visualDeclarations(style) {
   if (!style) return "";
@@ -1136,7 +1172,7 @@ function visualDeclarations(style) {
   if (style.bg) out += `background-color:${style.bg};`;
   if (style.border) out += `border:1px solid ${style.border};`;
   if (style.radius != null) out += `border-radius:${style.radius}px;`;
-  if (style.font) out += `font-family:${style.font.family};font-size:${style.font.size}px;font-weight:${style.font.weight};`;
+  if (style.font) out += `font-family:${fontFamilies(style.font.family)};font-size:${style.font.size}px;font-weight:${style.font.weight};`;
   if (style.padding) out += insetCss("padding", style.padding);
   if (style.shadow) out += `box-shadow:${style.shadow};`;
   return out;
