@@ -153,6 +153,108 @@ fn a_refused_write_from_a_closed_window_is_retried() {
     assert_eq!(store.saved.lock().expect("lock").len(), 1);
 }
 
+/// A store that keeps what it is given, and refuses all writes for a time.
+#[derive(Default)]
+struct Refusing {
+    refuse: AtomicBool,
+    kept: MemoryStateStore,
+}
+
+impl Refusing {
+    fn asked(&self) -> Result<&MemoryStateStore, ServiceError> {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Err(ServiceError::new("the disk is full"));
+        }
+        Ok(&self.kept)
+    }
+}
+
+impl StateStore for Refusing {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.kept.load(key)
+    }
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        self.asked()?.save(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<(), ServiceError> {
+        self.asked()?.remove(key)
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        self.asked()?.update(key, change)
+    }
+}
+
+// L3-RP4: the older value of a closed window was written over the newer one
+// of the window opened again under its key.
+#[test]
+fn a_window_opened_again_goes_on_from_what_the_store_refused() {
+    let store = Arc::new(Refusing::default());
+    let services = Services::default().with_state_store(store.clone());
+    let mut application = Application::with_services(
+        Saver::new(Rc::default()),
+        Window::new("primary", Size::new(100, 100)),
+        services,
+    );
+    let open = |application: &mut Application| {
+        application.open_window(
+            Saver::new(Rc::default()),
+            Window::new("second", Size::new(100, 100)).with_state_key("second"),
+            None,
+        )
+    };
+    let click = |application: &mut Application, window| {
+        let button = save_button(application, window);
+        application.dispatch_to_window(window, Event::Click { target: button });
+    };
+    store.refuse.store(true, Ordering::SeqCst);
+    // Twice, so what was taken over is refused, kept and taken over too.
+    for _ in 0..2 {
+        let window = open(&mut application);
+        click(&mut application, window);
+        application.close_window(window);
+        assert!(application.has_unsaved_state());
+    }
+    let window = open(&mut application);
+    let reopened = shown(&application, window);
+    click(&mut application, window);
+    let newest = shown(&application, window);
+
+    store.refuse.store(false, Ordering::SeqCst);
+    application.flush_state().expect("the store accepts writes again");
+    assert!(!application.has_unsaved_state());
+    let saved = store.kept.load("second#value").unwrap().unwrap();
+    assert_eq!(String::from_utf8(saved).unwrap(), newest, "the newest value is the one saved");
+    assert_eq!((reopened.as_str(), newest.as_str()), ("2", "3"), "the refused value is shown");
+}
+
+/// What the error log was told in this process.
+static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+// L3-RP4, beside it: what went wrong in a window went with it.
+#[test]
+fn a_window_that_closed_is_still_reported() {
+    rustnative_core::log::set_error_log(|line| LOGGED.lock().unwrap().push(line.to_owned()));
+    let services = Services::default().with_state_store(Arc::new(MemoryStateStore::new()));
+    let mut application = Application::with_services(
+        Saver::new(Rc::default()),
+        Window::new("primary", Size::new(100, 100)),
+        services,
+    );
+    for title in ["Closed first", "Closed second"] {
+        let window = Window::new(title, Size::new(100, 100));
+        let window = application.open_window(Saver::new(Rc::default()), window, None);
+        application.close_window(window);
+        let says = format!("`{title}` does not persist");
+        let told = LOGGED.lock().unwrap().iter().filter(|line| line.contains(&says)).count();
+        assert_eq!(told, 1, "{title}");
+    }
+    application.flush_state().expect("reported once");
+}
+
 #[test]
 fn every_window_hears_the_lifecycle() {
     let seen = Rc::new(RefCell::new(Vec::new()));
