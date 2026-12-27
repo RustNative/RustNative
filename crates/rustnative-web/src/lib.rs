@@ -68,6 +68,9 @@
 //!   no longer copies them into the export itself. An application that
 //!   builds a [`PageContext`] itself and serves modules gives it their files
 //!   ([`PageContext::wasm`], a new field).
+//! - **[`client::IslandKind::Wasm`] has a field `env`**, the language and
+//!   direction its module starts in. A module and the page it runs on are of
+//!   one build, so both sides change together.
 //!
 //! From the versions before layer-solidity U41b:
 //!

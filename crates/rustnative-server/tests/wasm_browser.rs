@@ -28,6 +28,7 @@ use web_subtree::counter::Counter;
 use web_subtree::loaded::Loaded;
 use web_subtree::notes::{Notes, NotesProps};
 use web_subtree::pair::Pair;
+use web_subtree::spoken::Spoken;
 
 /// Builds the example for the browser; `None` when this machine cannot
 /// (no `wasm32-unknown-unknown` target).
@@ -71,6 +72,7 @@ enum Kind {
     PairInWorker,
     Loaded { worker: bool, sends: bool },
     Busy { worker: bool, tells: bool },
+    Spoken { worker: bool },
     Plain,
 }
 
@@ -135,6 +137,15 @@ impl Component for Host {
                 let props = if worker { props.in_worker() } else { props };
                 context.child_with_props::<WasmSubtree<Busy>, _>("subtree", props, WasmSubtree::new)
             }
+            Kind::Spoken { worker } => {
+                let props = WasmProps::new("web-subtree", "spoken", ());
+                let props = if worker { props.in_worker() } else { props };
+                context.child_with_props::<WasmSubtree<Spoken>, _>(
+                    "subtree",
+                    props,
+                    WasmSubtree::new,
+                )
+            }
             Kind::Plain => Node::label("plain", "Nothing runs here"),
         };
         Node::column("host", [Node::label("title", "Subtree"), subtree])
@@ -181,6 +192,8 @@ fn serve(module: Vec<u8>) -> String {
             .route(&at("loaded"), get(move || async move { page(kind(false)) }).public())
             .route(&at("loaded-there"), get(move || async move { there(kind(false)) }).public())
             .route(&at("sent"), get(move || async move { page(kind(true)) }).public());
+        let spoken = move || async move { page(Kind::Spoken { worker }).lang("ar") };
+        let app = app.route(&at("spoken"), get(spoken).public());
         [false, true].into_iter().fold(app, |app, tells| {
             let kind = Kind::Busy { worker, tells };
             app.route(&busy(worker, tells), get(move || async move { page(kind) }).public())
@@ -288,6 +301,27 @@ fn a_webassembly_subtree_of_an_installed_page_works_without_a_network() {
         count(&page, 2);
         let island = format!("(async () => (await {rt}).islands[0].constructor.name)()");
         assert_eq!(page.eval(&island).unwrap(), runs, "{path}");
+    }
+}
+
+// Review of `Page::lang`: the markup was in the page's language, and the module
+// that went on with it in the default one.
+#[test]
+fn a_webassembly_subtree_goes_on_in_its_pages_language() {
+    let Some(module) = module() else { return };
+    let name = "a_webassembly_subtree_goes_on_in_its_pages_language";
+    let Some(browser) = browser_or_skip(name) else { return };
+    let origin = serve(module);
+    for path in ["/spoken", "/spoken-in-worker"] {
+        let page = browser.page().unwrap();
+        page.goto(&format!("{origin}{path}")).unwrap();
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+        page.click("#i0-ask").unwrap();
+        let said = "document.getElementById('i0-said').textContent";
+        page.wait_until(&format!("{said}.endsWith(', 1')"), WAIT).unwrap();
+        assert_eq!(page.eval(said).unwrap(), "ar right to left, 1", "{path}");
+        let console = page.console();
+        assert!(!console.iter().any(|line| line.contains("rn:mismatch")), "{path}: {console:?}");
     }
 }
 

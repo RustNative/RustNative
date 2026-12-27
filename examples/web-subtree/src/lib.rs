@@ -9,6 +9,7 @@
 //! - [`loaded`]: a counter that a task which is ready at once puts in the place
 //!   of another component, or a message of the first render in a browser.
 //! - [`busy`]: a task that is always ready, beside a button.
+//! - [`spoken`]: says the language and direction it is in.
 //!
 //! Built for the browser with
 //! `cargo build -p web-subtree --target wasm32-unknown-unknown --release`.
@@ -19,6 +20,7 @@ rustnative_web::wasm_subtree! {
     "pair" => pair::Pair,
     "loaded" => loaded::Loaded,
     "busy" => busy::Busy,
+    "spoken" => spoken::Spoken,
 }
 
 #[rustnative_web::client]
@@ -425,6 +427,50 @@ pub mod busy {
                 });
             }
             self.view()
+        }
+    }
+}
+
+pub mod spoken {
+    //! A component that is in the language of the page it stands on.
+
+    use rustnative_core::{Component, ComponentContext, Event, Node, keys};
+
+    /// See the [module documentation](self).
+    #[derive(Default)]
+    pub struct Spoken {
+        asked: u32,
+    }
+
+    impl Component for Spoken {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self::default()
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::column("spoken", [])
+        }
+        fn update(&mut self, event: Event) {
+            if matches!(event, Event::Click { .. }) {
+                self.asked += 1;
+            }
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let locale = context.env(&keys::LOCALE);
+            let rtl = context.env(&keys::LAYOUT_DIRECTION).is_rtl();
+            let direction = if rtl { "right to left" } else { "left to right" };
+            Node::column(
+                "spoken",
+                [
+                    Node::label("said", format!("{} {direction}, {}", locale.tag(), self.asked)),
+                    Node::button("ask", "Ask"),
+                ],
+            )
         }
     }
 }

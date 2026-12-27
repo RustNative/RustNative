@@ -750,6 +750,10 @@ pub enum IslandKind {
         module: &'static str,
         /// The component's name in it.
         component: &'static str,
+        /// What its place on the page knows and the module does not: the
+        /// `locale` (a BCP 47 tag) and the `dir` (`ltr`, `rtl`). Its tree has
+        /// them before it renders, as the server's had.
+        env: serde_json::Value,
         /// Whether it runs in a Web Worker.
         worker: bool,
     },

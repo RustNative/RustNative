@@ -137,8 +137,8 @@ export default (rn) => {
       : await WebAssembly.instantiate(await response.arrayBuffer(), imports);
     exports = instance.exports;
     return {
-      /** @param {unknown} component @param {unknown} props @param {string} scope @param {unknown} flow */
-      init: (component, props, scope, flow) => exports.rn_init(write({ component, props, scope, flow })) === 1,
+      /** @param {unknown} start */
+      init: (start) => exports.rn_init(write(start)) === 1,
       /** @param {any} event */
       dispatch: (event) => exports.rn_dispatch(write(event)),
       // `resumed`: this pump is the one the module's resume asked for
@@ -201,7 +201,7 @@ export default (rn) => {
       this.subtree = await loadSubtree(this.spec.m, (/** @type {number} */ delay) => this.wake(delay), (/** @type {unknown} */ error) => this.fail(error));
       // Its page was left meanwhile: nothing of the module runs.
       if (this.ended) return;
-      if (!this.subtree.init(this.spec.component, this.spec.s, this.scope, this.flow)) {
+      if (!this.subtree.init(this.start())) {
         throw new Error(`the module has no component ${this.spec.component}`);
       }
       this.latest = this.subtree.view(true);
@@ -212,6 +212,13 @@ export default (rn) => {
       this.attach(this.fresh);
       // A message of the first render asks for no pump.
       this.schedule();
+    }
+
+    /// What the module begins with; `env`, what the subtree's place on the
+    /// page knows (its language), goes from the server to it unread.
+    start() {
+      const { component, s: props, env } = this.spec;
+      return { component, props, env, scope: this.scope, flow: this.flow };
     }
 
     /// Whether the server's markup is another than the module's first view,
@@ -281,7 +288,7 @@ export default (rn) => {
           else if (!asked && this.other()) { asked = true; worker.postMessage({ type: "other" }); }
           else { this.attach(this.fresh); /** @type {any} */ (resolve)(); }
         };
-        this.worker.postMessage({ type: "init", url: local(this.spec.m).href, component: this.spec.component, props: this.spec.s, scope: this.scope, flow: this.flow });
+        this.worker.postMessage({ type: "init", url: local(this.spec.m).href, ...this.start() });
       });
     }
 
@@ -349,7 +356,7 @@ export default (rn) => {
       try {
         if (data.type === "init") {
           subtree = await loadSubtree(data.url, wake, failed);
-          if (!subtree.init(data.component, data.props, data.scope, data.flow)) throw new Error(`the module has no component ${data.component}`);
+          if (!subtree.init(data)) throw new Error(`the module has no component ${data.component}`);
           show();
         } else if (data.type === "drawn") {
           first = false;

@@ -36,6 +36,7 @@ Each island:
 | `s` | Its state: the client component's state, or the props of a live subtree in `Auto` mode, for its client module to start from; `null` for one that stays on the server, whose props the browser never gets. |
 | `flow` | How its parent lays it out: `{"t":"column","a":…}`, `{"t":"row","a":…}`, `{"t":"grid"}` or `{"t":"root"}`. |
 | `m` | Its client module's URL (`/_rn/m/{name}.{hash}.js`), or its WebAssembly module's; for `live`, the module that takes over in `Auto` mode. |
+| `env` | For `wasm`: what its place on the page knows and the module does not, `{"locale":"de","dir":"ltr"}`; the runtime hands it on unread. |
 | `fns` | The server functions its module calls: type name to path. |
 | `url` | For `live`: the WebSocket path of its sessions. |
 | `fresh` | The server left its markup to the browser (a client-only page). |

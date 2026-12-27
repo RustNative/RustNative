@@ -911,6 +911,57 @@ fn a_page_renders_in_the_language_it_is_declared_in() {
     }
 }
 
+/// The page's own words, and those of a subtree that goes on in a module and
+/// of one that goes on in a session.
+struct Languages;
+impl Component for Languages {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("languages", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        use rustnative_web::live::{Live, LiveProps};
+        use rustnative_web::wasm::{WasmProps, WasmSubtree};
+        let props = WasmProps::new("app", "speaks", ());
+        let module =
+            context.child_with_props::<WasmSubtree<Speaks>, _>("module", props, WasmSubtree::new);
+        let props = LiveProps::server("/live", ());
+        let session = context.child_with_props::<Live<Speaks>, _>("session", props, Live::new);
+        Node::column("languages", [module, session])
+    }
+}
+
+// Review of `Page::lang`: what is sent first is what the other side renders
+// too. A module is told the page's language; a session is not, yet.
+#[test]
+fn a_subtree_is_rendered_in_the_language_it_goes_on_in() {
+    let html = render(Page::new::<Languages>(head(), ()).lang("ar"), &cx("/")).html;
+    let (module, session) = (html.find("in ar Rtl"), html.find("in en-US Ltr"));
+    assert!(module.is_some() && module < session, "{html}");
+    assert!(html.contains(r#""env":{"dir":"rtl","locale":"ar"}"#), "{html}");
+}
+
+// Its review: an application that shares the component has no session.
+#[test]
+fn a_live_component_outside_a_page_keeps_the_persons_language() {
+    use rustnative_core::{LayoutDirection, Locale, keys};
+    let mut tree = rustnative_core::ComponentTree::new(Languages);
+    tree.set_environment(&keys::LOCALE, Locale::new("ar"));
+    tree.set_environment(&keys::LAYOUT_DIRECTION, LayoutDirection::Rtl);
+    tree.render().unwrap();
+    let shown = format!("{:?}", tree.view());
+    assert_eq!(shown.matches("in ar Rtl").count(), 2, "{shown}");
+}
+
 /// A form of an input, a check box, and a button.
 struct NewNote;
 impl Component for NewNote {

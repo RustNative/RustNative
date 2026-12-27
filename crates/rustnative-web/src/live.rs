@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rustnative_core::wire::ComponentNames;
-use rustnative_core::{Component, ComponentContext, ComponentId, Event, Node};
+use rustnative_core::{Component, ComponentContext, ComponentId, Event, Node, keys};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -106,8 +106,16 @@ where
     fn update(&mut self, _: Event) {}
 
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let page = context.services().extension::<ServerRender>();
+        // On a page, as its session renders it, which does not know the page's
+        // language: the first frame would change it before the person's eyes.
+        // Elsewhere no session follows.
+        if page.is_some() {
+            context.provide_env(&keys::LOCALE, keys::LOCALE.default_value());
+            context.provide_env(&keys::LAYOUT_DIRECTION, keys::LAYOUT_DIRECTION.default_value());
+        }
         let node = context.child_with_props::<C, _>("live", self.props.props.clone(), C::new);
-        if let Some(render) = context.services().extension::<ServerRender>() {
+        if let Some(render) = page {
             // Only a client module starts from them.
             let state = self
                 .props

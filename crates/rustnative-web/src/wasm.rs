@@ -32,6 +32,7 @@
 
 use rustnative_core::{
     Component, ComponentContext, Event, HttpRequest, HttpResponse, Node, Redirects, ServiceError,
+    keys,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -130,6 +131,11 @@ where
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let node = context.child_with_props::<C, _>("wasm", self.props.props.clone(), C::new);
         if let Some(render) = context.services().extension::<ServerRender>() {
+            let rtl = context.env(&keys::LAYOUT_DIRECTION).is_rtl();
+            let env = json!({
+                "locale": context.env(&keys::LOCALE).tag(),
+                "dir": if rtl { "rtl" } else { "ltr" },
+            });
             if let (Some(owner), Ok(state)) =
                 (node.id().owner(), crate::client::state_json(&self.props.props))
             {
@@ -139,6 +145,7 @@ where
                     kind: IslandKind::Wasm {
                         module: self.props.module,
                         component: self.props.component,
+                        env,
                         worker: self.props.worker,
                     },
                     state,
@@ -375,7 +382,8 @@ pub mod host {
     use rustnative_core::wire::{ComponentNames, WireKeys};
     use rustnative_core::{
         ClipboardService, Clock, Component, ComponentId, ComponentTree, HostExecutor, HostWake,
-        HttpRequest, HttpResponse, HttpService, Scheduler, Services, StorageService, Theme,
+        HttpRequest, HttpResponse, HttpService, LayoutDirection, Locale, Scheduler, Services,
+        StorageService, Theme, keys,
     };
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
@@ -497,7 +505,7 @@ pub mod host {
     }
 
     /// Starts the component named in the input (`{component, props, scope,
-    /// flow}`); `1` if it started.
+    /// flow, env}`); `1` if it started.
     #[must_use]
     pub fn init(length: usize, components: &[(&'static str, Start)]) -> u32 {
         rustnative_core::log::set_error_log(log);
@@ -527,6 +535,14 @@ pub mod host {
             .with_clipboard(Arc::new(Bridge));
         let props = input.get("props").cloned().unwrap_or(Value::Null);
         let Some(mut tree) = start(props, services, scheduler) else { return 0 };
+        let place = |key: &str| input.get("env")?.get(key)?.as_str();
+        if let Some(locale) = place("locale") {
+            tree.set_environment(&keys::LOCALE, Locale::new(locale));
+        }
+        if let Some(dir) = place("dir") {
+            let direction = if dir == "rtl" { LayoutDirection::Rtl } else { LayoutDirection::Ltr };
+            tree.set_environment(&keys::LAYOUT_DIRECTION, direction);
+        }
         // A render error is kept in the tree's `last_render_error`; the page
         // reads the view either way.
         drop(tree.render());
