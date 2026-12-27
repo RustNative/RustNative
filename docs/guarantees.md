@@ -98,6 +98,7 @@ is contained, so the application keeps running
 | Panic hooks know whether a panic is contained | `…::the_panic_hook_sees_whether_a_panic_is_contained` |
 | The terminal stays as the session set it after a contained panic | `rustnative-tui/tests/real_terminal.rs::a_contained_panic_leaves_the_terminal_raw` |
 | Crash reports hold no text and no key of the tree, only its structure | `rustnative-core/tests/crash_capture.rs`; `crash::tests::a_recorded_view_keeps_its_structure_and_none_of_its_text` |
+| A view is turned into data only when a report is written, never per render, and a report whose view cannot be read says it is missing | `rustnative-core/tests/crash_view.rs`; `crash::tests::a_view_that_cannot_be_read_now_is_missing`, `crash::tests::a_report_is_on_disk_before_its_tree_is_read` |
 | Contained panics are marked and rate-limited; a task's panic that ends the run is reported as a crash; the directory keeps the newest 32, whatever the names of older reports | `rustnative-core/tests/crash_capture.rs`; `crash::tests::contained_panics_are_rate_limited_and_the_directory_is_bounded`, `crash::tests::pruning_keeps_new_reports_beside_older_named_ones` |
 | No crash directory outside the user's own, and none from an id that is not a plain name or is a Windows device name | `crash::tests::with_no_home_there_is_no_crash_directory`, `crash::tests::an_id_that_could_leave_its_base_is_refused` |
 

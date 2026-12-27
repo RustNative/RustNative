@@ -146,7 +146,12 @@ failures, not just panics); the report format and its reader are
 - the message;
 - a backtrace, symbolicated in process where symbols are available;
 - the application version and the operating system;
-- **the UI tree as it stood**: the last viewed tree, as wire JSON;
+- **the UI tree as it stood**: the last tree the failing thread viewed, as
+  wire JSON, its texts and keys replaced. Capture keeps the view itself, so
+  a render costs the same with it on, and turns it into JSON only for a
+  report. It is missing (`null`, and `crash show` says so) when that thread
+  had viewed none or the view could not be read safely at that moment;
+  nothing is waited for;
 - on Windows, a minidump beside it.
 
 Where reports go, and what each host adds:

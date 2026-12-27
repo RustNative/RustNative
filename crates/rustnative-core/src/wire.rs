@@ -565,6 +565,20 @@ impl WireNode {
     /// `node` as data.
     #[must_use]
     pub fn from_node(node: &Node) -> Self {
+        let mut wire = Self::without_children(node);
+        if let WireKind::Column { children, .. } | WireKind::Row { children, .. } =
+            &mut wire.content
+        {
+            children.extend(node.child_nodes().iter().map(Self::from_node));
+        }
+        wire
+    }
+
+    /// `node` as data, a container's children left out. Counted as a visit
+    /// ([`crate::perf::visit`]), so a test sees a tree that is turned into
+    /// data where it need not be.
+    pub(crate) fn without_children(node: &Node) -> Self {
+        crate::perf::visit(1);
         let content = match node {
             Node::Label(label) => WireKind::Label { text: label.text().to_owned() },
             Node::Button(button) => WireKind::Button { text: button.text().to_owned() },
@@ -583,12 +597,11 @@ impl WireNode {
             Node::Column(column) => WireKind::Column {
                 style: node.column_style().unwrap_or_default(),
                 grid: column.grid().cloned(),
-                children: column.children().iter().map(Self::from_node).collect(),
+                children: Vec::new(),
             },
-            Node::Row(row) => WireKind::Row {
-                style: node.row_style().unwrap_or_default(),
-                children: row.children().iter().map(Self::from_node).collect(),
-            },
+            Node::Row(_) => {
+                WireKind::Row { style: node.row_style().unwrap_or_default(), children: Vec::new() }
+            }
         };
         let accessibility = node.accessibility();
         Self {

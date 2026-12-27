@@ -251,6 +251,22 @@ impl KeyInterner {
     }
 }
 
+/// Whether this thread's keys can be read now: not while the interner is
+/// being changed, nor once the thread's locals are gone. For a panic hook,
+/// where a borrow that fails would end the process ([`crate::crash`]).
+pub(crate) fn readable() -> bool {
+    KEY_INTERNER.try_with(|interner| interner.try_borrow().is_ok()).unwrap_or(false)
+}
+
+/// Runs `f` as if a panic had come while this thread's keys were changing.
+#[cfg(test)]
+pub(crate) fn while_changing<R>(f: impl FnOnce() -> R) -> R {
+    KEY_INTERNER.with(|interner| {
+        let _changing = interner.borrow_mut();
+        f()
+    })
+}
+
 /// Marks the span of one component render on this thread: a key interned
 /// while one is alive is a rendered key, reclaimable once no tree holds it;
 /// any other is pinned (see `KeyInterner`). The tree makes one around each

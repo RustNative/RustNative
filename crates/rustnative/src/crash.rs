@@ -82,16 +82,23 @@ pub fn run(here: &Path, command: &CrashCommand) -> Result<()> {
                 println!("dump {}", printable(dump, false));
             }
             println!("\n{}", printable(&report.backtrace, true));
-            if let Some(tree) = report.tree.as_deref() {
-                let pretty = serde_json::from_str::<Value>(tree)
-                    .ok()
-                    .and_then(|tree| serde_json::to_string_pretty(&tree).ok())
-                    .unwrap_or_else(|| tree.to_owned());
-                println!("\nThe tree when it failed:\n{}", printable(&pretty, true));
-            }
+            println!("\nThe tree when it failed:\n{}", tree_text(report.tree.as_deref()));
             Ok(())
         }
     }
+}
+
+/// A report's tree to print, or that it is missing and why.
+fn tree_text(tree: Option<&str>) -> String {
+    let Some(tree) = tree else {
+        return "missing: the thread that failed had shown none, or it could not be read safely"
+            .to_owned();
+    };
+    let pretty = serde_json::from_str::<Value>(tree)
+        .ok()
+        .and_then(|tree| serde_json::to_string_pretty(&tree).ok())
+        .unwrap_or_else(|| tree.to_owned());
+    printable(&pretty, true)
 }
 
 #[cfg(test)]
@@ -107,5 +114,12 @@ mod tests {
             "bad header \\u{1b}]0;owned\\u{7}\\r\nnext\tline \\u{9b}2J caf\u{e9}"
         );
         assert!(!printable(message, false).contains(char::is_control), "one line in a list");
+    }
+
+    // L3-F30
+    #[test]
+    fn a_report_without_a_tree_says_so() {
+        assert!(tree_text(None).starts_with("missing:"));
+        assert_eq!(tree_text(Some("{}")), "{}");
     }
 }

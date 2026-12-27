@@ -662,8 +662,6 @@ impl Application {
     #[must_use]
     pub fn view_for(&self, id: WindowId) -> Option<Node> {
         let view = self.windows.get(&id).map(|entry| entry.components.view())?;
-        // ponytail: serializes the whole tree per view while crash capture
-        // is on; keep a dirty flag and serialize on crash if this shows up.
         crate::crash::record_view(&view);
         Some(view)
     }

@@ -9,8 +9,15 @@
 //! ([`set_dump_writer`]) and reports unhandled exceptions through
 //! [`write_report`]. The tree at the moment of failure is the last one this
 //! thread viewed ([`Application::view_for`](crate::Application::view_for)
-//! records it while capture is on), as its structure alone: no text a
+//! keeps it while capture is on), as its structure alone: no text a
 //! person typed or was shown ([`record_view`]).
+//!
+//! A view is kept as it is, which costs nothing per node, and turned into
+//! data only when a report is written. Views belong to their thread, so
+//! nothing is waited for: a report has no tree when the thread that failed
+//! had viewed none, or when it failed while the tree's keys were being
+//! changed. The report is on disk before its tree is read, so a tree that
+//! cannot be read costs the tree and not the report.
 //!
 //! Reports are private and bounded: the directory is the user's own (never
 //! the shared temporary directory; owner-only on Unix), an application id
@@ -53,9 +60,10 @@ pub struct CrashReport {
     pub app_version: String,
     /// The operating system and architecture.
     pub os: String,
-    /// The UI tree when it failed, when known (wire JSON). An
-    /// application's tree is kept as its structure alone — every text is
-    /// replaced ([`record_view`]).
+    /// The UI tree when it failed (wire JSON), or `None` when it is
+    /// missing: the thread that failed had viewed none, or it could not be
+    /// read safely. An application's tree is written as its structure alone
+    /// — every text is replaced ([`record_view`]).
     pub tree: Option<String>,
     /// The host's dump beside the report, when one was written.
     pub dump: Option<String>,
@@ -102,8 +110,38 @@ const DEFERRED_KEPT: usize = 16;
 static DEFERRED: Lock<std::collections::VecDeque<Deferred>> =
     Lock::new(std::collections::VecDeque::new());
 
+/// What this thread showed last.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "there is one for each thread, and a box would be allocated at every render"
+)]
+enum Shown {
+    /// A tree given as data ([`record_tree`]).
+    Tree(String),
+    /// A view, sharing its nodes with the application's tree.
+    View(crate::Node),
+}
+
 thread_local! {
-    static LAST_TREE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LAST_SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
+}
+
+/// Keeps `shown` for a report. What it replaces is dropped after the
+/// borrow, and at the thread's end nothing is kept.
+fn keep(shown: Shown) {
+    drop(LAST_SHOWN.try_with(|last| last.replace(Some(shown))));
+}
+
+/// What this thread showed last, as wire JSON. Runs in the panic hook,
+/// where a second panic ends the process and a wait may never end: `None`
+/// when it is being replaced, or its keys changed, at this very moment.
+fn last_tree() -> Option<String> {
+    LAST_SHOWN
+        .try_with(|last| match last.try_borrow().ok()?.as_ref()? {
+            Shown::Tree(tree) => Some(tree.clone()),
+            Shown::View(view) => crate::identity::readable().then(|| structure(view))?,
+        })
+        .ok()?
 }
 
 /// The folder reports go to for application `id` on a desktop host: under
@@ -224,7 +262,7 @@ pub fn install_in(directory: PathBuf, version: &str) -> std::io::Result<()> {
                 Some(entry) => format!("panicked in {entry}: {payload}{location}"),
                 None => format!("panicked: {payload}{location}"),
             };
-            let _ = capture.write(&message, contained, dump, None);
+            let _ = capture.write(&message, contained, dump, None, last_tree);
         }
         previous(info);
     }));
@@ -249,30 +287,67 @@ pub fn set_dump_writer(writer: fn(&Path) -> bool) {
 }
 
 /// Keeps `tree` (wire JSON) as the tree to report if this thread crashes,
-/// computing it only while capture is on. It is written as given; an
-/// application's view goes through [`record_view`].
+/// computing it only while capture is on, but then at once. It is written
+/// as given; an application's view goes through [`record_view`].
 pub fn record_tree(tree: impl FnOnce() -> String) {
     if installed() {
-        LAST_TREE.with(|last| *last.borrow_mut() = Some(tree()));
+        keep(Shown::Tree(tree()));
     }
 }
 
-/// Keeps `view` as the tree to report if this thread crashes, with every
-/// text in it replaced (L3-F5) — a text input's value, a label, an
-/// accessible name — and every key hashed, since applications key rows by
-/// their data (`contact-{email}`). What stays is the structure: each
-/// node's kind and role, its key as a stable hash (with the owning
-/// component's number, so siblings and owners still line up), and the
-/// numbers of its layout. Every string is replaced except the kind and
-/// role, rather than the known text fields, so a node kind added later is
-/// private without anyone remembering to make it so.
+/// Keeps `view` as the tree to report if this thread crashes, while
+/// capture is on: a clone, which shares every node, so what it costs does
+/// not grow with the tree (L3-F30). It is held until this thread views
+/// another, images and all.
+///
+/// The report gets it with every text in it replaced (L3-F5) — a text
+/// input's value, a label, an accessible name — and every key hashed,
+/// since applications key rows by their data (`contact-{email}`). What
+/// stays is the structure: each node's kind and role, its key as a stable
+/// hash (with the owning component's number, so siblings and owners still
+/// line up), and the numbers of its layout. Every string is replaced
+/// except the kind and role, rather than the known text fields, so a node
+/// kind added later is private without anyone remembering to make it so.
 pub fn record_view(view: &crate::Node) {
-    record_tree(|| {
-        let mut tree =
-            serde_json::to_value(crate::wire::WireNode::from_node(view)).unwrap_or_default();
-        redact(&mut tree);
-        tree.to_string()
-    });
+    if installed() {
+        keep(Shown::View(view.clone()));
+    }
+}
+
+/// `view`'s structure as wire JSON ([`record_view`]). One node at a time
+/// and without recursion: the stack may be nearly used up where a panic is
+/// reported.
+fn structure(view: &crate::Node) -> Option<String> {
+    let mut json = String::new();
+    let mut open = Vec::new();
+    let mut next = Some(view);
+    while let Some(node) = next {
+        let mut data = serde_json::to_value(crate::wire::WireNode::without_children(node)).ok()?;
+        let container = data.as_object_mut()?.remove("children").is_some();
+        redact(&mut data);
+        let data = data.to_string();
+        if container {
+            json.push_str(data.strip_suffix('}')?);
+            json.push_str(",\"children\":[");
+            open.push(node.child_nodes().iter());
+        } else {
+            json.push_str(&data);
+        }
+        next = None;
+        while let Some(children) = open.last_mut() {
+            next = children.next();
+            if next.is_some() {
+                // Only a list just opened ends so; a node ends in `}`.
+                if !json.ends_with('[') {
+                    json.push(',');
+                }
+                break;
+            }
+            open.pop();
+            json.push_str("]}");
+        }
+    }
+    Some(json)
 }
 
 fn redact(value: &mut serde_json::Value) {
@@ -308,7 +383,7 @@ fn hashed_key(key: &str) -> String {
 /// path — for a host's own failure path (an unhandled exception). `None`
 /// when capture is off or the report cannot be written.
 pub fn write_report(message: &str, dump: Option<impl FnOnce(&Path) -> bool>) -> Option<PathBuf> {
-    SETTINGS.get()?.write(message, false, dump, None)
+    SETTINGS.get()?.write(message, false, dump, None, last_tree)
 }
 
 /// Writes the report the hook prepared for a deferred panic whose payload
@@ -329,7 +404,8 @@ pub(crate) fn settle_deferred(payload: &str, contained: bool) {
     };
     if let (Some(deferred), Some(capture)) = (deferred, SETTINGS.get()) {
         let dump = DUMP_WRITER.get().copied().filter(|_| !contained);
-        let _ = capture.write(&deferred.message, contained, dump, Some(deferred.backtrace));
+        let _ =
+            capture.write(&deferred.message, contained, dump, Some(deferred.backtrace), last_tree);
     }
 }
 
@@ -343,12 +419,15 @@ impl Capture {
         }
     }
 
+    /// Writes a report, then reads `tree` and puts it in: whatever goes
+    /// wrong while an application's tree is read, the report is written.
     fn write(
         &self,
         message: &str,
         contained: bool,
         dump: Option<impl FnOnce(&Path) -> bool>,
         backtrace: Option<String>,
+        tree: impl FnOnce() -> Option<String>,
     ) -> Option<PathBuf> {
         if contained {
             let mut last = self.last_contained.lock();
@@ -379,7 +458,7 @@ impl Capture {
             let path = self.directory.join(format!("{id}.dmp"));
             write(&path).then(|| path.display().to_string())
         });
-        let report = CrashReport {
+        let mut report = CrashReport {
             id: id.clone(),
             time,
             message: message.to_owned(),
@@ -387,20 +466,36 @@ impl Capture {
                 .unwrap_or_else(|| std::backtrace::Backtrace::force_capture().to_string()),
             app_version: self.version.clone(),
             os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
-            tree: LAST_TREE.with(|last| last.try_borrow().ok().and_then(|tree| tree.clone())),
+            tree: None,
             dump,
             contained,
         };
         let path = self.directory.join(format!("{id}.json"));
-        let contents = serde_json::to_string_pretty(&report).ok()?;
-        let written = crate::fs::create_private_file(&path)
-            .and_then(|mut file| file.write_all(contents.as_bytes()));
-        if let Err(error) = written {
+        if let Err(error) = write_new(&path, &report) {
             crate::log::error(&format!("rustnative: a crash report was not written: {error}"));
             return None;
         }
+        report.tree = tree();
+        if report.tree.is_some() {
+            // Beside the report and then in its place, so that one of the
+            // two is always whole.
+            let whole = self.directory.join(format!("{id}.part"));
+            let placed = write_new(&whole, &report).and_then(|()| std::fs::rename(&whole, &path));
+            if let Err(error) = placed {
+                remove_if_present(&whole).unwrap_or_default();
+                crate::log::error(&format!(
+                    "rustnative: a crash report has no tree, which was not written: {error}"
+                ));
+            }
+        }
         Some(path)
     }
+}
+
+/// Writes `report` to `path`, a file of its owner alone that is not there yet.
+fn write_new(path: &Path, report: &CrashReport) -> std::io::Result<()> {
+    let contents = serde_json::to_string_pretty(report)?;
+    crate::fs::create_private_file(path)?.write_all(contents.as_bytes())
 }
 
 /// Removes the oldest reports, and their dumps, until at most `keep`
@@ -431,6 +526,8 @@ fn prune(directory: &Path, keep: usize) -> usize {
         match remove_if_present(report) {
             Ok(()) => {
                 left -= 1;
+                // Left by a process that ended while it put a tree in.
+                remove_if_present(&report.with_extension("part")).unwrap_or_default();
                 if let Err(error) = remove_if_present(&report.with_extension("dmp")) {
                     crate::log::error(&format!(
                         "rustnative: the crash dump beside {} was not removed: {error}",
@@ -580,19 +677,93 @@ mod tests {
         None
     }
 
+    fn no_tree() -> Option<String> {
+        None
+    }
+
+    // L3-F30: reading the tree is the one part of a report that can fail in
+    // a way nothing survives, so the report is there before it.
+    #[test]
+    fn a_report_is_on_disk_before_its_tree_is_read() {
+        let folder = scratch("tree-last");
+        let capture = Capture::new(folder.clone(), "1");
+        let seen = std::cell::Cell::new(false);
+        let path = capture
+            .write("fatal", false, no_dump(), None, || {
+                let written = reports(&folder);
+                seen.set(written.len() == 1 && written[0].message == "fatal");
+                assert_eq!(written[0].tree, None, "it says the tree is missing");
+                Some("{}".to_owned())
+            })
+            .unwrap();
+        assert!(seen.get(), "no report while the tree was read");
+        let written = reports(&folder);
+        assert_eq!(written.len(), 1, "one report, not two: {written:#?}");
+        assert_eq!(written[0].tree.as_deref(), Some("{}"));
+        assert!(path.exists() && !path.with_extension("part").exists());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    // L3-F30: a borrow that fails in a panic hook would end the process.
+    #[test]
+    fn a_view_that_cannot_be_read_now_is_missing() {
+        keep(Shown::View(crate::Node::label("title", "Notes")));
+        assert!(last_tree().is_some_and(|tree| tree.contains("label")));
+        assert_eq!(crate::identity::while_changing(last_tree), None, "its keys were changing");
+        LAST_SHOWN.with(|last| {
+            let _replacing = last.borrow_mut();
+            assert_eq!(last_tree(), None, "it was being replaced");
+        });
+        assert!(last_tree().is_some(), "and it is there again");
+        assert_eq!(std::thread::spawn(last_tree).join().unwrap(), None, "another thread's");
+    }
+
+    // L3-F30: written without recursion, and as `WireNode` has it.
+    #[test]
+    fn the_structure_is_the_whole_tree_on_little_stack() {
+        let mixed = crate::Node::column(
+            "all",
+            [
+                crate::Node::row("empty", []),
+                crate::Node::label("one", "1"),
+                crate::Node::row(
+                    "two",
+                    [crate::Node::button("a", "A"), crate::Node::label("b", "B")],
+                ),
+            ],
+        );
+        let mut whole = serde_json::to_value(crate::wire::WireNode::from_node(&mixed)).unwrap();
+        redact(&mut whole);
+        let written = structure(&mixed).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&written).unwrap(), whole);
+
+        let levels = crate::Node::MAX_DEPTH * 100;
+        let deep = move || {
+            let leaf = crate::Node::label("leaf", "x");
+            let view = (1..levels).fold(leaf, |child, _| crate::Node::column("level", [child]));
+            structure(&view).map(|tree| tree.matches("\"kind\"").count())
+        };
+        let thread = std::thread::Builder::new().stack_size(256 * 1024).spawn(deep).unwrap();
+        assert_eq!(thread.join().unwrap(), Some(levels));
+    }
+
     // L3-F6
     #[test]
     fn contained_panics_are_rate_limited_and_the_directory_is_bounded() {
         let folder = scratch("bounded");
         let capture = Capture::new(folder.clone(), "1");
-        assert!(capture.write("contained", true, no_dump(), None).is_some());
+        assert!(capture.write("contained", true, no_dump(), None, no_tree).is_some());
         assert!(
-            capture.write("contained again", true, no_dump(), None).is_none(),
+            capture.write("contained again", true, no_dump(), None, no_tree).is_none(),
             "within the interval"
         );
         let mut ids = std::collections::HashSet::new();
         for _ in 0..KEPT_REPORTS + 8 {
-            let path = capture.write("fatal", false, Some(|_: &Path| true), None).unwrap();
+            let path = capture.write("fatal", false, Some(|_: &Path| true), None, no_tree).unwrap();
             assert!(ids.insert(path.clone()), "two reports in one second keep their own names");
         }
         let kept = reports(&folder);
@@ -614,10 +785,13 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
         let capture = Capture::new(folder.clone(), "1");
-        assert!(capture.write("fatal", false, no_dump(), None).is_none());
+        assert!(capture.write("fatal", false, no_dump(), None, no_tree).is_none());
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "nothing was left there");
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(capture.write("fatal", false, no_dump(), None).is_some(), "made private, it is");
+        assert!(
+            capture.write("fatal", false, no_dump(), None, no_tree).is_some(),
+            "made private, it is"
+        );
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
     }
 
@@ -663,7 +837,7 @@ mod tests {
         }
         let capture = Capture::new(folder.clone(), "1");
         let written = (0..3)
-            .map(|_| capture.write("fatal", false, no_dump(), None).unwrap())
+            .map(|_| capture.write("fatal", false, no_dump(), None, no_tree).unwrap())
             .collect::<Vec<_>>();
         assert!(written.iter().all(|path| path.exists()), "the new reports were kept");
         let names = std::fs::read_dir(&folder).unwrap().count();
@@ -688,9 +862,7 @@ mod tests {
                 crate::Node::label("contact-alice@example.com", "Alice"),
             ],
         );
-        let mut tree = serde_json::to_value(crate::wire::WireNode::from_node(&view)).unwrap();
-        redact(&mut tree);
-        let text = tree.to_string();
+        let text = structure(&view).unwrap();
         assert!(!text.contains("hunter2") && !text.contains("Alice"), "{text}");
         assert!(!text.contains("alice@example.com") && !text.contains("password"), "{text}");
         assert!(text.contains("text_input") && text.contains("label"), "{text}");
