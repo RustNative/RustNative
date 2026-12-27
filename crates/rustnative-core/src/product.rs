@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::contracts::ServiceError;
-use crate::lock::Lock;
+use crate::lock::{Lock, call_out};
 
 // --- Secure storage -------------------------------------------------------
 
@@ -145,7 +145,11 @@ impl Flags {
     /// A flag's value.
     pub fn get<T: Clone + DeserializeOwned>(&self, flag: &Flag<T>) -> T {
         let pick = |map: &Arc<Lock<BTreeMap<String, Value>>>| {
-            map.lock().get(flag.key).cloned().and_then(|value| serde_json::from_value(value).ok())
+            // Its own statement: the application's `Deserialize` may come back
+            // to these flags, so it runs once the lock is let go.
+            let value = map.lock().get(flag.key).cloned()?;
+            call_out("a flag's `Deserialize`");
+            serde_json::from_value(value).ok()
         };
         pick(&self.overrides).or_else(|| pick(&self.remote)).unwrap_or_else(|| flag.default.clone())
     }
@@ -378,5 +382,33 @@ mod tests {
         let refresh = flags.refresh(&Answer(200, "typed"), "https://flags.example/app");
         let error = block_on_for_test(refresh).unwrap_err().to_string();
         assert_eq!(error, "Syntax error at line 1, column 2");
+    }
+
+    // E.2: a lock of the core's was held while the application's code ran.
+    #[test]
+    fn a_flags_own_deserialize_may_read_and_set_flags() {
+        thread_local! {
+            static FLAGS: Flags = Flags::default();
+        }
+        #[derive(Debug, Clone, PartialEq)]
+        struct Theme(bool);
+        impl<'de> Deserialize<'de> for Theme {
+            fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+                String::deserialize(from)?;
+                Ok(FLAGS.with(|flags| {
+                    flags.set_override("seen", Value::Bool(true));
+                    Self(flags.get(&NEW_EDITOR))
+                }))
+            }
+        }
+        const THEME: Flag<Theme> = Flag::new("theme", Theme(false));
+        FLAGS.with(|flags| {
+            let values = serde_json::json!({ "theme": "dark", "new-editor": true });
+            flags.apply_remote(&values);
+            assert_eq!(flags.get(&THEME), Theme(true), "from the remote configuration");
+            flags.set_override("theme", values["theme"].clone());
+            assert_eq!(flags.get(&THEME), Theme(true), "from an override");
+            assert!(flags.get(&Flag::new("seen", false)));
+        });
     }
 }
