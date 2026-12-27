@@ -694,6 +694,10 @@ struct RenderMarks {
     links: HashMap<NodeId, crate::html::SafeUrl>,
     /// Components that read the request.
     dynamic: HashSet<ComponentId>,
+    /// The nodes whose address was refused, and what of it nobody was told
+    /// yet: a render has several passes, and each notes them all.
+    refused: HashSet<NodeId>,
+    untold: Vec<String>,
     /// Bumped whenever a boundary's content arrives.
     revision: u64,
 }
@@ -800,20 +804,39 @@ impl ServerRender {
 
     /// Records a form that posts to `action`. An `action` that is not a
     /// [`SafeUrl`](crate::html::SafeUrl) records nothing: the node stays a
-    /// column that posts nowhere (`L7-F1`).
+    /// column that posts nowhere (`L7-F1`), and the developer is told.
     pub fn note_form(&self, id: NodeId, action: &str) {
-        if let Some(action) = crate::html::SafeUrl::parse(action) {
-            self.marks().forms.insert(id, action);
+        match crate::html::SafeUrl::parse(action) {
+            Some(action) => drop(self.marks().forms.insert(id, action)),
+            None => self.note_refused(id, "form", "posts nowhere", action),
         }
     }
 
     /// Records a link to `href`. An `href` that is not a
     /// [`SafeUrl`](crate::html::SafeUrl) records nothing: the link goes to
-    /// `#` (`L7-F1`).
+    /// `#` (`L7-F1`), and the developer is told.
     pub fn note_link(&self, id: NodeId, href: &str) {
-        if let Some(href) = crate::html::SafeUrl::parse(href) {
-            self.marks().links.insert(id, href);
+        match crate::html::SafeUrl::parse(href) {
+            Some(href) => drop(self.marks().links.insert(id, href)),
+            None => self.note_refused(id, "link", "goes to \"#\"", href),
         }
+    }
+
+    fn note_refused(&self, id: NodeId, what: &str, instead: &str, address: &str) {
+        let mut marks = self.marks();
+        if marks.refused.insert(id) {
+            let key = id.local_key().unwrap_or_default();
+            let why = crate::html::SafeUrl::refusal(address);
+            marks
+                .untold
+                .push(format!("the {what} {key:?} {instead}: its address is refused, {why}"));
+        }
+    }
+
+    /// The addresses refused since this was asked last: each a mistake to
+    /// report in development.
+    pub(crate) fn take_refused(&self) -> Vec<String> {
+        std::mem::take(&mut self.marks().untold)
     }
 
     /// The links, with where each goes.

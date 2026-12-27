@@ -1,5 +1,6 @@
 //! The XSS oracle. Application text goes everywhere it can: into each node
-//! kind that carries text, into every attribute-bearing element (as values),
+//! kind that carries text and into what assistive technology is told of it
+//! (`tests/hostile/mod.rs` of `rustnative-web`), into every attribute-bearing element (as values),
 //! and, unprefixed, as a tag name and an attribute name. The output is read
 //! the way a browser's tokenizer reads it (html5ever, switching to raw text
 //! inside `textarea`, `title`, `script`, `style`, … and to plain text after
@@ -23,9 +24,14 @@ use html5ever::tokenizer::{
     BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
 use libfuzzer_sys::fuzz_target;
-use rustnative_core::{Node, Theme};
+use rustnative_core::Theme;
 use rustnative_web::SafeUrl;
 use rustnative_web::dom::Element;
+
+/// Every node kind that shows application text, as
+/// `application_text_in_any_node_never_adds_an_element_or_attribute` has it.
+#[path = "../../crates/rustnative-web/tests/hostile/mod.rs"]
+mod hostile;
 
 /// A start tag `name`, an end tag `/name`, or a comment `!--`, with the
 /// start tag's attributes (name, value) as the tokenizer read them.
@@ -158,7 +164,7 @@ fn fixed() -> &'static Fixed {
     static FIXED: OnceLock<Fixed> = OnceLock::new();
     FIXED.get_or_init(|| {
         let theme = Theme::default();
-        let view = names(&structure(&rustnative_web::render(&hostile_view("p"), &theme).html));
+        let view = names(&structure(&rustnative_web::render(&hostile::view("p"), &theme).html));
         let tree = names(&structure(&rustnative_web::html::render(&hostile_tree("p"))));
         Fixed { theme, view, tree }
     })
@@ -239,25 +245,11 @@ fn named_expected(text: &str) -> Names {
     out
 }
 
-/// Every node kind that shows application text, keyed by it too.
-fn hostile_view(text: &str) -> Node {
-    Node::column(
-        format!("c{text}"),
-        [
-            Node::label(format!("l{text}"), text),
-            Node::button(format!("b{text}"), text),
-            Node::link(format!("a{text}"), text),
-            Node::text_input(format!("t{text}"), text),
-            Node::multiline_text(format!("m{text}"), text),
-        ],
-    )
-}
-
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else { return };
 
     let fixed = fixed();
-    let view = rustnative_web::render(&hostile_view(text), &fixed.theme).html;
+    let view = rustnative_web::render(&hostile::view(text), &fixed.theme).html;
     let tags = structure(&view);
     assert_addresses(&tags, &view);
     assert_eq!(names(&tags), fixed.view, "{view}");

@@ -553,7 +553,7 @@ impl Session {
         let images = realizer.image_files();
         // A mistake of the application's, for whoever is writing it.
         if cx.dev || cfg!(debug_assertions) {
-            for problem in realizer.field_problems() {
+            for problem in realizer.field_problems().iter().chain(&self.render.take_refused()) {
                 rustnative_core::log::error(&format!("rustnative-web: {problem}"));
             }
         }

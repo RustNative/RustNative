@@ -114,6 +114,16 @@ impl SafeUrl {
         }
     }
 
+    /// Why [`Self::parse`] refuses `text`, for whoever wrote it: no more of
+    /// it than the start of its scheme, since it can be a stranger's.
+    pub(crate) fn refusal(text: &str) -> String {
+        if text.chars().any(char::is_control) || text.starts_with(' ') || text.ends_with(' ') {
+            return "it holds a control character, or a space at an end".to_owned();
+        }
+        let scheme: String = text.chars().take_while(|c| *c != ':').take(24).collect();
+        format!("its scheme {scheme:?} is not one of {}", Self::SCHEMES.join(", "))
+    }
+
     /// The address.
     #[must_use]
     pub fn as_str(&self) -> &str {

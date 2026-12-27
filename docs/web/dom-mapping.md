@@ -122,3 +122,5 @@ alone does not know:
   from the page's root: `shop.name`. Two fields of one name, two options of a
   group with one value, or a field without a key, are reported in development. An island inside a form names its fields
   by its own keys only.
+  So is a link or form whose address is refused (`javascript:` and the like):
+  the log names the node's key and the scheme, never the whole address.

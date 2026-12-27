@@ -23,6 +23,8 @@ use rustnative_web::form::{form, link};
 use rustnative_web::page::{Page, PageContext, render};
 use rustnative_web::{Head, RequestInfo};
 
+mod hostile;
+
 /// Addresses that run script, or that a browser would read as one after
 /// stripping what it strips (leading controls and spaces, tabs and line
 /// breaks anywhere).
@@ -474,6 +476,18 @@ mod property {
                 }
             }
             proptest::prop_assert_eq!(found, expected, "{}", html);
+        }
+
+        // Task 5.1, step 4: every node kind that shows text, and what
+        // assistive technology is told of it.
+        #[test]
+        fn application_text_in_any_node_never_adds_an_element_or_attribute(
+            text in "(\\PC|[<>\"'`&=/ \u{0}\u{2028}\t\n]|</script>|</text>|</option>|]]>|javascript:|on[a-z]+=|-->){0,24}"
+        ) {
+            let theme = rustnative_core::Theme::default();
+            let html = |text: &str| rustnative_web::render(&hostile::view(text), &theme).html;
+            let (found, expected) = (html(&text), html("p"));
+            proptest::prop_assert_eq!(structure(&found), structure(&expected), "{}", found);
         }
     }
 }
