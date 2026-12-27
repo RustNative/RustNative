@@ -323,8 +323,9 @@ impl LiveAnnouncements {
         let mut waiting: Vec<_> =
             self.regions.iter_mut().filter(|(_, all)| all.iter().any(Region::waits)).collect();
         if waiting.len() > 1 {
+            let mut indices = HashMap::new();
             for (id, regions) in &mut waiting {
-                let place = tree.place_of(**id);
+                let place = tree.place_of(**id, &mut indices);
                 regions.iter_mut().for_each(|region| region.place.clone_from(&place));
             }
         }
@@ -848,6 +849,27 @@ mod tests {
         }
         // The first three changed again, and five more did.
         assert_eq!(said, 40 + 3 + 5, "each that waited is heard once");
+    }
+
+    #[test]
+    fn many_waiting_regions_read_their_siblings_once() {
+        let steps = |count: usize| {
+            let mut host = Host::default();
+            for text in ["-", "news"] {
+                let rows = (0..count).map(|at| status(&format!("{at}"), text, LiveRegion::Polite));
+                let diff = host.snapshot.update(&Node::column("root", rows), None).unwrap();
+                host.tree.update(&host.snapshot, &diff);
+                let touched: Vec<_> = host.tree.ids().collect();
+                let _earlier = crate::perf::take_visits();
+                host.live.commit(&host.tree, &host.snapshot, &touched);
+            }
+            let steps = crate::perf::take_visits();
+            assert_eq!(host.speak(), ["news"; LiveAnnouncements::TOGETHER]);
+            steps
+        };
+        let (few, many) = (steps(100), steps(1_000));
+        assert!(few >= 100, "counted: {few}");
+        assert!(many <= few * 11, "ten times the regions: {few}, then {many}");
     }
 
     #[test]

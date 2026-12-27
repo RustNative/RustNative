@@ -533,13 +533,20 @@ impl AccessibilityTree {
 
     /// Where `id` is in the tree: its index and those of its ancestors, the
     /// outermost first, so that places compare in the order of the tree.
-    pub(crate) fn place_of(&self, id: NodeId) -> Vec<usize> {
+    /// `indices` keeps what one call read for the next, so that the siblings
+    /// of many are read once.
+    pub(crate) fn place_of(&self, id: NodeId, indices: &mut HashMap<NodeId, usize>) -> Vec<usize> {
         let mut place = Vec::new();
         let mut current = self.nodes.get(&id);
         while let Some(node) = current {
-            let siblings = self.children.get(&node.parent);
-            let index = siblings.and_then(|all| all.iter().position(|sibling| *sibling == node.id));
-            place.push(index.unwrap_or_default());
+            if !indices.contains_key(&node.id) {
+                let siblings = self.children.get(&node.parent).into_iter().flatten();
+                indices.extend(siblings.enumerate().map(|(index, sibling)| {
+                    crate::perf::visit(1);
+                    (*sibling, index)
+                }));
+            }
+            place.push(indices.get(&node.id).copied().unwrap_or_default());
             current = node.parent.and_then(|parent| self.nodes.get(&parent));
         }
         place.reverse();
