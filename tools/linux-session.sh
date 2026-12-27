@@ -8,9 +8,11 @@
 # - a private D-Bus session bus, so the AT-SPI2 accessibility bus, fake
 #   portals, and fake notification servers a test registers never reach the
 #   person's own session;
-# - the chosen display server: the session's own (WSLg provides both a
-#   Wayland compositor and Xwayland) when it is reachable, otherwise a
-#   headless Weston or an Xvfb started for this run and stopped after it;
+# - the chosen display server. `wayland` and `xvfb` always start their own, a
+#   headless Weston and an Xvfb, and stop it after the run: nothing the
+#   command does reaches the person's desktop or clipboard. `x11` is the one
+#   that uses the session's own X server (WSLg's Xwayland, say) when it is
+#   reachable, and an Xvfb otherwise;
 # - `GDK_BACKEND` pinned, so GTK cannot quietly pick the other one.
 set -euo pipefail
 
@@ -25,13 +27,13 @@ fi
 # (L4-F22: a second `trap … EXIT` replaced this one, and the display
 # server outlived the run). Add to these lists; never set another trap.
 cleanup_pids=()
-cleanup_dirs=()
+cleanup_paths=()
 cleanup() {
     for pid in "${cleanup_pids[@]:-}"; do
-        [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
+        [[ -n "$pid" ]] && kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null || true
     done
-    for dir in "${cleanup_dirs[@]:-}"; do
-        [[ -n "$dir" ]] && rm -rf "$dir"
+    for path in "${cleanup_paths[@]:-}"; do
+        [[ -n "$path" ]] && rm -rf "$path"
     done
 }
 trap cleanup EXIT
@@ -42,46 +44,46 @@ if [[ ! -d "$XDG_RUNTIME_DIR" ]]; then
     export XDG_RUNTIME_DIR
 fi
 
-wayland_reachable() {
-    local socket="${WAYLAND_DISPLAY:-}"
-    [[ -n "$socket" ]] || return 1
-    [[ "$socket" = /* ]] || socket="$XDG_RUNTIME_DIR/$socket"
-    [[ -S "$socket" ]]
-}
-
 x11_reachable() {
     [[ -n "${DISPLAY:-}" ]] && xdotool getdisplaygeometry >/dev/null 2>&1
 }
 
 case "$server" in
 wayland)
-    if ! wayland_reachable; then
-        # WSLg keeps its socket under /mnt/wslg/runtime-dir.
-        if [[ -S /mnt/wslg/runtime-dir/wayland-0 ]]; then
-            ln -sf /mnt/wslg/runtime-dir/wayland-0 "$XDG_RUNTIME_DIR/wayland-0" 2>/dev/null || true
-            export WAYLAND_DISPLAY=wayland-0
-        fi
+    # Always a compositor of this run's own, on every machine: on the
+    # session's (WSLg's among them) the tests would open their windows on the
+    # person's desktop and write to the person's clipboard.
+    if ! command -v weston >/dev/null; then
+        echo "linux-session: weston is missing (package weston); \`wayland\` runs the command on a headless Weston of its own" >&2
+        exit 1
     fi
-    # A cold WSL start creates WSLg's socket before its compositor accepts
-    # connections: wait for it to answer.
-    if wayland_reachable && command -v nc >/dev/null; then
-        target="$WAYLAND_DISPLAY"
-        [[ "$target" = /* ]] || target="$XDG_RUNTIME_DIR/$target"
-        for _ in $(seq 1 100); do
-            nc -zU "$target" 2>/dev/null && break
-            sleep 0.1
-        done
+    # In a runtime directory of the run's own as well: Weston's socket and its
+    # lock go with it, and so does the accessibility bus's. That one has the
+    # same name in every session without an X server, so that a second run, or
+    # the person's own session, would lose its bus to this one.
+    XDG_RUNTIME_DIR="$(mktemp -d)"
+    export XDG_RUNTIME_DIR
+    cleanup_paths+=("$XDG_RUNTIME_DIR")
+    socket="rustnative-test-$$"
+    socket_path="$XDG_RUNTIME_DIR/$socket"
+    weston_log="$XDG_RUNTIME_DIR/weston.log"
+    weston --backend=headless --no-config --socket="$socket" --idle-time=0 >"$weston_log" 2>&1 &
+    weston_pid="$!"
+    cleanup_pids+=("$weston_pid")
+    for _ in $(seq 1 200); do
+        [[ -S "$socket_path" ]] && break
+        kill -0 "$weston_pid" 2>/dev/null || break
+        sleep 0.05
+    done
+    if [[ ! -S "$socket_path" ]]; then
+        echo "linux-session: Weston ended, or gave no socket within 10 s, at $socket_path; its output:" >&2
+        cat "$weston_log" >&2
+        exit 1
     fi
-    if ! wayland_reachable; then
-        socket="rustnative-test-$$"
-        weston --backend=headless --socket="$socket" --idle-time=0 >/dev/null 2>&1 &
-        cleanup_pids+=("$!")
-        for _ in $(seq 1 100); do
-            [[ -S "$XDG_RUNTIME_DIR/$socket" ]] && break
-            sleep 0.05
-        done
-        export WAYLAND_DISPLAY="$socket"
-    fi
+    export WAYLAND_DISPLAY="$socket"
+    # The session's X server is as much the person's desktop, and an
+    # inherited connection would go before the name.
+    unset DISPLAY WAYLAND_SOCKET
     export GDK_BACKEND=wayland
     ;;
 x11 | xvfb)
@@ -131,7 +133,7 @@ if [[ -n "${RUSTNATIVE_OTHER_USER:-}" ]]; then
     other_users='<allow user="*"/>'
 fi
 bus_dir="$(mktemp -d)"
-cleanup_dirs+=("$bus_dir")
+cleanup_paths+=("$bus_dir")
 mkdir -p "$bus_dir/services"
 for dir in /usr/share/dbus-1/services /usr/local/share/dbus-1/services; do
     [[ -f "$dir/org.a11y.Bus.service" ]] && ln -sf "$dir/org.a11y.Bus.service" "$bus_dir/services/"

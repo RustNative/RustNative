@@ -277,6 +277,11 @@ tools/linux-session.sh x11     cargo test -p rustnative-linux
 tools/linux-session.sh xvfb    cargo test -p rustnative-linux   # XTest input injection
 ```
 
+`wayland` and `xvfb` start a display server of their own, a headless Weston
+and an Xvfb, and stop it afterwards. `x11` uses your session's X server when
+there is one: its windows open on your desktop, and it writes to your
+clipboard.
+
 Three more CI jobs run what a private session cannot: `linux-portal`
 (xdg-desktop-portal itself), `linux-other-user`
 (`RUSTNATIVE_OTHER_USER=nobody`: a second user on the bus, through `sudo`)

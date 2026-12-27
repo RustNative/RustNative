@@ -19,9 +19,11 @@ tools/gate/gate.sh          # everything, with the workspace tests
 It runs from Git Bash on Windows and from any Linux shell, prints one line
 per step, and keeps each step's full output in `target/gate/`. On Linux the
 GTK backend's tests run under `tools/linux-session.sh`, once per display
-server in `GATE_LINUX_SESSIONS` (default `xvfb`; WSL can do `wayland x11
-xvfb`). `tools/gate/gate.ps1 <log-name> <cargo args…>` runs a single cargo
-command the same way from PowerShell.
+server in `GATE_LINUX_SESSIONS` (default `xvfb`; `wayland x11 xvfb` is all
+of them). `xvfb` and `wayland` start a server of their own, Xvfb and a
+headless Weston; `x11` uses your session's X server when there is one, so its
+windows and its clipboard are yours. `tools/gate/gate.ps1 <log-name> <cargo
+args…>` runs a single cargo command the same way from PowerShell.
 
 The pre-push hook runs `gate.sh lint` and the tests of every crate the push
 changes. Opt in once per clone:
@@ -88,7 +90,7 @@ Each backend is verified on its own host:
   Visual goldens are kept per machine class (`native::capture`); a missing
   one fails with its capture written beside it, for review.
 - `rustnative-linux`: `tools/gate/gate.sh` on Linux (WSL works) runs its
-  tests in a Linux session, or Xvfb with a private session bus
+  tests on an Xvfb of their own with a private session bus
   (`tools/linux-session.sh xvfb cargo test -p rustnative-linux -p
   adoption-gtk`); CI runs them on Ubuntu, Fedora, and Arch.
 - `rustnative-android`: `tools/gate/gate-android.sh` — clippy for the device

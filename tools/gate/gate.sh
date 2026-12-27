@@ -11,8 +11,8 @@
 #   notest  lint, then rustdoc, the MSRV build, and cargo-deny
 #   full    notest plus the workspace tests; on Linux the GTK backend's
 #           tests run under `tools/linux-session.sh`, once per display
-#           server in GATE_LINUX_SESSIONS (default `xvfb`; WSL can also do
-#           `wayland x11`)
+#           server in GATE_LINUX_SESSIONS (default `xvfb`; also
+#           `wayland`, on a headless Weston, and `x11`)
 #
 # Prints one line per step; each step's full output is in $GATE_OUT
 # (default target/gate/<step>.log) and, under CI, printed when it fails.
