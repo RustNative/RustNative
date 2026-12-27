@@ -15,6 +15,12 @@
 //! screen and cursor visibility realized), the title stack, OSC 52 and
 //! notification sequences (recorded), and DA1, DECRQM, DSR, the kitty
 //! keyboard query, and OSC 11 (answered).
+//!
+//! Bytes are read as the VT500 parser reads them, and as the crate `vte` does,
+//! which a test compares it with. A grapheme cluster ends where a [`feed`]
+//! does, as a terminal draws what it has read; a character does not.
+//!
+//! [`feed`]: Emulator::feed
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,6 +81,21 @@ impl Answers {
     }
 }
 
+/// What the bytes read last have begun.
+#[derive(Debug, Clone)]
+enum Reading {
+    /// Text and controls.
+    Ground,
+    /// `ESC`, and the intermediate bytes after it.
+    Escape(Vec<u8>),
+    /// `CSI`, and what it has so far.
+    Csi(Vec<u8>),
+    /// `OSC`, and what it has so far.
+    Osc(Vec<u8>),
+    /// DCS, SOS, PM or APC: nothing here reads them.
+    Skipped,
+}
+
 /// The emulated terminal.
 #[derive(Debug, Clone)]
 pub struct Emulator {
@@ -84,6 +105,8 @@ pub struct Emulator {
     cursor: (i32, i32),
     saved: (i32, i32),
     pending_wrap: bool,
+    /// The cell printed last, and where that left the cursor.
+    printed: Option<((i32, i32), (i32, i32))>,
     style: CellStyle,
     modes: BTreeSet<u16>,
     title: String,
@@ -92,7 +115,9 @@ pub struct Emulator {
     notifications: Vec<String>,
     kitty: Vec<u16>,
     replies: Vec<u8>,
-    pending: Vec<u8>,
+    reading: Reading,
+    /// The first bytes of a character whose last have not come.
+    cut: Vec<u8>,
     answers: Answers,
     width: Width,
     cursor_shape: u16,
@@ -109,6 +134,7 @@ impl Emulator {
             cursor: (0, 0),
             saved: (0, 0),
             pending_wrap: false,
+            printed: None,
             style: CellStyle::DEFAULT,
             modes: [7, 25].into_iter().collect(),
             title: String::new(),
@@ -117,7 +143,8 @@ impl Emulator {
             notifications: Vec::new(),
             kitty: Vec::new(),
             replies: Vec::new(),
-            pending: Vec::new(),
+            reading: Reading::Ground,
+            cut: Vec::new(),
             answers,
             width: Width::default(),
             cursor_shape: 0,
@@ -231,67 +258,123 @@ impl Emulator {
 
     /// Interprets `bytes`.
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.pending.extend_from_slice(bytes);
-        let data = std::mem::take(&mut self.pending);
-        let mut at = 0;
-        while at < data.len() {
-            let byte = data[at];
-            match byte {
-                0x1B => {
-                    if let Some(length) = self.escape(&data[at..]) {
-                        at += length;
-                    } else {
-                        self.pending = data[at..].to_vec();
-                        return;
-                    }
-                }
-                b'\r' => {
-                    self.cursor.0 = 0;
-                    self.pending_wrap = false;
-                    at += 1;
-                }
-                b'\n' | 0x0B | 0x0C => {
-                    self.line_feed();
-                    at += 1;
-                }
-                0x08 => {
-                    self.cursor.0 = (self.cursor.0 - 1).max(0);
-                    self.pending_wrap = false;
-                    at += 1;
-                }
-                b'\t' => {
-                    let (columns, _) = self.size();
-                    self.cursor.0 = ((self.cursor.0 / 8 + 1) * 8).min(columns - 1);
-                    at += 1;
-                }
-                0x00..=0x1F | 0x7F => at += 1,
-                _ => {
-                    // A run of printable text, printed by grapheme cluster.
-                    let end = data[at..]
-                        .iter()
-                        .position(|b| *b < 0x20 || *b == 0x7F)
-                        .map_or(data.len(), |offset| at + offset);
-                    // Keep a UTF-8 sequence cut at the end for the next feed.
-                    let run = &data[at..end];
-                    let valid = match std::str::from_utf8(run) {
-                        Ok(_) => run.len(),
-                        Err(error) if error.error_len().is_none() && end == data.len() => {
-                            error.valid_up_to()
-                        }
-                        Err(error) => error.valid_up_to().max(1),
-                    };
-                    let text = String::from_utf8_lossy(&run[..valid]).into_owned();
-                    self.print(&text);
-                    at += valid;
-                    if valid < run.len()
-                        && end == data.len()
-                        && std::str::from_utf8(&run[valid..]).is_err()
-                    {
-                        self.pending = data[at..].to_vec();
-                        return;
-                    }
+        let mut rest = bytes;
+        while let Some(&byte) = rest.first() {
+            let mut length = 1;
+            if matches!(self.reading, Reading::Ground) && byte >= 0x20 && byte != 0x7F {
+                // A run of text at once, for its grapheme clusters.
+                length = rest.iter().position(|b| *b < 0x20 || *b == 0x7F).unwrap_or(rest.len());
+                self.text(&rest[..length]);
+            } else {
+                self.byte(byte);
+            }
+            rest = &rest[length..];
+        }
+    }
+
+    /// Prints a run of text. A C1 control is none of it, and does nothing.
+    fn text(&mut self, run: &[u8]) {
+        let mut bytes = std::mem::take(&mut self.cut);
+        bytes.extend_from_slice(run);
+        let mut text = String::new();
+        let mut read = 0;
+        for chunk in bytes.utf8_chunks() {
+            for character in chunk.valid().chars() {
+                if ('\u{80}'..='\u{9F}').contains(&character) {
+                    self.print(&std::mem::take(&mut text));
+                } else {
+                    text.push(character);
                 }
             }
+            let invalid = chunk.invalid();
+            read += chunk.valid().len() + invalid.len();
+            match invalid {
+                [] => {}
+                [0x80..=0x9F] => self.print(&std::mem::take(&mut text)),
+                _ if read == bytes.len()
+                    && std::str::from_utf8(invalid)
+                        .is_err_and(|error| error.error_len().is_none()) =>
+                {
+                    self.cut = invalid.to_vec();
+                }
+                _ => text.push(char::REPLACEMENT_CHARACTER),
+            }
+        }
+        self.print(&text);
+    }
+
+    /// One byte that is not text.
+    fn byte(&mut self, byte: u8) {
+        if !std::mem::take(&mut self.cut).is_empty() {
+            self.print("\u{FFFD}");
+        }
+        let reading = std::mem::replace(&mut self.reading, Reading::Ground);
+        self.reading = match (reading, byte) {
+            // These end whatever was begun; an OSC is carried out as it is.
+            (reading, 0x18 | 0x1A | 0x1B) => {
+                if let Reading::Osc(body) = reading {
+                    self.osc(&body);
+                }
+                if byte == 0x1B { Reading::Escape(Vec::new()) } else { Reading::Ground }
+            }
+            (Reading::Osc(body), 0x07) => {
+                self.osc(&body);
+                Reading::Ground
+            }
+            (Reading::Osc(mut body), _) => {
+                if byte >= 0x20 {
+                    body.push(byte);
+                }
+                Reading::Osc(body)
+            }
+            (Reading::Skipped, _) => Reading::Skipped,
+            // Any other control is carried out where it stands.
+            (reading, 0x00..=0x1F) => {
+                self.control(byte);
+                reading
+            }
+            (Reading::Escape(intermediates), 0x30..=0x7E) if !intermediates.is_empty() => {
+                Reading::Ground
+            }
+            (Reading::Escape(_), b'[') => Reading::Csi(Vec::new()),
+            (Reading::Escape(_), b']') => Reading::Osc(Vec::new()),
+            (Reading::Escape(_), b'P' | b'X' | b'^' | b'_') => Reading::Skipped,
+            (Reading::Escape(_), 0x30..=0x7E) => {
+                self.escape(byte);
+                Reading::Ground
+            }
+            (Reading::Escape(mut intermediates), 0x20..=0x2F) => {
+                intermediates.push(byte);
+                Reading::Escape(intermediates)
+            }
+            (Reading::Csi(body), 0x40..=0x7E) => {
+                self.csi(&body, byte);
+                Reading::Ground
+            }
+            (Reading::Csi(mut body), 0x20..=0x3F) => {
+                body.push(byte);
+                Reading::Csi(body)
+            }
+            (reading, _) => reading,
+        };
+    }
+
+    fn control(&mut self, byte: u8) {
+        match byte {
+            b'\r' => {
+                self.cursor.0 = 0;
+                self.pending_wrap = false;
+            }
+            b'\n' | 0x0B | 0x0C => self.line_feed(),
+            0x08 => {
+                self.cursor.0 = (self.cursor.0 - 1).max(0);
+                self.pending_wrap = false;
+            }
+            b'\t' => {
+                let (columns, _) = self.size();
+                self.cursor.0 = ((self.cursor.0 / 8 + 1) * 8).min(columns - 1);
+            }
+            _ => {}
         }
     }
 
@@ -311,8 +394,12 @@ impl Emulator {
             let cells = self.width.of_grapheme(grapheme);
             let (columns, _) = self.size();
             if cells == 0 {
-                let (x, y) = self.cursor;
-                let x = if self.pending_wrap { x } else { x - 1 };
+                // A mark goes to what was printed last, in the last column
+                // too, where the cursor did not move on.
+                let (x, y) = match self.printed {
+                    Some((cell, cursor)) if cursor == self.cursor => cell,
+                    _ => (self.cursor.0 - i32::from(!self.pending_wrap), self.cursor.1),
+                };
                 self.grid().append(x.max(0), y, grapheme);
                 continue;
             }
@@ -336,61 +423,20 @@ impl Emulator {
             } else {
                 self.cursor.0 = x + cells;
             }
+            self.printed = Some(((x, y), self.cursor));
         }
     }
 
-    /// One escape sequence at the start of `data`; `None` when it is not
-    /// complete yet.
-    fn escape(&mut self, data: &[u8]) -> Option<usize> {
-        let next = *data.get(1)?;
-        match next {
-            b'[' => {
-                let mut index = 2;
-                while index < data.len() && (0x20..=0x3F).contains(&data[index]) {
-                    index += 1;
-                }
-                let final_byte = *data.get(index)?;
-                self.csi(&data[2..index], final_byte);
-                Some(index + 1)
-            }
-            b']' | b'P' | b'_' | b'^' => {
-                let mut index = 2;
-                loop {
-                    let byte = *data.get(index)?;
-                    if byte == 0x07 {
-                        if next == b']' {
-                            self.osc(&data[2..index]);
-                        }
-                        return Some(index + 1);
-                    }
-                    if byte == 0x1B {
-                        let after = *data.get(index + 1)?;
-                        if after == b'\\' {
-                            if next == b']' {
-                                self.osc(&data[2..index]);
-                            }
-                            return Some(index + 2);
-                        }
-                        return Some(index);
-                    }
-                    index += 1;
-                }
-            }
-            b'7' => {
-                self.saved = self.cursor;
-                Some(2)
-            }
-            b'8' => {
-                self.cursor = self.saved;
-                Some(2)
-            }
+    /// An escape sequence with no intermediate bytes.
+    fn escape(&mut self, final_byte: u8) {
+        match final_byte {
+            b'7' => self.saved = self.cursor,
+            b'8' => self.cursor = self.saved,
             b'c' => {
                 let (columns, rows) = (self.screen().columns(), self.screen().rows());
                 *self = Self::new(columns, rows, self.answers.clone());
-                Some(2)
             }
-            b'(' | b')' | b'#' => data.get(2).map(|_| 3),
-            _ => Some(2),
+            _ => {}
         }
     }
 
@@ -456,20 +502,17 @@ impl Emulator {
             Some(marker @ (b'?' | b'<' | b'>' | b'=')) => (Some(*marker), &body[1..]),
             _ => (None, body),
         };
-        let intermediates: Vec<u8> =
-            body.iter().copied().filter(|b| (0x20..=0x2F).contains(b)).collect();
-        let raw: String =
-            body.iter().copied().filter(|b| (0x30..=0x3F).contains(b)).map(char::from).collect();
-        let params: Vec<u16> = if raw.is_empty() {
-            Vec::new()
-        } else {
-            raw.split(';').map(|p| p.parse().unwrap_or(0)).collect()
-        };
+        // Parameters, then intermediates; a sequence in another order is none
+        // of those below.
+        let end = body.iter().position(|b| !(0x30..=0x3B).contains(b)).unwrap_or(body.len());
+        let (raw, intermediates) = body.split_at(end);
+        let params: Vec<u16> =
+            raw.split(|b| *b == b';').map(|param| number(sub(param, 0))).collect();
         let param = |index: usize, default: u16| {
             params.get(index).copied().filter(|v| *v != 0).unwrap_or(default)
         };
         let (columns, rows) = self.size();
-        match (private, intermediates.as_slice(), final_byte) {
+        match (private, intermediates, final_byte) {
             (None, [], b'H' | b'f') => {
                 self.cursor = (
                     (i32::from(param(1, 1)) - 1).clamp(0, columns - 1),
@@ -530,7 +573,7 @@ impl Emulator {
                 let rect = rustnative_drawlist::GridRect::new(x, y, i32::from(param(0, 1)), 1);
                 self.grid().fill(rect, style);
             }
-            (None, [], b'm') => self.sgr(&raw),
+            (None, [], b'm') => self.sgr(raw),
             (Some(b'?'), [], b'h') => {
                 for mode in &params {
                     self.set_mode(*mode, true);
@@ -599,42 +642,47 @@ impl Emulator {
         }
     }
 
-    fn sgr(&mut self, raw: &str) {
-        let values: Vec<u16> = if raw.is_empty() {
-            vec![0]
-        } else {
-            raw.split([';', ':']).map(|p| p.parse().unwrap_or(0)).collect()
-        };
-        let mut index = 0;
-        let color_at = |values: &[u16], index: &mut usize| -> Option<Color> {
-            match values.get(*index + 1) {
-                Some(5) => {
-                    let n = u8::try_from(*values.get(*index + 2)?).ok()?;
-                    *index += 2;
-                    let (r, g, b) = palette_256(n);
-                    Some(Color::rgb(r, g, b))
+    fn sgr(&mut self, raw: &[u8]) {
+        let params: Vec<&[u8]> = raw.split(|b| *b == b';').collect();
+        // A colour's kind and numbers stand in the parameters after it, or,
+        // after colons, in its own (`38:2::1:2:3`, the colour space empty).
+        let color_at = |index: &mut usize| -> Option<Color> {
+            let own: Vec<&[u8]> = params[*index].split(|b| *b == b':').collect();
+            let joined = own.len() > 1;
+            let values = if joined { &own[1..] } else { &params[*index + 1..] };
+            let value = |at: usize| u8::try_from(number(values.get(at).copied()?)).ok();
+            let (color, taken) = match value(0)? {
+                5 => {
+                    let (r, g, b) = palette_256(value(1)?);
+                    (Color::rgb(r, g, b), 2)
                 }
-                Some(2) => {
-                    let channel = |offset: usize| u8::try_from(*values.get(*index + offset)?).ok();
-                    let color = Color::rgb(channel(2)?, channel(3)?, channel(4)?);
-                    *index += 4;
-                    Some(color)
+                2 => {
+                    let at = if joined && values.len() > 4 { 2 } else { 1 };
+                    (Color::rgb(value(at)?, value(at + 1)?, value(at + 2)?), 4)
                 }
-                _ => None,
+                _ => return None,
+            };
+            if !joined {
+                *index += taken;
             }
+            Some(color)
         };
         let ansi = |n: u16| {
             let (r, g, b) = ANSI_PALETTE[usize::from(n.min(15))];
             Color::rgb(r, g, b)
         };
-        while index < values.len() {
-            let value = values[index];
+        let mut index = 0;
+        while index < params.len() {
+            let value = number(sub(params[index], 0));
             let style = &mut self.style;
             match value {
                 0 => *style = CellStyle::DEFAULT,
                 1 => style.attrs = style.attrs.with(Attrs::BOLD),
                 2 => style.attrs = style.attrs.with(Attrs::DIM),
                 3 => style.attrs = style.attrs.with(Attrs::ITALIC),
+                4 if params[index].contains(&b':') && number(sub(params[index], 1)) == 0 => {
+                    style.attrs = style.attrs.without(Attrs::UNDERLINE);
+                }
                 4 => style.attrs = style.attrs.with(Attrs::UNDERLINE),
                 7 => style.attrs = style.attrs.with(Attrs::REVERSE),
                 9 => style.attrs = style.attrs.with(Attrs::STRIKE),
@@ -650,11 +698,11 @@ impl Emulator {
                 39 => style.fg = None,
                 49 => style.bg = None,
                 38 => {
-                    let color = color_at(&values, &mut index);
+                    let color = color_at(&mut index);
                     self.style.fg = color.or(self.style.fg);
                 }
                 48 => {
-                    let color = color_at(&values, &mut index);
+                    let color = color_at(&mut index);
                     self.style.bg = color.or(self.style.bg);
                 }
                 _ => {}
@@ -685,6 +733,21 @@ impl Emulator {
         self.screen().get(x, y)
     }
 }
+
+/// A parameter's number: none is 0, and one too large the largest there is.
+fn number(digits: &[u8]) -> u16 {
+    digits.iter().fold(0, |number: u16, digit| {
+        number.saturating_mul(10).saturating_add(u16::from(digit.saturating_sub(b'0')))
+    })
+}
+
+/// The part of a parameter at `index`, which colons keep apart.
+fn sub(param: &[u8], index: usize) -> &[u8] {
+    param.split(|b| *b == b':').nth(index).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod differential;
 
 #[cfg(test)]
 mod tests {

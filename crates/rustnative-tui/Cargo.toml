@@ -37,6 +37,8 @@ rustnative-conformance.workspace = true
 rustnative-headless.workspace = true
 # A second reading of Unicode's widths, which `Width` is compared with.
 unicode-width = "0.2.3"
+# A second reading of escape sequences, which the emulator is compared with.
+vte = "0.15.0"
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
