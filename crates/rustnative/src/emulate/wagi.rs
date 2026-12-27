@@ -1182,14 +1182,15 @@ mod tests {
         let answer = |response: &'static [u8]| {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap().to_string();
-            let server = std::thread::spawn(move || {
+            // Not waited for: a fetch that failed before it connected would
+            // leave it waiting too.
+            std::thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
                 net::read_until(&stream, b"\r\n\r\n", 4096, net::HEAD_WITHIN).unwrap();
                 stream.write_all(response).unwrap();
             });
             let request = serde_json::json!({ "url": format!("http://{address}/") }).to_string();
             let reply = fetch(request.as_bytes(), &[address], Duration::from_secs(10));
-            server.join().unwrap();
             (reply["status"].clone(), reply["body"].as_str().unwrap().to_owned())
         };
         let whole =
@@ -1282,19 +1283,21 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let options =
             WagiOptions { response_bytes: 16, requests: Some(2), ..WagiOptions::default() };
-        let answers = std::thread::scope(|scope| {
-            scope.spawn(|| serve_on(&listener, &path, options).unwrap());
-            [1024, REQUEST_BYTES + 1].map(|length| {
-                let mut client = std::net::TcpStream::connect(address).unwrap();
-                let head =
-                    format!("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\n\r\n");
-                client.write_all(head.as_bytes()).unwrap();
-                client.write_all(&[b'x'; 1024]).unwrap();
-                let mut answer = String::new();
-                client.read_to_string(&mut answer).unwrap();
-                answer
-            })
+        // Not in a scope, which would wait for a server that waits for the
+        // second client when the first one fails. The listener is the
+        // server's: it goes with it, and a client then waits for nothing.
+        let module = path.clone();
+        let server = std::thread::spawn(move || serve_on(&listener, &module, options));
+        let answers = [1024, REQUEST_BYTES + 1].map(|length| {
+            let mut client = std::net::TcpStream::connect(address).unwrap();
+            let head = format!("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\n\r\n");
+            client.write_all(head.as_bytes()).unwrap();
+            client.write_all(&[b'x'; 1024]).unwrap();
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).unwrap();
+            answer
         });
+        server.join().unwrap().unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!(!answers[0].starts_with("HTTP/1.1 413"), "{}", answers[0]);
         assert!(answers[1].starts_with("HTTP/1.1 413"), "{}", answers[1]);

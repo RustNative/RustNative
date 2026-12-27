@@ -531,6 +531,7 @@ mod host {
         services
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "the signature is shared with the other hosts")]
     pub(super) fn services(_app: &super::AppIdentity) -> Result<Services, ServiceError> {
         // No backend: the portable services that need no host.
         Ok(Services::default().with_documents(Arc::new(rustnative_core::services::FileDocuments)))

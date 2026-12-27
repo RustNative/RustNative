@@ -977,6 +977,8 @@ mod tests {
         });
         while db.pool.writers().waiting.len() < 3 {
             assert!(ran.lock().unwrap().is_empty(), "one went past the queue");
+            let ended = one.is_finished() || two.is_finished() || three.is_finished();
+            assert!(!ended, "one ended without waiting for its turn");
             yield_now().await;
         }
         let four = write(&db, &scope, &ran, 4);
@@ -1056,6 +1058,7 @@ mod tests {
                 move || db.writer().map(drop)
             });
             while db.writers_waiting() < 2 {
+                assert!(!behind.is_finished(), "it ended without waiting for the writer");
                 yield_now().await;
             }
             drop(release);

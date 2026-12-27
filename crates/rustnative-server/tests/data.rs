@@ -683,9 +683,11 @@ fn two_starting_at_once_apply_each_migration_once() {
         .map(|_| {
             let (path, start) = (path.clone(), start.clone());
             std::thread::spawn(move || {
-                let db = Db::open(&path, 1).unwrap();
+                let db = Db::open(&path, 1);
+                // Before one that could not open it fails: the others wait
+                // for all four.
                 start.wait();
-                migrations().apply(&mut db.writer().unwrap()).unwrap().len()
+                migrations().apply(&mut db.unwrap().writer().unwrap()).unwrap().len()
             })
         })
         .collect();

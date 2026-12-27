@@ -731,6 +731,7 @@ fn the_wait_for_the_writer_does_not_come_off_a_jobs_lease() {
         runtime.block_on(jobs.work_one()).unwrap()
     });
     while db.writers_waiting() == 0 {
+        assert!(!worker.is_finished(), "it ended without waiting for the writer");
         std::thread::yield_now();
     }
     clock.store(1_050, Ordering::SeqCst);

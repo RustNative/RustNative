@@ -539,6 +539,7 @@ async fn a_lost_lease_ends_the_run_before_the_next_batch() {
     db.writer().unwrap().execute("UPDATE _events SET attempts = 1 WHERE id = 'first'", []).unwrap();
     let running = tokio::spawn(async move { runner.run_batch().await });
     while handler.handled.lock().unwrap().is_empty() {
+        assert!(!running.is_finished(), "the run ended before it handled one");
         tokio::task::yield_now().await;
     }
     // The whole lease passes at once, as for a process that was suspended:
@@ -578,6 +579,7 @@ fn the_wait_for_the_writer_does_not_come_off_an_events_lease() {
         runtime.block_on(runner.run_batch()).unwrap()
     });
     while db.writers_waiting() == 0 {
+        assert!(!running.is_finished(), "it ended without waiting for the writer");
         std::thread::yield_now();
     }
     clock.fetch_add(50_000, Ordering::SeqCst);

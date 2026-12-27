@@ -744,6 +744,7 @@ fn the_wait_for_the_writer_does_not_come_off_an_executions_lease() {
         runtime.block_on(runner.run_until_idle());
     });
     while db.writers_waiting() == 0 {
+        assert!(!running.is_finished(), "it ended without waiting for the writer");
         std::thread::yield_now();
     }
     clock.fetch_add(50_000, Ordering::SeqCst);

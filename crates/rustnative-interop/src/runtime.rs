@@ -802,6 +802,7 @@ mod tests {
                     shared.with(handle, Affinity::Any, |_| order.lock().unwrap().push(index))
                 });
                 while waiting(&table, handle) < index + 1 {
+                    assert!(!waiter.is_finished(), "it ended without waiting for its turn");
                     std::thread::yield_now();
                 }
                 waiter

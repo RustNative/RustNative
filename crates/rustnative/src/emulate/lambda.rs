@@ -713,20 +713,25 @@ mod tests {
         assert!(runtime.queue().waiting.is_empty(), "neither is left to be delivered");
 
         let (killed, its_wait) = pair();
-        let (_living, wait) = pair();
+        let (living, wait) = pair();
         drop(killed);
-        std::thread::scope(|scope| {
+        // The end arrives a moment after the close: this waits for it.
+        assert_eq!(its_wait.peek(&mut [0]).unwrap_or(0), 0);
+        let (ended, passed_over) = std::thread::scope(|scope| {
             let dead = scope.spawn(|| runtime.next(&its_wait).is_none());
-            let taken = scope.spawn(|| {
-                let invocation = runtime.next(&wait).unwrap();
+            scope.spawn(|| {
+                let Some(invocation) = runtime.next(&wait) else { return };
                 let reply = runtime.queue().running.remove(&invocation.id).unwrap();
                 reply.send(Ok(invocation.event)).unwrap();
             });
             let ended = runtime.invoke(b"now".to_vec(), Duration::from_secs(30), || true);
-            assert_eq!(ended, Ended::Replied(Ok(b"now".to_vec())));
-            taken.join().unwrap();
-            assert!(dead.join().unwrap());
+            // The scope waits for its threads: this ends one that still
+            // waits, so that a failure is told and does not hang.
+            drop(living);
+            (ended, dead.join().unwrap())
         });
+        assert_eq!(ended, Ended::Replied(Ok(b"now".to_vec())));
+        assert!(passed_over, "the dead one was given an invocation");
     }
 
     // L10-F17: the host fails an invocation whose reply is too large; the
@@ -748,19 +753,23 @@ mod tests {
             std::io::Read::read_to_string(&mut client, &mut answer).unwrap();
             assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
         };
-        let (_function, wait) = pair();
-        std::thread::scope(|scope| {
+        let (function, wait) = pair();
+        let ended = std::thread::scope(|scope| {
             scope.spawn(|| {
-                let invocation = runtime.next(&wait).unwrap();
+                let Some(invocation) = runtime.next(&wait) else { return };
                 // A browser's page cannot end it that way.
                 reply_to(&invocation.id, "Origin: http://evil.example\r\n");
                 assert!(runtime.queue().running.contains_key(&invocation.id));
                 reply_to(&invocation.id, "");
             });
             let ended = runtime.invoke(b"{}".to_vec(), Duration::from_secs(30), || true);
-            let Ended::Replied(Err(error)) = ended else { panic!("{ended:?}") };
-            assert!(String::from_utf8_lossy(&error).contains("ResponseSizeTooLarge"));
+            // Ends a wait that was given nothing, which the scope would
+            // wait for.
+            drop(function);
+            ended
         });
+        let Ended::Replied(Err(error)) = ended else { panic!("{ended:?}") };
+        assert!(String::from_utf8_lossy(&error).contains("ResponseSizeTooLarge"));
     }
 
     #[test]

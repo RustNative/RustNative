@@ -2900,6 +2900,7 @@ mod tests {
             let encoding = server.encoding.lock().unwrap();
             let hello = scope.spawn(come);
             while server.next.load(super::Ordering::SeqCst) == 1 {
+                assert!(!hello.is_finished(), "it ended before it had its number");
                 std::thread::yield_now();
             }
             server.drain("ws://new", std::time::Duration::ZERO);
@@ -3309,8 +3310,9 @@ mod tests {
             std::thread::scope(|scope| {
                 let encoding = server.encoding.lock().unwrap();
                 let next = server.next.load(super::Ordering::SeqCst);
-                scope.spawn(|| come(serde_json::json!({})));
+                let first = scope.spawn(|| come(serde_json::json!({})));
                 while server.next.load(super::Ordering::SeqCst) == next {
+                    assert!(!first.is_finished(), "it ended before it had its number");
                     std::thread::yield_now();
                 }
                 scope.spawn(|| come(Value::Null)).join().unwrap();
