@@ -35,10 +35,11 @@ use crate::image::{ImageFiles, ImageStore};
 pub struct LiveProps<C: Component> {
     /// The WebSocket path of its sessions (`/_rn/live/notes`).
     pub url: String,
-    /// The component's props: the page's first paint, and in `Auto` mode
-    /// the client module's start until the session sends its own state. A
-    /// new session starts from `LiveApp::root(None)`, not from these: the
-    /// browser carries them, so the server never trusts them.
+    /// The component's props: the page's first paint. A new session starts
+    /// from `LiveApp::root(None)`, not from these. In `Auto` mode the browser
+    /// has them, all of them and readable, as the client module's start until
+    /// the session sends its own state, so the server never trusts them; for a
+    /// component held on the server they stay there (`L7-F8`).
     pub props: C::Props,
     /// In `Auto` mode, the client module that takes over.
     pub then: Option<&'static ClientModule>,
@@ -107,9 +108,12 @@ where
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let node = context.child_with_props::<C, _>("live", self.props.props.clone(), C::new);
         if let Some(render) = context.services().extension::<ServerRender>() {
-            if let (Some(owner), Ok(state)) =
-                (node.id().owner(), serde_json::to_value(&self.props.props))
-            {
+            // Only a client module starts from them.
+            let state = self
+                .props
+                .then
+                .map_or(Ok(Value::Null), |_| serde_json::to_value(&self.props.props));
+            if let (Some(owner), Ok(state)) = (node.id().owner(), state) {
                 render.register(Island {
                     owner,
                     placed_by: Some(context.id()),

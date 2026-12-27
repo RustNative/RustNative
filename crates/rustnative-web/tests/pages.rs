@@ -21,6 +21,7 @@ use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, Node,
 };
 use rustnative_web::form::form;
+use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::page::{self, Page, PageContext, Strategy, render, render_streamed};
 use rustnative_web::{Client, Head, RequestInfo, pending, request};
 use serde_json::Value;
@@ -100,6 +101,72 @@ impl Component for WithIsland {
         );
         Node::column("page", [Node::label("title", "Counter"), island]).disabled(self.0 < 0)
     }
+}
+
+/// Shows one of its two props.
+struct Account((String, String));
+impl Component for Account {
+    type Props = (String, String);
+    type Message = ();
+    fn new(props: Self::Props) -> Self {
+        Self(props)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, props: Self::Props) {
+        self.0 = props;
+    }
+    fn view(&self) -> Node {
+        Node::label("name", &self.0.0)
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+/// A page with `Account` held on the server, and a counter that the browser
+/// takes over.
+struct WithLive;
+impl Component for WithLive {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let held = context.child_with_props::<Live<Account>, _>(
+            "held",
+            LiveProps::server("/live/account", ("Ada".into(), "planted-secret".into())),
+            Live::new,
+        );
+        let auto = context.child_with_props::<Live<Client<counter::Counter>>, _>(
+            "auto",
+            LiveProps::auto("/live/counter", counter::Counter { count: 3 }),
+            Live::new,
+        );
+        Node::column("page", [held, auto])
+    }
+}
+
+// L7-F8: the props of a component that never leaves the server were in the
+// page's data, with what it shows nobody.
+#[test]
+fn a_page_has_the_props_of_a_live_component_only_for_a_client_module() {
+    let rendered = render(Page::new::<WithLive>(head(), ()), &cx("/"));
+    assert!(rendered.html.contains("Ada"), "its first paint is there");
+    assert!(!rendered.html.contains("planted-secret"), "{}", rendered.html);
+    let islands = &page_data(&rendered.html)["islands"];
+    let held = islands.as_array().unwrap().iter().find(|island| island["url"] == "/live/account");
+    assert_eq!(held.unwrap()["s"], Value::Null);
+    let auto = islands.as_array().unwrap().iter().find(|island| island["url"] == "/live/counter");
+    assert_eq!(auto.unwrap()["s"], serde_json::json!({ "count": 3 }));
 }
 
 struct Static;

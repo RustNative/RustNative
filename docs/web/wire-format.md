@@ -33,7 +33,7 @@ Each island:
 |---|---|
 | `i` | Its index. Its root element has `data-rn-i="{i}"`, and every element inside has the id `i{i}-{key}`. |
 | `kind` | `client` (generated JavaScript), `live` (held on the server), or `wasm` (a WebAssembly subtree). |
-| `s` | Its state: the client component's state, or a live subtree's props. |
+| `s` | Its state: the client component's state, or the props of a live subtree in `Auto` mode, for its client module to start from; `null` for one that stays on the server, whose props the browser never gets. |
 | `flow` | How its parent lays it out: `{"t":"column","a":…}`, `{"t":"row","a":…}`, `{"t":"grid"}` or `{"t":"root"}`. |
 | `m` | Its client module's URL (`/_rn/m/{name}.{hash}.js`); for `live`, the module that takes over in `Auto` mode. |
 | `fns` | The server functions its module calls: type name to path. |
