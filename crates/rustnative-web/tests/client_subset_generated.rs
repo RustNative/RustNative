@@ -872,12 +872,14 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 const input = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const out = [];
+const sorted = (_, value) => value === null || typeof value !== "object" || Array.isArray(value) ? value
+  : Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)));
 for (const path of input.modules) {
   let record;
   try {
     const module = (await import(pathToFileURL(path).href)).default(rn, {});
-    const state = module.update({ out: "", held: structuredClone(input.held) }, input.event, new Proxy({}, { get: () => () => {} }));
-    record = { ok: state.out };
+    const state = module.update({ out: null, held: structuredClone(input.held) }, input.event, new Proxy({}, { get: () => () => {} }));
+    record = { ok: state.out ?? JSON.stringify(state.held, sorted) };
   } catch (error) {
     record = error instanceof rn.Panic ? { panic: error.message } : { error: String((error && error.stack) || error) };
   }
@@ -1082,15 +1084,32 @@ fn every_integer_method_answers_alike_in_every_build() {
     assert!(differ.is_empty(), "{} of {}:\n{}", differ.len(), bodies.len(), differ.join("\n"));
 }
 
-/// Types from outside a client module, which the translator knows by name.
-const OUTSIDE: &str = "
+/// Types from outside a client module, which the translator knows by name,
+/// and how a value is written: as the browser's JSON, its fields in order.
+const OUTSIDE: &str = r#"
 pub mod outside {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct Spot { pub x: i32, pub y: i32 }
     #[derive(Debug, Clone, PartialEq)]
     pub struct Item { pub name: String, pub n: i32 }
+
+    pub trait Json { fn json(&self) -> String; }
+    impl Json for i32 { fn json(&self) -> String { self.to_string() } }
+    impl<T: Json> Json for Box<T> { fn json(&self) -> String { (**self).json() } }
+    impl<T: Json> Json for Option<T> {
+        fn json(&self) -> String { self.as_ref().map_or("null".to_owned(), T::json) }
+    }
+    impl<T: Json> Json for Vec<T> {
+        fn json(&self) -> String { format!("[{}]", self.iter().map(T::json).collect::<Vec<_>>().join(",")) }
+    }
+    impl Json for (i32, i32) { fn json(&self) -> String { format!("[{},{}]", self.0, self.1) } }
+    impl Json for Item { fn json(&self) -> String { format!("{{\"n\":{},\"name\":{:?}}}", self.n, self.name) } }
+    impl Json for Spot { fn json(&self) -> String { format!("{{\"x\":{},\"y\":{}}}", self.x, self.y) } }
+    impl Json for rustnative_core::Point {
+        fn json(&self) -> String { format!("{{\"x\":{},\"y\":{}}}", self.x, self.y) }
+    }
 }
-";
+"#;
 
 /// What a program that writes through a `&mut` changes, all of it ones.
 fn held() -> Value {
@@ -1116,11 +1135,31 @@ const HELD: &str = r#"
             pairs: vec![(1, 1)], light: Some(Light::Red), lights: vec![Light::Red], shape: Some(Shape::Line(1)),
         }
     }
-    pub fn run() -> String { let mut s = held(); change(&mut s); told(&s) }
+    impl Json for P { fn json(&self) -> String { format!("{{\"x\":{},\"y\":{}}}", self.x, self.y) } }
+    impl Json for Light { fn json(&self) -> String { format!("\"{self:?}\"") } }
+    impl Json for Shape {
+        fn json(&self) -> String {
+            match self {
+                Self::Line(w) => format!("{{\"Line\":{w}}}"),
+                Self::Box { w, h } => format!("{{\"Box\":{{\"h\":{h},\"w\":{w}}}}}"),
+            }
+        }
+    }
+    pub fn run() -> String {
+        let mut s = held();
+        change(&mut s);
+        let fields = [
+            ("at", s.at.json()), ("boxed", s.boxed.json()), ("inner", s.inner.json()), ("item", s.item.json()),
+            ("items", s.items.json()), ("light", s.light.json()), ("lights", s.lights.json()), ("maybe", s.maybe.json()),
+            ("none", s.none.json()), ("number", s.number.json()), ("numbers", s.numbers.json()), ("one", s.one.json()),
+            ("own", s.own.json()), ("owns", s.owns.json()), ("pairs", s.pairs.json()), ("point", s.point.json()),
+            ("shape", s.shape.json()),
+        ];
+        format!("{{{}}}", fields.map(|(name, value)| format!("\"{name}\":{value}")).join(","))
+    }
 "#;
 
-/// A client module whose `change` is `body`, and which tells what is held
-/// after it.
+/// A client module whose `change` is `body`.
 fn holding(body: &str) -> String {
     format!(
         "mod program {{
@@ -1141,35 +1180,11 @@ fn holding(body: &str) -> String {
             pub fn n(item: &Item) -> i32 {{ let n: i32 = item.n; n }}
             pub fn x(at: &Spot) -> i32 {{ let x: i32 = at.x; x }}
             pub fn change(s: &mut Held) {{ {body} }}
-            pub fn told(s: &Held) -> String {{
-                let mut all: Vec<i32> = vec![n(&s.one), n(&s.boxed)];
-                if let Some(item) = &s.item {{ all.push(n(item)); }}
-                if let Some(item) = &s.inner {{ all.push(n(item)); }}
-                for item in &s.items {{ all.push(n(item)); }}
-                for item in &s.maybe {{ if let Some(item) = item {{ all.push(n(item)); }} }}
-                if let Some(at) = &s.at {{ all.push(x(at)); }}
-                if let Some(point) = &s.point {{ all.push(point.x); }}
-                if let Some(p) = &s.own {{ all.push(p.x); }}
-                if let Some(p) = &s.none {{ all.push(p.x); }}
-                for p in &s.owns {{ all.push(p.x); }}
-                if let Some(number) = s.number {{ all.push(number); }}
-                for number in &s.numbers {{ if let Some(number) = number {{ all.push(*number); }} }}
-                for (a, b) in &s.pairs {{ all.push(*a); all.push(*b); }}
-                if let Some(light) = s.light {{ all.push(light.code()); }}
-                for light in &s.lights {{ all.push(light.code()); }}
-                match s.shape {{
-                    Some(Shape::Line(w)) => all.push(w),
-                    Some(Shape::Box {{ w, h }}) => all.push(w + h),
-                    None => {{}}
-                }}
-                all.iter().map(|n| n.to_string()).collect::<Vec<String>>().join(\" \")
-            }}
             #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
             pub struct State {{ pub out: String, pub held: Held }}
             impl State {{
                 pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) {{
                     change(&mut self.held);
-                    self.out = told(&self.held);
                 }}
                 pub fn view(&self) -> Node {{ Node::label(\"out\", self.out.clone()) }}
             }}
@@ -1258,6 +1273,11 @@ const WRITES: &[&str] = &[
     "if let Some(item) = s.items.iter_mut().max_by_key(|item| n(item)) { item.n = 5; }",
     "if s.items.iter_mut().any(|item| { item.n = 5; false }) { s.number = None; }",
     "let total: i32 = s.owns.iter_mut().map(|p| { p.x = 5; p.y }).sum(); s.number = Some(total);",
+    // What an `Option` lends to a loop.
+    "for item in s.item.as_mut() { item.n = 5; }",
+    "for item in &mut s.item { item.n = 5; }",
+    "for p in &mut s.own { p.x = 5; }",
+    "for p in &mut s.none { p.x = 5; } s.number = None;",
     // One of two, and what the standard library changes through one.
     "if let Some(p) = s.none.as_mut().or(s.own.as_mut()) { p.x = 5; }",
     "s.none.as_mut().unwrap_or(&mut s.owns[1]).x = 5;",
@@ -1272,6 +1292,37 @@ const WRITES: &[&str] = &[
     // A place, and one lent again.
     "let item = &mut s.one; let again = item; again.n = 5;",
     "let set = |item: &mut Item| item.n = 5; set(&mut s.one);",
+];
+
+/// Every way to a copy of what is lent: a write to it stays in it.
+const COPIES: &[&str] = &[
+    "s.item = s.items.get_mut(0).cloned(); s.items[0].n = 5;",
+    "s.item = s.items.get_mut(0).as_deref().cloned(); s.items[0].n = 5;",
+    "s.at = s.at.as_mut().copied(); s.number = None;",
+    "s.none = s.own.as_mut().copied(); s.none.as_mut().unwrap().x = 5;",
+    "if let Some(mut at) = s.at.as_mut().copied() { at.x = 5; s.number = Some(x(&at)); }",
+    "match s.at.as_mut().copied() { Some(mut at) => { at.x = 5; s.number = Some(x(&at)); } None => {} }",
+    "let mut at = s.at.as_mut().copied().unwrap(); at.x = 5; s.number = Some(x(&at));",
+    "let mut p = s.owns.get_mut(0).copied().unwrap(); p.x = 5; s.number = Some(p.x);",
+    "let kept = s.at.as_mut().copied(); s.at.as_mut().unwrap().x = 5; s.number = Some(x(&kept.unwrap()) + 1);",
+    "let kept = s.at.as_ref().copied(); s.at.as_mut().unwrap().x = 5; s.number = Some(x(&kept.unwrap()) + 1);",
+    "s.numbers[1] = s.number.as_mut().copied(); s.number = None;",
+    "let mut list = vec![7]; if let Some(mut n) = list.get_mut(0).copied() { n += 1; s.pairs.push((list[0], n)); }",
+    // Taken by value by a closure.
+    "s.number = s.at.map(|mut at| { at.x = 5; x(&at) });",
+    "s.number = s.at.as_ref().copied().map(|mut at| { at.x = 5; x(&at) });",
+    "s.number = s.at.as_mut().copied().map(|mut at| { at.x = 5; x(&at) });",
+    "s.none = s.own.map(|mut p| { p.x = 5; p });",
+    "s.number = Some(s.own.map_or(0, |mut p| { p.x = 5; p.x }));",
+    "s.number = s.own.and_then(|mut p| { p.x = 5; Some(p.x) });",
+    "if s.own.is_some_and(|mut p| { p.x = 5; p.x == 5 }) { s.number = None; }",
+    "s.number = Some(s.own.ok_or(1).map(|mut p| { p.x = 5; p.x }).unwrap());",
+    "s.number = s.own.as_mut().map(|&mut p| p.x + 4);",
+    "s.number = s.own.as_mut().map(|&mut mut p| { p.x = 5; p.x });",
+    "s.none = s.own.as_mut().map(|&mut p| p); s.own.as_mut().unwrap().x = 5;",
+    // Given to a loop.
+    "for mut p in s.own { p.x = 5; s.number = Some(p.x); }",
+    "for p in s.none { s.number = Some(p.x); } for p in &s.own { s.number = Some(p.x + 4); }",
 ];
 
 /// A `&mut` that would be kept, and so be only the value it borrows, or that
@@ -1295,7 +1346,8 @@ const KEPT: &[&str] = &[
 ];
 
 // L7-F12: in the browser `if let Some(item) = self.item.as_mut()` gave a copy
-// of a value whose type is from outside the module, and the write was lost.
+// of a value whose type is from outside the module, and the write was lost;
+// and `.copied()` of it gave the borrow, so a write to the copy arrived.
 #[test]
 fn a_write_through_a_mut_reference_arrives_or_is_refused() {
     let Some(node) = rustnative_web_testing::find_node() else {
@@ -1314,7 +1366,7 @@ fn a_write_through_a_mut_reference_arrives_or_is_refused() {
     }
     // The first changes nothing: each of the others differs from it.
     let (mut bodies, mut programs) = (Vec::new(), Vec::new());
-    for body in std::iter::once(&"").chain(WRITES) {
+    for body in std::iter::once(&"").chain(WRITES).chain(COPIES) {
         match translate_module(&holding(body)) {
             Ok(mut program) => {
                 program.rust.push_str(HELD);
@@ -1344,7 +1396,7 @@ fn a_write_through_a_mut_reference_arrives_or_is_refused() {
         wrong.is_empty(),
         "{} of {}:\n{}",
         wrong.len(),
-        KEPT.len() + WRITES.len(),
+        KEPT.len() + WRITES.len() + COPIES.len(),
         wrong.join("\n")
     );
 }

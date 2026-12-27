@@ -168,7 +168,8 @@ borrows. The translation keeps Rust's meaning:
   method taking `&mut T`, a `&mut self` method, `let r = &mut place;`, the
   `Some` of `get_mut`, `first_mut`, `last_mut`, `as_mut` and
   `as_deref_mut`, what `get_or_insert_with` gives, an `iter_mut` item, and
-  `for x in &mut v` read and write that place, and so does what a pattern
+  `for x in &mut v` (a `Vec` or an `Option`) read and write that place, and
+  so does what a pattern
   binds in one (`Some(Point { x, .. })` of `get_mut`). So do
   `iter_mut().enumerate()` and `iter_mut().zip(..)` items bound by a
   pattern, and a `&mut` passed to a closure or `fn` value whose parameter is

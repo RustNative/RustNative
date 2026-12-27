@@ -2109,9 +2109,17 @@ impl Cx<'_> {
                     "as_mut" | "as_deref_mut" if !matches!(inner, Ty::Mut(_)) => {
                         unknown(self, &Ty::Opt(Box::new(inner)))
                     }
-                    "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "copied" | "cloned" => {
-                        let js = if method == "cloned" && !inner.is_primitive() { format!("rn.clone({r})") } else { r };
+                    "copied" | "cloned" => {
+                        // Of a `&mut`: the value its cell reads (L7-F12).
+                        let (value, inner) = match inner {
+                            Ty::Mut(lent) => (format!("({r} === null ? null : {r}.$v)"), *lent),
+                            inner => (r, inner),
+                        };
+                        let js = if inner.is_primitive() { value } else { format!("rn.clone({value})") };
                         done!(js, Ty::Opt(Box::new(inner)));
+                    }
+                    "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" => {
+                        done!(r, Ty::Opt(Box::new(inner)));
                     }
                     "iter" | "into_iter" => done!(format!("rn.it({r} === null ? [] : [{r}])"), Ty::iter_over(inner)),
                     _ => unknown(self, &Ty::Opt(Box::new(inner))),

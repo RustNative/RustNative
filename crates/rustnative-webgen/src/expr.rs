@@ -1521,6 +1521,11 @@ impl Cx<'_> {
                             .map(|_| format!("rn.itMut({place})"))
                             .typed(Ty::iter_over(Ty::Mut(element)))
                     }
+                    (Some(place), Ty::Opt(inner)) if !matches!(*inner, Ty::Mut(_)) => {
+                        let cell = crate::pat::cell_over(place);
+                        let one = format!("({place} === null ? [] : [{cell}])");
+                        iterable.map(|_| one).typed(Ty::iter_over(Ty::Mut(inner)))
+                    }
                     _ => iterable,
                 };
                 self.for_each(looped, iterable, &label, span)
@@ -1543,7 +1548,14 @@ impl Cx<'_> {
                 "the subset iterates vectors, iterators, ranges, and strings' characters",
             );
         };
-        let js = self.flush(iterable);
+        let optional = matches!(iterable.ty, Ty::Opt(_));
+        let mut js = self.flush(iterable);
+        if optional {
+            // `Some(x)` is `x`: a loop over none or one (L7-F12).
+            let held = self.temp();
+            self.w.line(&format!("const {held} = {js};"), Some(span));
+            js = format!("({held} === null ? [] : [{held}])");
+        }
         let item = self.temp();
         self.push_scope();
         self.w.open(&format!("{label}for (const {item} of {js}) {{"), Some(span));
@@ -1641,10 +1653,19 @@ impl Cx<'_> {
                     let Ty::Mut(inner) = ty else { return Err(()) };
                     names.push(self.bind_cell(&ident.ident.to_string(), *inner));
                 }
-                syn::Pat::Ident(ident) => names.push(self.bind(&ident.ident.to_string(), ty)),
+                // A `mut` one of a `Copy` type is bound below, to a copy
+                // of its own: the caller may hand over a place (L7-F12).
+                syn::Pat::Ident(ident)
+                    if ident.mutability.is_none() || !self.module.copies(&ty) =>
+                {
+                    names.push(self.bind(&ident.ident.to_string(), ty));
+                }
                 syn::Pat::Wild(_) => names.push(self.temp()),
-                syn::Pat::Reference(reference) if matches!(&*reference.pat, syn::Pat::Ident(_)) => {
-                    let syn::Pat::Ident(ident) = &*reference.pat else { unreachable!() };
+                syn::Pat::Reference(reference)
+                    if !matches!(ty, Ty::Mut(_))
+                        && matches!(&*reference.pat, syn::Pat::Ident(ident) if ident.mutability.is_none()) =>
+                {
+                    let syn::Pat::Ident(ident) = &*reference.pat else { return Err(()) };
                     names.push(self.bind(&ident.ident.to_string(), ty));
                 }
                 other => {
