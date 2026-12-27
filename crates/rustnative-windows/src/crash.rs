@@ -20,7 +20,7 @@
 //! costs its report and not a window that never closes.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
@@ -58,7 +58,41 @@ const REPORTED: u8 = 2;
 /// The thread that ends a process whose report does not finish.
 static WATCHDOG: OnceLock<Option<Thread>> = OnceLock::new();
 
-fn watch() {
+/// Whether [`WATCHDOG`] watches.
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
+/// How long [`install`] waits for that. It is no more than a moment, unless
+/// no thread can start before `install` returns (it was called while a DLL
+/// loads).
+const START_TIME: Duration = Duration::from_secs(1);
+
+/// Starts [`watch`], and returns once it watches. A thread that starts
+/// allocates: one that a crash finds starting, with the heap locked, would
+/// wait for that lock as the report does, and nothing would end the process.
+fn start_watchdog() -> Option<Thread> {
+    let installer = std::thread::current();
+    let watchdog = std::thread::Builder::new()
+        .name("crash watchdog".into())
+        .spawn(move || watch(&installer))
+        // Without one a crash is still reported, only without the limit.
+        .ok()?;
+    let deadline = Instant::now() + START_TIME;
+    while !WATCHING.load(Ordering::Acquire) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::park_timeout(left);
+    }
+    Some(watchdog.thread().clone())
+}
+
+/// Allocates nothing once it has said that it watches.
+fn watch(installer: &Thread) {
+    // What these set up when they are first used is set up now.
+    let _ = (std::thread::current(), Instant::now());
+    WATCHING.store(true, Ordering::Release);
+    installer.unpark();
     while STAGE.load(Ordering::Acquire) == RUNNING {
         std::thread::park();
     }
@@ -92,11 +126,7 @@ pub fn install(id: &str, version: &str) {
         return;
     }
     rustnative_core::crash::set_dump_writer(|path| write_dump(path, None));
-    WATCHDOG.get_or_init(|| {
-        let watchdog = std::thread::Builder::new().name("crash watchdog".into()).spawn(watch);
-        // Without one a crash is still reported, only without the limit.
-        watchdog.ok().map(|watchdog| watchdog.thread().clone())
-    });
+    WATCHDOG.get_or_init(start_watchdog);
     // SAFETY: the filter is a plain `extern "system"` function that lives
     // for the whole process.
     unsafe {

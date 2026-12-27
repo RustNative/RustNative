@@ -29,14 +29,29 @@ fn scratch(name: &str) -> PathBuf {
     directory
 }
 
-/// Runs the child test `name` with `LOCALAPPDATA` at `appdata`.
-fn crash_child(name: &str, appdata: &std::path::Path) -> std::process::Output {
-    Command::new(std::env::current_exe().unwrap())
+/// Runs the child test `name` with `LOCALAPPDATA` at `appdata`. One that has
+/// not ended after two minutes never will.
+fn crash_child(name: &str, appdata: &std::path::Path) -> std::process::ExitStatus {
+    let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env("RUSTNATIVE_CRASH_CHILD", "1")
         .env("LOCALAPPDATA", appdata)
-        .output()
-        .unwrap()
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("{name} crashed and did not end");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 fn is_child() -> bool {
@@ -84,8 +99,8 @@ fn child_faults() {
 #[test]
 fn a_panic_leaves_a_report_with_the_tree_and_a_dump() {
     let appdata = scratch("panic");
-    let output = crash_child("child_panics", &appdata);
-    assert!(!output.status.success(), "the child crashed");
+    let status = crash_child("child_panics", &appdata);
+    assert!(!status.success(), "the child crashed");
     let reports = crash::reports(&crash::directory_in(&appdata, "dev.rustnative.crashes").unwrap());
     let report = reports.first().expect("a report was written");
     assert!(report.message.contains("the save button broke"), "{}", report.message);
@@ -106,8 +121,8 @@ fn a_panic_leaves_a_report_with_the_tree_and_a_dump() {
 #[test]
 fn an_access_violation_leaves_a_report_and_a_dump() {
     let appdata = scratch("fault");
-    let output = crash_child("child_faults", &appdata);
-    assert!(!output.status.success());
+    let status = crash_child("child_faults", &appdata);
+    assert!(!status.success());
     let reports = crash::reports(&crash::directory_in(&appdata, "dev.rustnative.crashes").unwrap());
     let report = reports.first().expect("a report was written");
     assert!(report.message.contains("0xC0000005"), "{}", report.message);
@@ -124,15 +139,19 @@ fn an_access_violation_leaves_a_report_and_a_dump() {
 #[test]
 fn child_cannot_report() {
     use std::sync::atomic::{AtomicBool, Ordering};
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
     static HELD: AtomicBool = AtomicBool::new(false);
     if !is_child() {
         return;
     }
-    crash::install("dev.rustnative.crashes", "1.2.3");
     // Another thread was in the allocator, and does not come out: if nothing
-    // else ends the process by then, it says so by ending it well.
+    // else ends the process by then, it says so by ending it well. It is there
+    // as soon as capture is on, before anything `install` started can be late.
     std::thread::spawn(|| {
         use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapLock};
+        while !INSTALLED.load(Ordering::Acquire) {
+            std::hint::spin_loop();
+        }
         // SAFETY: the process's own heap; locked for good, on purpose.
         if unsafe { HeapLock(GetProcessHeap()) } == 0 {
             // Ends well, which fails the test. A panic would end this thread
@@ -144,6 +163,8 @@ fn child_cannot_report() {
         let waited = nothing.recv_timeout(std::time::Duration::from_secs(60));
         std::process::exit(i32::from(waited.is_ok()));
     });
+    crash::install("dev.rustnative.crashes", "1.2.3");
+    INSTALLED.store(true, Ordering::Release);
     while !HELD.load(Ordering::Acquire) {
         std::hint::spin_loop();
     }
@@ -156,8 +177,8 @@ fn child_cannot_report() {
 #[test]
 fn a_crash_that_cannot_be_reported_still_ends_the_process() {
     let appdata = scratch("stuck");
-    let output = crash_child("child_cannot_report", &appdata);
-    assert!(!output.status.success(), "only the test's own way out ended it");
+    let status = crash_child("child_cannot_report", &appdata);
+    assert!(!status.success(), "only the test's own way out ended it");
 }
 
 // req: C67-1
