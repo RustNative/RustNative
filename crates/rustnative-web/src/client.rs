@@ -803,22 +803,28 @@ impl ServerRender {
     }
 
     /// Records a form that posts to `action`. An `action` that is not a
-    /// [`SafeUrl`](crate::html::SafeUrl) records nothing: the node stays a
-    /// column that posts nowhere (`L7-F1`), and the developer is told.
+    /// [`SafeUrl`](crate::html::SafeUrl) records nothing, and takes away what
+    /// an earlier pass recorded: the node stays a column that posts nowhere
+    /// (`L7-F1`), and the developer is told.
     pub fn note_form(&self, id: NodeId, action: &str) {
-        match crate::html::SafeUrl::parse(action) {
-            Some(action) => drop(self.marks().forms.insert(id, action)),
-            None => self.note_refused(id, "form", "posts nowhere", action),
+        if let Some(action) = crate::html::SafeUrl::parse(action) {
+            self.marks().forms.insert(id, action);
+        } else {
+            self.marks().forms.remove(&id);
+            self.note_refused(id, "form", "posts nowhere", action);
         }
     }
 
     /// Records a link to `href`. An `href` that is not a
-    /// [`SafeUrl`](crate::html::SafeUrl) records nothing: the link goes to
-    /// `#` (`L7-F1`), and the developer is told.
+    /// [`SafeUrl`](crate::html::SafeUrl) records nothing, and takes away what
+    /// an earlier pass recorded: the link goes to `#` (`L7-F1`), and the
+    /// developer is told.
     pub fn note_link(&self, id: NodeId, href: &str) {
-        match crate::html::SafeUrl::parse(href) {
-            Some(href) => drop(self.marks().links.insert(id, href)),
-            None => self.note_refused(id, "link", "goes to \"#\"", href),
+        if let Some(href) = crate::html::SafeUrl::parse(href) {
+            self.marks().links.insert(id, href);
+        } else {
+            self.marks().links.remove(&id);
+            self.note_refused(id, "link", "goes to \"#\"", href);
         }
     }
 

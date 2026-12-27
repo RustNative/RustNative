@@ -133,6 +133,65 @@ fn a_javascript_action_never_becomes_a_form_target() {
     }
 }
 
+/// The page above, at addresses that a message has changed since the first
+/// pass of its render.
+struct Changed {
+    addresses: (String, String),
+    passes: u32,
+}
+impl Component for Changed {
+    type Props = (String, String);
+    type Message = ();
+    fn new(addresses: (String, String)) -> Self {
+        Self { addresses, passes: 0 }
+    }
+    fn props(&self) -> &(String, String) {
+        &self.addresses
+    }
+    fn set_props(&mut self, addresses: (String, String)) {
+        self.addresses = addresses;
+    }
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn message(&mut self, (): ()) {
+        self.passes += 1;
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if self.passes == 0 {
+            context.callback().send(());
+            return form(context, "f", "/first", [link(context, "l", "Go", "/first")]);
+        }
+        let (action, href) = &self.addresses;
+        form(context, "f", action, [link(context, "l", "Again", href)])
+    }
+}
+
+// L7-F1: the address of an earlier pass stayed where the last one's is
+// refused, so the page led where the application no longer says.
+#[test]
+fn a_refused_address_leaves_none_of_an_earlier_pass() {
+    let changed = |address: &str| {
+        let mut request = RequestInfo::get("/");
+        request.nonce = "n0nce".into();
+        request.csrf = "t0ken".into();
+        let head = Head::new("Contexts", "A page for the output-context tests.");
+        let page = Page::new::<Changed>(head, (address.to_owned(), address.to_owned()));
+        let html = render(page, &PageContext::new(Some(request))).html;
+        assert!(html.contains("Again"), "the second pass is shown: {html}");
+        html
+    };
+    let html = changed("/second");
+    assert!(html.contains("href=\"/second\"") && html.contains("action=\"/second\""), "{html}");
+    for hostile in HOSTILE {
+        let html = changed(hostile);
+        assert!(!html.contains("/first"), "{hostile:?}: {html}");
+        assert!(html.contains("<a href=\"#\" id=\"l\""), "{hostile:?}: {html}");
+        assert!(!html.contains("<form"), "{hostile:?}: {html}");
+    }
+}
+
 #[test]
 fn ordinary_addresses_stay_as_given() {
     for safe in SAFE {
