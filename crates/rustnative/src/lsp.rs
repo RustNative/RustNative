@@ -23,18 +23,18 @@
 //! - **One unit.** Positions are in UTF-16 code units, LSP's default. An
 //!   editor that offers the server another encoding is not heard, so both
 //!   sides use the one this file converts.
-//! - **One map.** Every message crosses through [`State::cross`], either
+//! - **One map.** Every message crosses through `State::cross`, either
 //!   way. A URI of an open `.rsx` document becomes its lowered file's, and
 //!   back, wherever it is a whole string. A position moves with the document
 //!   that the nearest thing around it names; where nothing does, with the
 //!   one the request was about. An item the editor sends back to be
-//!   resolved names no document, so it carries it ([`mark`]).
+//!   resolved names no document, so it carries it (`mark`).
 //!
 //! What does not go through the map:
 //!
 //! - An item's `data` is the server's own: it is returned as it came.
 //! - Semantic tokens are numbers without a position: they are moved one by
-//!   one ([`tokens_to_source`]). A request for what changed in them counts
+//!   one (`tokens_to_source`). A request for what changed in them counts
 //!   the numbers the server sent, so for a `.rsx` document it is asked as
 //!   one for all of them, which is an answer the protocol allows.
 //! - A command whose arguments hold a position and no document cannot be
@@ -234,7 +234,7 @@ pub fn read_message(reader: &mut impl BufRead) -> std::io::Result<Option<Value>>
 /// # Errors
 ///
 /// The stream could not be written.
-pub fn write_message(writer: &mut impl Write, message: &Value) -> std::io::Result<()> {
+pub(crate) fn write_message(writer: &mut impl Write, message: &Value) -> std::io::Result<()> {
     let body = message.to_string();
     write!(writer, "Content-Length: {}\r\n\r\n{body}", body.len())?;
     writer.flush()
@@ -273,7 +273,7 @@ fn percent_decode(text: &str) -> String {
 
 /// The `file:` URI of `path`, with what a URI cannot hold escaped.
 #[must_use]
-pub fn path_to_uri(path: &Path) -> String {
+pub(crate) fn path_to_uri(path: &Path) -> String {
     let text = path.display().to_string().replace('\\', "/");
     let mut uri = String::from(if text.starts_with('/') { "file://" } else { "file:///" });
     for byte in text.bytes() {
@@ -1036,7 +1036,7 @@ pub enum Routed {
 /// # Errors
 ///
 /// The server could not be started, or either side stopped speaking LSP.
-pub fn serve(server: &str) -> Result<()> {
+pub(crate) fn serve(server: &str) -> Result<()> {
     let mut parts = server.split_whitespace();
     let mut command = Command::new(parts.next().unwrap_or("rust-analyzer"));
     command.args(parts).stdin(Stdio::piped()).stdout(Stdio::piped());
@@ -1159,7 +1159,7 @@ pub fn serve(server: &str) -> Result<()> {
 ///
 /// Never in practice; stdin/stdout failures end it.
 #[allow(clippy::unnecessary_wraps, reason = "the same shape as every other command handler")]
-pub fn echo_server() -> Result<()> {
+pub(crate) fn echo_server() -> Result<()> {
     let mut reader = BufReader::new(std::io::stdin());
     let mut out = std::io::stdout();
     while let Ok(Some(message)) = read_message(&mut reader) {
@@ -1946,9 +1946,8 @@ mod tests {
                 requests in prop::collection::vec(request(), 0..6),
                 frame in prop::collection::vec(any::<u8>(), 0..64),
             ) {
-                // The LSP proxy's handlers on generated documents (plan task
-                // 1.4's `lsp` target, as a property test: the CLI is a binary
-                // crate the fuzz workspace cannot link).
+                // The LSP proxy's handlers on generated documents, which
+                // `fuzz/`'s `lsp` target calls too.
                 let uri = if rsx { "file:///rn-lsp-property/src/app.rsx" } else { "file:///rn-lsp-property/src/app.rs" };
                 let mut state = State::default();
                 let open = json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri, "languageId": "rsx", "version": 1, "text": text } } });

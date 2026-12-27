@@ -38,7 +38,7 @@ figure. A job's `timeout-minutes` caps it whatever the estimate says.
 | build + test (ubuntu) | 7.9 | measured |
 | budgets (8 legs) | 2.4–7.1 each | measured |
 | every other existing job | ≤ 2.1 each | measured |
-| fuzz smoke (18 legs, U23) | ~4 each (build + 60 s) | estimate |
+| fuzz smoke (20 legs, U23) | ~4 each (build + 60 s) | estimate |
 | feature combinations (2 legs) | ~25 | estimate: 111 `cargo check`s on Ubuntu |
 | claimed targets (3 legs) | ~10 | estimate |
 | cargo publish --dry-run (2 legs, master only, U50) | ~25 | estimate: the 29 packages built one after another |
@@ -51,25 +51,25 @@ figure. A job's `timeout-minutes` caps it whatever the estimate says.
 | public API snapshots (U26) | ~30 | estimate: `cargo install cargo-public-api` and 29 nightly rustdoc builds |
 
 Wall clock is the slowest job: about 25 minutes, inside the hour. The jobs run
-in parallel, so the 18 fuzz legs and the new matrix jobs cost slots, not
+in parallel, so the 20 fuzz legs and the new matrix jobs cost slots, not
 wall time.
 
 ### Nightly (`nightly.yml`, every day) — bound 6 h wall clock
 
 | Job | Wall minutes | Slots | Cap | Source |
 | --- | --- | --- | --- | --- |
-| fuzz, 18 targets × (≈4 build + 60 fuzz), 6 at a time | ~195 (3 waves × ~65) | 6 | 90 per leg | estimate |
+| fuzz, 20 targets × (≈4 build + 60 fuzz), 6 at a time | ~260 (4 waves × ~65) | 6 | 80 per leg | estimate |
 | property tests at 100 000 cases (U23), then the width table's staleness (U26, a few minutes) | ~65 | 1 | 300 | estimate; measure first |
 | Miri (types, core, interop) | ~60 | 1 | 75 | estimate |
 | ASan (terminal, interop) | ~25 | 1 | 45 | estimate |
 | ASan (GTK backend) | ~30 | 1 | 60 | estimate |
 | TSan (core) | ~20 | 1 | 45 | estimate |
 | TSan (server, sync, observe) | ~25 | 1 | 60 | estimate |
-| **Run** | **~195** (the fuzz waves; the rest run beside them) | **12** | | inside 6 h |
+| **Run** | **~260** (the fuzz waves; the rest run beside them) | **12** | | inside 6 h |
 
-Fuzzing is the hour per target that task 1.4 set: 18 runner-hours a night,
-but six legs at a time, so about three and a quarter hours of wall clock.
-Even at every cap (three waves of 90 minutes, property tests at 300) the run
+Fuzzing is the hour per target that task 1.4 set: 20 runner-hours a night,
+but six legs at a time, so about four and a third hours of wall clock.
+Even at every cap (four waves of 80 minutes, property tests at 300) the run
 ends inside six hours. The corpus cache carries each night's search into the
 next. Over budget, cut `-max_total_time` first, as E13 says.
 

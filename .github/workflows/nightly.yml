@@ -22,15 +22,15 @@ env:
 
 jobs:
   fuzz-nightly:
-    # An hour a target (task 1.4). Six legs at a time: three waves of about
-    # 65 minutes, a little over three hours of wall clock, inside E13's six
+    # An hour a target (task 1.4). Six legs at a time: four waves of about
+    # 65 minutes, a little over four hours of wall clock, inside E13's six
     # (`docs/quality/ci-budget.md`), while leaving the other nightly jobs
     # their slots. Over budget, cut `-max_total_time` first. The corpus is
     # kept between nights, so the search continues where it was.
     name: fuzz (${{ matrix.target }})
     if: github.event.schedule != '0 3 * * 0'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 80
     env:
       # Over the pinned `rust-toolchain.toml`: cargo-fuzz needs nightly.
       RUSTUP_TOOLCHAIN: nightly-2026-12-01
@@ -57,6 +57,8 @@ jobs:
           - server_request
           - passkey_cbor
           - session_cookie
+          - config
+          - lsp
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # A dated nightly, so a new one cannot break the fuzz build unseen.

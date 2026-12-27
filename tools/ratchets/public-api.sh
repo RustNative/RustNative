@@ -11,7 +11,9 @@ cd "$(dirname "$0")/../.."
 mkdir -p docs/api/crates
 for manifest in crates/*/Cargo.toml; do
     crate="$(basename "$(dirname "$manifest")")"
-    # Not published, or no library (the `rustnative` command): no API.
+    # The `rustnative` command: its library is for `fuzz/`, hidden, and no API.
+    if [ "$crate" = rustnative ]; then continue; fi
+    # Not published, or no library: no API.
     if grep -q '^publish = false' "$manifest"; then continue; fi
     if [ ! -f "$(dirname "$manifest")/src/lib.rs" ] && ! grep -q '^\[lib\]' "$manifest"; then continue; fi
     case "$crate" in

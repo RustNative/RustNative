@@ -317,12 +317,22 @@ impl Config {
         let path = directory.join(FILE_NAME);
         let text = std::fs::read_to_string(&path)
             .map_err(|cause| ConfigError::Unreadable { path: path.clone(), cause })?;
-        let mut config: Self =
-            toml::from_str(&text).map_err(|cause| ConfigError::Malformed { path, cause })?;
-        config.validate()?;
+        let mut config = Self::parse(&text, path)?;
         for path in config.paths() {
             *path = directory.join(&*path);
         }
+        Ok(config)
+    }
+
+    /// Reads and validates `text`, which is that of the file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] naming the file or the field that is wrong.
+    pub fn parse(text: &str, path: PathBuf) -> Result<Self, ConfigError> {
+        let config: Self =
+            toml::from_str(text).map_err(|cause| ConfigError::Malformed { path, cause })?;
+        config.validate()?;
         Ok(config)
     }
 
@@ -476,9 +486,7 @@ mod tests {
     use super::*;
 
     fn config(body: &str) -> Result<Config, ConfigError> {
-        let parsed: Config = toml::from_str(body)
-            .map_err(|cause| ConfigError::Malformed { path: PathBuf::from(FILE_NAME), cause })?;
-        parsed.validate().map(|()| parsed)
+        Config::parse(body, PathBuf::from(FILE_NAME))
     }
 
     const GOOD: &str = r#"
@@ -626,10 +634,9 @@ key-password-env = "B"
             fn any_edit_of_a_config_file_is_read_or_refused_without_a_panic(
                 edits in prop::collection::vec((any::<prop::sample::Index>(), any::<bool>(), r"\PC{0,24}"), 0..6),
             ) {
-                // `rustnative.toml` (plan task 1.4's `config` target, as a
-                // property test: the CLI is a binary crate the fuzz
-                // workspace cannot link). Each edit replaces a line's value
-                // or inserts a line, starting from the template.
+                // `rustnative.toml`, which `fuzz/`'s `config` target reads
+                // too. Each edit replaces a line's value or inserts a line,
+                // starting from the template.
                 let template = toml::to_string_pretty(&Config::template("demo")).expect("serializable");
                 let mut lines: Vec<String> = template.lines().map(str::to_owned).collect();
                 for (at, replace, text) in edits {

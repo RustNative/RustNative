@@ -92,7 +92,7 @@ jobs:
       # from their first round: they build and run `examples/soak-app`, so
       # they are `#[ignore]`d in the run above.
       - name: the soak scenarios, briefly
-        run: 'cargo test -p rustnative-cli --bin rustnative -- soak:: --ignored --test-threads 1'
+        run: 'cargo test -p rustnative-cli --lib -- soak:: --ignored --test-threads 1'
       # An application may choose `panic = "abort"` (`docs/guarantees.md`):
       # the framework must compile and link under it.
       - name: the reference application, with panics that abort
@@ -171,7 +171,7 @@ jobs:
       - name: an application starts whatever its arguments are (L5-F23)
         run: tools/linux-session.sh xvfb cargo test -p rustnative-host --test arguments
       - name: the Linux packages, read back by the distribution's own tools
-        run: cargo test -p rustnative-cli --bin rustnative -- package::linux toolchain::linux_distro doctor
+        run: cargo test -p rustnative-cli --lib -- package::linux toolchain::linux_distro doctor
 
   package-lint:
     # Each package family's own linter on the packages `rustnative package
@@ -208,10 +208,10 @@ jobs:
         with:
           key: ${{ matrix.linter }}
       - name: the linter reads the package
-        run: cargo test -p rustnative-cli --bin rustnative -- --ignored --nocapture each_linter_reads_its_package
+        run: cargo test -p rustnative-cli --lib -- --ignored --nocapture each_linter_reads_its_package
       - name: the linter finds no error
         continue-on-error: true
-        run: cargo test -p rustnative-cli --bin rustnative -- --ignored --nocapture the_distributions_linters_find_no_error
+        run: cargo test -p rustnative-cli --lib -- --ignored --nocapture the_distributions_linters_find_no_error
 
   linux-wayland:
     # Task 6.5: the same tests as a Wayland client of a headless Weston.
@@ -727,6 +727,8 @@ jobs:
           - server_request
           - passkey_cbor
           - session_cookie
+          - config
+          - lsp
     env:
       # The fuzz build's own flags; the workspace's `-D warnings` is for
       # the stable build.

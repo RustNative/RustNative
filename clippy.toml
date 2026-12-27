@@ -29,7 +29,10 @@ too-many-lines-threshold = 200
 # the RustCrypto digest 0.11 stack while p256 0.13, hmac/hkdf 0.12 and the
 # workspace's sha2 are on 0.10, until p256 0.14 (Rust 1.87) is within the
 # MSRV; deny.toml's `[bans] skip` names the same six.
-allowed-duplicate-crates = ["syn", "jni-sys", "windows-sys", "sha2", "digest", "block-buffer", "crypto-common", "cpufeatures", "signature"]
+#
+# `rustnative-cli`'s wasmi has a feature that is off here, and with it
+# hashbrown 0.15: that one is in Cargo.lock and in no build.
+allowed-duplicate-crates = ["syn", "jni-sys", "windows-sys", "sha2", "digest", "block-buffer", "crypto-common", "cpufeatures", "signature", "hashbrown"]
 
 # `unwrap_used`/`expect_used` (see `[workspace.lints.clippy]` in the root
 # Cargo.toml) are about *library* code panicking inside somebody else's

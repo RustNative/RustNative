@@ -23,6 +23,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(fuzzing_ca
 
 [dependencies]
 libfuzzer-sys = "0.4"
+rustnative-cli = { path = "../crates/rustnative" }
 rustnative-core = { path = "../crates/rustnative-core" }
 rustnative-drawlist = { path = "../crates/rustnative-drawlist" }
 rustnative-i18n = { path = "../crates/rustnative-i18n" }
@@ -177,6 +178,20 @@ bench = false
 [[bin]]
 name = "canary"
 path = "fuzz_targets/canary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lsp"
+path = "fuzz_targets/lsp.rs"
 test = false
 doc = false
 bench = false
