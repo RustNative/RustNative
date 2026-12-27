@@ -46,8 +46,10 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use rustnative_core::panic::catch_async;
-use rustnative_core::wire::{WireKeys, WireKind, WireNode};
-use rustnative_core::{Component, ComponentTree, Composition, Control, Event, InputRequest, Node};
+use rustnative_core::wire::{ComponentNames, WireKeys, WireKind, WireNode};
+use rustnative_core::{
+    Component, ComponentId, ComponentTree, Composition, Control, Event, InputRequest, Node,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc as async_mpsc, oneshot, watch};
@@ -723,16 +725,20 @@ impl Drop for ConnectionSlot<'_> {
     }
 }
 
-/// How a browser client's trees are encoded: the view, the options the
-/// browser sent in its hello, and where the images it is shown are served
-/// from, to an object with `element` and `rules`.
+/// How a browser client's trees are encoded: the view, what the page calls
+/// the components in it, the options the browser sent in its hello, and where
+/// the images it is shown are served from, to an object with `element` and
+/// `rules`.
+///
+/// Migration (2026-12): the names are new. Key every element by them
+/// (`ComponentNames::key_of`): the session finds an event's target so.
 ///
 /// Migration (2026-12): the images are new. There are some for a connection
 /// to an application the server is mounted on (`LiveServer::mount`): name
 /// each by its address there, as `rustnative_web::live::encode` does, instead
 /// of putting it in the frame.
 pub type BrowserEncoding =
-    Arc<dyn Fn(&Node, &Value, Option<&mut LiveImages>) -> Value + Send + Sync>;
+    Arc<dyn Fn(&Node, &ComponentNames, &Value, Option<&mut LiveImages>) -> Value + Send + Sync>;
 
 #[cfg(feature = "server")]
 pub use rustnative_server::LiveImages;
@@ -751,10 +757,11 @@ struct Browser {
 }
 
 impl Browser {
-    /// The elements of `view` and the rules they need.
-    fn shown(&mut self, view: &Node) -> (Value, Value) {
+    /// The elements of `view`, whose components go by `names`, and the rules
+    /// they need.
+    fn shown(&mut self, view: &Node, names: &ComponentNames) -> (Value, Value) {
         let Self { encoding, options, images } = self;
-        let mut encoded = encoding(view, options, images.as_mut());
+        let mut encoded = encoding(view, names, options, images.as_mut());
         let mut part = |name| encoded.get_mut(name).map(Value::take).unwrap_or_default();
         (part("element"), part("rules"))
     }
@@ -1461,6 +1468,9 @@ fn run_session<A: LiveApp>(
     // resends against a tree it saw before the change finds only the nodes
     // still there.
     let mut keyed = tree.view();
+    // What a browser calls the components of the last frame it was sent: the
+    // first finds the page's elements by it. A native client has numbers.
+    let mut names = ComponentNames::default();
     let mut keys = WireKeys::of(&keyed);
     let mut outbound: Option<async_mpsc::UnboundedSender<ServerFrame>> = None;
     let mut attached = 0;
@@ -1600,8 +1610,13 @@ fn run_session<A: LiveApp>(
         // A browser resolves declarations itself: it gets the unresolved
         // view.
         let view = if browser.is_some() { tree.unresolved_view() } else { tree.view() };
-        if keyed != view {
-            keys = WireKeys::of(&view);
+        // Only what a browser is sent changes what it calls a component.
+        let sent = browser.is_some() && outbound.is_some() && last.as_ref() != Some(&view);
+        if sent {
+            names = tree.component_names(ComponentId::ROOT).after(&names);
+        }
+        if sent || keyed != view {
+            keys = WireKeys::named(&view, &names);
             keyed = view.clone();
         }
         let changed = last.as_ref() != Some(&view);
@@ -1617,7 +1632,7 @@ fn run_session<A: LiveApp>(
                 let frame = match &mut browser {
                     _ if !changed => ServerFrame::Acknowledged { acknowledged, snapshot, sealed },
                     Some(browser) => {
-                        let (element, rules) = browser.shown(&view);
+                        let (element, rules) = browser.shown(&view, &names);
                         ServerFrame::Dom { element, rules, acknowledged, snapshot, sealed }
                     }
                     None => ServerFrame::Tree {
@@ -1654,7 +1669,7 @@ fn run_session<A: LiveApp>(
         }
         // The nodes a component reads the size of, when they change.
         let watched: Vec<String> =
-            tree.watched_nodes().into_iter().map(rustnative_core::wire::key_of).collect();
+            tree.watched_nodes().into_iter().map(|node| names.key_of(node)).collect();
         if watch_sent.as_ref() != Some(&watched) {
             if let Some(sender) = &outbound {
                 if sender.send(ServerFrame::Watch { keys: watched.clone() }).is_ok() {
@@ -3611,7 +3626,7 @@ mod tests {
         use tokio_tungstenite::tungstenite::protocol::Role;
 
         let server = super::LiveServer::new(Plain, std::time::Duration::from_secs(30));
-        server.set_browser_encoding(Arc::new(|_, _, _| Value::Null));
+        server.set_browser_encoding(Arc::new(|_, _, _, _| Value::Null));
         let (commands, taken) = mpsc::channel();
         let handle = super::SessionHandle {
             commands,

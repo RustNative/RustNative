@@ -709,6 +709,10 @@ pub fn global_id(owner: ComponentId, key: &str) -> NodeId {
 pub struct Island {
     /// The component whose view is the subtree's root.
     pub owner: ComponentId,
+    /// Where another process goes on with the subtree (live and WebAssembly):
+    /// the component that placed it. Its child is that process's root, the
+    /// owner itself or a component that shows nothing but the owner.
+    pub placed_by: Option<ComponentId>,
     /// How it runs in the browser.
     pub kind: IslandKind,
     /// Its state, as the browser receives it.
@@ -1429,6 +1433,7 @@ impl<S: ClientLogic, const PERSIST: bool> Component for Client<S, PERSIST> {
             match state_json(&self.state) {
                 Ok(state) => render.register(Island {
                     owner: context.id(),
+                    placed_by: None,
                     kind: IslandKind::Client(S::MODULE),
                     state,
                     persist: PERSIST,

@@ -1,12 +1,13 @@
 //! What the inspector reads from, and edits through, a component tree
 //! (`PLAN.md` Milestone 44).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::super::context::QueuedMessage;
 use super::ComponentTree;
 use crate::identity::{ComponentId, NodeId};
 use crate::inspect::{ComponentInfo, PassInfo, RenderInfo};
+use crate::wire::ComponentNames;
 
 impl ComponentTree {
     /// Every component, ordered by key path.
@@ -102,6 +103,43 @@ impl ComponentTree {
     #[must_use]
     pub fn node_component_path(&self, id: NodeId) -> Option<String> {
         self.paths.get(&id.owner().unwrap_or(ComponentId::ROOT)).cloned()
+    }
+
+    /// The component `above` renders that `below` is, or is inside of.
+    #[must_use]
+    pub fn child_above(&self, above: ComponentId, below: ComponentId) -> Option<ComponentId> {
+        self.up_from(below).find(|id| self.parents.get(id) == Some(&above))
+    }
+
+    /// What the components `root` renders are called where another tree
+    /// renders `root` too ([`ComponentNames`]).
+    #[must_use]
+    pub fn component_names(&self, root: ComponentId) -> ComponentNames {
+        self.subtree_names([root]).remove(&root).unwrap_or_default()
+    }
+
+    /// [`Self::component_names`] of each of `roots`, but for one inside
+    /// another: its components are the outer one's.
+    #[must_use]
+    pub fn subtree_names(
+        &self,
+        roots: impl IntoIterator<Item = ComponentId>,
+    ) -> HashMap<ComponentId, ComponentNames> {
+        let roots: HashSet<ComponentId> = roots.into_iter().collect();
+        let mut below: HashMap<ComponentId, Vec<(ComponentId, &str)>> = HashMap::new();
+        for (id, path) in &self.paths {
+            let Some(root) = self.up_from(*id).filter(|id| roots.contains(id)).last() else {
+                continue;
+            };
+            let above = self.paths.get(&root).map_or(0, String::len);
+            below.entry(root).or_default().push((*id, path.get(above..).unwrap_or_default()));
+        }
+        below.into_iter().map(|(root, it)| (root, ComponentNames::below(it.into_iter()))).collect()
+    }
+
+    /// `id`, its parent, and so on to the root.
+    fn up_from(&self, id: ComponentId) -> impl Iterator<Item = ComponentId> + '_ {
+        std::iter::successors(Some(id), |id| self.parents.get(id).copied())
     }
 
     /// The node with key `key` — rendered by the component at `component`,

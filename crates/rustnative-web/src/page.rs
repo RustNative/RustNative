@@ -531,6 +531,12 @@ impl Session {
                 marks.live.insert(island.owner);
             }
         }
+        let placed = islands.iter().filter_map(|it| Some((it.owner, it.placed_by?)));
+        let roots: HashMap<ComponentId, ComponentId> = placed
+            .filter_map(|(owner, by)| Some((self.tree.child_above(by, owner)?, owner)))
+            .collect();
+        let names = self.tree.subtree_names(roots.keys().copied());
+        marks.names = names.into_iter().map(|(root, names)| (roots[&root], names)).collect();
         if !marks.forms.is_empty() {
             view.visit(&mut |node, _, _| {
                 let owner = node.id().owner().unwrap_or(ComponentId::ROOT);

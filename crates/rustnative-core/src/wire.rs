@@ -58,14 +58,16 @@
 //! assert_eq!(back, markup);
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::accessibility::{AccessibilityInfo, AccessibilityRole};
 use crate::command::CommandId;
 use crate::control::Control;
-use crate::identity::NodeId;
+use crate::identity::{ComponentId, NodeId};
 use crate::input::{Cursor, GesturePolicy, InputInterest};
 use crate::layout::{ColumnStyle, GridStyle, LayoutStyle, RowStyle};
 use crate::node::{Field, Node};
@@ -290,20 +292,120 @@ impl WireInput {
 /// reports as a duplicate key (U37 fix round 3, N3).
 #[must_use]
 pub fn key_of(id: NodeId) -> String {
-    if let Some(key) = id.wire_key() {
-        return match id.owner() {
-            Some(owner) => format!("{}~#~{key}", owner.get()),
-            None => key,
-        };
-    }
-    let local = match id.local_key() {
-        Some(key) => escaped(key),
-        None => format!("#{}", id.get()),
+    key_under(id, id.owner().map(|owner| owner.get().to_string()).as_deref())
+}
+
+/// [`key_of`], with what the component that owns `id` is called.
+fn key_under(id: NodeId, owner: Option<&str>) -> String {
+    let (between, local) = match (id.wire_key(), id.local_key()) {
+        (Some(key), _) => ("~#~", key),
+        (None, Some(key)) => ("~", escaped(key)),
+        (None, None) => ("~", format!("#{}", id.get())),
     };
-    match id.owner() {
-        Some(owner) => format!("{}~{local}", owner.get()),
+    match owner {
+        Some(owner) => format!("{owner}{between}{local}"),
         None => local,
     }
+}
+
+/// What the components of a subtree are called where two trees render it: a
+/// page, and the session or module that goes on with it. The number
+/// [`key_of`] writes is one tree's own, so the other would name every node of
+/// a child component differently (`L7-F17`).
+///
+/// A component goes by its key path below the subtree's root (`/form/size`),
+/// so a page, a session and the instance that takes the session over after a
+/// deploy agree. A name is one component's for good ([`Self::after`]): one
+/// that comes to the path of an earlier one goes by its number, and nothing
+/// addressed to the other reaches it.
+///
+/// ```
+/// use rustnative_core::wire::{ComponentNames, key_of};
+/// use rustnative_core::NodeId;
+///
+/// let add = NodeId::from_key("add");
+/// assert_eq!(ComponentNames::default().key_of(add), key_of(add));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComponentNames {
+    names: Arc<HashMap<ComponentId, String>>,
+    /// The hashes of the names given so far. Two names with one hash cost the
+    /// second its name, no more.
+    given: Arc<HashSet<u64>>,
+}
+
+/// The longest name: with a longer one a node's key could be longer than a
+/// peer takes.
+const MAX_NAME: usize = 512;
+
+/// How many names are remembered. A component mounted after that many goes by
+/// its number; those of the first view all have names, however many they are.
+/// Nor does the memory go with a session to another instance (a deploy).
+const MAX_GIVEN: usize = 4096;
+
+impl ComponentNames {
+    /// The components at `paths` below their subtree's root (`/form/size`,
+    /// the root's own is empty).
+    pub(crate) fn below<'a>(paths: impl Iterator<Item = (ComponentId, &'a str)>) -> Self {
+        let name = |path: &str| {
+            // Unlike a number it could hold what ends it, or a space, which
+            // in a list of element ids ends the id.
+            let mut name = String::with_capacity(path.len());
+            for character in path.chars() {
+                if character == '~' || character.is_whitespace() {
+                    name.push('%');
+                    name.push_str(&u32::from(character).to_string());
+                    name.push(';');
+                } else {
+                    name.push(character);
+                }
+            }
+            (name.len() <= MAX_NAME).then_some(name)
+        };
+        let names: HashMap<_, _> = paths.filter_map(|(id, path)| Some((id, name(path)?))).collect();
+        let given = names.values().map(|name| hash_of(name)).collect();
+        Self { names: Arc::new(names), given: Arc::new(given) }
+    }
+
+    /// The names of the next view of the tree that `before` named: a component
+    /// that was in it keeps its name, and one mounted since goes by its number
+    /// where any before it had its path.
+    #[must_use]
+    pub fn after(self, before: &Self) -> Self {
+        let mut given = Arc::clone(&before.given);
+        let mut names = Arc::unwrap_or_clone(self.names);
+        for (id, name) in &mut names {
+            let hash = hash_of(name);
+            if let Some(was) = before.names.get(id) {
+                name.clone_from(was);
+            } else if before.given.contains(&hash) || before.given.len() >= MAX_GIVEN {
+                *name = id.get().to_string();
+            } else {
+                Arc::make_mut(&mut given).insert(hash);
+            }
+        }
+        Self { names: Arc::new(names), given }
+    }
+
+    /// The components that have a name here, the root among them.
+    pub fn components(&self) -> impl Iterator<Item = ComponentId> + '_ {
+        self.names.keys().copied()
+    }
+
+    /// [`key_of`] with these names: the root's nodes go by their keys alone.
+    #[must_use]
+    pub fn key_of(&self, id: NodeId) -> String {
+        match id.owner().and_then(|owner| self.names.get(&owner)) {
+            Some(name) => key_under(id, Some(name.as_str()).filter(|name| !name.is_empty())),
+            None => key_of(id),
+        }
+    }
+}
+
+fn hash_of(name: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The key a node read off a wire arrived under, whatever component of the
@@ -377,17 +479,26 @@ fn wire_id(key: &str) -> NodeId {
 pub struct WireKeys {
     nodes: HashMap<String, NodeId>,
     /// Each sent node's virtual elements, at any depth.
-    elements: std::collections::HashSet<(NodeId, NodeId)>,
+    elements: HashSet<(NodeId, NodeId)>,
+    /// What the peer calls the components.
+    names: ComponentNames,
 }
 
 impl WireKeys {
     /// The keys of `tree` and every node in it.
     #[must_use]
     pub fn of(tree: &Node) -> Self {
+        Self::named(tree, &ComponentNames::default())
+    }
+
+    /// The keys of `tree` and every node in it, where its components go by
+    /// `names`.
+    #[must_use]
+    pub fn named(tree: &Node, names: &ComponentNames) -> Self {
         fn walk(
             node: NodeId,
             elements: &[crate::accessibility::VirtualElement],
-            into: &mut std::collections::HashSet<(NodeId, NodeId)>,
+            into: &mut HashSet<(NodeId, NodeId)>,
         ) {
             for element in elements {
                 into.insert((node, element.id()));
@@ -395,12 +506,12 @@ impl WireKeys {
             }
         }
         let mut nodes = HashMap::new();
-        let mut elements = std::collections::HashSet::new();
+        let mut elements = HashSet::new();
         tree.visit(&mut |node, _, _| {
-            nodes.insert(key_of(node.id()), node.id());
+            nodes.insert(names.key_of(node.id()), node.id());
             walk(node.id(), node.accessibility().elements(), &mut elements);
         });
-        Self { nodes, elements }
+        Self { nodes, elements, names: names.clone() }
     }
 
     /// The virtual element `key` names on `node`, if the peer was sent a
@@ -410,6 +521,12 @@ impl WireKeys {
     pub fn element(&self, node: NodeId, key: &str) -> Option<NodeId> {
         let element = NodeId::lookup_key(key)?;
         self.elements.contains(&(node, element)).then_some(element)
+    }
+
+    /// What the peer calls the node `id`, if it was sent it.
+    #[must_use]
+    pub fn key_of(&self, id: NodeId) -> String {
+        self.names.key_of(id)
     }
 
     /// The node `key` names, if the peer was sent it.
@@ -656,7 +773,7 @@ mod tests {
             nodes in proptest::collection::vec((0u64..4, "[a~#7]{0,4}"), 1..8),
         ) {
             use crate::identity::{ComponentId, NodeId};
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             let children: Vec<Node> = nodes
                 .iter()
                 .filter_map(|(owner, key)| {
@@ -847,7 +964,7 @@ mod tests {
             }
         });
         assert_eq!(mounted, 3);
-        let distinct: std::collections::HashSet<_> = keys.iter().collect();
+        let distinct: HashSet<_> = keys.iter().collect();
         assert_eq!(distinct.len(), keys.len(), "{keys:?}");
     }
 
@@ -981,5 +1098,140 @@ mod tests {
         }
         let grown = crate::identity::NodeId::interned_keys() - before;
         assert!(grown < 10, "a peer grew this thread's interner by {grown} keys");
+    }
+
+    /// Composes each path of keys: a component per key, down to one that
+    /// renders a button.
+    struct Paths(Vec<Vec<&'static str>>);
+
+    impl crate::Component for Paths {
+        type Props = Vec<Vec<&'static str>>;
+        type Message = ();
+        fn new(paths: Self::Props) -> Self {
+            Self(paths)
+        }
+        fn props(&self) -> &Self::Props {
+            &self.0
+        }
+        fn set_props(&mut self, paths: Self::Props) {
+            self.0 = paths;
+        }
+        fn view(&self) -> Node {
+            Node::column("paths", [])
+        }
+        fn update(&mut self, _: crate::Event) {}
+        fn render(&mut self, context: &mut crate::ComponentContext<'_, ()>) -> Node {
+            let children = self.0.iter().filter_map(|path| {
+                let (key, rest) = path.split_first()?;
+                let below = if rest.is_empty() { vec![] } else { vec![rest.to_vec()] };
+                Some(context.child_with_props::<Self, _>(*key, below, Self::new))
+            });
+            let children: Vec<Node> = children
+                .chain([Node::button("b~add", "Add"), Node::button("add", "Add")])
+                .collect();
+            Node::column("paths", children)
+        }
+    }
+
+    fn rendered(paths: Vec<Vec<&'static str>>) -> crate::ComponentTree {
+        let mut tree = crate::ComponentTree::new(Paths(paths));
+        assert!(tree.render().is_ok());
+        tree
+    }
+
+    // L7-F17: by its number in the tree, a component was another one to
+    // whoever had it from another tree.
+    #[test]
+    fn a_component_has_the_same_name_in_two_trees_and_no_other_has_it() {
+        let part = vec![vec!["a"], vec!["a~b"], vec!["a b", "c"], vec!["a%126;b"]];
+        let own = rendered(part);
+        let root = ComponentId::ROOT;
+        let names = own.component_names(root);
+        let has = |names: &ComponentNames, id| names.components().any(|it| it == id);
+        let keys = |tree: &crate::ComponentTree, names: &ComponentNames| {
+            let mut keys = Vec::new();
+            tree.view().visit(&mut |node, _, _| {
+                if node.id().owner().is_none_or(|owner| has(names, owner)) {
+                    keys.push(names.key_of(node.id()));
+                }
+            });
+            keys
+        };
+        let all = keys(&own, &names);
+        let once: HashSet<_> = all.iter().collect();
+        assert_eq!((once.len(), all.len()), (18, 18), "each node its own: {all:?}");
+        assert!(all.iter().all(|key| !key.contains(' ')), "a list of ids splits there: {all:?}");
+        let sent = WireKeys::named(&own.view(), &names);
+        assert!(all.iter().all(|key| sent.node(key).is_some()), "an event finds each");
+
+        // The same component as one of several, mounted after them.
+        let around = rendered(vec![vec!["before", "it"], vec!["part", "a"], vec!["part2", "a"]]);
+        let at = |path: &str| around.component_at(&format!("{}{path}", root_of(&around))).unwrap();
+        let below = around.component_names(at("/part"));
+        assert_eq!(below.key_of(NodeId::in_component(at("/part/a"), "add")), "/a~add");
+        assert!(!has(&below, at("/part2")) && !has(&below, at("/before")) && !has(&below, root));
+
+        // The caret of a raw-text editor is told by the same name.
+        let area = crate::Rect { x: 1, y: 2, width: 3, height: 4 };
+        let editor =
+            NodeId::in_component(own.component_at(&format!("{}/a", root_of(&own))).unwrap(), "add");
+        let mut carets = std::collections::BTreeMap::new();
+        let asked = vec![crate::InputRequest::SetCaretArea { node: editor, area }];
+        crate::InputRequest::caret_areas(asked, &sent, &mut carets);
+        assert_eq!(carets.into_iter().collect::<Vec<_>>(), [("/a~add".to_owned(), (1, 2, 3, 4))]);
+
+        // Several subtrees of one tree, one of them inside another.
+        let roots = [at("/part"), at("/part/a"), at("/part2")];
+        let several = around.subtree_names(roots);
+        assert_eq!(several.len(), 2, "the inner one is the outer one's");
+        assert_eq!(several[&at("/part")], below);
+        assert_eq!(several[&at("/part2")], around.component_names(at("/part2")));
+
+        // One mounted later is named as if it had been there, unless one
+        // before it had its path, however long ago.
+        let id = |mut number| ComponentId::next(&mut number);
+        let [first, second, third, fourth] = [id(1), id(2), id(3), id(4)];
+        let view = |components: &[(ComponentId, &'static str)]| {
+            ComponentNames::below(components.iter().copied())
+        };
+        let add = |names: &ComponentNames, id| names.key_of(NodeId::in_component(id, "add"));
+        let number = |id: ComponentId| format!("{}~add", id.get());
+        let start = view(&[(first, "/a")]);
+        let two = view(&[(first, "/a"), (second, "/b")]).after(&start);
+        assert_eq!([add(&two, first), add(&two, second)], ["/a~add", "/b~add"]);
+        let other = view(&[(third, "/a"), (second, "/b")]).after(&two);
+        assert_eq!([add(&other, third), add(&other, second)], [number(third), "/b~add".into()]);
+        let still = view(&[(third, "/a")]).after(&other);
+        assert_eq!(add(&still, third), number(third), "for as long as it is there");
+        let again = view(&[(third, "/a"), (fourth, "/b")]).after(&still);
+        assert_eq!(add(&again, fourth), number(fourth), "the last frame had no /b");
+
+        // It remembers so many names, and gives none after them.
+        for (count, name) in [(4094, "/new~add".to_owned()), (4095, number(fourth))] {
+            let paths: Vec<String> = (0..count).map(|row| format!("/{row}")).collect();
+            let rows = (10..).map(id).zip(paths.iter().map(String::as_str));
+            let shown = ComponentNames::below(rows).after(&start);
+            assert_eq!(add(&view(&[(fourth, "/new")]).after(&shown), fourth), name);
+        }
+
+        let paths: Vec<String> = (0..5000).map(|row| format!("/{row}")).collect();
+        let first_view =
+            || ComponentNames::below((10..).map(id).zip(paths.iter().map(String::as_str)));
+        let first_frame = first_view().after(&ComponentNames::default());
+        assert_eq!(first_frame.names, first_view().names, "the page's names, all of them");
+        assert_eq!(first_view().after(&first_frame).names, first_frame.names, "and they stay");
+
+        let long: &'static str = "long".repeat(200).leak();
+        let more = rendered(vec![vec!["a"], vec![long]]);
+        let late = NodeId::in_component(
+            more.component_at(&format!("{}/{long}", root_of(&more))).unwrap(),
+            "add",
+        );
+        assert_eq!(more.component_names(root).key_of(late), key_of(late), "nor one named too long");
+    }
+
+    /// The path of the tree's root.
+    fn root_of(tree: &crate::ComponentTree) -> String {
+        tree.node_component_path(NodeId::from_key("paths")).unwrap()
     }
 }

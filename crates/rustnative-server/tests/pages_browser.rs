@@ -22,6 +22,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustnative_core::wire::ComponentNames;
 use rustnative_core::{Component, ComponentContext, Event, Node};
 use rustnative_server::functions::server_fn;
 use rustnative_server::{Form, Redirect, ServerApp, ServerError, get, post};
@@ -289,7 +290,8 @@ async fn rendering(body: bytes::Bytes) -> rustnative_server::Json<serde_json::Va
     let input: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let state: counter::Counter = serde_json::from_value(input["state"].clone()).unwrap();
     let options = serde_json::json!({ "scope": "i0-", "flow": input["flow"] });
-    let encoded = rustnative_web::live::encode(&state.view(), &options, None);
+    let encoded =
+        rustnative_web::live::encode(&state.view(), &ComponentNames::default(), &options, None);
     rustnative_server::Json(encoded["element"].clone())
 }
 

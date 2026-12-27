@@ -30,7 +30,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rustnative_core::accessibility::{CheckedState, LiveRegion};
-use rustnative_core::wire::key_of;
+use rustnative_core::wire::{ComponentNames, key_of};
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibleValue, Alignment, Children, ComponentId,
     Control, ImageData, Node, NodeId, SurfaceContent, VirtualElement,
@@ -270,6 +270,11 @@ pub struct Marks {
     pub csrf: String,
     /// Which of the islands are live: the server makes every tree of theirs.
     pub live: HashSet<ComponentId>,
+    /// What the components in an island are called there, for each whose
+    /// tree another process renders too, by its owner: a live subtree and a
+    /// WebAssembly one, not one inside another. In that process's own tree,
+    /// under [`ComponentId::ROOT`].
+    pub names: HashMap<ComponentId, ComponentNames>,
     /// Islands are rendered by the browser (a client-only page): their
     /// markup is left empty for it.
     pub client_only: bool,
@@ -333,13 +338,23 @@ impl<'a> Realizer<'a> {
     #[must_use]
     pub fn with_marks(sheet: &'a mut StyleSheet, scope: &str, root: &Node, marks: &Marks) -> Self {
         let mut keys = HashMap::new();
+        // Which island a component is in, of those with names.
+        let within: HashMap<ComponentId, (&ComponentId, &ComponentNames)> = marks
+            .names
+            .iter()
+            .flat_map(|(island, names)| names.components().map(move |it| (it, (island, names))))
+            .collect();
         root.visit(&mut |node, _, _| {
             let id = node.id();
             if let Some(local) = id.local_key() {
-                let island = id.owner().and_then(|owner| marks.islands.get(&owner));
-                keys.entry((id.owner(), local.clone())).or_insert_with(|| match island {
-                    Some(index) => format!("i{index}-{local}"),
-                    None => format!("{scope}{}", key_of(id)),
+                let owner = id.owner().unwrap_or(ComponentId::ROOT);
+                let named = within.get(&owner);
+                let island = marks.islands.get(named.map_or(&owner, |(island, _)| island));
+                let scope = island.map_or_else(|| scope.to_owned(), |index| format!("i{index}-"));
+                keys.entry((id.owner(), local.clone())).or_insert_with(|| match (named, island) {
+                    (Some((_, called)), _) => scope + &called.key_of(id),
+                    (None, Some(_)) => scope + &local,
+                    (None, None) => scope + &key_of(id),
                 });
             }
         });
@@ -400,9 +415,12 @@ impl<'a> Realizer<'a> {
         &self.problems
     }
 
-    /// `id`'s key in the element tree: inside an island, its owner's
-    /// nodes go by their local keys, as the browser has them.
+    /// `id`'s key in the element tree: inside an island, what whoever goes on
+    /// with it calls the node. In a client island that is the local key.
     fn wire(&self, id: NodeId) -> String {
+        if let Some(names) = self.marks.names.get(&self.island.unwrap_or(ComponentId::ROOT)) {
+            return names.key_of(id);
+        }
         match (self.island, id.owner(), id.local_key()) {
             (Some(island), Some(owner), Some(local)) if island == owner => local,
             _ => key_of(id),

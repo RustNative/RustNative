@@ -17,9 +17,11 @@
 //! | client-interactive | a client component (`#[client]`), [`crate::Client`] |
 //! | auto | [`LiveProps::auto`] |
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use rustnative_core::{Component, ComponentContext, Event, Node};
+use rustnative_core::wire::ComponentNames;
+use rustnative_core::{Component, ComponentContext, ComponentId, Event, Node};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -110,6 +112,7 @@ where
             {
                 render.register(Island {
                     owner,
+                    placed_by: Some(context.id()),
                     kind: IslandKind::Live { url: self.props.url.clone(), then: self.props.then },
                     state,
                     persist: false,
@@ -162,21 +165,30 @@ impl LiveImages {
 }
 
 /// A live session's tree as the browser patches it: its elements and the
-/// rules they need. `options` are what the browser said when it connected:
-/// the island's id `scope` (`i0-`) and how its parent lays it out
-/// (`flow`). An image, drawn on a canvas or a node of its own, is named by
-/// its address in `images`, as the page names it; without them, and where
-/// the store has no room for it, the element carries it.
+/// rules they need. `names` are what the page calls the components in it
+/// (`ComponentTree::component_names`, `ComponentNames::after`): events name
+/// their targets by them (`WireKeys::named`). `options` are what the browser
+/// said when it connected: the island's id `scope` (`i0-`) and how its parent
+/// lays it out (`flow`). An image, drawn on a canvas or a node of its own, is
+/// named by its address in `images`, as the page names it; without them, and
+/// where the store has no room for it, the element carries it.
 ///
-/// Migration (2026-12): `images` is new. Give `None` where no application
-/// serves them.
+/// Migration (2026-12): `names` and `images` are new. Give the default names
+/// where no page rendered the tree before, and `None` where no application
+/// serves its images.
 #[must_use]
-pub fn encode(view: &Node, options: &Value, images: Option<&mut LiveImages>) -> Value {
+pub fn encode(
+    view: &Node,
+    names: &ComponentNames,
+    options: &Value,
+    images: Option<&mut LiveImages>,
+) -> Value {
     let scope = options.get("scope").and_then(Value::as_str).unwrap_or_default();
     let flow = options.get("flow").unwrap_or(&Value::Null);
     let mut sheet = StyleSheet::new();
     let marks = Marks {
         images: images.as_ref().map(|it| (Arc::clone(&it.store), it.assets.clone())),
+        names: HashMap::from([(ComponentId::ROOT, names.clone())]),
         ..Marks::default()
     };
     let mut realizer = Realizer::with_marks(&mut sheet, scope, view, &marks);

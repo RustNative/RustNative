@@ -50,6 +50,16 @@ for the page, `i0-` for the page's first interactive subtree, and so on. The
 same key is the element's identity for keyed updates. Element ids are what
 accessibility relationships point at.
 
+`owner` is the component's number in the tree that rendered it. In a live or
+WebAssembly subtree the page and the session or module each have a tree, so
+there it is the component's key path below the subtree's root
+(`i0-/form/size~field`), with `~` and spaces escaped, and both name the node
+alike: the first frame finds the page's elements, and after a deploy the new
+instance's. A name is one component's for as long as the session lasts: one that
+comes to the path of an earlier one goes by its number (`i0-7~field`), so an
+event on its way to the other finds nothing. So does one whose path is longer
+than 512 bytes, and one mounted after 4096 others.
+
 The browser tree carries no framework markup beyond that: no `data-` key on
 every element, and no whitespace between elements, so the parsed document has
 exactly the nodes the tree has and the runtime attaches by walking both.

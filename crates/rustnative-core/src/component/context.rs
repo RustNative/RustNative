@@ -153,7 +153,7 @@ impl InputRequest {
         for request in requests {
             if let Self::SetCaretArea { node, area } = request {
                 let area = (area.x, area.y, area.width, area.height);
-                carets.insert(crate::wire::key_of(node), area);
+                carets.insert(keys.key_of(node), area);
             }
         }
         carets.retain(|key, _| keys.node(key).is_some());

@@ -309,11 +309,27 @@ Application::new(RemoteView::new(client), window)
   - **Migration (layer-solidity A51).** A `dom` frame names an image by its
     address in the application's image store instead of carrying it, where the
     server is mounted on one (`LiveServer::mount`, which says who can fetch
-    it). `BrowserEncoding` and `rustnative_web::live::encode` take a third
-    argument, an `Option<&mut LiveImages>`: `set_browser_encoding(Arc::new(rustnative_web::live::encode))`
+    it). `BrowserEncoding` and `rustnative_web::live::encode` take one
+    more argument, the last, an `Option<&mut LiveImages>`: `set_browser_encoding(Arc::new(rustnative_web::live::encode))`
     is as before, a closure passes it on, and a direct call gives `None`.
     Without this crate's `server` feature there are no such images and the
-    type is another one: `set_browser_encoding(Arc::new(|view, options, _| rustnative_web::live::encode(view, options, None)))`.
+    type is another one: `set_browser_encoding(Arc::new(|view, names, options, _| rustnative_web::live::encode(view, names, options, None)))`.
+  - **Migration (layer-solidity A51, the first frame).** `BrowserEncoding`
+    and `rustnative_web::live::encode` take the names of the components in the
+    view too, after the view: `Fn(&Node, &ComponentNames, &Value,
+    Option<&mut LiveImages>) -> Value`. `Arc::new(rustnative_web::live::encode)`
+    is as before, a closure passes them on, and a direct call gives
+    `&ComponentNames::default()`. An encoding of your own keys each element by
+    `names.key_of(id)`, no longer by `wire::key_of(id)`: the session finds an
+    event's target by that. A `rustnative_web::client::Island` says who placed
+    it (`placed_by`; `None` for a client component).
+    A session gives a name to one component only, so an event on its way to a
+    row that went finds nothing, though another row came under its key. Two
+    limits: it remembers this for its first 4096 names, and a component mounted
+    after them goes by a number, so after a deploy it is drawn anew and an event
+    sent again to it is lost. And the next instance does not know the names of
+    the one before: an event not yet taken when that one ended can reach the
+    row that came under the same key.
   - The browser client is built (Web milestone H): `LiveIsland` in the
     runtime, with reconnect and the automatic hand-over to the client
     module (`docs/web/wire-format.md`, `pages_in_a_browser`).

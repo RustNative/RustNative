@@ -125,6 +125,7 @@ where
             {
                 render.register(Island {
                     owner,
+                    placed_by: Some(context.id()),
                     kind: IslandKind::Wasm {
                         module: self.props.module,
                         component: self.props.component,
@@ -295,9 +296,10 @@ pub mod host {
     use std::time::Duration;
 
     use rustnative_core::services::ServiceError;
+    use rustnative_core::wire::ComponentNames;
     use rustnative_core::{
-        ClipboardService, Clock, Component, ComponentTree, HostExecutor, HostWake, HttpRequest,
-        HttpResponse, HttpService, Scheduler, Services, StorageService, Theme,
+        ClipboardService, Clock, Component, ComponentId, ComponentTree, HostExecutor, HostWake,
+        HttpRequest, HttpResponse, HttpService, Scheduler, Services, StorageService, Theme,
     };
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
@@ -366,6 +368,8 @@ pub mod host {
 
     struct Host {
         tree: ComponentTree,
+        /// What the page calls the components of the last view.
+        names: ComponentNames,
         executor: HostExecutor,
         options: Value,
         /// Where the component's own editors draw the text being typed: left,
@@ -441,7 +445,13 @@ pub mod host {
         drop(tree.render());
         let options = json!({ "scope": input.get("scope"), "flow": input.get("flow") });
         HOST.with(|host| {
-            *host.borrow_mut() = Some(Host { tree, executor, options, carets: BTreeMap::new() });
+            *host.borrow_mut() = Some(Host {
+                tree,
+                names: ComponentNames::default(),
+                executor,
+                options,
+                carets: BTreeMap::new(),
+            });
         });
         1
     }
@@ -493,10 +503,11 @@ pub mod host {
             let mut host = host.borrow_mut();
             host.as_mut().map(|host| {
                 let view = host.tree.unresolved_view();
-                let mut encoded = crate::live::encode(&view, &host.options, None);
+                host.names = host.tree.component_names(ComponentId::ROOT).after(&host.names);
+                let mut encoded = crate::live::encode(&view, &host.names, &host.options, None);
                 let requests = host.tree.take_input_requests();
                 if !(host.carets.is_empty() && requests.is_empty()) {
-                    let keys = rustnative_core::wire::WireKeys::of(&view);
+                    let keys = rustnative_core::wire::WireKeys::named(&view, &host.names);
                     rustnative_core::InputRequest::caret_areas(requests, &keys, &mut host.carets);
                     encoded["carets"] = json!(host.carets.iter().collect::<Vec<_>>());
                 }

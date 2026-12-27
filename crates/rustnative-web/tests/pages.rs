@@ -594,6 +594,139 @@ fn a_subtree_the_browser_renders_carries_its_images() {
     assert!(images.files().is_empty());
 }
 
+/// A field with a label, inside subtrees of its own.
+struct Labelled;
+impl Component for Labelled {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let named = AccessibilityInfo::new(AccessibilityRole::TextInput).labelled_by("title");
+        let field = Node::text_input("field", "").with_accessibility(named);
+        Node::column("both", [Node::label("title", "Name"), field])
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+/// Live subtrees, several, inside whatever renders this.
+struct Several;
+impl Component for Several {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("fields", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        use rustnative_web::live::{Live, LiveProps};
+        let children = (0..6).map(|index| {
+            let props = LiveProps::server("/live", ());
+            context.child_with_props::<Live<Labelled>, _>(format!("live {index}"), props, Live::new)
+        });
+        let children: Vec<Node> = children.collect();
+        Node::column("fields", children)
+    }
+}
+
+/// Shows nothing but another component, whose nodes are then the subtree's
+/// outermost.
+struct Through;
+impl Component for Through {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("fields", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.child_with_props::<Several, _>("inside", (), Several::new)
+    }
+}
+
+/// Such subtrees in WebAssembly and live, none the first component.
+struct Subtrees;
+impl Component for Subtrees {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        use rustnative_web::live::{Live, LiveProps};
+        use rustnative_web::wasm::{WasmProps, WasmSubtree};
+        let props = WasmProps::new("fields", "fields", ());
+        let wasm =
+            context.child_with_props::<WasmSubtree<Several>, _>("wasm", props, WasmSubtree::new);
+        let props = LiveProps::server("/live", ());
+        let live = context.child_with_props::<Live<Several>, _>("live", props, Live::new);
+        let props = LiveProps::server("/live", ());
+        let through = context.child_with_props::<Live<Through>, _>("through", props, Live::new);
+        let props = WasmProps::new("fields", "through", ());
+        let both =
+            context.child_with_props::<WasmSubtree<Through>, _>("both", props, WasmSubtree::new);
+        Node::column("page", [wasm, live, through, both])
+    }
+}
+
+// L7-F17: a component's number in the page's tree is another one than in the
+// session's or the module's, and named its elements.
+#[test]
+fn a_subtrees_first_frame_names_the_elements_as_the_page_does() {
+    let html = render(Page::new::<Subtrees>(head(), ()), &cx("/")).html;
+    let mut several = rustnative_core::ComponentTree::new(Several);
+    let mut through = rustnative_core::ComponentTree::new(Through);
+    assert!(several.render().is_ok() && through.render().is_ok());
+    // The islands inside them are numbered before them.
+    let roots = html.split(" data-rn-i=\"").skip(1);
+    let scopes: Vec<&str> = roots.map(|rest| rest.split('"').next().unwrap()).collect();
+    assert_eq!(scopes.len(), 4, "{html}");
+    for (scope, own) in scopes.into_iter().zip([&several, &several, &through, &through]) {
+        let names = own.component_names(rustnative_core::ComponentId::ROOT);
+        let options = serde_json::json!({ "scope": format!("i{scope}-"), "flow": null });
+        let view = own.unresolved_view();
+        let frame = rustnative_web::live::encode(&view, &names, &options, None).to_string();
+        for (attribute, count) in [("id", 19), ("aria-labelledby", 6)] {
+            let written: Vec<&str> = frame
+                .split(&format!("[\"{attribute}\",\""))
+                .skip(1)
+                .map(|rest| rest.split('"').next().unwrap())
+                .collect();
+            assert_eq!(written.len(), count, "{frame}");
+            for name in written {
+                assert!(html.contains(&format!(" {attribute}=\"{name}\"")), "{name}: {html}");
+            }
+        }
+    }
+}
+
 // L7-F33
 #[test]
 fn a_page_with_no_language_declares_the_locale_it_renders_in() {
