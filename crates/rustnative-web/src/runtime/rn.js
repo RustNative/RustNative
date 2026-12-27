@@ -1860,12 +1860,14 @@ function saw(box) {
 }
 
 /// Puts `box` at its start: a browser leaves it where it was while it is
-/// `hidden`, and else puts it back there once it scrolls again.
+/// `hidden`, and else puts it back there once it scrolls again. What a style
+/// sheet says may be important too.
 /** @param {HTMLElement} box */
 function toStart(box) {
-  box.style.overflow = "hidden";
+  const own = box.style.cssText;
+  box.style.setProperty("overflow", "hidden", "important");
   box.scrollTo(0, 0);
-  box.style.overflow = "";
+  box.style.cssText = own;
 }
 
 /// What stops scrolling is at its start, and is there when it scrolls again;
@@ -4782,18 +4784,21 @@ function navigation() {
   // The head's listener has noted what scrolled up to now. It stays, and is
   // to put nothing in the map first: `saw` forgets what is gone as it adds.
   /** @type {any} */ (globalThis).rnScrolled = { set() {} };
-  // The style sheet may stop a box as well: of all it goes by, a page hears
-  // of the window's size alone. Now of what it stopped before this.
+  // The style sheet may stop a box as well: of what it goes by, a page hears
+  // of the window's size and of the colour scheme. Now of what it stopped
+  // before this.
   const stopped = () => { for (const [box, did] of scrolled) follow(box, did); };
   stopped();
-  window.addEventListener("resize", () => {
+  const settle = () => {
     stopped();
     // The editor in focus has its hidden field where it was before that: the
     // next letter would scroll back what is at its start now.
     /** @type {any} */
     let at = document;
     while (at = (at.shadowRoot ?? at).activeElement) at.dispatchEvent(new Event("rn:size", { bubbles: true }));
-  });
+  };
+  window.addEventListener("resize", settle);
+  globalThis.matchMedia?.("(prefers-color-scheme: dark)").addEventListener("change", settle);
   window.addEventListener("pagehide", saveEntry);
   document.addEventListener("visibilitychange", () => {
     const value = document.hidden ? "Suspending" : "Resuming";

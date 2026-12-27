@@ -1307,12 +1307,19 @@ fn boxes(site: &Site) -> impl Fn(&str, &str, u64) -> Page {
             "i": 0, "kind": "client", "name": "box", "m": "/box.js", "fresh": true,
             "s": { "overflow": "Scroll", "dir": dir, "count": count, "range": range },
         });
-        // Where a page is asked for a width, the sheet stops the box by it.
+        // Where a page is asked for a width, the sheet stops the box by it,
+        // and where it is asked for an overflow, in the dark.
         let media = if path.starts_with("/media") {
             "@media (max-width: 500px) { #i0-box { overflow: hidden } } \
              @media (min-width: 1200px) { #i0-box { overflow: visible } }"
+                .to_owned()
+        } else if let Some(overflow) = path.strip_prefix("/dark-") {
+            format!(
+                "@media (prefers-color-scheme: dark) \
+                 {{ #i0-box {{ overflow: {overflow} !important }} }}"
+            )
         } else {
-            ""
+            String::new()
         };
         let style = format!("<style>{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}{media}</style>");
         site.page(path, &style, &[island]);
@@ -1443,6 +1450,39 @@ fn what_the_windows_size_stops_from_scrolling_goes_back_to_its_start() {
     assert_eq!(seen, true);
     wide(&page, 700);
     assert_eq!(page.eval("box().scrollTop > 0").unwrap(), true, "what has the focus is in view");
+}
+
+// Found by U20c: nothing told of the colour scheme, and `!important` in the
+// style sheet kept what was made `visible` where it was.
+#[test]
+fn what_the_colour_scheme_stops_from_scrolling_goes_back_to_its_start() {
+    let Some(site) = Site::start_with(
+        "what_the_colour_scheme_stops_from_scrolling_goes_back_to_its_start",
+        &["Emulation.setEmulatedMedia"],
+    ) else {
+        return;
+    };
+    let open = boxes(&site);
+    for path in ["/dark-hidden", "/dark-visible"] {
+        let page = open(path, "Ltr", 0);
+        let scheme = |scheme: &str| {
+            let features = json!([{ "name": "prefers-color-scheme", "value": scheme }]);
+            page.call("Emulation.setEmulatedMedia", json!({ "features": features })).unwrap();
+            page.eval("settled()").unwrap();
+        };
+        scheme("light");
+        page.eval("box().style.overflow = 'auto'").unwrap();
+        // Again after it scrolled again.
+        for by in [300, 200] {
+            page.eval(&format!("scroll({by})")).unwrap();
+            assert_eq!(page.eval("at()").unwrap(), json!([by, by]), "{path}");
+            scheme("dark");
+            assert_eq!(page.eval("at()").unwrap(), json!([0, 0]), "{path}, in the dark");
+            scheme("light");
+            assert_eq!(page.eval("at()").unwrap(), json!([0, 0]), "{path}, light again");
+        }
+        assert_eq!(page.eval("box().style.overflow").unwrap(), "auto", "{path}, its own style");
+    }
 }
 
 // L7-F31
