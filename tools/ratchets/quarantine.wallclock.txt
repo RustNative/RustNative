@@ -39,7 +39,6 @@
 6 crates/rustnative-tui/tests/real_terminal.rs
 1 crates/rustnative-web-testing/tests/instrument.rs
 3 crates/rustnative-web/tests/client_subset_generated.rs
-1 crates/rustnative-windows/tests/observability.rs
 2 crates/rustnative/tests/deploy.rs
 3 crates/rustnative/tests/inspect.rs
 8 crates/rustnative/tests/serverless.rs

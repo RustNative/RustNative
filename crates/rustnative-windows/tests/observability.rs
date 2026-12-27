@@ -11,11 +11,14 @@
     reason = "a failed expectation in an integration test is the test failing; the children crash on purpose"
 )]
 
+use std::os::windows::io::AsRawHandle as _;
 use std::path::PathBuf;
 use std::process::Command;
 
 use rustnative_windows::crash;
 use rustnative_windows::isolated::{IsolatedWorker, Sandbox};
+use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 fn scratch(name: &str) -> PathBuf {
     let directory =
@@ -40,18 +43,14 @@ fn crash_child(name: &str, appdata: &std::path::Path) -> std::process::ExitStatu
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status;
-        }
-        if std::time::Instant::now() >= deadline {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("{name} crashed and did not end");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    // SAFETY: the child's own handle, which is open as long as `child` is.
+    let waited = unsafe { WaitForSingleObject(child.as_raw_handle(), 120_000) };
+    if waited != WAIT_OBJECT_0 {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        panic!("{name} crashed and did not end");
     }
+    child.wait().unwrap()
 }
 
 fn is_child() -> bool {
