@@ -161,7 +161,12 @@ Application::new(RemoteView::new(client), window)
   only to the connection that started it (`welcome`). A resume must
   present both; an id alone, guessed or observed, gets a fresh session.
   One client address holds at most 64 sessions
-  (`set_max_sessions_per_client`); a connection sending more than 200
+  (`set_max_sessions_per_client`) and has at most 128 connections
+  (`set_max_connections_per_client`), of the 4,096 a server serves
+  (`set_max_connections`). Both count a connection from the moment it is
+  accepted, before its handshake and its hello. On `LiveServer::serve` behind
+  a proxy all clients have the proxy's address: raise both shares there, or
+  mount the server on a `ServerApp` that knows its proxies. A connection sending more than 200
   frames a second is closed; a wire key over 1 KiB is dropped.
 - **A client that does not read, or is gone.** Each change is sent whole, so a
   session keeps none back: while its connection has not taken the last one it

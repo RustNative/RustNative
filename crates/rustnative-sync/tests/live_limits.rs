@@ -14,8 +14,8 @@ use rustnative_core::{Component, Event, Node};
 use rustnative_server::ServerApp;
 use rustnative_sync::live::{LiveApp, LiveServer, MAX_CLIENT_FRAME};
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, DuplexStream};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
@@ -271,4 +271,50 @@ async fn both_listeners_cut_a_client_off_that_does_not_read() {
 async fn both_listeners_cut_a_client_off_that_says_nothing() {
     assert!(is_cut_off_after("shortcuts", false).await, "on its own listener");
     assert!(is_cut_off_after("shortcuts", true).await, "on an application's");
+}
+
+/// Whether the server closes `connection` without a word: it is one too many.
+async fn is_refused(mut connection: TcpStream) -> bool {
+    let mut byte = [0];
+    let read = tokio::time::timeout(Duration::from_secs(5), connection.read(&mut byte));
+    matches!(read.await, Ok(Ok(0) | Err(_)))
+}
+
+// The share of one address counted sessions, so sockets that never said hello
+// were outside it, and those in their handshake were not counted at all: one
+// client could take every place.
+#[tokio::test]
+async fn one_address_has_a_share_of_the_connections_from_when_they_arrive() {
+    let server = server(ScreenApp(0, None));
+    server.set_max_connections_per_client(2);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let serving = tokio::spawn(Arc::clone(&server).serve(listener));
+    // One that says nothing at all, and one that says no hello.
+    let first = TcpStream::connect(at).await.unwrap();
+    let second = tokio_tungstenite::connect_async(format!("ws://{at}")).await.unwrap();
+    assert!(is_refused(TcpStream::connect(at).await.unwrap()).await, "a third gets in");
+
+    // The rest are served all the same.
+    let elsewhere = "192.0.2.7".parse().unwrap();
+    let (near, far) = tokio::io::duplex(1 << 14);
+    let other = tokio::spawn({
+        let server = Arc::clone(&server);
+        async move { server.accept_from(far, elsewhere).await }
+    });
+    let mut client = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+    client.send(hello(&Value::Null)).await.unwrap();
+    next(&mut client, "welcome").await;
+
+    // And one that goes gives its place back.
+    drop(first);
+    let again = async {
+        while tokio_tungstenite::connect_async(format!("ws://{at}")).await.is_err() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), again).await.expect("its place is still taken");
+    drop(second);
+    serving.abort();
+    other.abort();
 }

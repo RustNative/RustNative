@@ -509,9 +509,9 @@ async fn connections_past_the_ceiling_are_closed_and_freed_slots_serve_again() {
     server.set_max_connections(1);
     // One connection that never says hello holds the only slot.
     let (held, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let (mut second, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
-    assert!(ended_within(&mut second, Duration::from_secs(2)).await, "past the ceiling, closed");
+    // Refused as it is accepted: its handshake would take a place as well.
+    let second = tokio_tungstenite::connect_async(url.as_str()).await;
+    assert!(second.is_err(), "past the ceiling, closed");
 
     drop(held);
     let client = LiveClient::connect(&url);

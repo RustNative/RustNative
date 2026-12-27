@@ -37,7 +37,8 @@
 //!   session's tree (`ComponentTree::dispatch`), and a wire key longer than
 //!   [`MAX_WIRE_KEY`] is dropped before it.
 //! - One client address holds at most
-//!   [`DEFAULT_MAX_SESSIONS_PER_CLIENT`] sessions, and a connection sending
+//!   [`DEFAULT_MAX_SESSIONS_PER_CLIENT`] sessions and has at most
+//!   [`DEFAULT_MAX_CONNECTIONS_PER_CLIENT`] connections, and one sending
 //!   more than [`MAX_CLIENT_FRAMES_PER_SECOND`] frames is closed.
 //! - A client that does not read is sent the newest tree when it reads again,
 //!   not each one, and is cut off by the bound every listener here has
@@ -652,12 +653,13 @@ impl<A: LiveApp> LiveServer<A> {
                 let accept = derive_accept_key(key.as_bytes());
                 let upgrading = hyper::upgrade::on(&mut request);
                 let server = Arc::clone(&server);
+                let slot = server.admit(client);
                 tokio::spawn(catch_async(async move {
                     if let Ok(upgraded) = upgrading.await {
                         let io = hyper_util::rt::TokioIo::new(upgraded);
                         // The application's listener has the deadline of
                         // its writes already.
-                        server.converse(websocket(io).await, client, images).await;
+                        server.converse(websocket(io).await, client, images, slot).await;
                     }
                 }));
                 let mut response = refuse(101);
@@ -688,6 +690,12 @@ pub const DEFAULT_MAX_CONNECTIONS: usize = 4096;
 /// otherwise ([`LiveServer::set_max_sessions_per_client`]), so one client
 /// cannot take every session from the rest.
 pub const DEFAULT_MAX_SESSIONS_PER_CLIENT: usize = 64;
+
+/// How many connections one client address has at once unless told otherwise
+/// ([`LiveServer::set_max_connections_per_client`]): one for each session it
+/// may hold, and as many again that it left and that the server has not
+/// missed yet.
+pub const DEFAULT_MAX_CONNECTIONS_PER_CLIENT: usize = 2 * DEFAULT_MAX_SESSIONS_PER_CLIENT;
 
 /// The most frames a live client may send in a second: more closes the
 /// connection. Typing and a resizing window stay well under it.
@@ -750,12 +758,32 @@ fn same_origin(headers: &tokio_tungstenite::tungstenite::http::HeaderMap) -> boo
     origin.split_once("://").map_or(origin, |(_, rest)| rest) == host
 }
 
-/// Holds one of a server's connection slots, and gives it back.
-struct ConnectionSlot<'a>(&'a std::sync::atomic::AtomicUsize);
+/// How many connections a server has: in all, and of each address
+/// ([`client_bucket`]) it knows.
+#[derive(Default)]
+struct Connections {
+    all: usize,
+    of: HashMap<IpAddr, usize>,
+}
 
-impl Drop for ConnectionSlot<'_> {
+/// Holds one of a server's places for a connection, and gives it back.
+struct ConnectionSlot {
+    connections: Arc<Mutex<Connections>>,
+    client: Option<IpAddr>,
+}
+
+impl Drop for ConnectionSlot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        let mut connections = self.connections.lock().unwrap_or_else(PoisonError::into_inner);
+        connections.all -= 1;
+        if let Some(client) = self.client {
+            let own = connections.of.get(&client).map_or(0, |own| own - 1);
+            if own == 0 {
+                connections.of.remove(&client);
+            } else {
+                connections.of.insert(client, own);
+            }
+        }
     }
 }
 
@@ -1520,9 +1548,11 @@ pub struct LiveServer<A: LiveApp> {
     /// threads too, but for those about to end ([`Self::set_max_sessions`]).
     max_sessions: std::sync::atomic::AtomicUsize,
     /// The most connections served at once, with or without a session
-    /// ([`Self::set_max_connections`]), and how many are.
+    /// ([`Self::set_max_connections`]), the most of one client address
+    /// ([`Self::set_max_connections_per_client`]), and those there are.
     max_connections: std::sync::atomic::AtomicUsize,
-    connections: std::sync::atomic::AtomicUsize,
+    max_connections_per_client: std::sync::atomic::AtomicUsize,
+    connections: Arc<Mutex<Connections>>,
     /// The most sessions one client address holds
     /// ([`Self::set_max_sessions_per_client`]).
     max_sessions_per_client: std::sync::atomic::AtomicUsize,
@@ -1821,7 +1851,10 @@ impl<A: LiveApp> LiveServer<A> {
             encoding: Mutex::new(None),
             max_sessions: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_SESSIONS),
             max_connections: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_CONNECTIONS),
-            connections: std::sync::atomic::AtomicUsize::new(0),
+            max_connections_per_client: std::sync::atomic::AtomicUsize::new(
+                DEFAULT_MAX_CONNECTIONS_PER_CLIENT,
+            ),
+            connections: Arc::default(),
             max_sessions_per_client: std::sync::atomic::AtomicUsize::new(
                 DEFAULT_MAX_SESSIONS_PER_CLIENT,
             ),
@@ -2153,10 +2186,42 @@ impl<A: LiveApp> LiveServer<A> {
     }
 
     /// Sets the most connections served at once (default
-    /// [`DEFAULT_MAX_CONNECTIONS`]), counting those still to send their
-    /// hello. One more is closed as it arrives.
+    /// [`DEFAULT_MAX_CONNECTIONS`]), counting those still in their handshake
+    /// or to send their hello. One more is closed as it arrives.
     pub fn set_max_connections(&self, max: usize) {
         self.max_connections.store(max, Ordering::SeqCst);
+    }
+
+    /// Sets the most connections one client address has at once (default
+    /// [`DEFAULT_MAX_CONNECTIONS_PER_CLIENT`]), counted alike, so one client
+    /// cannot take every place from the rest. One more is closed as it
+    /// arrives. A connection whose address is unknown ([`Self::accept`]) is
+    /// not counted. Behind a proxy every client has the proxy's address on
+    /// this server's own listener: raise this and
+    /// [`Self::set_max_sessions_per_client`] there, or mount the server on an
+    /// application, which knows its proxies.
+    pub fn set_max_connections_per_client(&self, max: usize) {
+        self.max_connections_per_client.store(max, Ordering::SeqCst);
+    }
+
+    /// A place for one more connection, of `client`; none past a ceiling. It
+    /// is asked for as the connection arrives: one that never finishes its
+    /// handshake, or never says hello, has one too (`L9-F4`).
+    fn admit(&self, client: Option<IpAddr>) -> Option<ConnectionSlot> {
+        let client = client.map(client_bucket);
+        let mut connections = self.connections.lock().unwrap_or_else(PoisonError::into_inner);
+        let own = client.and_then(|client| connections.of.get(&client).copied()).unwrap_or(0);
+        if connections.all >= self.max_connections.load(Ordering::SeqCst)
+            || own >= self.max_connections_per_client.load(Ordering::SeqCst)
+        {
+            return None;
+        }
+        connections.all += 1;
+        if let Some(client) = client {
+            connections.of.insert(client, own + 1);
+        }
+        drop(connections);
+        Some(ConnectionSlot { connections: Arc::clone(&self.connections), client })
     }
 
     /// Sets the most sessions one client address holds at once (default
@@ -2182,6 +2247,7 @@ impl<A: LiveApp> LiveServer<A> {
         use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
         while let Ok((stream, peer)) = crate::listen::accept(&listener).await {
+            let Some(slot) = self.admit(Some(peer.ip())) else { continue };
             let server = Arc::clone(&self);
             tokio::spawn(catch_async(async move {
                 #[allow(
@@ -2204,7 +2270,7 @@ impl<A: LiveApp> LiveServer<A> {
                     Some(websocket_config()),
                 );
                 if let Ok(Ok(socket)) = tokio::time::timeout(HELLO_TIMEOUT, handshake).await {
-                    server.converse(socket, Some(peer.ip()), None).await;
+                    server.converse(socket, Some(peer.ip()), None, Some(slot)).await;
                 }
             }));
         }
@@ -2222,32 +2288,45 @@ impl<A: LiveApp> LiveServer<A> {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
+        let slot = self.admit(None);
         let io = WriteDeadline::new(io, WRITE_WINDOW, MIN_SEND_RATE);
-        self.converse(websocket(io).await, None, None).await;
+        self.converse(websocket(io).await, None, None, slot).await;
     }
 
     /// [`Self::accept`], for a connection from `client`, whose sessions
-    /// count against its ceiling ([`Self::set_max_sessions_per_client`]).
+    /// count against its ceiling ([`Self::set_max_sessions_per_client`]), as
+    /// this connection does ([`Self::set_max_connections_per_client`]).
     pub async fn accept_from<S>(&self, io: S, client: IpAddr)
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
+        let slot = self.admit(Some(client));
         let io = WriteDeadline::new(io, WRITE_WINDOW, MIN_SEND_RATE);
-        self.converse(websocket(io).await, Some(client), None).await;
+        self.converse(websocket(io).await, Some(client), None, slot).await;
     }
 
     /// Runs one connection until it closes, or until another takes its
-    /// session. The writes of `socket` have a deadline: nothing else ends one
-    /// whose client does not read. `images` is where a browser gets its images
-    /// from, on a connection to an application.
+    /// session; or, without a place for it (`slot`), only closes it. The writes
+    /// of `socket` have a deadline: nothing else ends one whose client does not
+    /// read. `images` is where a browser gets its images from, on a connection
+    /// to an application.
     async fn converse<S>(
         &self,
-        socket: WebSocketStream<S>,
+        mut socket: WebSocketStream<S>,
         client: Option<IpAddr>,
         images: Option<LiveImages>,
+        slot: Option<ConnectionSlot>,
     ) where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
+        let Some(_slot) = slot else {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+            )]
+            let _ = socket.send(Message::Close(None)).await;
+            return;
+        };
         let cut = Arc::<Notify>::default();
         tokio::select! {
             () = self.serve_session(socket, client, images, &cut) => {}
@@ -2266,17 +2345,7 @@ impl<A: LiveApp> LiveServer<A> {
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
         let client = client.map(client_bucket);
-        let held = self.connections.fetch_add(1, Ordering::SeqCst);
-        let _slot = ConnectionSlot(&self.connections);
         let (mut sink, mut stream) = socket.split();
-        if held >= self.max_connections.load(Ordering::SeqCst) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
-            )]
-            let _ = sink.send(Message::Close(None)).await;
-            return;
-        }
         let hello = async {
             loop {
                 match stream.next().await {
