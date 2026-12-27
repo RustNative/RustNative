@@ -130,6 +130,24 @@ mod tests {
         store.remove("app::Root/list#scroll").unwrap();
     }
 
+    // L3-F18: the store beneath reports it, and so must this one.
+    #[test]
+    fn a_save_lost_to_a_damaged_file_is_reported() {
+        let store = FileStateStore::in_directory(scratch("torn")).unwrap();
+        store.save("key", b"first").unwrap();
+        store.save("key", b"second").unwrap();
+        for entry in std::fs::read_dir(store.directory()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|extension| extension == "state") {
+                std::fs::write(path, b"torn").unwrap();
+            }
+        }
+        let mut lost = Vec::new();
+        let loaded = store.load_reporting("key", &mut |error| lost.push(error.to_string()));
+        assert_eq!(loaded.unwrap().as_deref(), Some(&b"first"[..]), "the save before it");
+        assert_eq!(lost.len(), 1, "{lost:?}");
+    }
+
     #[test]
     fn long_keys_with_any_characters_are_stored() {
         let store = FileStateStore::in_directory(scratch("long")).unwrap();

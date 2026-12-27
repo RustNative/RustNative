@@ -122,6 +122,31 @@ mod tests {
         assert_eq!(outcome, rustnative_conformance::services::Outcome::Passed);
     }
 
+    // L3-F18: the store beneath reports it, and so must this one.
+    #[test]
+    fn a_save_lost_to_a_damaged_file_is_reported() {
+        let directory =
+            std::env::temp_dir().join(format!("rustnative-state-torn-{}", std::process::id()));
+        let store = FileStateStore::in_directory(&directory).expect("a store");
+        store.save("key", b"first").expect("the store's files");
+        store.save("key", b"second").expect("the store's files");
+        for entry in std::fs::read_dir(store.directory()).expect("the store's files") {
+            let path = entry.expect("the store's files").path();
+            if path.extension().is_some_and(|extension| extension == "state") {
+                std::fs::write(path, b"torn").expect("the store's files");
+            }
+        }
+        let mut lost = Vec::new();
+        let loaded = store.load_reporting("key", &mut |error| lost.push(error.to_string()));
+        std::fs::remove_dir_all(&directory).expect("cleaned up");
+        assert_eq!(
+            loaded.expect("the store's files").as_deref(),
+            Some(&b"first"[..]),
+            "the save before it"
+        );
+        assert_eq!(lost.len(), 1, "{lost:?}");
+    }
+
     #[test]
     fn the_state_home_follows_the_xdg_specification() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
