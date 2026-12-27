@@ -2117,7 +2117,10 @@ validators have a higher floor. `rustnative-webgen`, a 6,733-line
 Rust-to-JavaScript compiler, has five direct tests, all of them refusals,
 and relies on agreement tests elsewhere. `rustnative-server-macros`, which
 checks SQL at compile time, has none of its own.
-- *Enforcement:* E3 **[Owed]** (`C130`).
+- *Enforcement:* E3 **[Partial]** (`C130`). The nightly `coverage-branches`
+  job reports lines and branches per crate and gates nothing; `ci.yml`'s
+  `coverage` holds a push's changed lines to 80 %, and does not block yet.
+  Neither has run. No crate has a floor of its own.
 
 **TST-12 — Hardware-only work is recorded as such.** What cannot be tested
 without hardware is listed in `BUILD_STATUS.md` as not verified, never

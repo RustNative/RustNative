@@ -119,6 +119,13 @@ reason = "new (task 1.14): blocking after a green week"
 
 [[gate]]
 workflow = "nightly.yml"
+job = "coverage-branches"
+owner = "omar"
+expires = 2027-06-30
+reason = "tells the branch coverage and gates nothing, by design (gap E.3, U6); has never run: read its first table"
+
+[[gate]]
+workflow = "nightly.yml"
 job = "appverif"
 owner = "omar"
 expires = 2027-03-31

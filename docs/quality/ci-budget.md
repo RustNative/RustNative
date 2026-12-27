@@ -63,7 +63,7 @@ wall time.
 | Miri (types, interop, core), one after another | ~90 | 1 | 75 per leg | estimate |
 | ASan (terminal, interop) | ~25 | 1 | 45 | estimate |
 | ASan (GTK backend) | ~30 | 1 | 60 | estimate |
-| TSan (core) | ~20 | 1 | 45 | estimate |
+| TSan (core), then in its slot the line and branch coverage | ~20 + ~30 | 1 | 45 + 60 | estimate |
 | TSan (server, sync, observe) | ~25 | 1 | 60 | estimate, from before it built the WebAssembly example and had to drive a browser |
 | **Run** | **~260** (the fuzz waves; the rest run beside them) | **12** | | inside 6 h |
 

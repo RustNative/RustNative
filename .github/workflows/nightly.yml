@@ -351,6 +351,46 @@ jobs:
       - name: cargo test -p rustnative-server -p rustnative-sync -p rustnative-observe
         run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-server -p rustnative-sync -p rustnative-observe
 
+  coverage-branches:
+    # Gap E.3 (U6): how many branches the tests take, beside the lines
+    # `ci.yml`'s `coverage` counts. It tells and gates nothing: the bar for
+    # the code that matters most is its mutation score. Counting branches
+    # needs a nightly compiler. After `tsan-core`, in the slot that one had
+    # (docs/quality/ci-budget.md).
+    name: line and branch coverage (ubuntu)
+    needs: tsan-core
+    if: "!cancelled() && github.event.schedule != '0 3 * * 0'"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-01
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly-2026-12-01
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: coverage-branches
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-llvm-cov
+      - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: cargo llvm-cov --branch
+        # The backends left out are those `coverage` leaves out.
+        run: cargo llvm-cov --branch --workspace --exclude rustnative-windows --exclude rustnative-android --exclude rustnative-linux --json --summary-only --output-path coverage.json
+      - name: the table
+        shell: bash
+        run: python3 -I tools/gate/coverage.py coverage.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: coverage-branches
+          path: coverage.json
+
   appverif:
     # Plan task 1.14 step 5: the Windows backend's tests under Application
     # Verifier (Handles, Heaps, Locks), the Windows answer to the
