@@ -413,6 +413,25 @@ fn a_mut_reference_may_be_discarded() {
     refused(quote! { let _ = &event; let _kept = (1, fx); }, "a `&mut Effects<()>`");
 }
 
+// L7-F12: the browser threw at the first two, and the last was never equal.
+#[test]
+fn what_is_no_list_in_the_browser_is_refused_where_one_is_taken() {
+    let result = "a `Result` taken as a list";
+    refused(
+        quote! { let _ = (event, fx); let one: Result<i32, i32> = Ok(4); self.items.extend(one); },
+        result,
+    );
+    refused(
+        quote! { let _ = (event, fx);
+        self.items = vec![1, 2].into_iter().flat_map(|n| if n == 1 { Ok(n) } else { Err(n) }).collect(); },
+        result,
+    );
+    refused(
+        quote! { let _ = (event, fx); if self.items.iter().eq(vec![1].iter()) { self.count = 1; } },
+        "`.eq()` of an iterator",
+    );
+}
+
 #[test]
 fn iterators_are_lazy_so_a_short_circuiting_consumer_after_an_adapter_is_in_the_subset() {
     // L7-F12 (6): iterators were eager arrays; they are pulled lazily now.

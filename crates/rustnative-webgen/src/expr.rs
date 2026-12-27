@@ -1514,24 +1514,37 @@ impl Cx<'_> {
                 }
                 let iterable = self.expr_ref(&mut looped.expr, None)?;
                 // `for x in &mut v`: `x` is a `&mut` to each element.
-                let iterable = match (&iterable.mutref, iterable.ty.unarray()) {
-                    (Some(place), Ty::Vec(element)) => {
-                        let place = place.clone();
-                        iterable
-                            .map(|_| format!("rn.itMut({place})"))
-                            .typed(Ty::iter_over(Ty::Mut(element)))
-                    }
-                    (Some(place), Ty::Opt(inner)) if !matches!(*inner, Ty::Mut(_)) => {
-                        let cell = crate::pat::cell_over(place);
-                        let one = format!("({place} === null ? [] : [{cell}])");
-                        iterable.map(|_| one).typed(Ty::iter_over(Ty::Mut(inner)))
-                    }
-                    _ => iterable,
-                };
+                let iterable = lent_each(iterable);
                 self.for_each(looped, iterable, &label, span)
             }
             _ => Err(()),
         }
+    }
+
+    /// `value` where Rust takes an `impl IntoIterator` (of `element`, if
+    /// that is known): an `Option` is none or one of what it holds, and in
+    /// JavaScript no list (L7-F12). A `Result` is refused.
+    pub fn listed(&mut self, value: V, element: Option<&Ty>, span: Span) -> R<V> {
+        match value.ty.clone() {
+            Ty::Opt(inner) => {
+                if let Some(element) = element {
+                    self.fits(element, &inner);
+                }
+                let list = value.map(|js| format!("rn.it([{js}].filter((x) => x !== null))"));
+                Ok(list.typed(Ty::iter_over(*inner)))
+            }
+            Ty::Res(..) => self.result_as_list(span),
+            Ty::Opaque(name) if name == "Result" => self.result_as_list(span),
+            _ => Ok(value),
+        }
+    }
+
+    pub fn result_as_list<T>(&mut self, span: Span) -> R<T> {
+        self.fail(
+            span,
+            "a `Result` taken as a list",
+            "take its `.ok()`, an `Option`, or match on it",
+        )
     }
 
     fn for_each(
@@ -1541,6 +1554,7 @@ impl Cx<'_> {
         label: &str,
         span: Span,
     ) -> R<Ty> {
+        let iterable = self.listed(iterable, None, span)?;
         let Some(element) = iterable.ty.element() else {
             return self.fail(
                 span,
@@ -1548,14 +1562,7 @@ impl Cx<'_> {
                 "the subset iterates vectors, iterators, ranges, and strings' characters",
             );
         };
-        let optional = matches!(iterable.ty, Ty::Opt(_));
-        let mut js = self.flush(iterable);
-        if optional {
-            // `Some(x)` is `x`: a loop over none or one (L7-F12).
-            let held = self.temp();
-            self.w.line(&format!("const {held} = {js};"), Some(span));
-            js = format!("({held} === null ? [] : [{held}])");
-        }
+        let js = self.flush(iterable);
         let item = self.temp();
         self.push_scope();
         self.w.open(&format!("{label}for (const {item} of {js}) {{"), Some(span));
@@ -1853,6 +1860,22 @@ fn described_mut(ty: &Ty) -> String {
     match held(ty) {
         Some(inner) => format!("{shape} holding {}", described(inner)),
         None => described(ty),
+    }
+}
+
+/// `&mut v` where its elements are taken one by one: a `&mut` to each of a
+/// `Vec`, or to the one of an `Option` (L7-F12). Anything else as it is.
+pub fn lent_each(value: V) -> V {
+    match (value.mutref.clone(), value.ty.unarray()) {
+        (Some(place), Ty::Vec(element)) => {
+            value.map(|_| format!("rn.itMut({place})")).typed(Ty::iter_over(Ty::Mut(element)))
+        }
+        (Some(place), Ty::Opt(inner)) if !matches!(*inner, Ty::Mut(_)) => {
+            let cell = crate::pat::cell_over(&place);
+            let one = format!("({place} === null ? [] : [{cell}])");
+            value.map(|_| one).typed(Ty::iter_over(Ty::Mut(inner)))
+        }
+        _ => value,
     }
 }
 

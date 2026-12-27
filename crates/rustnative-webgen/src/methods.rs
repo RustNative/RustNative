@@ -436,6 +436,13 @@ fn arguments_with(
             cx.closure(closure, expect)?
         } else {
             let value = cx.expr(arg, expect)?;
+            let value = match expect {
+                Some(Ty::Vec(element)) => cx.listed(value, Some(element), arg.span())?,
+                Some(Ty::Iter(element, _)) => {
+                    cx.listed(crate::expr::lent_each(value), Some(element), arg.span())?
+                }
+                _ => value,
+            };
             // Where a `&T` is expected a `&mut` is one; where nothing is
             // known it would be kept (`Some(r)`, `v.push(r)`).
             let unknown = match expect {
@@ -1371,7 +1378,8 @@ impl Cx<'_> {
                 Ty::Opt(Box::new(Ty::Char)),
             ),
             ("IntoIterator", "into_iter") => {
-                let (pre, args, types) = arguments(self, &mut call.args, &[])?;
+                let list = Ty::iter_over(Ty::Opaque("_".into()));
+                let (pre, args, types) = arguments(self, &mut call.args, &[list])?;
                 let element = types[0].element().unwrap_or(Ty::Opaque("_".into()));
                 Ok(pre.finish(format!("rn.it({})", args[0]), Ty::iter_over(element)))
             }
@@ -1811,6 +1819,13 @@ impl Cx<'_> {
                     }
                 };
                 done!(js, Ty::Str);
+            }
+            "eq" | "ne" if matches!(ty, Ty::Iter(..)) => {
+                return self.fail(
+                    span,
+                    &format!("`.{method}()` of an iterator"),
+                    "collect both, and compare the vectors with `==`",
+                );
             }
             "eq" | "ne" => {
                 let (args, types) = args!(ty.clone());
@@ -2557,6 +2572,11 @@ impl Cx<'_> {
                     let produced = result_of(&f.ty);
                     (f.js, produced)
                 };
+                if matches!(&produced, Ty::Res(..))
+                    || matches!(&produced, Ty::Opaque(name) if name == "Result")
+                {
+                    return self.result_as_list(span);
+                }
                 let option = matches!(produced, Ty::Opt(_));
                 let inner = produced.element().unwrap_or(Ty::Opaque("_".into()));
                 all.finish(format!("{it}.flatMap({f}, {option})"), iter(inner))
@@ -2589,7 +2609,8 @@ impl Cx<'_> {
                         "`zip` first and map the pairs, or collect the mapped values before zipping",
                     );
                 }
-                let (args, types) = arguments_once(self, &mut all, &mut call.args, &[])?;
+                let list = iter(Ty::Opaque("_".into()));
+                let (args, types) = arguments_once(self, &mut all, &mut call.args, &[list])?;
                 let other = types[0].element().unwrap_or(Ty::Opaque("_".into()));
                 let pulls = types.first().is_some_and(runs_a_map);
                 all.finish(

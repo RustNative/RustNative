@@ -710,6 +710,8 @@ pub mod typeset {
                 "root",
                 [
                     Node::text_input("family", self.family.clone()),
+                    // An `Option` as the list of its options (L7-F12).
+                    Node::select("only", Some("ab"), None),
                     Node::label("sample", "Sample")
                         .with_style(VisualStyle::new().typography(font.clone()))
                         .with_state_style(

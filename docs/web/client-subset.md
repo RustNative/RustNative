@@ -120,8 +120,9 @@ iterators with `map`, `filter`, `filter_map`, `flat_map`, `flatten`,
 `enumerate`, `rev`, `skip`, `take`, `step_by`, `chain`, `zip`, `count`,
 `sum`, `product`, `min`, `max`, `min_by_key`, `max_by_key`, `any`, `all`,
 `find`, `position`, `nth`, `last`, `fold`, `for_each`, `cloned`, `copied`,
-`by_ref`, `len`, `collect` and `join`. An out-of-bounds index panics with
-Rust's message.
+`by_ref`, `len`, `collect` and `join`. Where one of these, a `for` loop or a
+node's constructor takes any `IntoIterator`, an `Option` is a list of none or
+one. An out-of-bounds index panics with Rust's message.
 
 Iterators are lazy, as Rust's are: an adapter's closure runs on an item when
 a consumer or a `for` loop pulls it, from the front or (after `rev`) from
@@ -238,6 +239,8 @@ forward.
 | a `&mut` stored, returned, nested, or captured by a `move` closure; assigning a new borrow to a `&mut` variable; writing through `*` anything but a `&mut` | a `&mut` is translated as the place it borrows (see [References and copies](#references-and-copies)) |
 | `unwrap` and `expect` of a `Result` whose error is not a string, number, `char`, `bool`, `()` or parse error | the panic message writes the error with `{:?}`; match on the `Result` |
 | a `sort_by_key` key function or `sort_by` comparator that assigns or pushes | the browser's sort calls it a different number of times, on other elements, than Rust's; use `sort_by_cached_key`, or record outside the sort |
+| a `Result` where a list is taken (`extend`, `chain`, `zip`, `flat_map`, a `for` loop) | take its `.ok()`, an `Option`, or match on it |
+| `.eq()` and `.ne()` of an iterator | collect both and compare the vectors with `==` |
 | `.clone()` of an iterator | an iterator is pulled once; collect it, or build it twice |
 | `zip` on an iterator that runs a `map` closure — `a.iter().map(f).zip(b)`, or the mapped iterator bound to a variable, returned from a block, or adapted (`enumerate`, `rev`, `skip`, ..) before `zip` | Rust's `Zip` of two random-access iterators does not pull the receiver's extra item, so `f` runs once fewer than the generic order calls it; `zip` first and map the pairs. The `map` is part of the iterator's type, so the refusal also covers the cases where Rust's count happens to agree (`chars().map(f)`, `map(f).skip(1)`); a `map` on `zip`'s argument is in the subset |
 | a `&mut` passed to a closure or function value whose parameter types the translator does not know | the call must know the parameter is `&mut T` to pass the place; type the closure's parameter |

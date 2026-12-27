@@ -1095,6 +1095,7 @@ pub mod outside {
 
     pub trait Json { fn json(&self) -> String; }
     impl Json for i32 { fn json(&self) -> String { self.to_string() } }
+    impl Json for String { fn json(&self) -> String { format!("{self:?}") } }
     impl<T: Json> Json for Box<T> { fn json(&self) -> String { (**self).json() } }
     impl<T: Json> Json for Option<T> {
         fn json(&self) -> String { self.as_ref().map_or("null".to_owned(), T::json) }
@@ -1118,7 +1119,7 @@ fn held() -> Value {
     json!({
         "item": item, "items": [item, item], "one": item, "boxed": item, "inner": item, "maybe": [item, null],
         "at": two, "point": two, "own": two, "none": null, "owns": [two, two],
-        "number": 1, "numbers": [1, null], "pairs": [[1, 1]], "light": "Red", "lights": ["Red"],
+        "number": 1, "numbers": [1, null], "list": [1], "words": ["ab"], "pairs": [[1, 1]], "light": "Red", "lights": ["Red"],
         "shape": { "Line": 1 },
     })
 }
@@ -1132,7 +1133,7 @@ const HELD: &str = r#"
             item: Some(item()), items: vec![item(), item()], one: item(), boxed: Box::new(item()), inner: Some(Box::new(item())),
             maybe: vec![Some(item()), None], at: Some(spot), point: Some(Point { x: 1, y: 1 }),
             own: Some(p), none: None, owns: vec![p, p], number: Some(1), numbers: vec![Some(1), None],
-            pairs: vec![(1, 1)], light: Some(Light::Red), lights: vec![Light::Red], shape: Some(Shape::Line(1)),
+            list: vec![1], words: vec!["ab".to_owned()], pairs: vec![(1, 1)], light: Some(Light::Red), lights: vec![Light::Red], shape: Some(Shape::Line(1)),
         }
     }
     impl Json for P { fn json(&self) -> String { format!("{{\"x\":{},\"y\":{}}}", self.x, self.y) } }
@@ -1150,10 +1151,10 @@ const HELD: &str = r#"
         change(&mut s);
         let fields = [
             ("at", s.at.json()), ("boxed", s.boxed.json()), ("inner", s.inner.json()), ("item", s.item.json()),
-            ("items", s.items.json()), ("light", s.light.json()), ("lights", s.lights.json()), ("maybe", s.maybe.json()),
+            ("items", s.items.json()), ("light", s.light.json()), ("lights", s.lights.json()), ("list", s.list.json()), ("maybe", s.maybe.json()),
             ("none", s.none.json()), ("number", s.number.json()), ("numbers", s.numbers.json()), ("one", s.one.json()),
             ("own", s.own.json()), ("owns", s.owns.json()), ("pairs", s.pairs.json()), ("point", s.point.json()),
-            ("shape", s.shape.json()),
+            ("shape", s.shape.json()), ("words", s.words.json()),
         ];
         format!("{{{}}}", fields.map(|(name, value)| format!("\"{name}\":{value}")).join(","))
     }
@@ -1174,7 +1175,7 @@ fn holding(body: &str) -> String {
                 pub item: Option<Item>, pub items: Vec<Item>, pub one: Item, pub boxed: Box<Item>, pub inner: Option<Box<Item>>,
                 pub maybe: Vec<Option<Item>>, pub at: Option<Spot>, pub point: Option<Point>,
                 pub own: Option<P>, pub none: Option<P>, pub owns: Vec<P>, pub number: Option<i32>,
-                pub numbers: Vec<Option<i32>>, pub pairs: Vec<(i32, i32)>, pub light: Option<Light>,
+                pub numbers: Vec<Option<i32>>, pub list: Vec<i32>, pub words: Vec<String>, pub pairs: Vec<(i32, i32)>, pub light: Option<Light>,
                 pub lights: Vec<Light>, pub shape: Option<Shape>,
             }}
             pub fn n(item: &Item) -> i32 {{ let n: i32 = item.n; n }}
@@ -1360,6 +1361,39 @@ const KEPT: &[&str] = &[
     "let mut all = s.items.iter_mut(); while let Some(item) = all.next() { item.n = 5; }",
 ];
 
+/// Runs `change` as each of `bodies` in both languages, and notes in `wrong`
+/// those that are refused, that leave another state, or that change nothing.
+fn compare(node: &Path, name: &str, bodies: &[&'static str], wrong: &mut Vec<String>) {
+    // The first changes nothing: each of the others differs from it.
+    let (mut taken, mut programs) = (Vec::new(), Vec::new());
+    for body in std::iter::once(&"").chain(bodies) {
+        match translate_module(&holding(body)) {
+            Ok(mut program) => {
+                program.rust.push_str(HELD);
+                taken.push(*body);
+                programs.push(program);
+            }
+            Err(refusal) => wrong.push(format!("{body}\n  refused: {refusal}")),
+        }
+    }
+    let directory = scratch(name);
+    let [debug, release, js] = everywhere(node, &directory, &programs.iter().collect::<Vec<_>>());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup of a scratch directory"
+    )]
+    let _ = std::fs::remove_dir_all(&directory);
+    let untouched = &debug[0];
+    for (index, body) in taken.iter().enumerate() {
+        let (debug, release, js) = (&debug[index], &release[index], &js[index]);
+        if debug != js || release != js {
+            wrong.push(format!("{body}\n  debug {debug}, release {release}\n  browser      {js}"));
+        } else if index > 0 && debug == untouched {
+            wrong.push(format!("{body}\n  changes nothing"));
+        }
+    }
+}
+
 // L7-F12: in the browser `if let Some(item) = self.item.as_mut()` gave a copy
 // of a value whose type is from outside the module, and the write was lost;
 // and `.copied()` of it gave the borrow, so a write to the copy arrived.
@@ -1379,41 +1413,50 @@ fn a_write_through_a_mut_reference_arrives_or_is_refused() {
             Err(_) => {}
         }
     }
-    // The first changes nothing: each of the others differs from it.
-    let (mut bodies, mut programs) = (Vec::new(), Vec::new());
-    for body in std::iter::once(&"").chain(WRITES).chain(COPIES) {
-        match translate_module(&holding(body)) {
-            Ok(mut program) => {
-                program.rust.push_str(HELD);
-                bodies.push(*body);
-                programs.push(program);
-            }
-            Err(refusal) => wrong.push(format!("{body}\n  refused: {refusal}")),
-        }
-    }
-    let directory = scratch("borrowed");
-    let [debug, release, js] = everywhere(&node, &directory, &programs.iter().collect::<Vec<_>>());
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "best-effort cleanup of a scratch directory"
-    )]
-    let _ = std::fs::remove_dir_all(&directory);
-    let untouched = &debug[0];
-    for (index, body) in bodies.iter().enumerate() {
-        let (debug, release, js) = (&debug[index], &release[index], &js[index]);
-        if debug != js || release != js {
-            wrong.push(format!("{body}\n  debug {debug}, release {release}\n  browser      {js}"));
-        } else if index > 0 && debug == untouched {
-            wrong.push(format!("{body}\n  changes nothing"));
-        }
-    }
-    assert!(
-        wrong.is_empty(),
-        "{} of {}:\n{}",
-        wrong.len(),
-        KEPT.len() + WRITES.len() + COPIES.len(),
-        wrong.join("\n")
-    );
+    compare(&node, "borrowed", &[WRITES, COPIES].concat(), &mut wrong);
+    let all = KEPT.len() + WRITES.len() + COPIES.len();
+    assert!(wrong.is_empty(), "{} of {all}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Every method that takes an `impl IntoIterator`, given an `Option`, and
+/// those that lend its elements, given a `&mut`.
+const LISTS: &[&str] = &[
+    "s.list.extend(Some(4));",
+    "s.list.extend(None::<i32>); s.number = None;",
+    "s.list.extend(s.number);",
+    "s.list.extend(&s.number);",
+    "s.list.extend(s.number.as_mut().copied());",
+    "s.list.extend(s.number.take());",
+    "s.words.extend(Some(\"cd\".to_owned()));",
+    "s.items.extend(s.item.take());",
+    "s.owns.extend(s.own); s.own.as_mut().unwrap().x = 5;",
+    "s.list = vec![7].into_iter().chain(Some(4)).collect();",
+    "s.list = vec![7].into_iter().chain(None).collect();",
+    "s.list = s.list.iter().chain(s.number.as_ref()).copied().collect();",
+    "s.list = s.list.iter().chain(s.list.first()).copied().collect();",
+    "s.list = vec![3].into_iter().zip(s.number).map(|(a, b)| a + b).collect();",
+    "s.list = vec![3].into_iter().zip(None::<i32>).map(|(a, b)| a + b).collect();",
+    "s.list = IntoIterator::into_iter(s.number).chain(Some(2)).collect();",
+    "s.list = vec![1, 2].into_iter().flat_map(|n| if n == 1 { Some(n + 6) } else { None }).collect();",
+    "for (a, b) in s.list.iter_mut().zip(Some(4)) { *a += b; }",
+    "for (a, b) in s.list.iter_mut().zip(&mut s.number) { *a += *b; *b = 9; }",
+    "for (a, b) in s.list.iter_mut().zip(&mut s.owns) { *a += b.x; b.x = 9; }",
+    "for n in s.list.iter_mut().chain(&mut s.number) { *n = 9; }",
+    "for n in s.list.iter_mut().chain(s.number.as_mut()) { *n = 9; }",
+    "let mut more = vec![4]; for n in s.list.iter_mut().chain(&mut more) { *n = 9; } s.list.append(&mut more);",
+];
+
+// L7-F12: `Some(x)` is `x` in JavaScript, so what took a list threw, or took
+// the letters of a text for its items.
+#[test]
+fn an_option_is_a_list_of_none_or_one_wherever_rust_takes_it_for_one() {
+    let Some(node) = rustnative_web_testing::find_node() else {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE; CI sets RUSTNATIVE_NODE_REQUIRED)");
+        return;
+    };
+    let mut wrong = Vec::new();
+    compare(&node, "lists", LISTS, &mut wrong);
+    assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), LISTS.len(), wrong.join("\n"));
 }
 
 #[test]
