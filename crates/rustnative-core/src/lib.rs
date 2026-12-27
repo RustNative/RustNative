@@ -379,16 +379,26 @@
 //!   host that places them moves them by `ScrollOffset::physical_shift`,
 //!   turns a wheel or a drag into an offset by `ScrollOffset::dragged_by`,
 //!   and adds `LayoutResult::host_inset` where a view of its own scrolls.
-//! - **A long virtual list's children count from an origin** near the ones
-//!   realized: [`LayoutResult::origin`]. Draw a container's children moved by
-//!   `offset.shift(origin)`, which is minus the offset wherever the origin
-//!   is zero: everywhere but in a virtual list past two million pixels. A
-//!   host whose own view scrolls sizes its content by
+//! - **A long virtual list's children count from an origin** near where the
+//!   list is scrolled: [`LayoutResult::origin`]. [`VirtualLists`] tells the
+//!   engine where that is, so a host reports each scroll to
+//!   `VirtualLists::update_ranges` before it lays out again. Draw a
+//!   container's children moved by `offset.shift(origin)`, which is minus the
+//!   offset wherever the origin is zero: everywhere but in a virtual list past
+//!   two million pixels. A host whose own view scrolls sizes its content by
 //!   `LayoutResult::host_size`.
 //! - **When an origin moves**, a child's rectangle changes and the child
 //!   does not: tell [`Timeline::move_position`] and
 //!   `AnimatedOverrides::move_position`, and compare its old position
-//!   `moved_by` as much, before looking for transitions.
+//!   `moved_by` as much, before looking for transitions. `MatchedGeometry`
+//!   has a new field, `parent`: move its `from` by what that parent's origin
+//!   moved.
+//!   To scroll to an item kept realized far from the others, count from the
+//!   origin moved by `VirtualLists::beyond` too: its rectangle is held where
+//!   a coordinate can say it.
+//! - **[`Timeline::transition`]**, asked for a target that a transition is on
+//!   its way to, leaves that one going and returns its id. It began a new one
+//!   from there, with the whole duration before it.
 //! - **[`ExtentCache`], [`VirtualRange::compute`], [`ScrollAnchor`] and
 //!   [`VirtualLists`]** take and return offsets and totals as `u64` or
 //!   `ScrollOffset`. One item's extent is a `u32` as before.

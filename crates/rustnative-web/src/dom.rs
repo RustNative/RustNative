@@ -40,9 +40,10 @@ use serde::{Deserialize, Serialize};
 use crate::css::{self, Container, Display, Flow, Layer, StyleSheet};
 use crate::image::ImageFiles;
 
-/// The longest content a virtual list is given whole: what every browser can
-/// make an element of (`LONGEST` in `rn.js`).
-const LONGEST: u64 = 1 << 24;
+/// The longest content a virtual list is given, its spacers included. A
+/// browser makes no element longer than 2^25 pixels of the screen, so this
+/// holds where a pixel is up to eight of them (`LONGEST` in `rn.js`).
+const LONGEST: u64 = 1 << 22;
 
 /// One element of the browser's tree.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -772,14 +773,16 @@ impl<'a> Realizer<'a> {
             let extents = style.extents();
             let first = realized.iter().copied().min().unwrap_or(0);
             let end = realized.iter().copied().max().map_or(0, |last| last + 1);
-            let start = extents.offset_of(first);
-            let rest = extents.total().saturating_sub(extents.offset_of(end.min(style.item_count)));
-            // A browser makes no element longer than some 2^24 pixels, so a
-            // longer list's spacers are cut, and its items are placed from an
-            // origin in its content (`rn.js`, `scrolledTo`).
+            let (start, end) = (extents.offset_of(first), extents.offset_of(end));
+            let rest = extents.total() - end;
+            // A longer list's spacers are cut, and its items are placed from
+            // an origin in its content (`rn.js`, `scrolledTo`). It is near
+            // the items realized: where the list is scrolled is the
+            // browser's to know, which asked for them.
             let (origin, after) = if extents.total() > LONGEST {
                 let step = 1 << 20;
-                ((start / step * step).saturating_sub(step), rest.min(LONGEST / 2))
+                let origin = (start / step * step).saturating_sub(step);
+                (origin, rest.min(LONGEST.saturating_sub(end - origin)))
             } else {
                 (0, rest)
             };

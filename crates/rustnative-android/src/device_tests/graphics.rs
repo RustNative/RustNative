@@ -13,7 +13,7 @@ use rustnative_core::{
 use raw_window_handle::HasWindowHandle as _;
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
-use crate::jni_host::{Arg, Class, call};
+use crate::jni_host::{Arg, Class, JavaRef, Ret, call};
 
 /// A box whose opacity transitions when clicked.
 struct Fader {
@@ -273,6 +273,219 @@ pub(super) fn rows_past_two_to_the_31_dp_are_where_they_are_scrolled_to(_: &Inst
         // The list's end, which is within one view of here.
         scroll_by(40 * 1_000);
         assert!(harness.view("row-999").is_some(), "the last row is reached");
+    });
+}
+
+/// A list of rows 40 high. A click makes rows 52433 and 52435 change places,
+/// and row 52434 is another node with the same shared identity once the list
+/// is scrolled past 2^21, which is where its rows count from elsewhere.
+struct Stepped {
+    range: VirtualRange,
+    swapped: bool,
+}
+
+impl Component for Stepped {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { range: VirtualRange::EMPTY, swapped: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let rows = self.range.indices().map(|index| {
+            let size = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(40));
+            let row = |key: String| {
+                Node::column_with_layout(key, [], size, ColumnStyle::new())
+                    .with_item_index(index)
+                    .with_transition(
+                        AnimatedProperty::Position,
+                        Transition::new(Duration::from_millis(600)),
+                    )
+            };
+            match index {
+                52_434 if self.range.first < 52_428 => row("early".into()).with_shared_id("badge"),
+                52_434 => row("late".into()).with_shared_id("badge"),
+                52_433 | 52_435 if self.swapped => row(format!("row-{}", 2 * 52_434 - index)),
+                _ => row(format!("row-{index}")),
+            }
+        });
+        let list = Node::virtual_list_with_layout(
+            "list",
+            VirtualListStyle::new(1_000_000, ItemExtent::Fixed(40)).overscan(1),
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(400)),
+            rows,
+        );
+        Node::column("root", [Node::button("swap", "Swap"), list])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::VisibleRangeChanged { range, .. } => self.range = range,
+            Event::Click { .. } => self.swapped = true,
+            _ => {}
+        }
+    }
+}
+
+/// Launches [`Stepped`] scrolled to just before its rows count from
+/// elsewhere, and keeps it.
+fn before_the_step() {
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Stepped::new(()),
+            Window::new("Stepped", Size::new(360, 600)),
+        ));
+        scroll_list(&harness, (1 << 21) - 100);
+        keep(harness);
+    });
+}
+
+/// Where the view of the list stands, in pixels.
+fn list_stands(harness: &Harness) -> i32 {
+    let list = harness.expect("list");
+    java(Class::Views, "scrollOffset", "(Landroid/view/View;)[I", &[Arg::Obj(&list)]).ints()[1]
+}
+
+/// Scrolls the list by `dp`, as its view scrolls.
+fn scroll_list(harness: &Harness, dp: i32) {
+    let list = harness.expect("list");
+    let y = list_stands(harness) + crate::units::to_px(dp, harness.density());
+    let args = [Arg::Obj(&list), Arg::Int(0), Arg::Int(y)];
+    java(Class::Views, "scrollTo", "(Landroid/view/View;II)V", &args);
+    harness.settle();
+}
+
+/// How far under the top of the list row `key` is, in pixels.
+fn under_the_top(harness: &Harness, key: &str) -> i32 {
+    harness.frame(key)[1] - list_stands(harness)
+}
+
+/// `expected` of a view that [`under_the_top`] says is at `at`, give or take
+/// the pixel each of two lengths is rounded by.
+fn assert_near(at: i32, expected: i32, what: &str) {
+    assert!((at - expected).abs() <= 2, "{what}: at {at}, not {expected}");
+}
+
+// Review of U20c, P2-2: more than 250 ms after the last scroll that a scroll
+// view was told to run, the call that ends one starts one, which pulled the
+// list back to where it was at the step for the next 250 ms.
+pub(super) fn a_scroll_made_after_a_step_of_the_origin_stays(instrumentation: &Instrumentation) {
+    before_the_step();
+    for back in [false, true] {
+        // The looper runs, and frames with it.
+        std::thread::sleep(Duration::from_millis(400));
+        let expected = on_main(move || {
+            with_kept(|harness| {
+                let (step, more) = if back { (-200, -40) } else { (200, 40) };
+                scroll_list(harness, step);
+                let row = under_the_top(harness, "row-52431");
+                scroll_list(harness, more);
+                let moved = under_the_top(harness, "row-52431");
+                let more = crate::units::to_px(more, harness.density());
+                assert_near(moved, row - more, "row 52431, scrolled on");
+                moved
+            })
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        instrumentation.wait_idle();
+        let after = on_main(|| with_kept(|harness| under_the_top(harness, "row-52431")));
+        assert_near(after, expected, "row 52431, frames later");
+    }
+}
+
+// A finger goes by how far it moved: the step is not a movement of its own.
+pub(super) fn a_finger_drags_a_list_on_past_a_step_of_its_origin(_: &Instrumentation) {
+    // `MotionEvent` actions.
+    const DOWN: i32 = 0;
+    const MOVE: i32 = 2;
+    const CANCEL: i32 = 3;
+    before_the_step();
+    on_main(|| {
+        with_kept(|harness| {
+            let list = harness.expect("list");
+            let px = |dp: i32| crate::units::to_px(dp, harness.density());
+            let touch = |action: i32, y: i32, millis: i64| {
+                #[allow(clippy::cast_precision_loss, reason = "a few hundred pixels")]
+                let y = px(y) as f32;
+                let event = crate::jni_host::call_static_of(
+                    "android/view/MotionEvent",
+                    "obtain",
+                    "(JJIFFI)Landroid/view/MotionEvent;",
+                    &[
+                        Arg::Long(1_000),
+                        Arg::Long(1_000 + millis),
+                        Arg::Int(action),
+                        Arg::Float(20.0),
+                        Arg::Float(y),
+                        Arg::Int(0),
+                    ],
+                );
+                let event: JavaRef = event.ok().and_then(Ret::obj).expect("a touch");
+                let taken = call(
+                    &list,
+                    "onTouchEvent",
+                    "(Landroid/view/MotionEvent;)Z",
+                    &[Arg::Obj(&event)],
+                );
+                assert!(taken.is_ok_and(Ret::bool), "the list takes touch {action}");
+                harness.settle();
+            };
+            touch(DOWN, 390, 0);
+            // Past the distance under which a touch may still be a tap.
+            touch(MOVE, 340, 16);
+            let row = under_the_top(harness, "row-52433");
+            // Over the step, and on.
+            touch(MOVE, 240, 32);
+            assert_near(under_the_top(harness, "row-52433"), row - px(100), "over the step");
+            touch(MOVE, 180, 48);
+            assert_near(under_the_top(harness, "row-52433"), row - px(160), "and on");
+            touch(CANCEL, 180, 64);
+        });
+    });
+}
+
+// What is animated is told in the numbers of its list.
+pub(super) fn rows_move_on_from_where_they_are_when_their_list_counts_from_elsewhere(
+    _: &Instrumentation,
+) {
+    before_the_step();
+    on_main(|| {
+        with_kept(|harness| {
+            // The suites run on the main looper, so Choreographer calls
+            // nothing until they return: its frames are run here.
+            let frame = || {
+                harness
+                    .with_registry(|registry| {
+                        crate::animation::frame(registry, WindowId::PRIMARY, 0)
+                    })
+                    .expect("a frame");
+                harness.settle();
+            };
+            let px = |dp: i32| crate::units::to_px(dp, harness.density());
+            let moving = |what: &str| {
+                let moved =
+                    under_the_top(harness, "row-52433") - under_the_top(harness, "row-52432");
+                assert!((px(40) - 2..=px(120) + 2).contains(&moved), "{what}: {moved} further on");
+                moved
+            };
+            harness.click("swap");
+            harness.pump();
+            std::thread::sleep(Duration::from_millis(100));
+            frame();
+            let halfway = moving("on its way");
+            scroll_list(harness, 200);
+            assert_near(moving("as the step is made"), halfway, "it stays where it is");
+            let row = under_the_top(harness, "row-52432");
+            assert_near(under_the_top(harness, "late"), row + px(80), "it takes the other's place");
+            frame();
+            assert!(moving("a frame later") >= halfway - 2, "it goes on");
+            assert_near(under_the_top(harness, "late"), row + px(80), "and is not animated");
+            std::thread::sleep(Duration::from_millis(700));
+            frame();
+            assert_near(moving("at the end"), px(120), "two rows further on");
+        });
     });
 }
 

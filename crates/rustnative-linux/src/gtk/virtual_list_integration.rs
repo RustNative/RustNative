@@ -232,6 +232,91 @@ fn rows_past_two_to_the_31_pixels_are_where_they_are_scrolled_to() {
     });
 }
 
+/// A list of so many buttons 40 high, five of which show, and one of which is
+/// always realized.
+struct Buttons(VirtualRange, usize, usize);
+
+impl Component for Buttons {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(VirtualRange::EMPTY, 100, 0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let size = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(40));
+        let kept = self.2;
+        let rows = self.0.indices().filter(|index| *index != kept).chain([kept]).map(|index| {
+            Node::button_with_layout(format!("row-{index}"), "Row", size).with_item_index(index)
+        });
+        Node::column(
+            "root",
+            [Node::virtual_list_with_layout(
+                "list",
+                VirtualListStyle::new(self.1, ItemExtent::Fixed(40)).overscan(3),
+                LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(200)),
+                rows,
+            )],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::VisibleRangeChanged { range, .. } = event {
+            self.0 = range;
+        }
+    }
+}
+
+// Review of U20c: a row's bounds are where it was allocated, and were added
+// to where the list has been scrolled since.
+#[test]
+fn a_row_that_takes_the_focus_is_scrolled_to_before_the_next_allocation_too() {
+    on_gtk(|| {
+        let window = Window::new("buttons", Size::new(320, 400));
+        let mut application = Application::new(Buttons::new(()), window);
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let scrolled = harness.expect_as::<gtk::ScrolledWindow>("list");
+        super::testing::wait_frames(&scrolled, 2);
+        harness.pump();
+        // Row 1, at 40, is above the viewport; no frame is drawn yet.
+        scrolled.vadjustment().set_value(100.0);
+        assert!(harness.expect("row-1").grab_focus());
+        let value = scrolled.vadjustment().value();
+        assert!((value - 40.0).abs() < 0.01, "scrolled to {value}, not to the row");
+    });
+}
+
+// Review of U20c: a row kept realized further off than a coordinate says is
+// placed at the edge of what is, and was scrolled to there.
+#[test]
+fn a_row_kept_realized_far_away_is_scrolled_to_where_it_is() {
+    on_gtk(|| {
+        let window = Window::new("buttons", Size::new(320, 400));
+        let mut buttons = Buttons::new(());
+        (buttons.1, buttons.2) = (100_000_000, 60_000_000);
+        let mut application = Application::new(buttons, window);
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let scrolled = harness.expect_as::<gtk::ScrolledWindow>("list");
+        super::testing::wait_frames(&scrolled, 2);
+        harness.pump();
+        // No whole number of the 64 pixels an `f32` counts by out there.
+        scroll_to(&harness, 13.0);
+        assert!(harness.expect("row-60000000").grab_focus());
+        let value = scrolled.vadjustment().value();
+        let seen = 60_000_001.0 * 40.0 - scrolled.vadjustment().page_size();
+        assert!((value - seen).abs() < 0.01, "scrolled to {value}, not to {seen}");
+        harness.pump();
+        super::testing::wait_frames(&scrolled, 2);
+        harness.pump();
+        let row = harness.expect("row-60000000").compute_bounds(&scrolled).expect("placed");
+        assert!((f64::from(row.y()) - 160.0).abs() < 0.01, "it shows, at {}", row.y());
+    });
+}
+
 /// From right to left: a list that runs sideways, of items 50 wide, and
 /// under it a row that scrolls, twice as wide as it shows.
 struct Sideways {

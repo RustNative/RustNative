@@ -42,8 +42,8 @@ fn intersects(a: Rect, b: Rect) -> bool {
         && b.y < a.y + a.height
 }
 
-fn px(value: u64) -> i32 {
-    i32::try_from(value).unwrap_or(i32::MAX)
+fn px(value: impl TryInto<i32>) -> i32 {
+    value.try_into().unwrap_or(i32::MAX)
 }
 
 /// A node's rectangle in the window's content before any scrolling: where
@@ -138,14 +138,21 @@ fn outside_content(
     let (left, right) =
         if right_to_left { (padding.end, padding.start) } else { (padding.start, padding.end) };
     let scrolls = overflow == Overflow::Scroll;
-    let width = parent.rect.width + if scrolls { px(parent.scroll_range.width) } else { 0 };
+    // From right to left the content starts at the right edge, and what is
+    // scrolled to lies past the left one.
+    let sideways = if scrolls { px(parent.scroll_range.width) } else { 0 };
+    let (first, last) = if right_to_left {
+        (-sideways, parent.rect.width)
+    } else {
+        (0, parent.rect.width + sideways)
+    };
     let height = parent.rect.height + if scrolls { px(parent.scroll_range.height) } else { 0 };
     let rect = node.rect;
     rect.width > 0
         && rect.height > 0
-        && !(rect.x >= left
+        && !(rect.x >= first + left
             && rect.y >= padding.top
-            && rect.x + rect.width <= width - right
+            && rect.x + rect.width <= last - right
             && rect.y + rect.height <= height - padding.bottom)
 }
 
@@ -344,9 +351,8 @@ fn the_reference_screen_holds_at_every_scale_language_and_direction() {
 /// still occur — the list shrinks as layout is fixed.
 ///
 /// The row's fault is matched exactly (U38 fix round 1, review L4): a
-/// row's trailing child outside that row's content box — its `Open` button
-/// left to right, its name label right to left — and nothing else in any
-/// row.
+/// row's trailing child, its `Open` button, outside that row's content box,
+/// at the right or right to left at the left, and nothing else in any row.
 const KNOWN: &[(&str, Fault)] = &[
     ("scale 2, Variant { pseudo: true", |problem| problem.contains("`remember` clips")),
     ("scale 2, Variant { pseudo: true", |problem| problem.contains("`help` clips")),
@@ -358,9 +364,8 @@ type Fault = fn(&str) -> bool;
 
 /// Whether `problem` is row N's trailing child lying outside `item-N`.
 fn row_overflows(problem: &str) -> bool {
-    let trailing = if problem.contains("right_to_left: true") { "name" } else { "open" };
     (0..12).any(|row| {
-        problem.contains(&format!(": `item-{row}-{trailing}` at "))
+        problem.contains(&format!(": `item-{row}-open` at "))
             && problem.ends_with(&format!(" lies outside `item-{row}`'s content box"))
     })
 }
@@ -417,6 +422,35 @@ fn faults_in(view: fn() -> Node) -> Vec<String> {
         HeadlessApp::launch(Window::new("faulty", Size::new(480, 600)), move || Faulty::new(view))
             .with_measurer(measurer);
     check_app("faulty", &mut app, measurer, false)
+}
+
+/// What a row scrolls to lies past its left edge right to left, and past its
+/// right one left to right: neither is outside its content.
+#[test]
+fn a_child_a_sideways_row_scrolls_to_is_inside_its_content() {
+    fn row(direction: LayoutDirection) -> Node {
+        let child = |key: &str| Node::button(key, "A button of some length");
+        Node::row_with_layout(
+            "row",
+            [child("one"), child("two"), child("three"), child("four")],
+            LayoutStyle::new().width(SizeMode::Fill).direction(direction),
+            RowStyle::new().padding(EdgeInsets::all(16)).overflow(Overflow::Scroll),
+        )
+    }
+    let root = |variant: Variant| {
+        Faulty::new(if variant.right_to_left {
+            || row(LayoutDirection::Rtl)
+        } else {
+            || row(LayoutDirection::Ltr)
+        })
+    };
+    for right_to_left in [false, true] {
+        let problems = check(1.0, Variant { pseudo: false, right_to_left }, root, |app| {
+            let row = app.find(&Query::key("row")).expect("the row");
+            assert!(row.scroll_range.width > 100, "{row:?}");
+        });
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
 }
 
 // L4.9: each rule the finding said was missing, against a screen that

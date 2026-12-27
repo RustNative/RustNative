@@ -24,7 +24,7 @@ same inputs, and a test holds them equal.
 | a `List` column/row whose children are all `ListItem`s | `<ul>` of `<li>` | a child that cannot be a list item is wrapped in one |
 | a `Dialog` column | `<dialog open>` | |
 | grid (`Node::grid`) | `<div>` | a grid container |
-| virtual list | `<div>` scrolling | a spacer before and after the realized items keeps the whole list's scroll range |
+| virtual list | `<div>` scrolling | a spacer before and after the realized items keeps the list's scroll range, cut for a very long list (see `layout-mapping.md`) |
 | `TabBar` | `<div role="tablist">` of `<button role="tab">` | the selected tab has `aria-selected="true"` and is the only one in the tab order |
 | check box | `<label>` around `<input type="checkbox">` and its text | the label is laid out; the input has the id and the state |
 | switch (`toggle`) | the same, with `role="switch"` | |

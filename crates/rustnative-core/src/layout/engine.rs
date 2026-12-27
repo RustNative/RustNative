@@ -130,9 +130,10 @@ impl LayoutResult {
     /// A container scrolled to `offset` shows its children moved by
     /// [`offset.shift(origin)`](ScrollOffset::shift), or by
     /// [`offset.physical_shift(origin, direction)`](ScrollOffset::physical_shift)
-    /// where they are at [`Self::physical_rects`]. The origin moves as
-    /// other items are realized, and the children's rectangles with it: a
-    /// child whose list's origin moved has not itself moved.
+    /// where they are at [`Self::physical_rects`]. The origin is near where
+    /// the list is scrolled and follows it a step at a time, whatever items
+    /// are realized, and the children's rectangles move with it: a child
+    /// whose list's origin moved has not itself moved.
     #[must_use]
     pub fn origin(&self, id: NodeId) -> ScrollOffset {
         self.origins.get(&id).copied().unwrap_or_default()
@@ -179,9 +180,9 @@ impl LayoutResult {
         if !direction.is_rtl() {
             return 0;
         }
-        let width = i32::try_from(self.host_size(id, self.origin(id)).width).unwrap_or(i32::MAX);
-        let shown = self.rects.get(&id).map_or(0, |rect| rect.width.max(0));
-        width.saturating_sub(shown).max(0)
+        let shown = self.rects.get(&id).map_or(0, |rect| rect.size().width);
+        let width = self.host_size(id, self.origin(id)).width;
+        i32::try_from(width.saturating_sub(shown)).unwrap_or(i32::MAX)
     }
 
     /// [`Self::physical_rects`] for one node, without visiting the rest of
@@ -212,7 +213,7 @@ impl LayoutResult {
         let Some(parent_rect) = self.rects.get(&parent) else { return rect };
         let far = i64::from(rect.x) + i64::from(rect.width);
         rect.x = (i64::from(parent_rect.width) - far)
-            .clamp(i32::MIN.into(), i64::from(i32::MAX - rect.width.max(0)))
+            .clamp(i32::MIN.into(), i64::from(i32::MAX) - i64::from(rect.size().width))
             as i32;
         rect
     }
@@ -395,12 +396,13 @@ impl LayoutEngine {
     /// its [`VirtualListStyle`] states, so a core-only caller needs to
     /// supply nothing.
     ///
-    /// Scroll offsets are deliberately *not* an input: a scroll offset is a
-    /// viewport transform a backend applies when placing native objects,
-    /// not an input to how much content there is or how large it naturally
-    /// wants to be (see [`LayoutResult::content_sizes`]). An earlier
-    /// revision took one anyway, unused, "for API symmetry"; this takes
-    /// what layout genuinely needs instead.
+    /// A scroll offset is a viewport transform a backend applies when
+    /// placing native objects, not an input to how much content there is or
+    /// how large it naturally wants to be (see
+    /// [`LayoutResult::content_sizes`]). It decides one thing, where a
+    /// virtual list's children count from ([`LayoutResult::origin`]), and
+    /// [`VirtualLists`](crate::VirtualLists) keeps it with the extents for
+    /// that. A list with no entry counts from its start.
     pub fn layout_result_with<M: IntrinsicMeasurer>(
         &self,
         snapshot: &TreeSnapshot,
@@ -1257,10 +1259,12 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         // its position among its realized siblings, which is what a small,
         // fully realized list looks like.
         let index_of = |child: &TreeNode| child.item_index.unwrap_or(child.index);
-        // From near the middle item: one kept realized far from the rest (at
-        // either end) does not take the origin with it.
-        let middle = children.get(children.len() / 2);
-        let origin = middle.map_or(0, |child| origin_near(cache.offset_of(index_of(child))));
+        // From near where the list is scrolled, never from an item: any of
+        // them may be one kept realized far from the rest.
+        let index_of_id =
+            |id| children.iter().find(|child| child.id == id).map(|child| index_of(child));
+        let scrolled = self.extents.get(&node.id).map_or(0, |held| held.scrolled(index_of_id));
+        let origin = origin_near(scrolled.min(cache.total()));
         result.origins.insert(
             node.id,
             match style.axis {
@@ -1794,9 +1798,13 @@ mod tests {
             let range = output.scroll_ranges[&NodeId::from_key("root")];
             (output.rects[&NodeId::from_key("child")].width, range)
         };
-        assert_eq!(laid_out(500, &Barred(8)), (292, Size::new(0, 100)), "beside the bar");
-        assert_eq!(laid_out(400, &Barred(8)), (300, Size::new(0, 0)), "nothing to scroll to");
-        assert_eq!(laid_out(500, &Barred(0)), (300, Size::new(0, 100)), "no bar");
+        assert_eq!(laid_out(500, &Barred(8)), (292, ContentSize::new(0, 100)), "beside the bar");
+        assert_eq!(
+            laid_out(400, &Barred(8)),
+            (300, ContentSize::new(0, 0)),
+            "nothing to scroll to"
+        );
+        assert_eq!(laid_out(500, &Barred(0)), (300, ContentSize::new(0, 100)), "no bar");
     }
 
     /// A row that scrolls down, around `children`, at least `height` high.
@@ -1903,8 +1911,12 @@ mod tests {
         snapshot_of(&Node::column("root", [Node::virtual_list("list", style, rows)]))
     }
 
-    fn laid_out(snapshot: &TreeSnapshot) -> LayoutResult {
-        let (size, extents) = (Size::new(300, 400), HashMap::new());
+    /// `endless` rows laid out with the list scrolled to `offset`.
+    fn laid_out(snapshot: &TreeSnapshot, offset: u64) -> LayoutResult {
+        let mut held = ExtentCache::new(1_000_000_000, ItemExtent::Fixed(20));
+        held.scrolled_to(offset, None);
+        let extents = HashMap::from([(NodeId::from_key("list"), held)]);
+        let size = Size::new(300, 400);
         LayoutEngine::new().layout_result_with(snapshot, size, &DefaultIntrinsicMeasurer, &extents)
     }
 
@@ -1913,9 +1925,9 @@ mod tests {
     fn a_row_past_two_to_the_31_pixels_is_drawn_exactly_where_it_is_scrolled_to() {
         let list = NodeId::from_key("list");
         for first in [107_374_180_usize, 214_748_365, 999_999_980] {
-            let output = laid_out(&endless(Axis::Vertical, first..first + 20));
-            assert_eq!(output.content_sizes[&list].height, 20_000_000_000);
             let offset = ScrollOffset::new(0, first as u64 * 20 + 3);
+            let output = laid_out(&endless(Axis::Vertical, first..first + 20), offset.y);
+            assert_eq!(output.content_sizes[&list].height, 20_000_000_000);
             let shift = offset.shift(output.origin(list));
             for row in 0..20_i32 {
                 let key = format!("row-{}", first + row as usize);
@@ -1932,17 +1944,29 @@ mod tests {
         }
     }
 
+    // Review of U20c, P2-1: the origin came from the middle child, which is
+    // the kept one where a single row is visible before it.
     #[test]
     fn a_row_kept_realized_far_away_does_not_take_the_others_with_it() {
-        let output = laid_out(&endless(Axis::Vertical, [0, 500_000_000, 500_000_001, 500_000_002]));
-        let y = |row: usize| output.rects[&NodeId::from_key(&format!("row-{row}"))].y;
-        assert_eq!(y(500_000_001) - y(500_000_000), 20);
-        assert_eq!(y(0), -(1 << 29), "held far outside any viewport");
+        let far = 1 << 29;
+        for (rows, kept, held) in [
+            (vec![500_000_000, 999_999_999], 999_999_999, far),
+            (vec![0, 500_000_000], 0, -far),
+            (vec![0, 1, 2, 500_000_000], 0, -far),
+        ] {
+            let offset = ScrollOffset::new(0, 500_000_000 * 20 + 3);
+            let output = laid_out(&endless(Axis::Vertical, rows.clone()), offset.y);
+            let y = |row: usize| output.rects[&NodeId::from_key(&format!("row-{row}"))].y;
+            let shift = offset.shift(output.origin(NodeId::from_key("list")));
+            assert_eq!(y(500_000_000) + shift.y, -3, "{rows:?}");
+            assert_eq!(y(kept), held, "held far outside any viewport");
+        }
     }
 
     #[test]
     fn a_sideways_list_counts_from_its_origin_too() {
-        let output = laid_out(&endless(Axis::Horizontal, 900_000_000..900_000_003));
+        let output =
+            laid_out(&endless(Axis::Horizontal, 900_000_000..900_000_003), 900_000_000 * 20);
         let list = NodeId::from_key("list");
         let shift = ScrollOffset::new(900_000_000 * 20, 0).shift(output.origin(list));
         assert_eq!(output.rects[&NodeId::from_key("row-900000002")].x + shift.x, 40);
@@ -1957,9 +1981,9 @@ mod tests {
         let list = NodeId::from_key("list");
         for first in [0_usize, 200, 900_000_000] {
             let snapshot = endless(Axis::Horizontal, first..first + 3);
-            let output = laid_out(&snapshot);
-            let width = output.rects[&list].width;
             let offset = ScrollOffset::new(first as u64 * 20 + 3, 0);
+            let output = laid_out(&snapshot, offset.x);
+            let width = output.rects[&list].width;
             for row in 0..3_i32 {
                 let id = NodeId::from_key(&format!("row-{}", first + row as usize));
                 let at = |direction| {

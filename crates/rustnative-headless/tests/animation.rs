@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use rustnative_core::{
     AnimatedProperty, AnimatedValue, Animation, AnimationRequests, ColumnStyle, Component,
-    ComponentContext, Easing, Event, LayoutStyle, MotionPreference, Node, NodeId, NodeOverrides,
-    Point, Rect, Size, SizeMode, Transition, Window,
+    ComponentContext, Easing, Event, ItemExtent, LayoutStyle, MotionPreference, Node, NodeId,
+    NodeOverrides, Point, Rect, Size, SizeMode, Transition, VirtualListStyle, VirtualRange, Window,
 };
 use rustnative_headless::{FRAME, HeadlessApp, Query};
 
@@ -188,6 +188,80 @@ fn a_node_with_a_shared_identity_grows_out_of_the_one_it_replaces() {
     assert_eq!(drawn(&app, "large").width, 90);
     app.advance(FRAME * 5);
     assert_eq!(drawn(&app, "large").width, 140);
+}
+
+/// A list of rows 40 high. A click makes rows 52433 and 52435 change places,
+/// and row 52434 is another node with the same shared identity once the list
+/// is scrolled past 2^21, which is where its rows count from elsewhere.
+struct Stepped {
+    range: VirtualRange,
+    swapped: bool,
+}
+
+impl Component for Stepped {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { range: VirtualRange::EMPTY, swapped: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let rows = self.range.indices().map(|index| {
+            let size = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(40));
+            let row = |key: String| {
+                Node::column_with_layout(key, [], size, ColumnStyle::new())
+                    .with_item_index(index)
+                    .with_transition(AnimatedProperty::Position, linear())
+            };
+            match index {
+                52_434 if self.range.first < 52_428 => row("early".into()).with_shared_id("badge"),
+                52_434 => row("late".into()).with_shared_id("badge"),
+                52_433 | 52_435 if self.swapped => row(format!("row-{}", 2 * 52_434 - index)),
+                _ => row(format!("row-{index}")),
+            }
+        });
+        let list = Node::virtual_list_with_layout(
+            "list",
+            VirtualListStyle::new(1_000_000, ItemExtent::Fixed(40)).overscan(1),
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(400)),
+            rows,
+        );
+        Node::column("root", [Node::button("swap", "Swap"), list])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::VisibleRangeChanged { range, .. } => self.range = range,
+            Event::Click { .. } => self.swapped = true,
+            _ => {}
+        }
+    }
+}
+
+// Review of U20c: what is animated is told in the numbers of its list.
+#[test]
+fn rows_move_on_from_where_they_are_when_their_list_counts_from_elsewhere() {
+    let mut app =
+        HeadlessApp::launch(Window::new("Stepped", Size::new(300, 500)), || Stepped::new(()));
+    let list = Query::key("list");
+    app.scroll(&list, (1 << 21) - 100).unwrap();
+    assert_eq!(app.find(&list).unwrap().origin.y, 0);
+    let (start, badge) = (drawn(&app, "row-52433").y, drawn(&app, "early").y);
+    click(&mut app, "swap");
+    app.advance(FRAME * 5);
+    assert_eq!(drawn(&app, "row-52433").y, start + 40, "halfway to two rows down");
+
+    app.scroll(&list, 200).unwrap();
+    assert_ne!(app.find(&list).unwrap().origin.y, 0, "the list counts from elsewhere");
+    assert_eq!(drawn(&app, "row-52433").y, start + 40 - 200);
+    assert_eq!(drawn(&app, "late").y, badge - 200, "from where the one it replaces was");
+    app.advance(FRAME * 2);
+    assert_eq!(drawn(&app, "row-52433").y, start + 56 - 200, "on its way as it was");
+    app.advance(FRAME * 3);
+    assert_eq!(drawn(&app, "row-52433").y, start + 80 - 200);
+    assert_eq!(drawn(&app, "late").y, badge - 200);
 }
 
 #[test]

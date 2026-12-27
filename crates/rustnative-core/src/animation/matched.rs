@@ -18,6 +18,10 @@ pub struct MatchedGeometry {
     pub node: NodeId,
     /// The rectangle the node it replaces occupied.
     pub from: Rect,
+    /// The container that rectangle counts from, so that a backend can move
+    /// it with that container's
+    /// [origin](crate::LayoutResult::origin).
+    pub parent: Option<NodeId>,
     /// How it moves: its own position transition, or a short ease.
     pub transition: Transition,
 }
@@ -58,13 +62,14 @@ pub fn matched_geometry<S: std::hash::BuildHasher>(
                 return None;
             }
             let from = *previous_rects.get(&left)?;
+            let parent = previous.get(left)?.parent;
             let transition = next
                 .get(arriving)?
                 .transitions
                 .iter()
                 .find(|declared| declared.property == AnimatedProperty::Position)
                 .map_or(Transition::new(DEFAULT_MOTION), |declared| declared.transition);
-            Some(MatchedGeometry { node: arriving, from, transition })
+            Some(MatchedGeometry { node: arriving, from, parent, transition })
         })
         .collect::<Vec<_>>();
     matched.sort_by_key(|entry| entry.node);
@@ -87,6 +92,7 @@ pub fn matched_geometry_of<S: std::hash::BuildHasher>(
 
     let mut leaving: HashMap<NodeId, Option<NodeId>> = HashMap::new();
     let mut arriving: HashMap<NodeId, Option<NodeId>> = HashMap::new();
+    let mut parents: HashMap<NodeId, Option<NodeId>> = HashMap::new();
     // How many more nodes carried each shared identity before than now.
     let mut gone: HashMap<NodeId, isize> = HashMap::new();
     let unique = |map: &mut HashMap<NodeId, Option<NodeId>>, shared: NodeId, id: NodeId| {
@@ -97,6 +103,7 @@ pub fn matched_geometry_of<S: std::hash::BuildHasher>(
             TreeOp::Remove(node) => {
                 if let Some(shared) = node.shared_id {
                     unique(&mut leaving, shared, node.id);
+                    parents.insert(node.id, node.parent);
                     *gone.entry(shared).or_default() += 1;
                 }
             }
@@ -137,7 +144,8 @@ pub fn matched_geometry_of<S: std::hash::BuildHasher>(
                 .iter()
                 .find(|declared| declared.property == AnimatedProperty::Position)
                 .map_or(Transition::new(DEFAULT_MOTION), |declared| declared.transition);
-            Some(MatchedGeometry { node: arriving, from, transition })
+            let parent = parents.get(&left).copied().flatten();
+            Some(MatchedGeometry { node: arriving, from, parent, transition })
         })
         .collect::<Vec<_>>();
     matched.sort_by_key(|entry| entry.node);
@@ -160,6 +168,7 @@ mod tests {
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].node, NodeId::from_key("hero"));
         assert_eq!(matched[0].from, Rect::new(10, 20, 30, 40));
+        assert_eq!(matched[0].parent, Some(NodeId::from_key("grid")));
 
         let same = matched_geometry(&previous, &rects, &previous);
         assert!(same.is_empty(), "a node that stays is laid out, not matched");

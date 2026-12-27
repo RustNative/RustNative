@@ -40,12 +40,12 @@
 //!
 //! A host places its objects by `i32` coordinates, and draws some of them
 //! through `f32`. A list can be longer than either holds, so its items are
-//! placed from an origin near the realized ones
+//! placed from an origin near where it is scrolled
 //! ([`LayoutResult::origin`](crate::LayoutResult::origin)), which layout moves
-//! along as other items are realized, and an offset into the whole content
-//! ([`ScrollOffset`](crate::ScrollOffset)) becomes a coordinate only through
-//! it. That costs a screenful of objects placed again about once in a million
-//! pixels, and nothing per item.
+//! along with it whatever items are realized, and an offset into the whole
+//! content ([`ScrollOffset`](crate::ScrollOffset)) becomes a coordinate only
+//! through it. That costs a screenful of objects placed again about once in a
+//! million pixels, and nothing per item.
 //!
 //! # Placement, padding, and gaps
 //!

@@ -175,7 +175,9 @@ impl Timeline {
     ///
     /// `from` is what is on screen now; an animation already running for
     /// this property is retargeted from its *current* value instead, so
-    /// the motion stays continuous. Returns `None` when there is nothing to
+    /// the motion stays continuous. A transition already on its way to `to`
+    /// goes on as it is: a host that lays out again asks for it again, and
+    /// it takes no longer for that. Returns `None` when there is nothing to
     /// animate (the value did not actually change).
     pub fn transition(
         &mut self,
@@ -186,6 +188,11 @@ impl Timeline {
         transition: Transition,
         now: Duration,
     ) -> Option<AnimationId> {
+        if let Some(track) = self.tracks.get(&(node, property)) {
+            if track.to == to && matches!(track.owner, AnimationOwner::Transition(_)) {
+                return Some(track.id);
+            }
+        }
         let from = self.retarget_from(node, property, from, now);
         if from == to {
             self.tracks.remove(&(node, property));
@@ -609,6 +616,28 @@ mod tests {
         );
         // From 50 toward 0 over 100 ms: a quarter of the way at t = 75.
         assert_eq!(timeline.tick(ms(75)).frames[0].value, Some(offset(38)), "and move from there");
+    }
+
+    /// Three hosts ask again on each layout that meets a moving node, and
+    /// each time it had its whole duration before it.
+    #[test]
+    fn a_transition_asked_for_again_on_its_way_ends_when_it_would_have() {
+        let mut timeline = Timeline::default();
+        let position = AnimatedProperty::Position;
+        let ask = |timeline: &mut Timeline, to, now| {
+            let now = Duration::from_millis(now);
+            timeline.transition(node(), position, offset(0), offset(to), linear(100), now)
+        };
+        let first = ask(&mut timeline, 100, 0);
+        timeline.tick(Duration::from_millis(50));
+        // Its list counts from elsewhere, and it is where it was.
+        timeline.move_position(node(), Point::new(1000, 0));
+        assert_eq!(ask(&mut timeline, 1100, 50), first, "the same one");
+        timeline.tick(Duration::from_millis(75));
+        assert_eq!(timeline.current(node(), position), Some(offset(1075)));
+        assert_ne!(ask(&mut timeline, 1000, 75), first, "another target is another transition");
+        timeline.tick(Duration::from_millis(125));
+        assert_eq!(timeline.current(node(), position), Some(offset(1038)), "from where it was");
     }
 
     #[test]

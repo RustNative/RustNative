@@ -22,6 +22,13 @@ pub(crate) fn to_px(dp: i32, density: f32) -> i32 {
     px
 }
 
+/// Where a view that stands at pixel `at` goes when the dp it stands at
+/// become `to` instead of `from`, as far from the new place's pixels as it
+/// was from the old one's.
+pub(crate) fn moved_px(at: i32, from: i32, to: i32, density: f32) -> i32 {
+    at.saturating_sub(to_px(from, density)).saturating_add(to_px(to, density))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -31,5 +38,22 @@ mod tests {
         assert_eq!(super::to_px(-10, 2.75), -28);
         // 7 875 018.375, which an `f32` rounds up to a half, and so to 19.
         assert_eq!(super::to_px(3_000_007, 2.625), 7_875_018);
+    }
+
+    // Review of U20c, P3: each step rounded what the one before had rounded.
+    #[test]
+    fn a_view_moved_many_times_ends_where_moving_it_once_would_put_it() {
+        // A pixel past 100 dp: 262.5 is 263.
+        let (start, density) = (264, 2.625);
+        let mut at = start;
+        for dp in 100..1_100 {
+            at = super::moved_px(at, dp, dp + 1, density);
+        }
+        assert_eq!(at, super::moved_px(start, 100, 1_100, density));
+        assert_eq!(at, super::to_px(1_100, density) + 1);
+        for dp in (100..1_100).rev() {
+            at = super::moved_px(at, dp + 1, dp, density);
+        }
+        assert_eq!(at, start);
     }
 }

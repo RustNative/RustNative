@@ -622,7 +622,7 @@ impl WindowRegistry {
         if let Some(renderer) =
             self.windows.get_mut(&window).and_then(|runtime| runtime.renderer.as_mut())
         {
-            renderer.scrolled();
+            renderer.update_visible_ranges();
         }
         self.report_ranges(window)
     }

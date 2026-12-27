@@ -115,7 +115,13 @@ Named here rather than discovered:
   backend treats it as focus.
 - **Canvas text** is drawn in the browser's font.
 - **Virtual lists** are sized from their extents: the realized items sit
-  between spacers the length of the unrealized items.
+  between spacers the length of the unrealized items. A browser makes no
+  element longer than 2^25 pixels of the screen, so a list longer than 2^22
+  (4 194 304) CSS pixels is given that much of itself at a time, around the
+  realized items, and goes on as it is scrolled. Its scroll bar and the End
+  key span the part it is given, not the whole list. All of it is within
+  reach where a CSS pixel is up to eight of the screen's (the display's scale
+  times the page zoom); past that a list's last items are not.
 
 ## Units
 

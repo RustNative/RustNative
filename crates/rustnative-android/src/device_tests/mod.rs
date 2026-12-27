@@ -166,6 +166,18 @@ const TESTS: &[(&str, Test)] = &[
         graphics::rows_past_two_to_the_31_dp_are_where_they_are_scrolled_to,
     ),
     (
+        "graphics::a_scroll_made_after_a_step_of_the_origin_stays",
+        graphics::a_scroll_made_after_a_step_of_the_origin_stays,
+    ),
+    (
+        "graphics::a_finger_drags_a_list_on_past_a_step_of_its_origin",
+        graphics::a_finger_drags_a_list_on_past_a_step_of_its_origin,
+    ),
+    (
+        "graphics::rows_move_on_from_where_they_are_when_their_list_counts_from_elsewhere",
+        graphics::rows_move_on_from_where_they_are_when_their_list_counts_from_elsewhere,
+    ),
+    (
         "graphics::a_sideways_list_from_right_to_left_starts_at_the_right",
         graphics::a_sideways_list_from_right_to_left_starts_at_the_right,
     ),

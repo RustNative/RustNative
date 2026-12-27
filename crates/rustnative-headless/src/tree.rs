@@ -326,10 +326,15 @@ impl HeadlessTree {
         for arriving in matched {
             let Some(node) = self.nodes.get(&arriving.node) else { continue };
             let (from, to) = (arriving.from, node.rect);
-            let position = |rect: Rect| AnimatedValue::Offset(Point::new(rect.x, rect.y));
+            // In the numbers of the list it left: each child that list has
+            // was moved by as much.
+            let left = arriving.parent.and_then(|list| self.children.get(&Some(list))?.first());
+            let moved = left.and_then(|child| self.rebased.get(child)).copied().unwrap_or_default();
+            let position =
+                |rect: Rect, by| AnimatedValue::Offset(Point::new(rect.x, rect.y).moved_by(by));
             let size = |rect: Rect| AnimatedValue::Size(rect.size());
             for (property, from, to) in [
-                (AnimatedProperty::Position, position(from), position(to)),
+                (AnimatedProperty::Position, position(from, moved), position(to, Point::default())),
                 (AnimatedProperty::Size, size(from), size(to)),
             ] {
                 let (node, transition) = (arriving.node, arriving.transition);

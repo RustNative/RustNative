@@ -712,6 +712,13 @@ impl Renderer {
                 if let Some(list) = content.downcast_ref::<RnList>() {
                     let origin = self.origins.get(&node.id).copied().unwrap_or_default();
                     list.set_extent(content_size, origin);
+                    let held = self.snapshot.children_of(node.id).filter_map(|child| {
+                        let index = child.item_index.unwrap_or(child.index);
+                        let by = self.virtual_lists.beyond(node.id, index, origin);
+                        let widget = &self.registry.get(child.id)?.widget;
+                        (by != (0, 0)).then(|| (widget.downgrade(), by))
+                    });
+                    list.set_beyond(held.collect());
                     continue;
                 }
                 content.set_inset(self.layout_cache.result().host_inset(node.id, direction));

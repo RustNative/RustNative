@@ -18,4 +18,4 @@ pub use rustnative_types::geometry::{
     Alignment, EdgeInsets, LayoutDirection, Overflow, Point, Rect, Size, SizeMode,
 };
 pub use scroll::{ContentSize, ScrollOffset};
-pub(crate) use scroll::{HOST_LENGTH, MAX_LENGTH, origin_near, place_from};
+pub(crate) use scroll::{HOST_LENGTH, MAX_LENGTH, beyond_place, origin_near, place_from};

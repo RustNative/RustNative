@@ -318,10 +318,10 @@ fn the_last_row_of_a_list_longer_than_a_coordinate_is_reached_by_scrolling()
     let list = app.find(&rows)?;
     assert_eq!(list.scroll.y, 200_000_000 * 32 - 330);
     let bottom = list.window_rect.y + list.window_rect.height;
-    let last = app.find(&Query::text("Row 199999999"))?;
-    assert_eq!(last.window_rect.y + last.window_rect.height, bottom, "to the pixel");
+    let row = app.find(&Query::text("Row 199999999"))?;
+    assert_eq!(row.window_rect.y + row.window_rect.height, bottom, "to the pixel");
     let above = app.find(&Query::text("Row 199999998"))?;
-    assert_eq!(above.window_rect.y, last.window_rect.y - 32);
+    assert_eq!(above.window_rect.y, row.window_rect.y - 32);
 
     // And one pixel at a time from there.
     app.scroll(&rows, -1)?;
@@ -332,8 +332,8 @@ fn the_last_row_of_a_list_longer_than_a_coordinate_is_reached_by_scrolling()
 #[test]
 fn rows_do_not_slide_when_only_the_place_they_are_counted_from_moves() -> Result<(), QueryError> {
     let mut app = endless();
-    let (rows, row) = (Query::key("rows"), Query::text("Row 65535"));
-    app.scroll(&rows, (1 << 21) - 400)?;
+    let (rows, row) = (Query::key("rows"), Query::text("Row 65540"));
+    app.scroll(&rows, (1 << 21) - 200)?;
     assert_eq!(app.find(&rows)?.origin.y, 0);
     let before = app.find(&row)?.window_rect.y;
     app.scroll(&rows, 300)?;

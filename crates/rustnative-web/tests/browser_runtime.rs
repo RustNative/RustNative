@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use rustnative_conformance::services::{Outcome, ServiceHost, http};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError, Services};
-use rustnative_web_testing::{Browser, Page, Response, StaticServer, browser_or_skip};
+use rustnative_web::css::{BASE_CSS, LAYER_ORDER};
+use rustnative_web_testing::{
+    Browser, Page, Response, StaticServer, browser_or_skip, find_browser,
+};
 use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -199,71 +202,225 @@ fn a_right_to_left_list_shows_the_items_it_is_scrolled_to() {
     assert_eq!(ranges[1], ranges[0]);
 }
 
-// L3-F43: a browser cuts an element at some 2^24 or 2^25 pixels, and the
+/// An island that shows a virtual list of items 20 long in a viewport of
+/// 200, and what a page's script asks of it.
+const LIST_MODULE: &str = r#"export default (rn) => ({
+  name: "list", shape: "l", message: null, init: null,
+  update(state, event) { if (event.type === "VisibleRangeChanged") state.range = event.range; },
+  view({ count, range, row }) {
+    const sized = (width, height) => ({ ...rn.layout(), width, height });
+    const items = Array.from({ length: range.last_exclusive - range.first }, (_, at) => {
+      const item = rn.label(`item-${range.first + at}`, "", sized({ Fixed: 20 }, { Fixed: 20 }));
+      item.index = range.first + at;
+      return item;
+    });
+    const style = { item_count: count, extent: { Fixed: 20 }, overscan: 2, axis: row ? "Horizontal" : "Vertical" };
+    const list = rn.virtualList("list", style, sized({ Fixed: 200 }, { Fixed: 200 }), items);
+    if (row) { list.kind = "row"; list.layout.direction = "Rtl"; }
+    list.col = { ...rn.containerStyle(), padding: { top: 0, end: 0, bottom: 0, start: 0 }, gap: 0, overflow: "Scroll" };
+    return rn.column("root", [list]);
+  },
+});
+globalThis.list = () => document.getElementById("i0-list");
+globalThis.origin = () => Number(list().getAttribute("data-vlist").split(" ")[4] ?? 0);
+// Rendered: a scroll event comes with the frame after the scroll.
+globalThis.settled = async () => { for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame); };
+// The first item that shows, and how far from the viewport's start it is.
+globalThis.shown = () => {
+  const row = getComputedStyle(list()).direction === "rtl", view = list().getBoundingClientRect();
+  for (const item of list().querySelectorAll("[data-index]")) {
+    const at = item.getBoundingClientRect();
+    const [start, end] = row ? [view.right - at.right, view.right - at.left] : [at.top - view.top, at.bottom - view.top];
+    if (end > 0.5 && start < 200) return [Number(item.dataset.index), Math.round(start)];
+  }
+  return null;
+};
+"#;
+
+/// Opens a page with a list of `count` items, realized from `first` on.
+fn long_list(site: &Site, count: u64, first: u64, row: bool) -> Page {
+    site.server.set("/list.js", Response::ok("text/javascript", LIST_MODULE));
+    let range = json!({ "first": first, "last_exclusive": first + 14 });
+    let island = json!({
+        "i": 0, "kind": "client", "name": "list", "m": "/list.js", "fresh": true,
+        "s": { "count": count, "range": range, "row": row },
+    });
+    let css = format!("{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}");
+    site.page("/list", &format!("<style>{css}</style><a id=\"go\" href=\"/q\">go</a>"), &[island]);
+    site.page("/q", "<h1>Q</h1>", &[]);
+    site.open("/list")
+}
+
+// L3-F43: a browser cuts an element at 2^25 pixels of the screen, and the
 // items past that could not be scrolled to.
 #[test]
 fn every_item_of_a_list_longer_than_an_element_is_reached_by_scrolling() {
-    let Some(site) =
+    let Some(mut site) =
         Site::start("every_item_of_a_list_longer_than_an_element_is_reached_by_scrolling")
     else {
         return;
     };
-    site.page("/", "<main></main>", &[]);
-    let page = site.open("/");
+    for scale in [1, 3, 4, 8] {
+        // Not the emulated scale: elements stay as long under that.
+        let scaled = format!("--force-device-scale-factor={scale}");
+        site.browser =
+            Browser::launch_with(&find_browser().unwrap(), &[&scaled, "--window-size=4000,3000"])
+                .unwrap();
+        let page = long_list(&site, 800_000, 0, false);
+        let seen = page
+            .eval(
+                r#"(async () => {
+  const seen = [];
+  const scroll = async (to) => { list().scrollTop = to; await settled(); };
+  await scroll(4000005);
+  seen.push(shown());
+  await scroll(list().scrollTop + 1000000);
+  seen.push(shown());
+  // To the end of what is held, until that is the list's own.
+  for (let round = 0; round < 40 && !document.getElementById("i0-item-799999"); round++) await scroll(list().scrollHeight);
+  await scroll(list().scrollHeight);
+  seen.push(shown());
+  await scroll(list().scrollTop - 1000);
+  seen.push(shown());
+  for (let round = 0; round < 40 && origin(); round++) await scroll(0);
+  await scroll(0);
+  seen.push(shown());
+  return seen;
+})()"#,
+            )
+            .unwrap();
+        let expected = json!([[200_000, -5], [250_000, -5], [799_990, 0], [799_940, 0], [0, 0]]);
+        assert_eq!(seen, expected, "at a scale of {scale}");
+    }
+}
+
+// Review of U20c: an edge of what is held was read as the list's own, so a
+// scroll before the items came threw the list to its other end.
+#[test]
+fn a_scroll_before_the_items_come_goes_on_from_where_the_list_was() {
+    let Some(site) = Site::start("a_scroll_before_the_items_come_goes_on_from_where_the_list_was")
+    else {
+        return;
+    };
+    let page = long_list(&site, 200_000_000, 500_000, false);
     let seen = page
         .eval(
             r#"(async () => {
-  const { create, patch, visibleRange } = await import("/rn.js");
-  const count = 200000000, step = 2 ** 20;
-  // As `linear` makes a list of rows of 20 pixels realized at `range`.
-  const tree = ({ first, last_exclusive }) => {
-    const origin = Math.max(0, Math.floor(first * 20 / step) - 1) * step;
-    const block = (height, k) => ({ t: "div", k, a: [["style", `flex:none;height:${height}px`]] });
-    const rows = Array.from({ length: last_exclusive - first }, (_, at) => block(20, `row-${first + at}`));
-    const after = Math.min((count - last_exclusive) * 20, 2 ** 23);
-    return { t: "div", a: [["data-vlist", `column ${count} 20 2${origin ? " " + origin : ""}`], ["style", "display:flex;flex-direction:column;overflow:auto;height:200px"]], c: [block(first * 20 - origin, "before"), ...rows, block(after, "after")] };
-  };
-  let old = tree({ first: 0, last_exclusive: 12 });
-  const list = create(old);
-  document.querySelector("main").replaceChildren(list);
-  // Renders what a scroll asks for, and returns it, how far the first item
-  // that shows is from the top, and whether another scroll event would ask
-  // for something else.
-  const scrolled = () => {
-    const range = visibleRange(list), next = tree(range);
-    patch(list, old, next);
-    old = next;
-    const again = visibleRange(list);
-    const top = list.getBoundingClientRect().top;
-    const first = [...list.children].slice(1, -1).findIndex((row) => row.getBoundingClientRect().bottom > top);
-    const row = list.children[first + 1];
-    return [range.first + first, Math.round(row.getBoundingClientRect().top - top), again.first === range.first && again.last_exclusive === range.last_exclusive];
-  };
   const seen = [];
-  list.scrollTop = 4000005;
-  seen.push(scrolled());
-  list.scrollTop += 4000000;
-  seen.push(scrolled());
-  list.scrollTop = list.scrollHeight;
-  seen.push(scrolled());
-  list.scrollTop -= 1000;
-  seen.push(scrolled());
-  list.scrollTop = 0;
-  seen.push(scrolled());
+  // The event of a scroll to `offset` makes the island render once this
+  // script returns; `then` scrolls on before that.
+  const scrolled = async (offset, then) => {
+    list().scrollTop = offset - origin();
+    list().dispatchEvent(new Event("scroll"));
+    const before = origin();
+    then();
+    await Promise.resolve();
+    if (origin() === before) throw new Error("the origin did not move");
+    await settled();
+    seen.push(shown());
+  };
+  const step = 2 ** 20;
+  await scrolled(10 * step + 2000, () => { list().scrollTop += 300; });
+  await scrolled(11 * step + 2000, () => { list().scrollTop = list().scrollHeight; });
+  await scrolled(12 * step - 2000, () => { list().scrollTop -= 300; });
+  await scrolled(11 * step - 2000, () => { list().scrollTop = 0; });
   return seen;
 })()"#,
         )
         .unwrap();
-    assert_eq!(
-        seen,
-        json!([
-            [200_000, -5, true],
-            [400_000, -5, true],
-            [199_999_990, 0, true],
-            [199_999_940, 0, true],
-            [0, 0, true],
-        ])
-    );
+    // With `step` as 2^20: 10 steps + 2300; the end of what was held from 9
+    // steps on, 13 steps - 200; 12 steps - 2300; and the start of what was
+    // held then, 10 steps.
+    assert_eq!(seen, json!([[524_403, 0], [681_564, -8], [629_030, -12], [524_288, 0]]));
+}
+
+// Review of U20c: the browser puts back where the element stood, which
+// counted from an origin the new page does not have.
+#[test]
+fn a_long_list_is_where_it_was_after_a_reload_and_after_going_back() {
+    let Some(site) = Site::start("a_long_list_is_where_it_was_after_a_reload_and_after_going_back")
+    else {
+        return;
+    };
+    let page = long_list(&site, 200_000_000, 0, false);
+    page.eval(
+        r"(async () => {
+  list().scrollTop = 4000005;
+  await settled();
+  list().scrollTop += 8000000 - 4000005 - 1000000;
+  await settled();
+  list().scrollTop = 8000005 - origin();
+  await settled();
+})()",
+    )
+    .unwrap();
+    assert_eq!(page.eval("shown()").unwrap(), json!([400_000, -5]));
+
+    page.eval("globalThis.before = true").unwrap();
+    page.call("Page.reload", json!({})).unwrap();
+    page.wait_until("!globalThis.before", WAIT).unwrap();
+    ready(&page);
+    page.eval("settled()").unwrap();
+    assert_eq!(page.eval("shown()").unwrap(), json!([400_000, -5]), "reloaded");
+
+    page.eval("document.getElementById('go').click()").unwrap();
+    page.wait_until("document.querySelector('h1')?.textContent === 'Q'", WAIT).unwrap();
+    page.eval("history.back()").unwrap();
+    page.wait_until("document.getElementById('i0-list')", WAIT).unwrap();
+    ready(&page);
+    page.eval("settled()").unwrap();
+    assert_eq!(page.eval("shown()").unwrap(), json!([400_000, -5]), "gone back to");
+}
+
+// Review of U20c: a list with no box says it is scrolled to 0.
+#[test]
+fn a_long_list_rendered_while_it_is_not_displayed_is_where_it_was() {
+    let Some(site) = Site::start("a_long_list_rendered_while_it_is_not_displayed_is_where_it_was")
+    else {
+        return;
+    };
+    let page = long_list(&site, 200_000_000, 500_000, false);
+    let seen = page
+        .eval(
+            r#"(async () => {
+  list().scrollTop = 10 * 2 ** 20 + 2000 - origin();
+  list().dispatchEvent(new Event("scroll"));
+  document.body.style.display = "none";
+  await settled();
+  const { first } = (await import("/rn.js")).visibleRange(list());
+  document.body.style.display = "";
+  list().dispatchEvent(new Event("scroll"));
+  await settled();
+  return [first, shown()];
+})()"#,
+        )
+        .unwrap();
+    assert_eq!(seen, json!([524_386, [524_388, 0]]));
+}
+
+// Review of U20c: at 0 the sign of `scrollLeft` does not say which way it
+// runs.
+#[test]
+fn a_right_to_left_list_goes_back_from_the_start_of_what_is_held() {
+    let Some(site) = Site::start("a_right_to_left_list_goes_back_from_the_start_of_what_is_held")
+    else {
+        return;
+    };
+    let page = long_list(&site, 200_000_000, 500_000, true);
+    let seen = page
+        .eval(
+            r"(async () => {
+  list().scrollLeft = -2000;
+  await settled();
+  const before = origin();
+  list().scrollLeft = 0;
+  await settled();
+  return [origin() < before, shown()];
+})()",
+        )
+        .unwrap();
+    // The place it counted from: 7 * 2^20.
+    assert_eq!(seen, json!([true, [367_001, -12]]));
 }
 
 // L7-F27, L7-F16 (a malformed fragment, a page fetched ahead long ago)

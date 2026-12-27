@@ -11,8 +11,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rustnative_core::{
-    Application, ColumnStyle, Component, ComponentContext, Event, ItemExtent, LayoutStyle, Node,
-    NodeId, Size, SizeMode, VirtualListStyle, VirtualRange, Window, WindowId,
+    Application, ColumnStyle, Component, ComponentContext, EdgeInsets, Event, ItemExtent,
+    LayoutStyle, Node, NodeId, Overflow, Size, SizeMode, VirtualListStyle, VirtualRange, Window,
+    WindowId,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, WM_MOUSEWHEEL};
@@ -356,6 +357,110 @@ fn inserting_items_above_the_viewport_leaves_the_visible_rows_stationary() {
     assert_eq!(rect(moved).top, before, "the datum from item {index} must not move on screen");
 }
 
+/// Every realized row is on the screen where a list scrolled to `offset`
+/// shows it.
+fn in_place(harness: &NativeHarness, offset: u64) {
+    let viewport = rect(harness.expect_control(WindowId::PRIMARY, "list"));
+    let dpi = harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.renderer.scale_dpi());
+    let rows = rows(harness);
+    assert!(rows.len() >= 11, "a screenful is realized: {}", rows.len());
+    for (index, hwnd) in rows {
+        let from_top =
+            i64::try_from(index * 20).expect("in range") - i64::try_from(offset).expect("in range");
+        let expected = super::dpi::to_device(i32::try_from(from_top).expect("near"), dpi);
+        let top = rect(hwnd).top - viewport.top;
+        // Two lengths are rounded to device pixels, one after another.
+        assert!((top - expected).abs() <= 1, "row {index} is at {top}, not {expected}");
+    }
+}
+
+/// Windows holds a window's place at 32 767 pixels: every row further down
+/// than that was on one spot, in a list of two thousand.
+#[test]
+fn rows_past_the_reach_of_a_window_are_where_they_are_scrolled_to() {
+    for dpi in [96, 144, 192] {
+        let _scale = super::dpi::force_dpi(dpi);
+        let fixture = Fixture::new();
+        let mut application = fixture.application();
+        // SAFETY: `application` is declared first, so it outlives the harness.
+        let mut harness = unsafe { NativeHarness::attach(&mut application) };
+        let scroll = |harness: &mut NativeHarness, dy: i32| {
+            harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+                runtime.renderer.scroll_container(list(), 0, dy);
+                super::virtual_list::after_render(runtime);
+            });
+        };
+        let mut offset = 0;
+        // Inside a range, over several places the content host begins at,
+        // and one jump; then all the way back.
+        for dy in [4_090, 7, 4_090, 5_003, 8_191, 8_191, 8_191, 600_000, 3] {
+            scroll(&mut harness, dy);
+            offset += u64::from(dy.unsigned_abs());
+            in_place(&harness, offset);
+        }
+        // Ten rows arrive above, and the ones in view stay where they are.
+        harness.click(WindowId::PRIMARY, "insert");
+        offset += 10 * u64::from(ROW);
+        in_place(&harness, offset);
+        for dy in [-3, -4_100, -8_191, -600_000] {
+            scroll(&mut harness, dy);
+            offset -= u64::from(dy.unsigned_abs());
+            in_place(&harness, offset);
+        }
+    }
+}
+
+/// A column of two thousand rows, none of them virtual.
+struct Plain;
+
+impl Component for Plain {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn update(&mut self, _event: Event) {}
+    fn view(&self) -> Node {
+        let size = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(20));
+        let rows = (0..2_000).map(|index| {
+            Node::column_with_layout(format!("row-{index}"), [], size, ColumnStyle::new())
+        });
+        Node::column_with_layout(
+            "list",
+            rows,
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(210)),
+            ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0).overflow(Overflow::Scroll),
+        )
+    }
+}
+
+/// The same of a container that is no virtual list: a scroll that does not
+/// render places its rows again.
+#[test]
+fn rows_of_a_plain_column_past_the_reach_of_a_window_are_where_they_are_scrolled_to() {
+    let mut application = Application::new(Plain, Window::new("rows", Size::new(320, 400)));
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let top = |harness: &NativeHarness, key: &str| {
+        rect(harness.expect_control(WindowId::PRIMARY, key)).top
+    };
+    let viewport = top(&harness, "list");
+    for (offset, dy) in [(38_000, 38_000), (30_000, -8_000), (39_200, 9_200), (0, -39_200)] {
+        harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+            runtime.renderer.scroll_container(list(), 0, dy);
+        });
+        let first = offset / 20;
+        for index in first..first + 10 {
+            let row = top(&harness, &format!("row-{index}"));
+            assert_eq!(row - viewport, index * 20 - offset, "row {index} at {offset}");
+        }
+    }
+}
+
 /// The end of a list longer than 2^31 pixels is reached, and its rows are
 /// where the wheel puts them there (L3-F43: they were all at `i32::MAX`).
 #[test]
@@ -368,10 +473,8 @@ fn rows_past_two_to_the_31_pixels_are_where_they_are_scrolled_to() {
     let mut application = Application::new(component, window);
     // SAFETY: `application` is declared first, so it outlives the harness.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
-    let viewport = rect(harness.expect_control(WindowId::PRIMARY, "list"));
-    let (dpi, height) = harness.with_runtime(WindowId::PRIMARY, |runtime| {
-        let size = runtime.renderer.layout_size(list()).expect("the list is laid out");
-        (runtime.renderer.scale_dpi(), u64::from(size.height))
+    let height = harness.with_runtime(WindowId::PRIMARY, |runtime| {
+        u64::from(runtime.renderer.layout_size(list()).expect("the list is laid out").height)
     });
     let far = |harness: &mut NativeHarness| {
         harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
@@ -379,19 +482,6 @@ fn rows_past_two_to_the_31_pixels_are_where_they_are_scrolled_to() {
             super::virtual_list::after_render(runtime);
         });
     };
-    let in_place = |harness: &NativeHarness, offset: u64| {
-        let rows = rows(harness);
-        assert!(rows.len() >= 11, "a screenful is realized: {}", rows.len());
-        for (index, hwnd) in rows {
-            let from_top = i64::try_from(index * 20).expect("in range")
-                - i64::try_from(offset).expect("in range");
-            let expected = super::dpi::to_device(i32::try_from(from_top).expect("near"), dpi);
-            let top = rect(hwnd).top - viewport.top;
-            // Two lengths are rounded to device pixels, one after another.
-            assert!((top - expected).abs() <= 1, "row {index} is at {top}, not {expected}");
-        }
-    };
-
     far(&mut harness);
     wheel(&mut harness, 1);
     in_place(&harness, 2_147_483_647 + 40);

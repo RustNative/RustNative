@@ -53,8 +53,9 @@
     reason = "sums are kept in a wider type and each cast back is range-checked or clamped first (`saturate`), as said above"
 )]
 
-use super::ItemExtent;
+use super::{ItemExtent, ScrollAnchor};
 use crate::geometry::MAX_LENGTH;
+use crate::identity::NodeId;
 
 /// Where every item in one virtual list starts.
 ///
@@ -78,6 +79,13 @@ use crate::geometry::MAX_LENGTH;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtentCache {
     kind: Kind,
+    /// Where the list was last known to be scrolled, along its axis.
+    offset: u64,
+    /// The item to hold still across the render in flight, if one was
+    /// captured (see [`VirtualLists::capture_anchors`]).
+    ///
+    /// [`VirtualLists::capture_anchors`]: crate::VirtualLists::capture_anchors
+    anchor: Option<ScrollAnchor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,7 +291,27 @@ impl ExtentCache {
                 Kind::Measured { estimate, count, tree: Sparse::new(count) }
             }
         };
-        Self { kind }
+        Self { kind, offset: 0, anchor: None }
+    }
+
+    /// Records that the list is scrolled to `offset`, and which item is to
+    /// stay where it is on the screen across the next layout.
+    pub(crate) fn scrolled_to(&mut self, offset: u64, anchor: Option<ScrollAnchor>) {
+        self.offset = offset;
+        self.anchor = anchor;
+    }
+
+    /// Gives up the anchor, if one is held.
+    pub(crate) fn take_anchor(&mut self) -> Option<ScrollAnchor> {
+        self.anchor.take()
+    }
+
+    /// Where the list will be scrolled once it is laid out: at its anchored
+    /// item, wherever `index_of` says that is now, or where it was. Never
+    /// past the end of the items.
+    pub(crate) fn scrolled(&self, index_of: impl Fn(NodeId) -> Option<usize>) -> u64 {
+        let anchored = self.anchor.and_then(|anchor| anchor.resolve(self, index_of));
+        anchored.unwrap_or(self.offset).min(self.total())
     }
 
     /// How many items this cache covers.

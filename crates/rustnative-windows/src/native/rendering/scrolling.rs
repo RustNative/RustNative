@@ -7,6 +7,12 @@
 //! transform: no component rerender, no reconciliation, no layout pass, no
 //! matter how far or how fast the person scrolls.
 //!
+//! Win32 keeps a child window's place in 16 bits: `SetWindowPos` holds a
+//! coordinate at 32 767 device pixels without saying so. The content host
+//! therefore begins at a *base* near where the container is scrolled, and
+//! not at the start of its content ([`ScrollState::base`]): its children are
+//! placed from there, and placed again on the rare scroll that moves it.
+//!
 //! This module owns the state that makes that work (where each container is
 //! scrolled to, and how far it *can* scroll) and nothing else. It knows
 //! about `HWND`s and `NodeId`s but not about controls, styles, or the
@@ -15,9 +21,10 @@
 
 use std::collections::HashMap;
 
-use rustnative_core::{ContentSize, NodeId, Rect, ScrollOffset, Size};
+use rustnative_core::{ContentSize, NodeId, Point, Rect, ScrollOffset, Size};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
 
+use super::super::dpi::BASELINE_DPI;
 use super::super::registry::{NativeObject, NativeObjectRegistry};
 use super::super::win32::best_effort;
 
@@ -41,6 +48,27 @@ pub(crate) fn dimension_to_i32(value: u32) -> i32 {
     value.min(i32::MAX as u32) as i32
 }
 
+/// How finely a content host's base moves, in logical pixels: at most 8192
+/// device pixels, so that what is in view is less than two of these from it
+/// and 16 bits reach as far again past that. A multiple of 96, which is a
+/// whole number of device pixels at every DPI: moving the base moves nothing
+/// on the screen.
+fn base_step(dpi: u32) -> i32 {
+    let dpi = if dpi == 0 { BASELINE_DPI } else { dpi };
+    dimension_to_i32((8192 / dpi).max(1) * BASELINE_DPI)
+}
+
+/// Where a content host begins that is scrolled `from` pixels past its
+/// container's origin and began at `base`: where it was, unless that is now
+/// too far from `from` or less than half a step before it.
+fn base_near(base: i32, from: i32, step: i32) -> i32 {
+    let lead = if base == 0 { 0 } else { step / 2 };
+    if (lead..2 * step).contains(&from.saturating_sub(base)) {
+        return base;
+    }
+    (from / step * step).saturating_sub(step).max(0)
+}
+
 /// Per-container scroll state: how far each scrollable container is
 /// scrolled, how far it may scroll, and how large its content is.
 #[derive(Debug, Default)]
@@ -53,6 +81,8 @@ pub(crate) struct ScrollState {
     origins: HashMap<NodeId, ScrollOffset>,
     /// How large each content host is (`LayoutResult::host_size`).
     host_sizes: HashMap<NodeId, Size>,
+    /// How far past its origin each content host begins, unless it is there.
+    bases: HashMap<NodeId, Point>,
     /// The window's DPI: offsets and extents are logical, and are converted
     /// to device pixels where the content host is moved (`native::dpi`).
     dpi: u32,
@@ -115,6 +145,7 @@ impl ScrollState {
             }
             if !still_present(*id) {
                 self.offsets.remove(id);
+                self.bases.remove(id);
                 continue;
             }
             let range = self.ranges.get(id).copied().unwrap_or_default();
@@ -132,6 +163,12 @@ impl ScrollState {
     /// The place in this container's content its children count from.
     pub(crate) fn origin(&self, id: NodeId) -> ScrollOffset {
         self.origins.get(&id).copied().unwrap_or_default()
+    }
+
+    /// How far past [`Self::origin`] this container's content host begins:
+    /// what its children's rectangles are placed less.
+    pub(crate) fn base(&self, id: NodeId) -> Point {
+        self.bases.get(&id).copied().unwrap_or_default()
     }
 
     /// Puts `id` at `offset`, clamped to its scroll range, and reports
@@ -156,7 +193,8 @@ impl ScrollState {
     }
 
     /// The size the content host should be given for `id`: that of what it
-    /// holds, never smaller than the viewport it sits in.
+    /// holds from its base on, as far as a window reaches, never smaller than
+    /// the viewport it sits in.
     ///
     /// Falling back to the viewport rectangle when no content size was
     /// recorded keeps a container that has not been measured yet from
@@ -164,9 +202,14 @@ impl ScrollState {
     fn content_extent(&self, id: NodeId, viewport: Rect) -> (i32, i32) {
         let viewport_size = viewport.size();
         let content = self.host_sizes.get(&id).copied().unwrap_or(viewport_size);
+        let (base, reach) = (self.base(id), 4 * base_step(self.dpi));
+        let extent = |content, base, viewport| {
+            let left = dimension_to_i32(content).saturating_sub(base).min(reach);
+            left.max(dimension_to_i32(viewport))
+        };
         (
-            dimension_to_i32(content.width.max(viewport_size.width)),
-            dimension_to_i32(content.height.max(viewport_size.height)),
+            extent(content.width, base.x, viewport_size.width),
+            extent(content.height, base.y, viewport_size.height),
         )
     }
 
@@ -175,11 +218,31 @@ impl ScrollState {
     /// Only the content host moves; the viewport stays exactly where layout
     /// put it. That is what makes a scroll invisible to the rest of the
     /// framework.
-    pub(crate) fn apply(&self, id: NodeId, registry: &NativeObjectRegistry, viewport: Rect) {
+    ///
+    /// Reports whether the host now begins elsewhere, in which case the
+    /// caller places the container's children again.
+    #[must_use]
+    pub(crate) fn apply(
+        &mut self,
+        id: NodeId,
+        registry: &NativeObjectRegistry,
+        viewport: Rect,
+    ) -> bool {
         let Some(NativeObject::Container { content, .. }) = registry.get(id) else {
-            return;
+            return false;
         };
         let shift = self.offset(id).shift(self.origin(id));
+        let (before, step) = (self.base(id), base_step(self.dpi));
+        let base = Point::new(
+            base_near(before.x, shift.x.saturating_neg(), step),
+            base_near(before.y, shift.y.saturating_neg(), step),
+        );
+        if base == Point::default() {
+            self.bases.remove(&id);
+        } else {
+            self.bases.insert(id, base);
+        }
+        let shift = Point::new(shift.x.saturating_add(base.x), shift.y.saturating_add(base.y));
         let (width, height) = self.content_extent(id, viewport);
         let to_device = |value: i32| super::super::dpi::to_device(value, self.dpi);
         let (x, y, width, height) =
@@ -206,6 +269,7 @@ impl ScrollState {
         // scroll or relayout — degraded, but not incorrect, and there is no
         // caller that could act on the failure.
         best_effort(moved, "SetWindowPos(scroll content)", "the viewport shows a stale offset");
+        base != before
     }
 }
 
@@ -217,6 +281,29 @@ mod tests {
         let mut state = ScrollState::default();
         state.adopt_layout(HashMap::from([(id, range)]), |_| true);
         state
+    }
+
+    /// Whatever is in view is placed where 16 bits reach, at every scale,
+    /// and a person who scrolls to and fro does not move the base each time.
+    #[test]
+    fn a_content_host_begins_near_where_it_is_scrolled() {
+        for dpi in [0, 96, 120, 144, 168, 192, 288, 384, 480] {
+            let step = base_step(dpi);
+            let device = |value| super::super::super::dpi::to_device(value, dpi);
+            assert_eq!(step % 96, 0, "a whole number of device pixels at {dpi}");
+            let mut base = 0;
+            for from in (0..20 * step).chain((0..20 * step).rev()).step_by(100) {
+                base = base_near(base, from, step);
+                assert!((0..=from).contains(&base), "{from} at {dpi}");
+                assert!(device(from - base) <= 16_384, "{from} at {dpi} is out of reach");
+                assert!(base == 0 || from - base >= step / 2, "{from} at {dpi}: no room above");
+            }
+            assert_eq!(base, 0, "back at the start");
+            let moved = base_near(0, 2 * step, step);
+            assert_eq!(moved, step);
+            assert_eq!(base_near(moved, 2 * step - 1, step), moved, "it stays on the way back");
+            assert_eq!(base_near(1 << 20, 5, step), 0, "a jump to the start");
+        }
     }
 
     // L3-F43: an offset stopped at 2^31 pixels.

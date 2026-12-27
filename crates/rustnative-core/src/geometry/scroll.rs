@@ -4,7 +4,7 @@
 //! objects by, and about 89 million rows of 24 pixels are longer than that.
 //! So a position in a container's *content* is another type than a position
 //! among its *children*: [`ScrollOffset`] and [`ContentSize`] are wide, a
-//! virtual list's children are placed from an origin near the ones realized
+//! virtual list's children are placed from an origin near where it is scrolled
 //! ([`LayoutResult::origin`](crate::LayoutResult::origin)), and the only way
 //! from an offset to a coordinate is [`ScrollOffset::shift`], which asks for
 //! that origin. An offset subtracted from a rectangle does not compile.
@@ -18,24 +18,24 @@ use super::{LayoutDirection, Point, Size};
 
 /// How finely a virtual list's origin moves, in logical pixels.
 ///
-/// Children sit less than two of these from their origin, give or take the
-/// realized window, so a coordinate stays a whole number of device pixels in
-/// the `f32` that GTK and Android draw with (exact to 2^24) on a display of
-/// up to four device pixels to a logical one.
+/// The items in view sit less than two of these from their origin, give or
+/// take the realized window, so a coordinate stays a whole number of device
+/// pixels in the `f32` that GTK and Android draw with (exact to 2^24) on a
+/// display of up to four device pixels to a logical one.
 const ORIGIN_STEP: u64 = 1 << 20;
 
 /// How much of a virtual list's content a host's own scrolling view is given
 /// at a time ([`LayoutResult::host_size`](crate::LayoutResult::host_size)):
-/// at least one step past the realized items each way.
+/// at least one step past where the list is scrolled each way.
 pub(crate) const HOST_LENGTH: u64 = 4 * ORIGIN_STEP;
 
 /// The length past which offsets stop growing: the integers up to it are
 /// exact in the `f64` of a JavaScript number and of a GTK adjustment.
 pub(crate) const MAX_LENGTH: u64 = 1 << 53;
 
-/// Where children around `offset` are placed from: a whole number of steps,
-/// at least one step before them, and zero in the first two steps, where
-/// nothing has to move.
+/// Where a list scrolled to `offset` places its children from: a whole number
+/// of steps, at least one step before it, and zero in the first two steps,
+/// where nothing has to move.
 pub(crate) const fn origin_near(offset: u64) -> u64 {
     (offset / ORIGIN_STEP * ORIGIN_STEP).saturating_sub(ORIGIN_STEP)
 }
@@ -49,6 +49,13 @@ const FAR: i32 = 1 << 29;
 /// at `offset`.
 pub(crate) fn place_from(origin: u64, offset: u64) -> i32 {
     difference(origin, offset, -FAR)
+}
+
+/// How much further from `origin` the item at `offset` lies than where
+/// [`place_from`] places it: nothing, unless it is held at [`FAR`].
+pub(crate) fn beyond_place(origin: u64, offset: u64) -> i64 {
+    let exact = i128::from(offset) - i128::from(origin) - i128::from(place_from(origin, offset));
+    i64::try_from(exact).unwrap_or_default()
 }
 
 /// `to - from`, held at `least` and at [`FAR`].
@@ -90,11 +97,8 @@ impl ScrollOffset {
     /// This offset moved `dx` and `dy` further into the content, never past
     /// the start.
     #[must_use]
-    pub fn scrolled_by(self, dx: i32, dy: i32) -> Self {
-        Self::new(
-            self.x.saturating_add_signed(i64::from(dx)),
-            self.y.saturating_add_signed(i64::from(dy)),
-        )
+    pub fn scrolled_by(self, dx: impl Into<i64>, dy: impl Into<i64>) -> Self {
+        Self::new(self.x.saturating_add_signed(dx.into()), self.y.saturating_add_signed(dy.into()))
     }
 
     /// This offset, no further than a container's
@@ -188,6 +192,11 @@ mod tests {
         assert_eq!(far.shift(ScrollOffset::default()), Point::new(-i32::MAX, 0));
         assert_eq!(ScrollOffset::default().shift(far), Point::new(FAR, 0));
         assert_eq!((place_from(0, MAX_LENGTH), place_from(MAX_LENGTH, 0)), (FAR, -FAR));
+        assert_eq!(beyond_place(7, 7 + (1 << 29)), 0, "said by its place");
+        for (origin, offset) in [(0, MAX_LENGTH), (MAX_LENGTH, 0), (5, 9)] {
+            let place = i64::from(place_from(origin, offset)) + beyond_place(origin, offset);
+            assert_eq!(origin.checked_add_signed(place), Some(offset));
+        }
     }
 
     #[test]

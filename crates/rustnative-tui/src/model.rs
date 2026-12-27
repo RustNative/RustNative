@@ -1050,9 +1050,15 @@ impl TuiModel {
         let Some(mut target) = self.nodes.get(&id).map(|node| node.window_rect) else {
             return false;
         };
-        for ancestor in self.ancestry(id).into_iter().skip(1) {
+        let path = self.ancestry(id);
+        for (&within, &ancestor) in path.iter().zip(path.iter().skip(1)) {
             let Some(node) = self.nodes.get(&ancestor) else { continue };
-            let (viewport, before, direction) = (node.viewport, node.scroll, node.direction);
+            let (viewport, direction) = (node.viewport, node.direction);
+            // From where an item kept realized far off is as far as its
+            // rectangle says.
+            let (dx, dy) = index_of(&self.snapshot, within)
+                .map_or((0, 0), |index| self.lists.beyond(ancestor, index, node.origin));
+            let before = node.scroll.scrolled_by(dx, dy);
             let visible = node.overflow == Some(Overflow::Visible);
             if node.scroll_range != ContentSize::default() {
                 let by = Point::new(
@@ -1212,9 +1218,71 @@ mod tests {
         // A notch further up moves them by a notch, across the origin too.
         let before = model.get(list).expect("the list").scroll;
         assert!(model.scroll_to(list, before.scrolled_by(0, -48)));
-        let last = model.get(NodeId::from_key("row-499999992")).expect("still realized");
-        assert_eq!(last.cells.y, 3);
+        let bottom = model.get(NodeId::from_key("row-499999992")).expect("still realized");
+        assert_eq!(bottom.cells.y, 3);
         assert_eq!(model.scroller(list, true, 1), Some(list), "it can go back down");
+    }
+
+    // Review of U20c: a row kept realized further off than a coordinate says
+    // is placed at the edge of what is, and was scrolled to there.
+    #[test]
+    fn a_row_kept_realized_far_away_is_scrolled_to_where_it_is() {
+        use rustnative_core::Axis;
+        let mapping = GridMapping::new(8, 16);
+        for (axis, direction) in [
+            (Axis::Vertical, LayoutDirection::Ltr),
+            (Axis::Horizontal, LayoutDirection::Ltr),
+            (Axis::Horizontal, LayoutDirection::Rtl),
+        ] {
+            let along = |offset: u64| match axis {
+                Axis::Vertical => ScrollOffset::new(0, offset),
+                Axis::Horizontal => ScrollOffset::new(offset, 0),
+            };
+            for (offset, kept, reached) in [
+                (300_000_000 * 16, 0, 0),
+                (0, 400_000_000, 400_000_001 * 16 - 128),
+                (450_000_000 * 16, 200_000_000, 200_000_000 * 16),
+            ] {
+                let mut model = TuiModel::default();
+                let list = NodeId::from_key("list");
+                let mut range = VirtualRange { first: 0, last_exclusive: 8 };
+                let show = |model: &mut TuiModel, range: VirtualRange| {
+                    let others = range.indices().filter(|index| *index != kept);
+                    let rows = others.chain([kept]).map(|index| {
+                        let side = rustnative_core::LayoutStyle::new()
+                            .width(rustnative_core::SizeMode::Fixed(16))
+                            .height(rustnative_core::SizeMode::Fixed(16));
+                        Node::label_with_layout(format!("row-{index}"), "it", side)
+                            .with_item_index(index)
+                    });
+                    let extent = rustnative_core::ItemExtent::Fixed(16);
+                    let style = VirtualListStyle::new(500_000_000, extent).axis(axis);
+                    let (theme, size) = (Theme::default(), Size::new(128, 128));
+                    let measurer = TuiMeasurer::new(mapping, Width::default());
+                    let none = EdgeInsets::default();
+                    let view = Node::virtual_list("list", style, rows);
+                    model
+                        .realize(&view, &theme, size, &measurer, mapping, direction, none)
+                        .expect("realized");
+                    model.range_changes()
+                };
+                show(&mut model, range);
+                if offset > 0 {
+                    assert!(model.scroll_to(list, along(offset)));
+                    range = model.range_changes()[0].1;
+                    show(&mut model, range);
+                }
+                let kept = NodeId::from_key(&format!("row-{kept}"));
+                assert!(model.get(kept).expect("kept").visible_cells.is_empty());
+                assert!(model.reveal(kept));
+                let what = format!("{axis:?} {direction:?} from {offset}");
+                assert_eq!(model.get(list).expect("the list").scroll, along(reached), "{what}");
+                range = model.range_changes()[0].1;
+                show(&mut model, range);
+                assert!(!model.get(kept).expect("kept").visible_cells.is_empty(), "{what}");
+                assert!(!model.reveal(kept), "it is seen: {what}");
+            }
+        }
     }
 
     // A mirrored list showed the far end of itself at offset zero, with
@@ -1224,9 +1292,10 @@ mod tests {
         use rustnative_core::{LayoutStyle, SizeMode};
         let mapping = GridMapping::new(8, 16);
         let show = |model: &mut TuiModel, range: VirtualRange| {
-            let side = LayoutStyle::new().width(SizeMode::Fixed(16)).height(SizeMode::Fixed(16));
+            let square = LayoutStyle::new().width(SizeMode::Fixed(16)).height(SizeMode::Fixed(16));
             let items = range.indices().map(|index| {
-                Node::label_with_layout(format!("item-{index}"), "it", side).with_item_index(index)
+                Node::label_with_layout(format!("item-{index}"), "it", square)
+                    .with_item_index(index)
             });
             let style = VirtualListStyle::new(500_000_000, rustnative_core::ItemExtent::Fixed(16))
                 .axis(rustnative_core::Axis::Horizontal);

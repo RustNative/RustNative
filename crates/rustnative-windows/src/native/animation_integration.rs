@@ -14,8 +14,9 @@ use std::time::Duration;
 
 use rustnative_core::{
     AnimatedProperty, AnimatedValue, Animation, AnimationRequests, ColumnStyle, Component,
-    ComponentContext, Easing, Event, LayoutStyle, ManualFrameClock, MotionPreference, Node, NodeId,
-    Point, Size, SizeMode, Transition, Window, WindowId,
+    ComponentContext, Easing, Event, ItemExtent, LayoutStyle, ManualFrameClock, MotionPreference,
+    Node, NodeId, Point, Size, SizeMode, Transition, VirtualListStyle, VirtualRange, Window,
+    WindowId,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -274,6 +275,87 @@ fn native_matched_geometry_grows_the_arriving_node_from_the_leaving_one() {
     assert!(40 < midway && midway < 200, "halfway, it is between the two: {midway}");
     fixture.frame(&mut harness, Duration::from_millis(50));
     assert_eq!(width(&harness, "hero"), 200, "and lands at its own size");
+}
+
+/// A list of rows 40 high. A click makes rows 52433 and 52435 change places,
+/// and row 52434 is another node with the same shared identity once the list
+/// is scrolled past 2^21, which is where its rows count from elsewhere.
+struct Stepped {
+    range: VirtualRange,
+    swapped: bool,
+}
+
+impl Component for Stepped {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { range: VirtualRange::EMPTY, swapped: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let rows = self.range.indices().map(|index| {
+            let size = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(40));
+            let row = |key: String| {
+                Node::column_with_layout(key, [], size, ColumnStyle::new())
+                    .with_item_index(index)
+                    .with_transition(AnimatedProperty::Position, linear())
+            };
+            match index {
+                52_434 if self.range.first < 52_428 => row("early".into()).with_shared_id("badge"),
+                52_434 => row("late".into()).with_shared_id("badge"),
+                52_433 | 52_435 if self.swapped => row(format!("row-{}", 2 * 52_434 - index)),
+                _ => row(format!("row-{index}")),
+            }
+        });
+        let list = Node::virtual_list_with_layout(
+            "list",
+            VirtualListStyle::new(1_000_000, ItemExtent::Fixed(40)).overscan(1),
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(400)),
+            rows,
+        );
+        Node::column("root", [Node::button("swap", "Swap"), list])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::VisibleRangeChanged { range, .. } => self.range = range,
+            Event::Click { .. } => self.swapped = true,
+            _ => {}
+        }
+    }
+}
+
+/// A row halfway through a transition goes on from where it is when its
+/// list's origin moves, and a row that takes another's place does not fly
+/// in from where that one was in the old numbers.
+#[test]
+fn native_rows_move_on_from_where_they_are_when_their_list_counts_from_elsewhere() {
+    let fixture = Fixture::new();
+    let window = Window::new("stepped", Size::new(360, 500));
+    let mut application = rustnative_core::Application::new(Stepped::new(()), window);
+    let mut harness = fixture.attach(&mut application);
+    let scroll = |harness: &mut NativeHarness, dy: i32| {
+        harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+            runtime.renderer.scroll_container(NodeId::from_key("list"), 0, dy);
+            super::virtual_list::after_render(runtime);
+        });
+    };
+    scroll(&mut harness, (1 << 21) - 100);
+    let (start, badge) = (top_of(&harness, "row-52433"), top_of(&harness, "early"));
+    harness.click(WindowId::PRIMARY, "swap");
+    fixture.frame(&mut harness, Duration::from_millis(50));
+    assert_eq!(top_of(&harness, "row-52433"), start + 40, "halfway to two rows down");
+
+    scroll(&mut harness, 200);
+    assert_eq!(top_of(&harness, "row-52433"), start + 40 - 200);
+    assert_eq!(top_of(&harness, "late"), badge - 200, "from where the one it replaces was");
+    fixture.frame(&mut harness, Duration::from_millis(25));
+    assert_eq!(top_of(&harness, "row-52433"), start + 60 - 200);
+    assert_eq!(top_of(&harness, "late"), badge - 200);
+    fixture.frame(&mut harness, Duration::from_millis(25));
+    assert_eq!(top_of(&harness, "row-52433"), start + 80 - 200);
 }
 
 /// When nothing is animating, no frames are requested; the driver's thread

@@ -163,10 +163,13 @@ impl Renderer {
         for matched in std::mem::take(&mut self.matched) {
             let Some(new) = next.get(&matched.node).copied() else { continue };
             let from = matched.from;
+            // In the numbers of the list it left.
+            let moved = matched.parent.and_then(|list| rebased.get(&list)).copied();
+            let moved = moved.unwrap_or_default();
             geometry.push(TransitionRequest {
                 node: matched.node,
                 property: AnimatedProperty::Position,
-                from: AnimatedValue::Offset(Point::new(from.x, from.y)),
+                from: AnimatedValue::Offset(Point::new(from.x, from.y).moved_by(moved)),
                 to: AnimatedValue::Offset(Point::new(new.x, new.y)),
                 transition: matched.transition,
             });

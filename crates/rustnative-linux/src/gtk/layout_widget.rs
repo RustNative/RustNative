@@ -370,6 +370,9 @@ mod list_imp {
         pub(super) extent: Cell<ContentSize>,
         /// Where in the content the children's rectangles count from.
         pub(super) origin: Cell<ScrollOffset>,
+        /// The children further off than their rectangle says
+        /// ([`rustnative_core::VirtualLists::beyond`]), and by how much.
+        pub(super) beyond: RefCell<Vec<(glib::WeakRef<gtk::Widget>, (i64, i64))>>,
         /// `hscroll-policy` and `vscroll-policy`: kept for whoever asks. The
         /// list asks for no space, so they decide nothing.
         policies: Cell<[Option<gtk::ScrollablePolicy>; 2]>,
@@ -428,14 +431,42 @@ mod list_imp {
             let list = self.obj();
             let focus = list.root().and_then(|root| RootExt::focus(&root));
             let Some(focus) = focus.filter(|focus| focus.is_ancestor(&*list)) else { return };
-            let Some(bounds) = focus.compute_bounds(&*list) else { return };
-            for (slot, start, length) in [
-                (&self.horizontal, bounds.x(), bounds.width()),
-                (&self.vertical, bounds.y(), bounds.height()),
+            let layout: &super::RnLayout = list.upcast_ref();
+            let child = std::iter::successors(Some(focus.clone()), gtk::Widget::parent)
+                .take_while(|widget| widget != layout.upcast_ref::<gtk::Widget>())
+                .last();
+            let Some(child) = child else { return };
+            let Some(rect) = layout.imp().placements.borrow().get(&child).copied() else { return };
+            // Its place in the content is told by what laid it out, not by
+            // its bounds in the list: those are of the last allocation, and
+            // of an `f32`, which is 64 pixels coarse far off.
+            let (Some(whole), Some(part)) =
+                (child.compute_bounds(&child), focus.compute_bounds(&child))
+            else {
+                return;
+            };
+            let (x, y) = (part.x() - whole.x(), part.y() - whole.y());
+            let (dx, dy) = self
+                .beyond
+                .borrow()
+                .iter()
+                .find(|(held, _)| held.upgrade().as_ref() == Some(&child))
+                .map_or((0, 0), |(_, by)| *by);
+            let origin = self.origin.get().scrolled_by(dx, dy);
+            let mirrored = super::from_right(&*list);
+            for (slot, offset, from_end, start, length) in [
+                (
+                    &self.horizontal,
+                    origin.x,
+                    mirrored,
+                    f64::from(rect.x) + f64::from(x),
+                    part.width(),
+                ),
+                (&self.vertical, origin.y, false, f64::from(rect.y) + f64::from(y), part.height()),
             ] {
                 let adjustment = slot.borrow().as_ref().map(|(adjustment, _)| adjustment.clone());
                 if let Some(adjustment) = adjustment {
-                    let start = adjustment.value() + f64::from(start);
+                    let start = super::value_at(&adjustment, offset, from_end) + start;
                     adjustment.clamp_page(start, start + f64::from(length));
                 }
             }
@@ -641,6 +672,12 @@ impl RnList {
         list
     }
 
+    /// Which children lie further off than their rectangles say, and by how
+    /// much: for a focus that moves to one.
+    pub(crate) fn set_beyond(&self, held: Vec<(gtk::glib::WeakRef<gtk::Widget>, (i64, i64))>) {
+        self.imp().beyond.replace(held);
+    }
+
     /// Scrolls over `extent`, its children's rectangles counting from
     /// `origin` in it.
     pub(crate) fn set_extent(&self, extent: ContentSize, origin: ScrollOffset) {
@@ -697,12 +734,16 @@ pub(crate) fn offset_of(adjustment: &gtk::Adjustment, from_end: bool) -> u64 {
     offset.round().max(0.0) as u64
 }
 
-/// Scrolls `adjustment` to `offset` from the start of what it scrolls: the
-/// other way round from [`offset_of`].
-pub(crate) fn scroll_to(adjustment: &gtk::Adjustment, offset: u64, from_end: bool) {
+/// The value of `adjustment` at `offset` from the start of what it scrolls:
+/// the other way round from [`offset_of`].
+fn value_at(adjustment: &gtk::Adjustment, offset: u64, from_end: bool) -> f64 {
     let offset = pixels(offset);
-    let end = adjustment.upper() - adjustment.page_size();
-    adjustment.set_value(if from_end { end - offset } else { offset });
+    if from_end { adjustment.upper() - adjustment.page_size() - offset } else { offset }
+}
+
+/// Scrolls `adjustment` to `offset` from the start of what it scrolls.
+pub(crate) fn scroll_to(adjustment: &gtk::Adjustment, offset: u64, from_end: bool) {
+    adjustment.set_value(value_at(adjustment, offset, from_end));
 }
 
 /// A container that is itself a custom control to assistive technology: it

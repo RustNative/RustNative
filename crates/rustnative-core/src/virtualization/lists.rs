@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use super::{Axis, ExtentCache, ScrollAnchor, VirtualListStyle, VirtualRange};
+use crate::geometry::beyond_place;
 use crate::identity::NodeId;
 use crate::layout::{MeasuredItem, Rect, ScrollOffset};
 use crate::reconcile::TreeSnapshot;
@@ -21,15 +22,13 @@ struct ListMeta {
     style: VirtualListStyle,
     /// The range last reported to the component.
     range: VirtualRange,
-    /// The item to hold still across the render in flight, if one was
-    /// captured (see [`VirtualLists::capture_anchors`]).
-    anchor: Option<ScrollAnchor>,
 }
 
 /// Every virtual list in one window.
 #[derive(Debug, Clone, Default)]
 pub struct VirtualLists {
-    /// Each list's extent cache, in the shape the layout engine takes.
+    /// Each list's extent cache, in the shape the layout engine takes, with
+    /// where the list is scrolled: what its items are placed near.
     extents: HashMap<NodeId, ExtentCache>,
     meta: HashMap<NodeId, ListMeta>,
     /// Ranges that changed and have not yet been reported to a component.
@@ -104,8 +103,13 @@ impl VirtualLists {
                 }
             }
             _ => {
-                self.extents.insert(id, style.extents());
-                self.meta.insert(id, ListMeta { style, range: VirtualRange::EMPTY, anchor: None });
+                let mut extents = style.extents();
+                // Measured anew, and still scrolled where it was.
+                if let Some(old) = self.extents.get_mut(&id) {
+                    extents.scrolled_to(old.scrolled(|_| None), old.take_anchor());
+                }
+                self.extents.insert(id, extents);
+                self.meta.insert(id, ListMeta { style, range: VirtualRange::EMPTY });
             }
         }
     }
@@ -139,10 +143,12 @@ impl VirtualLists {
             let Some(viewport) = viewport_of(*id) else {
                 continue;
             };
-            let Some(extents) = self.extents.get(id) else {
+            let Some(extents) = self.extents.get_mut(id) else {
                 continue;
             };
             let offset = along(meta.style.axis, offset_of(*id));
+            let anchor = extents.take_anchor();
+            extents.scrolled_to(offset, anchor);
             let length = match meta.style.axis {
                 Axis::Vertical => viewport.size().height,
                 Axis::Horizontal => viewport.size().width,
@@ -181,7 +187,8 @@ impl VirtualLists {
     }
 
     /// Remembers, for each list, which item is at the top of its viewport,
-    /// so a render that inserts or removes items above it can put it back.
+    /// so a render that inserts or removes items above it can put it back,
+    /// and lays the list out around where it will be.
     ///
     /// `item_at` finds the node realizing one item of one list.
     pub fn capture_anchors(
@@ -189,20 +196,43 @@ impl VirtualLists {
         offset_of: impl Fn(NodeId) -> ScrollOffset,
         item_at: impl Fn(NodeId, usize) -> Option<NodeId>,
     ) {
-        for (id, meta) in &mut self.meta {
-            let Some(extents) = self.extents.get(id) else {
+        for (id, meta) in &self.meta {
+            let Some(extents) = self.extents.get_mut(id) else {
                 continue;
             };
             let offset = along(meta.style.axis, offset_of(*id));
-            meta.anchor = ScrollAnchor::capture(offset, extents, |index| item_at(*id, index));
+            let anchor = ScrollAnchor::capture(offset, extents, |index| item_at(*id, index));
+            extents.scrolled_to(offset, anchor);
+        }
+    }
+
+    /// How much further into `list`'s content its item `index` lies than its
+    /// rectangle, which counts from `origin`, says: across and down.
+    ///
+    /// Nothing for any item near where the list is scrolled. One kept
+    /// realized too far off for a coordinate (it has the focus, say) is held
+    /// at the edge of what is placed, so a host that scrolls to an item by
+    /// its rectangle counts from
+    /// [`offset.scrolled_by`](ScrollOffset::scrolled_by) this much, and not
+    /// from the list's offset itself.
+    #[must_use]
+    pub fn beyond(&self, list: NodeId, index: usize, origin: ScrollOffset) -> (i64, i64) {
+        let Some((extents, meta)) = self.extents.get(&list).zip(self.meta.get(&list)) else {
+            return (0, 0);
+        };
+        let axis = meta.style.axis;
+        let beyond = beyond_place(along(axis, origin), extents.offset_of(index));
+        match axis {
+            Axis::Vertical => (0, beyond),
+            Axis::Horizontal => (beyond, 0),
         }
     }
 
     /// Drops every captured anchor, for a render that turned out to move
     /// nothing (so there is nothing to put back).
     pub fn forget_anchors(&mut self) {
-        for meta in self.meta.values_mut() {
-            meta.anchor = None;
+        for extents in self.extents.values_mut() {
+            extents.take_anchor();
         }
     }
 
@@ -215,16 +245,17 @@ impl VirtualLists {
         index_of: impl Fn(NodeId) -> Option<usize>,
     ) -> Vec<(NodeId, ScrollOffset)> {
         let mut offsets = Vec::new();
-        for (id, meta) in &mut self.meta {
-            let Some(anchor) = meta.anchor.take() else {
+        for (id, meta) in &self.meta {
+            let Some(extents) = self.extents.get_mut(id) else {
                 continue;
             };
-            let Some(extents) = self.extents.get(id) else {
+            let Some(anchor) = extents.take_anchor() else {
                 continue;
             };
             let Some(offset) = anchor.resolve(extents, &index_of) else {
                 continue;
             };
+            extents.scrolled_to(offset, None);
             offsets.push((
                 *id,
                 match meta.style.axis {
@@ -329,6 +360,60 @@ mod tests {
         lists.capture_anchors(|_| offset, |_, _| Some(NodeId::from_key("row")));
         let resolved = lists.resolve_anchors(|_| Some(600_000_010));
         assert_eq!(resolved, vec![(id(), ScrollOffset::new(0, 600_000_010 * 20 + 7))]);
+    }
+
+    // Rows realized far below where the list was are laid out around where
+    // it will be, by the layout that comes before it is scrolled there.
+    #[test]
+    fn a_layout_is_around_where_its_anchor_will_be() {
+        let rows = |before: usize| {
+            let row = |index: usize| {
+                Node::label(format!("row-{index}"), "row").with_item_index(before + index)
+            };
+            let style = VirtualListStyle::new(before + 1_000, ItemExtent::Fixed(40));
+            Node::virtual_list("list", style, (500..510).map(row))
+        };
+        let mut lists = VirtualLists::default();
+        let first = TreeSnapshot::from_node(&rows(0)).expect("a valid tree");
+        lists.sync(&first);
+        lists.capture_anchors(
+            |_| ScrollOffset::new(0, 502 * 40 + 7),
+            |list, index| item_at(&first, list, index),
+        );
+        let next = TreeSnapshot::from_node(&rows(90_000_000)).expect("a valid tree");
+        lists.sync(&next);
+        let laid_out = crate::layout::LayoutEngine::new().layout_result_with(
+            &next,
+            crate::layout::Size::new(300, 400),
+            &crate::layout::DefaultIntrinsicMeasurer,
+            lists.extents(),
+        );
+        let resolved = lists.resolve_anchors(|node| index_of(&next, node));
+        assert_eq!(resolved, vec![(id(), ScrollOffset::new(0, 90_000_502 * 40 + 7))]);
+        let shift = resolved[0].1.shift(laid_out.origin(id()));
+        for (row, y) in [("row-502", -7), ("row-505", 113)] {
+            assert_eq!(laid_out.rects[&NodeId::from_key(row)].y + shift.y, y, "{row}");
+        }
+    }
+
+    // Review of U20c: the rectangle of a row held far off is not where it is.
+    #[test]
+    fn a_rectangle_and_what_it_leaves_out_say_where_an_item_is() {
+        let mut lists = VirtualLists::default();
+        lists.sync(&list(1_000_000_000, ItemExtent::Fixed(20)));
+        for scrolled in [0, 5_000_000_000, 19_999_999_000] {
+            let origin = crate::geometry::origin_near(scrolled);
+            for index in [0, 1, 250_000_000, 999_999_999] {
+                let at = index as u64 * 20;
+                let place = i64::from(crate::geometry::place_from(origin, at));
+                let (across, down) = lists.beyond(id(), index, ScrollOffset::new(0, origin));
+                assert_eq!(across, 0);
+                assert_eq!(origin.checked_add_signed(place + down), Some(at), "{index}");
+                assert_eq!(down == 0, origin.abs_diff(at) <= 1 << 29, "{index} from {origin}");
+            }
+        }
+        let other = NodeId::from_key("other");
+        assert_eq!(lists.beyond(other, 0, ScrollOffset::new(0, 1 << 40)), (0, 0), "no list");
     }
 
     #[test]

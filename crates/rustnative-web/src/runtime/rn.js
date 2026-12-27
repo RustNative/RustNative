@@ -1529,11 +1529,12 @@ export class Realizer {
       const [axis, property] = node.virt.axis === "Horizontal" ? ["row", "width"] : ["column", "height"];
       const first = realized.length ? Math.min(...realized) : 0;
       const end = realized.length ? Math.max(...realized) + 1 : 0;
-      const start = extent * first, total = extent * count, long = total > LONGEST;
+      const total = Math.min(extent * count, 2 ** 53), long = total > LONGEST;
+      const [start, stop] = [first, end].map((index) => Math.min(extent * index, total));
       // A longer list's spacers are cut, and its items are placed from an
       // origin in its content (`scrolledTo`).
       const origin = long ? Math.max(0, Math.floor(start / 2 ** 20) - 1) * 2 ** 20 : 0;
-      const after = Math.min(Math.max(0, total - extent * end), long ? LONGEST / 2 : total);
+      const after = Math.min(total - stop, long ? Math.max(0, LONGEST - (stop - origin)) : total);
       /** @param {number} length */
       const spacer = (length) => el("div", { "aria-hidden": true, class: `rn rn-spacer ${this.sheet.layout(`${property}:${length}px;`) ?? ""}` });
       element.c.push(spacer(start - origin), ...items, spacer(after));
@@ -1735,27 +1736,44 @@ function asListItem(item) {
   return wrapper;
 }
 
-/// The longest content a virtual list is given whole: what every browser
-/// can make an element of.
-const LONGEST = 2 ** 24;
+/// The longest content a virtual list is given, its spacers included. A
+/// browser makes no element longer than 2^25 pixels of the screen, so this
+/// holds where a pixel is up to eight of them (the display's scale times
+/// the zoom); past that the list's end is out of reach.
+const LONGEST = 2 ** 22;
+
+/// How far into its content each virtual list is scrolled, and where its
+/// element stood then: a scroll moves the one by as much as the other. NaN
+/// where the element is yet to be put there.
+/** @type {WeakMap<HTMLElement, [number, number]>} */
+const places = new WeakMap();
 
 /** @param {string | undefined} vlist */
 const originOf = (vlist) => Number(vlist?.split(" ")[4] ?? 0);
 
 /// What a virtual list's `data-vlist` says, and how far into its content it
 /// is scrolled. One longer than `LONGEST` holds only what is around its
-/// items, so either end of that is the list's own: a scroll bar taken to its
-/// end, or End pressed, goes there.
+/// items, and neither end of that is the list's own: a scroll bar taken to
+/// its end, or End pressed, goes some two million pixels on. A list that is
+/// not displayed stands nowhere, and is where it was.
 /** @param {HTMLElement} list */
 function scrolledTo(list) {
   const [axis, ...numbers] = (list.getAttribute("data-vlist") || "").split(" ");
   const [count = 0, extent = 0, overscan = 0, origin = 0] = numbers.map(Number);
-  const row = axis === "row", side = row ? "scrollLeft" : "scrollTop";
-  const [view, size] = row ? [list.clientWidth, list.scrollWidth] : [list.clientHeight, list.scrollHeight];
+  const [side, view] = axis === "row" ? /** @type {const} */ (["scrollLeft", list.clientWidth]) : /** @type {const} */ (["scrollTop", list.clientHeight]);
   // Right to left, `scrollLeft` runs from zero down (L7-F30).
-  const at = Math.abs(list[side]), total = count * extent;
-  const offset = total > LONGEST && at + view >= size - 1 ? Math.max(0, total - view) : at && at + origin;
-  return { count, extent, overscan, view, offset, side };
+  const at = () => Math.abs(list[side]);
+  let [offset, stood] = places.get(list) ?? [origin + at(), at()];
+  if (list.getClientRects().length) {
+    if (Number.isNaN(stood)) {
+      offset = Math.max(0, Math.min(offset, count * extent - view));
+      list[side] = (offset - origin) * (side === "scrollLeft" && getComputedStyle(list).direction === "rtl" ? -1 : 1);
+      stood = at();
+    }
+    offset = Math.max(0, offset + at() - stood);
+    places.set(list, [offset, at()]);
+  }
+  return { count, extent, overscan, view, offset };
 }
 
 /// The items a scrolled virtual list should realize: those its viewport
@@ -2008,9 +2026,8 @@ export function patch(dom, old, next, svg = false) {
   const oldAttrs = new Map(old.a || []);
   /** @type {Map<any, any>} */
   const nextAttrs = new Map(next.a || []);
-  // A virtual list whose origin moved goes on showing what it shows.
-  const origin = originOf(nextAttrs.get("data-vlist"));
-  const shown = origin !== originOf(oldAttrs.get("data-vlist")) && scrolledTo(dom);
+  // A virtual list whose origin moves goes on showing what it shows.
+  if (originOf(nextAttrs.get("data-vlist")) !== originOf(oldAttrs.get("data-vlist"))) places.set(dom, [scrolledTo(dom).offset, NaN]);
   for (const [name] of oldAttrs) if (!nextAttrs.has(name)) {
     dom.removeAttribute(name);
     if (PROPERTIES[name] && name in dom) dom[PROPERTIES[name]] = name === "value" ? "" : false;
@@ -2031,7 +2048,7 @@ export function patch(dom, old, next, svg = false) {
     return dom;
   }
   patchChildren(dom, old.c || [], next.c || [], inSvg);
-  if (shown) dom[shown.side] = (shown.offset - origin) * (dom[shown.side] < 0 ? -1 : 1);
+  if (Number.isNaN(places.get(dom)?.[1])) scrolledTo(dom);
   return dom;
 }
 
@@ -3887,6 +3904,15 @@ export async function start(restored = null) {
     }
   }));
   if (of !== page) return false;
+  // A browser puts back no more of a virtual list than where its element
+  // stood, which counted from an origin this page does not have.
+  for (const [id, offset] of Object.entries(savedEntry(history.state?.rn)?.lists ?? {})) {
+    const list = document.getElementById(id);
+    if (!list?.hasAttribute("data-vlist")) continue;
+    places.set(list, [offset, NaN]);
+    scrolledTo(list);
+    list.dispatchEvent(new Event("scroll"));
+  }
   document.documentElement.setAttribute("data-rn-ready", "");
   tell("rn:ready");
   return true;
@@ -3936,7 +3962,8 @@ function savedEntry(id) {
   try { return decoded(sessionStorage.getItem(`rn:entry:${id}`) || "null"); } catch { return null; }
 }
 
-/// Keeps what the islands of the page being left hold, for a return to it.
+/// Keeps what the islands of the page being left hold, and where its
+/// virtual lists are scrolled, for a return to it.
 function saveEntry() {
   const id = current;
   if (!id) return;
@@ -3945,8 +3972,14 @@ function saveEntry() {
   // A WebAssembly subtree's state is the module's own; it starts again, as
   // does an island whose state may hold a password.
   islands.forEach((island, index) => { if (island instanceof Island && !(island instanceof WasmIsland) && !island.masked) states[index] = island.kept(); });
+  /** @type {Record<string, number>} */
+  const lists = {};
+  for (const list of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-vlist][id]"))) {
+    const { offset } = scrolledTo(list);
+    if (offset) lists[list.id] = offset;
+  }
   // May fail: storage refused.
-  try { sessionStorage.setItem(`rn:entry:${id}`, JSON.stringify({ states, scroll: [scrollX, scrollY] })); } catch {}
+  try { sessionStorage.setItem(`rn:entry:${id}`, JSON.stringify({ states, lists, scroll: [scrollX, scrollY] })); } catch {}
 }
 
 /// The page is left: what it started is over.

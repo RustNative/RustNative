@@ -9,8 +9,9 @@ use std::time::Duration;
 use gtk::prelude::*;
 use rustnative_core::{
     AnimatedProperty, AnimatedValue, Animation, AnimationRequests, ColumnStyle, Component,
-    ComponentContext, Easing, Event, LayoutStyle, ManualFrameClock, MotionPreference, Node, NodeId,
-    Point, Size, SizeMode, Transition, Window, WindowId,
+    ComponentContext, Easing, Event, ItemExtent, LayoutStyle, ManualFrameClock, MotionPreference,
+    Node, NodeId, Point, Size, SizeMode, Transition, VirtualListStyle, VirtualRange, Window,
+    WindowId,
 };
 
 use super::testing::{Harness, on_gtk};
@@ -157,6 +158,104 @@ fn a_transition_moves_through_frames_and_ends_where_the_tree_says() {
         frame(&harness);
         assert_eq!(panel_y(&harness), start + 80, "at the laid-out position");
         assert_eq!(props.renders.get(), renders + 1, "frames never render: only the click did");
+    });
+}
+
+/// A list of rows 40 high. A click makes rows 52433 and 52435 change places,
+/// and row 52434 is another node with the same shared identity once the list
+/// is scrolled past 2^21, which is where its rows count from elsewhere.
+struct Stepped {
+    range: VirtualRange,
+    swapped: bool,
+}
+
+impl Component for Stepped {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { range: VirtualRange::EMPTY, swapped: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let rows = self.range.indices().map(|index| {
+            let size = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(40));
+            let row = |key: String| {
+                Node::column_with_layout(key, [], size, ColumnStyle::new())
+                    .with_item_index(index)
+                    .with_transition(AnimatedProperty::Position, linear())
+            };
+            match index {
+                52_434 if self.range.first < 52_428 => row("early".into()).with_shared_id("badge"),
+                52_434 => row("late".into()).with_shared_id("badge"),
+                52_433 | 52_435 if self.swapped => row(format!("row-{}", 2 * 52_434 - index)),
+                _ => row(format!("row-{index}")),
+            }
+        });
+        let list = Node::virtual_list_with_layout(
+            "list",
+            VirtualListStyle::new(1_000_000, ItemExtent::Fixed(40)).overscan(1),
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(400)),
+            rows,
+        );
+        Node::column("root", [Node::button("swap", "Swap"), list])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::VisibleRangeChanged { range, .. } => self.range = range,
+            Event::Click { .. } => self.swapped = true,
+            _ => {}
+        }
+    }
+}
+
+// Review of U20c: what is animated is told in the numbers of its list.
+#[test]
+fn rows_move_on_from_where_they_are_when_their_list_counts_from_elsewhere() {
+    on_gtk(|| {
+        let window = Window::new("Stepped", Size::new(240, 500));
+        let mut application = Application::new(Stepped::new(()), window);
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let clock = manual_clock(&harness);
+        let list = harness.expect_as::<gtk::ScrolledWindow>("list");
+        let shown = |frames: bool| {
+            if frames {
+                frame(&harness);
+            }
+            harness.pump();
+            // GTK places what was moved at its next layout.
+            super::testing::wait_frames(&list, 2);
+            harness.pump();
+        };
+        let at = |key: &str, expected: f64| {
+            let y = harness.expect(key).compute_bounds(&list).expect("placed").y();
+            assert!((f64::from(y) - expected).abs() < 0.01, "`{key}` is at {y}, not {expected}");
+        };
+        let offset = f64::from((1 << 21) - 100);
+        list.vadjustment().set_value(offset);
+        shown(false);
+        let row = |index: u32| f64::from(index * 40) - offset;
+        at("row-52433", row(52_433));
+        at("early", row(52_434));
+        harness.click("swap");
+        clock.advance(Duration::from_millis(50));
+        shown(true);
+        at("row-52433", row(52_434));
+
+        list.vadjustment().set_value(offset + 200.0);
+        shown(false);
+        at("row-52433", row(52_434) - 200.0);
+        at("late", row(52_434) - 200.0);
+        clock.advance(Duration::from_millis(25));
+        shown(true);
+        at("row-52433", row(52_434) + 20.0 - 200.0);
+        at("late", row(52_434) - 200.0);
+        clock.advance(Duration::from_millis(35));
+        shown(true);
+        at("row-52433", row(52_435) - 200.0);
     });
 }
 

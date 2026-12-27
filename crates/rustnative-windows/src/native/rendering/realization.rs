@@ -354,7 +354,7 @@ impl Renderer {
         );
         let measurer =
             WindowsIntrinsicMeasurer { window, text_scale: self.styles.text_scale(), dpi };
-        let changed = self.measure_and_lay_out(size, &measurer);
+        let mut changed = self.measure_and_lay_out(size, &measurer);
         // A pass that laid everything out (the first, or a new measurer)
         // places everything; otherwise only what it laid out can have moved.
         let everything = changed.len() >= self.snapshot.len() || self.positioned.is_empty();
@@ -375,7 +375,8 @@ impl Renderer {
         // Only a container this pass laid out can have a new range.
         self.scroll.adopt_changes(result, &changed, |id| snapshot.contains(id));
         if !self.virtual_lists.is_empty() {
-            self.resolve_anchors();
+            // Placed below, with what this pass laid out.
+            changed.extend(self.resolve_anchors());
             self.update_visible_ranges();
         }
 
@@ -529,15 +530,20 @@ impl Renderer {
     /// This is what makes an insertion above the viewport grow the list
     /// upward instead of sliding its content: the anchored node keeps its
     /// identity across the render, so the offset follows it to whatever
-    /// item index it now occupies.
-    fn resolve_anchors(&mut self) {
+    /// item index it now occupies. Returns the lists it scrolled.
+    fn resolve_anchors(&mut self) -> Vec<NodeId> {
         let Self { virtual_lists, snapshot, .. } = self;
-        let offsets = virtual_lists.resolve_anchors(|node| index_of(snapshot, node));
-        for (id, offset) in offsets {
-            if self.scroll.scroll_to(id, offset) {
-                if let Some(rect) = self.layout.get(&id).copied() {
-                    self.scroll.apply(id, &self.registry, rect);
-                }
+        let mut offsets = virtual_lists.resolve_anchors(|node| index_of(snapshot, node));
+        offsets.retain(|(id, offset)| self.scroll.scroll_to(*id, *offset));
+        offsets.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// Puts the content host of the container `id`, laid out at `rect`, where
+    /// it is scrolled to, and its children again if it begins elsewhere now.
+    fn place_content(&mut self, id: NodeId, rect: Rect) {
+        if self.scroll.apply(id, &self.registry, rect) {
+            for child in self.snapshot.child_ids(id).to_vec() {
+                self.position_node(child);
             }
         }
     }
@@ -568,7 +574,7 @@ impl Renderer {
             let Some(rect) = self.layout.get(&id).copied() else {
                 return;
             };
-            self.scroll.apply(id, &self.registry, rect);
+            self.place_content(id, rect);
             // Scrolling inside a range changes nothing here; crossing out
             // of one queues the change the runtime then reports.
             if !self.virtual_lists.is_empty() {
@@ -994,11 +1000,21 @@ impl Renderer {
         // Whatever is animating this node wins over the laid-out geometry
         // until its animation ends (see `rendering::animated`).
         let rect = self.animated.rect_for(id, rect);
+        // The parent's content host does not begin at the parent's origin
+        // when it is scrolled far (`ScrollState::base`).
+        let parent = self.snapshot.get(id).and_then(|node| node.parent);
+        let base = parent.map(|parent| self.scroll.base(parent)).unwrap_or_default();
+        let rect = Rect::new(
+            rect.x.saturating_sub(base.x),
+            rect.y.saturating_sub(base.y),
+            rect.width,
+            rect.height,
+        );
         let placed = (object.hwnd() as isize, rect);
         let device = crate::native::dpi::rect_to_device(rect, self.scale_dpi);
         if self.positioned.insert(id, placed) == Some(placed) {
             if object.content_hwnd().is_some() {
-                self.scroll.apply(id, &self.registry, rect);
+                self.place_content(id, rect);
             }
             return;
         }
@@ -1034,7 +1050,7 @@ impl Renderer {
         }
 
         if object.content_hwnd().is_some() {
-            self.scroll.apply(id, &self.registry, rect);
+            self.place_content(id, rect);
         }
     }
 
@@ -1267,10 +1283,15 @@ impl Renderer {
         for matched in std::mem::take(&mut self.matched) {
             let Some(new) = next.get(&matched.node).copied() else { continue };
             let from = matched.from;
+            // In the numbers of the list it left, if that is still there.
+            let list = matched.parent.filter(|list| self.snapshot.contains(*list));
+            let moved = list.map_or_else(Point::default, |list| {
+                result.origin(list).shift(self.scroll.origin(list))
+            });
             geometry.push(TransitionRequest {
                 node: matched.node,
                 property: AnimatedProperty::Position,
-                from: AnimatedValue::Offset(Point::new(from.x, from.y)),
+                from: AnimatedValue::Offset(Point::new(from.x, from.y).moved_by(moved)),
                 to: AnimatedValue::Offset(Point::new(new.x, new.y)),
                 transition: matched.transition,
             });

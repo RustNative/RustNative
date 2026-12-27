@@ -138,6 +138,14 @@ fn corpus() -> Vec<Node> {
             (150_000_000..150_000_004)
                 .map(|index| Node::label(format!("far-{index}"), format!("Item {index}")).with_item_index(index)),
         ),
+        // Longer than a JavaScript number counts: both sides stop at 2^53.
+        Node::virtual_list_with_layout(
+            "past-vlist",
+            VirtualListStyle::new((1 << 53) - 1, ItemExtent::Fixed(20)),
+            LayoutStyle::new().height(SizeMode::Fixed(200)),
+            (600_000_000_000_001..600_000_000_000_003)
+                .map(|index| Node::label(format!("past-{index}"), format!("Item {index}")).with_item_index(index)),
+        ),
         Node::label("styled", "Styled")
             .with_style(
                 VisualStyle::new()

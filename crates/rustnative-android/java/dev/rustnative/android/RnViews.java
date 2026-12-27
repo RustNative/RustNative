@@ -370,10 +370,11 @@ final class RnViews {
      * Scrolls a scroll container to {@code (x, y)} in content that was just
      * sized and placed anew, to go on showing what it shows. The content is
      * laid out here: scrolling stops at the size it was last laid out at,
-     * and a frame drawn in between would show neither place. A fling goes
-     * by where it began, so it ends. The scroll view is laid out with its
-     * content, where it was just placed: it scrolls no further than its size
-     * lets it, and from right to left the start is as far as it goes.
+     * and a frame drawn in between would show neither place. A fling, or a
+     * scroll still running, goes by where it began, so it ends; a finger's
+     * drag goes by how far it moved, and goes on. The scroll view is laid out
+     * with its content, where it was just placed: it scrolls no further than
+     * its size lets it, and from right to left the start is as far as it goes.
      */
     static void rebase(View scroll, int x, int y) {
         View inner = ((ViewGroup) scroll).getChildAt(0);
@@ -382,13 +383,24 @@ final class RnViews {
             View.MeasureSpec.makeMeasureSpec(at.height, View.MeasureSpec.EXACTLY));
         scroll.layout(at.x, at.y, at.x + at.width, at.y + at.height);
         scrollTo(scroll, x, y);
-        if (inner instanceof HorizontalScrollView) {
-            ((HorizontalScrollView) inner).smoothScrollBy(0, 0);
-        }
-        if (scroll instanceof HorizontalScrollView) {
-            ((HorizontalScrollView) scroll).smoothScrollBy(0, 0);
-        } else {
-            ((ScrollView) scroll).smoothScrollBy(0, 0);
+        endScroll(inner);
+        endScroll(scroll);
+    }
+
+    /**
+     * Ends the scroll that {@code view} is running, if it is a scroll view.
+     * {@code smoothScrollBy} ends it only within 250 ms of the last call;
+     * after that it starts one of 250 ms to where the view stands, which
+     * would undo every scroll made meanwhile. The second call is always
+     * within that time of the first, and ends what that started.
+     */
+    private static void endScroll(View view) {
+        for (int call = 0; call < 2; call++) {
+            if (view instanceof HorizontalScrollView) {
+                ((HorizontalScrollView) view).smoothScrollBy(0, 0);
+            } else if (view instanceof ScrollView) {
+                ((ScrollView) view).smoothScrollBy(0, 0);
+            }
         }
     }
 
