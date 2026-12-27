@@ -288,8 +288,8 @@ mod tests {
     #[test]
     fn a_protected_certificate_signs_and_leaves_no_store_behind() {
         let toolchain = crate::toolchain::windows_sdk::WindowsToolchain::detect();
-        let Some(signtool) = toolchain.tool("signtool").and_then(|tool| tool.path.clone()) else {
-            eprintln!("skipped: signtool is not installed");
+        let found = toolchain.tool("signtool").and_then(|tool| tool.path.clone());
+        let Some(signtool) = crate::package::linux::found_or_skip(found, "signtool") else {
             return;
         };
         let folder = std::env::temp_dir().join(format!("rustnative-sign-{}", std::process::id()));

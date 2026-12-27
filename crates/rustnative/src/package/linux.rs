@@ -737,8 +737,15 @@ pub fn which(program: &str) -> Option<PathBuf> {
 /// is missing fails the test instead of skipping it.
 #[cfg(test)]
 pub(crate) fn tool_or_skip(program: &str) -> Option<PathBuf> {
+    found_or_skip(which(program), program)
+}
+
+/// The same for a tool that was looked for elsewhere than on `PATH`, such as
+/// the Windows SDK's `signtool`.
+#[cfg(test)]
+pub(crate) fn found_or_skip(found: Option<PathBuf>, program: &str) -> Option<PathBuf> {
     let required = std::env::var("RUSTNATIVE_PACKAGING_REQUIRED").unwrap_or_default();
-    tool_in(which(program), program, &required)
+    tool_in(found, program, &required)
 }
 
 #[cfg(test)]
