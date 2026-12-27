@@ -410,8 +410,15 @@ fn rows_past_the_reach_of_a_window_are_where_they_are_scrolled_to() {
     }
 }
 
-/// A column of two thousand rows, none of them virtual.
+/// A column past the reach of a window, none of its rows virtual: few, as
+/// each is a window, and high. The last two are low, so that one of them is
+/// seen whole, and is not at the column's end.
 struct Plain;
+
+impl Plain {
+    const COUNT: i32 = 40;
+    const HEIGHT: i32 = 1_000;
+}
 
 impl Component for Plain {
     type Props = ();
@@ -425,8 +432,9 @@ impl Component for Plain {
     fn set_props(&mut self, (): ()) {}
     fn update(&mut self, _event: Event) {}
     fn view(&self) -> Node {
-        let size = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(20));
-        let rows = (0..2_000).map(|index| {
+        let rows = (0..Self::COUNT + 2).map(|index| {
+            let height = if index < Self::COUNT { Self::HEIGHT.unsigned_abs() } else { 20 };
+            let size = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(height));
             Node::column_with_layout(format!("row-{index}"), [], size, ColumnStyle::new())
         });
         Node::column_with_layout(
@@ -453,10 +461,10 @@ fn rows_of_a_plain_column_past_the_reach_of_a_window_are_where_they_are_scrolled
         harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
             runtime.renderer.scroll_container(list(), 0, dy);
         });
-        let first = offset / 20;
-        for index in first..first + 10 {
+        let first = offset / Plain::HEIGHT;
+        for index in first..(first + 10).min(Plain::COUNT) {
             let row = top(&harness, &format!("row-{index}"));
-            assert_eq!(row - viewport, index * 20 - offset, "row {index} at {offset}");
+            assert_eq!(row - viewport, index * Plain::HEIGHT - offset, "row {index} at {offset}");
         }
     }
 }
@@ -647,7 +655,7 @@ fn the_focus_scrolls_to_a_row_past_the_reach_of_a_window() {
     let mut application = Application::new(Plain, Window::new("rows", Size::new(320, 400)));
     // SAFETY: `application` is declared first, so it outlives the harness.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
-    let [row, list] = revealed(&mut harness, "row-1950", "list");
+    let [row, list] = revealed(&mut harness, "row-40", "list");
     assert!((row[3] - list[3]).abs() <= 1, "the row, {row:?}, is at the end of {list:?}");
     let [row, list] = revealed(&mut harness, "row-0", "list");
     assert_eq!(row[1], list[1], "the first row is at the top");
