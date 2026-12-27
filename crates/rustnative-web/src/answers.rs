@@ -13,7 +13,9 @@
 //!
 //! Surfaces beyond the page — a tray, a jump list, taskbar progress, widgets,
 //! tiles, live activities, extensions, instant apps, companion devices — have
-//! no browser equivalent and are answered no.
+//! no browser equivalent and are answered no. So is embedded web content
+//! ([`Capability::WebContent`]): a page writes no frame, and shows the
+//! component's fallback.
 
 use rustnative_core::{Capability, PlatformCapabilities};
 
@@ -57,7 +59,6 @@ const DOCUMENT: &[Capability] = &[
     Capability::RightToLeft,
     Capability::HostTraits,
     Capability::CustomDrawing,
-    Capability::WebContent,
 ];
 
 /// What the Web backend realizes in a browser that offers it.
