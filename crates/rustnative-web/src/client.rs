@@ -1745,7 +1745,7 @@ pub mod rt {
     }
 
     /// The integer methods `#[client]` rewrites to checked ones:
-    /// `a.pow(e)` becomes `Checked(a).pow(e)`, and an integer `sum` or
+    /// `a.pow(e)` becomes `Checked(a).pow(e)`, `abs` alike, and an integer `sum` or
     /// `product` of an iterator `Checked(iterator).sum()`, so an overflow
     /// (or a 64-bit result beyond ±(2⁵³ − 1)) is the same error in Rust, in
     /// every build, as in the browser.
@@ -1804,6 +1804,21 @@ pub mod rt {
         #[track_caller]
         pub fn saturating_mul(self, b: A::Int) -> A::Int {
             safe(self.0.get().saturating_mul(b), "multiply")
+        }
+    }
+
+    impl<A: Value> Checked<A>
+    where
+        A::Int: std::ops::Neg,
+    {
+        /// `a.abs()`, of a signed type: the least value has none, which
+        /// only a build with overflow checks said (L7-F12).
+        #[track_caller]
+        #[must_use]
+        pub fn abs(self) -> A::Int {
+            let value = self.0.get();
+            let negative = value.checked_sub(value).is_some_and(|zero| value < zero);
+            if negative { checked(value.checked_neg(), "negate") } else { value }
         }
     }
 

@@ -112,7 +112,8 @@ export function div(a, b, kind) {
 /** @param {any} a @param {any} b @param {string} kind */
 export function rem(a, b, kind) {
   if (b === 0) panic("attempt to calculate the remainder with a divisor of zero");
-  if (b === -1 && a === RANGES[kind][0] && SIGNED[kind]) panic("attempt to calculate the remainder with overflow");
+  // The least number held here is the least of its type only below 64 bits.
+  if (b === -1 && a === RANGES[kind][0] && BITS[kind] < 64) panic("attempt to calculate the remainder with overflow");
   return (a % b) + 0;
 }
 /** @param {any} a @param {string} kind */

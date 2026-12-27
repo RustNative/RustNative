@@ -7,9 +7,10 @@
 //! closures over mutated locals, struct update, and format flags. Each
 //! program is translated by `rustnative_webgen`; the Rust it rewrites is
 //! compiled with `rustc` (with `rustnative_web::client::rt`, the checked
-//! arithmetic it calls) and run natively, and the JavaScript it generates
-//! runs in Node with the browser runtime. The two results — the value, or
-//! the panic's message — must be equal, and a program the subset refuses is
+//! arithmetic it calls), with overflow checks and without them, and run
+//! natively, and the JavaScript it generates runs in Node with the browser
+//! runtime. The three results — the value, or the panic's message — must be
+//! equal, and a program the subset refuses is
 //! a failure too (the generator writes only what the subset documents).
 //!
 //! What the generated programs hold the translator to: evaluation order of
@@ -759,8 +760,14 @@ fn report(result: std::thread::Result<String>) {
 }
 "#;
 
-/// Runs `programs` natively; one result per program.
-fn native(directory: &Path, programs: &[&Translated]) -> Vec<Value> {
+/// Runs `programs` natively, built with overflow checks as a debug build is
+/// or without them as a release build is; one result per program.
+fn native(directory: &Path, programs: &[&Translated], checks: bool) -> Vec<Value> {
+    let directory = &directory.join(if checks { "debug" } else { "release" });
+    std::fs::create_dir_all(directory).unwrap();
+    let on = if checks { "on" } else { "off" };
+    let (overflow, assertions) =
+        (format!("-Coverflow-checks={on}"), format!("-Cdebug-assertions={on}"));
     let rt = directory.join("rt.rs");
     std::fs::write(&rt, rt_crate()).unwrap();
     let rlib = directory.join("librustnative_web.rlib");
@@ -769,6 +776,8 @@ fn native(directory: &Path, programs: &[&Translated]) -> Vec<Value> {
         "--crate-type=rlib".as_ref(),
         "--crate-name=rustnative_web".as_ref(),
         "--cap-lints=allow".as_ref(),
+        overflow.as_ref(),
+        assertions.as_ref(),
         rt.as_os_str(),
         "-o".as_ref(),
         rlib.as_os_str(),
@@ -797,8 +806,8 @@ fn native(directory: &Path, programs: &[&Translated]) -> Vec<Value> {
     run_rustc(&[
         "--edition=2024".as_ref(),
         "--cap-lints=allow".as_ref(),
-        "-Coverflow-checks=on".as_ref(),
-        "-Cdebug-assertions=on".as_ref(),
+        overflow.as_ref(),
+        assertions.as_ref(),
         "--extern".as_ref(),
         extern_arg.as_ref(),
         main.as_os_str(),
@@ -855,6 +864,20 @@ fn javascript(node: &Path, directory: &Path, programs: &[&Translated]) -> Vec<Va
     serde_json::from_slice::<Value>(&output).unwrap().as_array().unwrap().clone()
 }
 
+/// What a checked build, a release build and the browser say, side by side.
+fn everywhere(node: &Path, directory: &Path, programs: &[&Translated]) -> [Vec<Value>; 3] {
+    let results = std::thread::scope(|scope| {
+        let debug = scope.spawn(|| native(directory, programs, true));
+        let release = scope.spawn(|| native(directory, programs, false));
+        let js = javascript(node, directory, programs);
+        [debug.join().unwrap(), release.join().unwrap(), js]
+    });
+    for result in &results {
+        assert_eq!(result.len(), programs.len());
+    }
+    results
+}
+
 /// Runs `command`, killing it after two minutes (a program that does not
 /// end is a failure, not a hung test).
 fn run_with_deadline(mut command: Command) -> Vec<u8> {
@@ -890,11 +913,11 @@ fn run_with_deadline(mut command: Command) -> Vec<u8> {
     }
 }
 
-fn scratch() -> PathBuf {
+fn scratch(test: &str) -> PathBuf {
     // Cargo's scratch directory beside the build, not the system's: the
     // programs and their binaries are large next to a small system drive.
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("rn-subset-generated-{}", std::process::id()));
+        .join(format!("rn-subset-{test}-{}", std::process::id()));
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup of a scratch directory"
@@ -918,6 +941,95 @@ fn cases() -> usize {
 /// How many programs one `rustc` and one Node run take.
 const BATCH: usize = 256;
 
+/// The integer methods the translator knows, read from its source, so that
+/// one added there is asked here too.
+fn integer_methods() -> Vec<&'static str> {
+    let source = include_str!("../../rustnative-webgen/src/methods.rs");
+    let arm =
+        source.split("Ty::Int(kind) => {").find(|arm| arm.contains("\"abs_diff\" =>")).unwrap();
+    let arm = arm.split("_ => unknown").next().unwrap();
+    let arms = arm.lines().map(str::trim).filter(|line| line.starts_with('"'));
+    arms.filter_map(|line| line.split_once("=>"))
+        .flat_map(|(names, _)| names.split('|'))
+        .map(|name| name.trim().trim_matches('"'))
+        .collect()
+}
+
+// L7-F12: `i32::MIN.abs()` was a failure in the browser and wrapped in a
+// release build of the server.
+#[test]
+fn every_integer_method_answers_alike_in_every_build() {
+    let Some(node) = rustnative_web_testing::find_node() else {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE; CI sets RUSTNATIVE_NODE_REQUIRED)");
+        return;
+    };
+    let methods = integer_methods();
+    assert!(methods.len() >= 19 && methods.contains(&"abs"), "{methods:?}");
+    let operands: [(K, &[(&str, &str)]); 3] = [
+        (
+            K::I32,
+            &[
+                ("-2147483648", "-1"),
+                ("-2147483648", "-2147483648"),
+                ("2147483647", "2147483647"),
+                ("-7", "0"),
+                ("-7", "3"),
+            ],
+        ),
+        (K::I64, &[("-9007199254740991", "-1"), ("9007199254740991", "9007199254740991")]),
+        (K::U8, &[("255", "255"), ("0", "1"), ("7", "0")]),
+    ];
+    let mut bodies = Vec::new();
+    for (kind, pairs) in operands {
+        let mut results: Vec<String> =
+            ["+", "-", "*", "/", "%"].iter().map(|op| format!("(a {op} d).to_string()")).collect();
+        if kind.signed() {
+            results.push("(-a).to_string()".to_owned());
+        }
+        for method in &methods {
+            let arguments = match *method {
+                "abs" | "signum" | "is_positive" | "is_negative" if !kind.signed() => continue,
+                "is_power_of_two" if kind.signed() => continue,
+                "abs" | "signum" | "is_positive" | "is_negative" | "is_power_of_two" => "",
+                "pow" => "d as u32",
+                "clamp" => "d, a",
+                _ => "d",
+            };
+            let shown = if method.starts_with("checked_") {
+                "map(|t| t.to_string()).unwrap_or(String::from(\"none\"))"
+            } else {
+                "to_string()"
+            };
+            results.push(format!("a.{method}({arguments}).{shown}"));
+        }
+        for (a, d) in pairs {
+            let name = kind.name();
+            let operands = format!("let a: {name} = {a}; let d: {name} = {d};");
+            bodies.extend(results.iter().map(|result| format!("{operands} {result}")));
+        }
+    }
+    let translated: Vec<Translated> = bodies
+        .iter()
+        .map(|body| translate(body).unwrap_or_else(|refusal| panic!("{body}: {refusal}")))
+        .collect();
+    let directory = scratch("methods");
+    let [debug, release, js] =
+        everywhere(&node, &directory, &translated.iter().collect::<Vec<_>>());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup of a scratch directory"
+    )]
+    let _ = std::fs::remove_dir_all(&directory);
+    let mut differ = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        let (debug, release, js) = (&debug[index], &release[index], &js[index]);
+        if debug != js || release != js {
+            differ.push(format!("{body}\n  debug {debug}, release {release}, browser {js}"));
+        }
+    }
+    assert!(differ.is_empty(), "{} of {}:\n{}", differ.len(), bodies.len(), differ.join("\n"));
+}
+
 #[test]
 fn generated_programs_mean_the_same_in_rust_and_in_javascript() {
     let Some(node) = rustnative_web_testing::find_node() else {
@@ -936,7 +1048,7 @@ fn generated_programs_mean_the_same_in_rust_and_in_javascript() {
     let strategy = program();
     let bodies: Vec<String> =
         (0..cases()).map(|_| strategy.new_tree(&mut runner).unwrap().current()).collect();
-    let directory = scratch();
+    let directory = scratch("generated");
     let mut failures = Vec::new();
     for (batch_index, batch) in bodies.chunks(BATCH).enumerate() {
         let mut translated = Vec::new();
@@ -955,14 +1067,12 @@ fn generated_programs_mean_the_same_in_rust_and_in_javascript() {
         let batch_directory = directory.join(format!("b{batch_index}"));
         std::fs::create_dir_all(&batch_directory).unwrap();
         let programs: Vec<&Translated> = translated.iter().collect();
-        let rust = native(&batch_directory, &programs);
-        let js = javascript(&node, &batch_directory, &programs);
-        assert_eq!(rust.len(), programs.len());
-        assert_eq!(js.len(), programs.len());
-        for (index, ((rust, js), body)) in rust.iter().zip(&js).zip(&sources).enumerate() {
-            if rust != js {
+        let [debug, release, js] = everywhere(&node, &batch_directory, &programs);
+        for (index, body) in sources.iter().enumerate() {
+            let (debug, release, js) = (&debug[index], &release[index], &js[index]);
+            if debug != js || release != js {
                 failures.push(format!(
-                    "disagree:\n{body}\n--- rust ---\n{rust}\n--- javascript ---\n{js}\n--- module ---\n{}",
+                    "disagree:\n{body}\n--- rust ---\n{debug}\n--- rust, release ---\n{release}\n--- javascript ---\n{js}\n--- module ---\n{}",
                     translated[index].js
                 ));
             }

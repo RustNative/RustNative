@@ -349,7 +349,7 @@ fn error_debug(ty: &Ty) -> Option<String> {
 
 /// Rewrites `receiver.method(..)` in the Rust to
 /// `rt::Checked(receiver).method(..)`: an integer method whose overflow the
-/// runtime reports (`pow`, `sum`, `product`, and the checked and saturating
+/// runtime reports (`abs`, `pow`, `sum`, `product`, and the checked and saturating
 /// operations, whose 64-bit results beyond ±(2⁵³ − 1) JavaScript cannot
 /// hold), so Rust reports it the same way in every build.
 fn checked_receiver(call: &mut syn::ExprMethodCall) {
@@ -1854,7 +1854,10 @@ impl Cx<'_> {
             Ty::Int(kind) => {
                 let k = self.kind_js(kind);
                 match method {
-                    "abs" => done!(format!("rn.neg({r} < 0 ? {r} : -{r}, {k})"), Ty::Int(kind)),
+                    "abs" => {
+                        checked_receiver(call);
+                        done!(format!("rn.neg({r} < 0 ? {r} : -{r}, {k})"), Ty::Int(kind));
+                    }
                     "pow" => {
                         let (args, _) = args!(Ty::Int(IntK::U32));
                         checked_receiver(call);
