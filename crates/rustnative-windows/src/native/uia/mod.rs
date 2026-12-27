@@ -32,7 +32,8 @@
 //! Property changes on nodes and elements that UI Automation reports through
 //! patterns or properties this bridge owns (name, description, toggle,
 //! expand/collapse, selection, text and range values), structure changes
-//! when a node's virtual elements change, and live-region changes. Changes
+//! when a node's virtual elements change, and live-region changes, as often
+//! as [`LiveAnnouncements`] lets them. Changes
 //! a system control reports on its own (its caption, its enabled state) are
 //! left to it, as is the creation and destruction of native windows, which
 //! UI Automation observes directly.
@@ -58,8 +59,8 @@ pub(crate) use target::{
 use std::collections::{HashMap, HashSet};
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityTree, AccessibleValue, LiveRegion, NodeId, NodeKind, Point,
-    TreeDiff, TreeSnapshot, VirtualElement,
+    AccessibilityInfo, AccessibilityTree, AccessibleValue, Announcement, Clock, LiveAnnouncements,
+    NodeId, NodeKind, Point, SystemClock, TreeDiff, TreeSnapshot, VirtualElement,
 };
 use windows::Win32::Foundation::{E_INVALIDARG, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
@@ -73,7 +74,7 @@ use windows::Win32::UI::Accessibility::{
     UiaRaiseStructureChangedEvent, UiaReturnRawElementProvider, UiaRootObjectId,
 };
 use windows::core::{BSTR, Interface, Result};
-use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SetTimer, WM_APP};
 
 use self::provider::{ElementProvider, HostProvider, NodeProvider, StructureProvider};
 use self::target::Target;
@@ -84,10 +85,14 @@ use super::win32::best_effort;
 /// empty — see the module documentation.
 pub(crate) const WM_FRAMEWORK_UIA: u32 = WM_APP + 4;
 
+/// `SetTimer` id for a live region that waits for its next announcement on a
+/// top-level window; its `WM_TIMER` drains the queue as
+/// [`WM_FRAMEWORK_UIA`] does.
+pub(crate) const ANNOUNCE_TIMER_ID: usize = 0x4652_0005;
+
 /// Something to tell UI Automation, once no runtime borrow is live.
 enum Pending {
     Property { target: Target, property: UIA_PROPERTY_ID, old: VARIANT, new: VARIANT },
-    LiveRegion(Target),
     ChildrenInvalidated(Target),
     Disconnect(IRawElementProviderSimple),
 }
@@ -124,6 +129,11 @@ pub(crate) struct UiaState {
     /// told UI Automation is done with them when they are destroyed.
     returned: HashSet<usize>,
     pending: Vec<Pending>,
+    /// The live regions, and which of them wait to be announced.
+    live: LiveAnnouncements,
+    /// How often one of them was announced.
+    #[cfg(test)]
+    announced: usize,
 }
 
 impl std::fmt::Debug for UiaState {
@@ -202,6 +212,8 @@ impl UiaState {
             }
         }
         // Only a removed or changed node can have lost an element.
+        let armed = self.live.next_deadline();
+        self.live.commit(&self.tree, snapshot, &candidates);
         let touched: HashSet<NodeId> = removed.into_iter().chain(candidates).collect();
         let stale: Vec<(NodeId, NodeId)> = self
             .elements
@@ -220,7 +232,20 @@ impl UiaState {
                 self.pending.push(Pending::Disconnect(provider));
             }
         }
-        !self.pending.is_empty()
+        // Also when a region stopped waiting: the timer is for nothing then.
+        !self.pending.is_empty() || self.live.next_deadline() != armed
+    }
+
+    /// Whether a live region waits for its next announcement.
+    #[cfg(test)]
+    pub(crate) fn announcement_waits(&self) -> bool {
+        self.live.next_deadline().is_some()
+    }
+
+    /// How many announcements were raised, whatever a client heard of them.
+    #[cfg(test)]
+    pub(crate) fn announced(&self) -> usize {
+        self.announced
     }
 
     /// Forgets that `hwnd` returned a provider; used when the window
@@ -230,8 +255,7 @@ impl UiaState {
     }
 }
 
-/// Queues property-change (and live-region) notifications for the
-/// differences between two states of the same target.
+/// Queues property-change notifications for the differences between two states of the same target.
 fn queue_info_changes(
     pending: &mut Vec<Pending>,
     target: Target,
@@ -293,9 +317,6 @@ fn queue_info_changes(
             }
         }
         _ => {}
-    }
-    if new.live_region() != LiveRegion::Off && (name_changed || value_changed) {
-        pending.push(Pending::LiveRegion(target));
     }
 }
 
@@ -566,11 +587,18 @@ pub(crate) fn schedule(window: windows_sys::Win32::Foundation::HWND) {
 }
 
 /// Drains the queue for the window whose runtime this is, creating the
-/// providers the notifications are about. Runs inside the runtime borrow;
-/// [`raise`] runs after it.
+/// providers the notifications are about, and sets the timer for the live
+/// regions that wait. Runs inside the runtime borrow; [`raise`] runs after
+/// it.
 pub(crate) fn take_ready(runtime: &mut Runtime) -> Vec<Ready> {
     let window = runtime.window as usize;
-    let pending = std::mem::take(&mut runtime.renderer.accessibility.uia_mut().pending);
+    let uia = runtime.renderer.accessibility.uia_mut();
+    let pending = std::mem::take(&mut uia.pending);
+    let now = SystemClock.now();
+    // After the property changes: a client that is told a region changed
+    // reads it, and finds what those said.
+    let spoken = uia.live.take_due(now);
+    arm(runtime.window, uia.live.next_deadline().map(|due| due.saturating_sub(now)));
     // SAFETY: takes no arguments.
     let listening = unsafe { UiaClientsAreListening() }.as_bool();
     let mut ready = Vec::new();
@@ -586,19 +614,46 @@ pub(crate) fn take_ready(runtime: &mut Runtime) -> Vec<Ready> {
             Pending::Property { target, property, old, new } => {
                 (target, ReadyKind::Property { property, old, new })
             }
-            Pending::LiveRegion(target) => (target, ReadyKind::LiveRegion),
             Pending::ChildrenInvalidated(target) => (target, ReadyKind::ChildrenInvalidated),
         };
-        let provider = if target.is_native() {
-            provider_for_node(runtime, window, target.node)
-        } else {
-            element_provider(runtime, target)
-        };
-        if let Some(provider) = provider {
+        if let Some(provider) = provider_for(runtime, target) {
             ready.push(Ready { provider, kind });
         }
     }
+    // The event carries no text: the client reads the region, as it is now.
+    for Announcement { node, element, .. } in spoken.into_iter().filter(|_| listening) {
+        let hwnd = runtime.renderer.registry.get(node).map_or(0, |object| object.hwnd() as usize);
+        if let Some(provider) = provider_for(runtime, Target { window, hwnd, node, element }) {
+            ready.push(Ready { provider, kind: ReadyKind::LiveRegion });
+            #[cfg(test)]
+            {
+                runtime.renderer.accessibility.uia_mut().announced += 1;
+            }
+        }
+    }
     ready
+}
+
+fn provider_for(runtime: &mut Runtime, target: Target) -> Option<IRawElementProviderSimple> {
+    if target.is_native() {
+        provider_for_node(runtime, target.window, target.node)
+    } else {
+        element_provider(runtime, target)
+    }
+}
+
+/// Sets the timer of `window` for the region that is announced next, `wait`
+/// from now, or stops it when none waits.
+fn arm(window: windows_sys::Win32::Foundation::HWND, wait: Option<std::time::Duration>) {
+    let Some(wait) = wait else {
+        super::message_loop::kill_timer(window, ANNOUNCE_TIMER_ID);
+        return;
+    };
+    let wait = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX).max(1);
+    // SAFETY: `window` is this runtime's live top-level window; a null
+    // callback means `WM_TIMER` is posted to it.
+    let armed = unsafe { SetTimer(window, ANNOUNCE_TIMER_ID, wait, None) } != 0;
+    best_effort(armed, "SetTimer(announce)", "a live region is announced at its next change");
 }
 
 /// Raises drained notifications. Must run with no runtime borrowed.
@@ -648,9 +703,11 @@ pub(crate) fn raise(ready: Vec<Ready>) {
 /// Tells UI Automation the window's providers are finished with, as
 /// Microsoft documents a provider-hosting window must on `WM_DESTROY`
 /// (`UiaReturnRawElementProvider` with all-null arguments), and disconnects
-/// every provider the window created.
+/// every provider the window created. No live region is waited for any more.
 pub(crate) fn release_window(runtime: &mut Runtime) -> Vec<Ready> {
+    arm(runtime.window, None);
     let uia = runtime.renderer.accessibility.uia_mut();
+    uia.live = LiveAnnouncements::default();
     let mut ready: Vec<Ready> = uia
         .nodes
         .drain()

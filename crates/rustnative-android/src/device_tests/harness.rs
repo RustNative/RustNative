@@ -473,6 +473,18 @@ impl Instrumentation {
             .unwrap_or_default()
     }
 
+    /// Has the announcements a service is sent kept, for [`Self::announced`].
+    pub(crate) fn hear_announcements(&self) {
+        call(&self.0, "hearAnnouncements", "()V", &[]).expect("listening for announcements");
+    }
+
+    /// Their texts, in the order they came.
+    pub(crate) fn announced(&self) -> Vec<String> {
+        let said = call(&self.0, "announced", "()Ljava/lang/String;", &[]).ok();
+        let said = said.and_then(Ret::string).unwrap_or_default();
+        said.lines().map(str::to_owned).collect()
+    }
+
     /// Performs accessibility `action` on the node found by `key` (view id
     /// or content description), as a screen reader does.
     pub(crate) fn perform_accessibility_action(&self, key: &str, action: i32, value: f32) -> bool {

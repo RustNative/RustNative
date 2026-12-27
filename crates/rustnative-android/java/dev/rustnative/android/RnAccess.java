@@ -1,5 +1,6 @@
 package dev.rustnative.android;
 
+import android.content.Context;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
@@ -272,7 +273,6 @@ final class RnAccess {
         }
         held.access = null;
         view.setAccessibilityDelegate(null);
-        view.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
         view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         if (Build.VERSION.SDK_INT >= 28) {
             view.setAccessibilityPaneTitle(null);
@@ -283,8 +283,8 @@ final class RnAccess {
     /**
      * Applies a node's model to its view. {@code strings}: class name, role
      * description, name, description, state, automation id, pane title.
-     * {@code ints}: flags, live region (0 off, 1 polite, 2 assertive), index
-     * in set, set size. {@code floats}: min, max, current.
+     * {@code ints}: flags, index in set, set size. {@code floats}: min, max,
+     * current.
      */
     static void apply(View view, long window, int tag, String[] strings, int[] ints,
         float[] floats) {
@@ -297,17 +297,11 @@ final class RnAccess {
         spec.state = said(strings[4]);
         spec.id = said(strings[5]);
         spec.flags = ints[0];
-        spec.index = ints[2];
-        spec.size = ints[3];
+        spec.index = ints[1];
+        spec.size = ints[2];
         spec.min = floats[0];
         spec.max = floats[1];
         spec.current = floats[2];
-        int live = ints[1] == 2 ? View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE
-            : ints[1] == 1 ? View.ACCESSIBILITY_LIVE_REGION_POLITE
-            : View.ACCESSIBILITY_LIVE_REGION_NONE;
-        if (view.getAccessibilityLiveRegion() != live) {
-            view.setAccessibilityLiveRegion(live);
-        }
         int importance = (spec.flags & HIDDEN) != 0
             ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO;
@@ -336,9 +330,20 @@ final class RnAccess {
         delegate(view, window, tag).spec.labeledBy = label;
     }
 
-    /** Announces {@code text} now (an assertive live region's change). */
+    /**
+     * Announces what a live region says now; {@code interrupt} first cuts
+     * short what the service is saying.
+     */
     @SuppressWarnings("deprecation")
-    static void announce(View view, String text) {
+    static void announce(View view, String text, boolean interrupt) {
+        AccessibilityManager manager = (AccessibilityManager) view.getContext()
+            .getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (manager == null || !manager.isEnabled()) {
+            return;
+        }
+        if (interrupt) {
+            manager.interrupt();
+        }
         view.announceForAccessibility(text);
     }
 

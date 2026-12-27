@@ -1038,6 +1038,7 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                 input::gamepad::GAMEPAD_TIMER_ID => {
                     with_runtime_when_free("WM_TIMER", hwnd, input::gamepad::poll);
                 }
+                super::uia::ANNOUNCE_TIMER_ID => notify_uia(hwnd),
                 super::runtime::TASKS_TIMER_ID => {
                     kill_timer(hwnd, super::runtime::TASKS_TIMER_ID);
                     // The resume's own timer (`runtime::resume_tasks`).
@@ -1071,14 +1072,7 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
         | WM_SETTINGCHANGE
         | WM_DWMCOLORIZATIONCOLORCHANGED => shell_message(hwnd, message, wparam, lparam),
         super::uia::WM_FRAMEWORK_UIA => {
-            // Drained inside the borrow, raised after it ends — see
-            // `native::uia`'s module docs for why raising must not happen
-            // while the runtime is borrowed.
-            when_free("uia", hwnd, move || {
-                if let Some(ready) = with_runtime(hwnd, super::uia::take_ready) {
-                    super::uia::raise(ready);
-                }
-            });
+            notify_uia(hwnd);
             0
         }
         WM_FRAMEWORK_CAPTURE_LOST => {
@@ -1122,6 +1116,17 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
         }
         _ => default(),
     }
+}
+
+/// Tells UI Automation what changed: drained inside the borrow, raised after
+/// it ends — see `native::uia`'s module docs for why raising must not happen
+/// while the runtime is borrowed.
+fn notify_uia(hwnd: HWND) {
+    when_free("uia", hwnd, move || {
+        if let Some(ready) = with_runtime(hwnd, super::uia::take_ready) {
+            super::uia::raise(ready);
+        }
+    });
 }
 
 /// `WM_CLOSE`: tells the application, then destroys the window, unless a
@@ -1524,7 +1529,7 @@ fn control_color(runtime: &Runtime, wparam: WPARAM, lparam: LPARAM) -> Option<LR
 }
 
 /// Kills timer `timer` of `hwnd`.
-fn kill_timer(hwnd: HWND, timer: usize) {
+pub(super) fn kill_timer(hwnd: HWND, timer: usize) {
     // SAFETY: killing a timer of a window that is gone, or that was never
     // set, is harmless.
     ignored_by_contract(unsafe { KillTimer(hwnd, timer) });

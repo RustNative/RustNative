@@ -11,7 +11,7 @@
 //! | read-only, required, heading level, position in set | properties | attributes and states |
 //! | labelled-by, described-by, controls | relations | `GetRelationSet` |
 //! | automation id | the widget's buildable id | `AccessibleId` |
-//! | live region | `gtk_accessible_announce` on change | an `Announcement` event |
+//! | live region | `gtk_accessible_announce`, as [`LiveAnnouncements`] says | an `Announcement` event |
 //! | Invoke on a custom element | the container's activate signal | `Action` "activate" |
 //!
 //! Driven by the portable `AccessibilityTree` after every render, and only
@@ -23,12 +23,14 @@ use gtk::AccessibleRole as Gtk;
 use gtk::prelude::*;
 use gtk::{accessible, glib};
 use rustnative_core::{
-    AccessibilityRole, AccessibilityTree, AccessibleAction, AccessibleValue, CheckedState, Event,
-    LiveRegion, NodeId, NodeKind, Relation, Scalar, TreeDiff, TreeNode, TreeSnapshot, WindowId,
+    AccessibilityRole, AccessibilityTree, AccessibleAction, AccessibleValue, CheckedState, Clock,
+    Event, LiveAnnouncements, LiveRegion, NodeId, NodeKind, Relation, Scalar, SystemClock,
+    TreeDiff, TreeNode, TreeSnapshot, WindowId,
 };
 
 use super::backend::{Work, post};
 use super::rendering::{HostObject, NativeRegistry};
+use super::timer::Timer;
 use super::virtual_accessible::{Element, Elements, RnVirtual};
 
 /// The GTK role for a portable role.
@@ -143,6 +145,10 @@ pub(crate) struct AccessibilityBridge {
     tree: AccessibilityTree,
     /// The nodes re-read every commit (see `AccessibilityTree::touched`).
     watched: HashSet<NodeId>,
+    /// The live regions, and which of them wait to be announced.
+    live: LiveAnnouncements,
+    /// Set while one waits ([`Work::Announce`]).
+    announce: Timer,
 }
 
 impl AccessibilityBridge {
@@ -206,22 +212,51 @@ impl AccessibilityBridge {
                 crate::mappers::MappedProperty::Accessibility,
                 || apply(target.upcast_ref(), previous, &next, registry),
             );
-            let live = info.live_region();
-            if live != LiveRegion::Off
-                && previous.is_some_and(|previous| {
-                    previous.name != next.name || previous.value != next.value
-                })
-            {
-                announce(target.upcast_ref(), &next, live);
-            }
             self.widgets.insert(node.id, target);
             self.applied.insert(node.id, next);
         }
+        self.live.commit(&tree, snapshot, &candidates);
         self.tree = tree;
         for node in candidates.iter().filter_map(|id| snapshot.get(*id)) {
             if let Some(object) = registry.get(node.id) {
                 self.sync_elements(node, object, registry, window);
             }
+        }
+        self.announce(window);
+    }
+
+    /// Whether a live region waits, and the timer is set for it.
+    #[cfg(test)]
+    pub(crate) fn announcement_waits(&self) -> bool {
+        self.announce.is_set()
+    }
+
+    /// Announces the live regions whose turn it is, and sets the timer for
+    /// the next one that waits.
+    pub(crate) fn announce(&mut self, window: WindowId) {
+        let now = SystemClock.now();
+        for said in self.live.take_due(now) {
+            let target: Option<&gtk::Accessible> = match said.element {
+                None => self.widgets.get(&said.node).map(Cast::upcast_ref),
+                Some(id) => {
+                    let elements = self.elements.get(&said.node).map(|elements| &elements.items);
+                    let element = elements.into_iter().flatten().find(|item| item.id == id);
+                    element.map(|item| item.accessible.upcast_ref())
+                }
+            };
+            let Some(target) = target else { continue };
+            let priority = if said.live == LiveRegion::Assertive {
+                gtk::AccessibleAnnouncementPriority::High
+            } else {
+                gtk::AccessibleAnnouncementPriority::Medium
+            };
+            target.announce(&said.text, priority);
+        }
+        if let Some(due) = self.live.next_deadline() {
+            let wait = due.saturating_sub(now).max(std::time::Duration::from_millis(1));
+            self.announce.set(wait, move || post(Work::Announce(window)));
+        } else {
+            self.announce.stop();
         }
     }
 
@@ -481,21 +516,4 @@ unsafe extern "C" fn free_c_string(data: glib::ffi::gpointer) {
         // `set_automation_id`, handed back exactly once by GLib.
         drop(unsafe { std::ffi::CString::from_raw(data.cast()) });
     }
-}
-
-/// Announces a live region's new content.
-fn announce(widget: &gtk::Accessible, next: &Applied, live: LiveRegion) {
-    let text = match &next.value {
-        Some(AccessibleValue::Text(text)) => Some(text.clone()),
-        Some(AccessibleValue::Range { current, .. }) => Some(current.get().to_string()),
-        None => None,
-    }
-    .or_else(|| next.name.clone());
-    let Some(text) = text else { return };
-    let priority = if live == LiveRegion::Assertive {
-        gtk::AccessibleAnnouncementPriority::High
-    } else {
-        gtk::AccessibleAnnouncementPriority::Medium
-    };
-    widget.announce(&text, priority);
 }

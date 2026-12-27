@@ -193,6 +193,11 @@ impl AccessibilityBridge {
         self.uia.tree()
     }
 
+    #[cfg(test)]
+    pub(crate) fn uia(&self) -> &crate::native::uia::UiaState {
+        &self.uia
+    }
+
     /// The window's UI Automation state.
     pub(crate) fn uia_mut(&mut self) -> &mut crate::native::uia::UiaState {
         &mut self.uia

@@ -18,8 +18,9 @@
 
 use std::collections::HashMap;
 
-use super::{AccessibilityInfo, AccessibilityRole};
+use super::{AccessibilityInfo, AccessibilityRole, LiveRegion};
 use crate::identity::NodeId;
+use crate::node::NodeKind;
 use crate::reconcile::TreeSnapshot;
 
 /// A relationship kind, for [`AccessibilityTree::resolve`].
@@ -398,6 +399,12 @@ impl AccessibilityTree {
     }
 
     fn name_with_depth(&self, id: NodeId, depth: usize) -> Option<String> {
+        let text = || self.nodes.get(&id)?.text.clone().filter(|text| !text.is_empty());
+        self.given_name(id, depth).or_else(text)
+    }
+
+    /// The name `id` was given: its own, or that of its label.
+    fn given_name(&self, id: NodeId, depth: usize) -> Option<String> {
         // A labelled-by chain is followed, but a cycle (A labelled by B
         // labelled by A) must terminate; two hops is what the ARIA
         // algorithm itself allows before falling back to content.
@@ -413,8 +420,106 @@ impl AccessibilityTree {
                 }
             }
         }
-        node.text.clone().filter(|text| !text.is_empty())
+        None
     }
+
+    /// What the live region `id` is announced by when it has no value: its
+    /// name, or without one the text of the exposed elements in it, as
+    /// `snapshot`, which this projects, has them. A host whose assistive
+    /// technology reads the region itself gives it this name; for an element
+    /// that is not a live region it is [`Self::name_of`].
+    ///
+    /// Of an element in the region its own name counts, else its text and
+    /// that of what is in it. A value is not read: an element that has one
+    /// and neither a name nor text (a progress bar) is passed over. Of what a
+    /// person types in only the explicit name is read, never the text or what
+    /// is in it: a text field, masked or not, a multiline text, a spinner, a
+    /// date picker, and any node whose role is
+    /// [`AccessibilityRole::TextInput`] or [`AccessibilityRole::SpinButton`].
+    /// Left out is also an element that is a live region itself.
+    /// The first [`Self::REGION_ELEMENTS`] elements are read, and the first
+    /// [`Self::REGION_CHARS`] characters kept.
+    #[must_use]
+    pub fn live_name_of(&self, snapshot: &TreeSnapshot, id: NodeId) -> Option<String> {
+        let own = self.nodes.get(&id)?;
+        if own.info.live_region() == LiveRegion::Off {
+            return self.name_of(id);
+        }
+        if typed_in(snapshot, own) {
+            return self.given_name(id, 0);
+        }
+        let name = self.name_of(id).filter(|name| !name.is_empty());
+        if name.is_some() {
+            return name;
+        }
+        let mut said = String::new();
+        let mut room = Self::REGION_CHARS;
+        let mut elements = Self::REGION_ELEMENTS;
+        let mut levels = vec![self.children(id)];
+        while let Some(level) = levels.last_mut() {
+            let Some(node) = level.next() else {
+                levels.pop();
+                continue;
+            };
+            if room == 0 || elements == 0 {
+                break;
+            }
+            elements -= 1;
+            if node.info.live_region() != LiveRegion::Off {
+                continue;
+            }
+            let typed = typed_in(snapshot, node);
+            let name = node.info.name_hint().filter(|name| !name.is_empty());
+            let text = name.or(node.text.as_deref().filter(|_| !typed)).unwrap_or_default();
+            if !said.is_empty() && !text.is_empty() {
+                said.push(' ');
+            }
+            for letter in text.chars().take(room) {
+                said.push(letter);
+                room -= 1;
+            }
+            if name.is_none() && !typed {
+                levels.push(self.children(node.id));
+            }
+        }
+        (!said.is_empty()).then_some(said)
+    }
+
+    /// How many elements in a live region [`Self::live_name_of`] reads.
+    pub const REGION_ELEMENTS: usize = 100;
+
+    /// How many characters of them it keeps.
+    pub const REGION_CHARS: usize = 1_000;
+
+    /// Every exposed element.
+    pub(crate) fn ids(&self) -> impl ExactSizeIterator<Item = NodeId> {
+        self.nodes.keys().copied()
+    }
+
+    /// Where `id` is in the tree: its index and those of its ancestors, the
+    /// outermost first, so that places compare in the order of the tree.
+    pub(crate) fn place_of(&self, id: NodeId) -> Vec<usize> {
+        let mut place = Vec::new();
+        let mut current = self.nodes.get(&id);
+        while let Some(node) = current {
+            let siblings = self.children.get(&node.parent);
+            let index = siblings.and_then(|all| all.iter().position(|sibling| *sibling == node.id));
+            place.push(index.unwrap_or_default());
+            current = node.parent.and_then(|parent| self.nodes.get(&parent));
+        }
+        place.reverse();
+        place
+    }
+}
+
+/// Whether a person types in `element`: its text, and what is in it, is
+/// theirs and is not read out.
+fn typed_in(snapshot: &TreeSnapshot, element: &AccessibleNode) -> bool {
+    matches!(element.info.role(), AccessibilityRole::TextInput | AccessibilityRole::SpinButton)
+        || snapshot.get(element.id).is_none_or(|node| {
+            node.kind == NodeKind::TextInput
+                || node.control.as_ref().is_some_and(crate::control::Control::is_typed_in)
+        })
 }
 
 #[cfg(test)]

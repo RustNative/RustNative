@@ -20,8 +20,8 @@ use rustnative_components::{
     TreeView, TreeViewProps, sorted_order, with_roles,
 };
 use rustnative_core::{
-    AccessibilityRole, Command, CommandId, Component, ComponentContext, Event, KeyCode,
-    KeyModifiers, Node, NodeId, Services, Size, Store, Window, rsx,
+    AccessibilityRole, AccessibilityTree, Command, CommandId, Component, ComponentContext, Event,
+    KeyCode, KeyModifiers, LiveAnnouncements, Node, NodeId, Services, Size, Store, Window, rsx,
 };
 use rustnative_headless::{HeadlessApp, Query};
 
@@ -314,6 +314,31 @@ fn a_toast_dismisses_itself() {
     app.advance(Duration::from_secs(5));
     assert_eq!(stores().toast.get(), None);
     assert!(app.find(&Query::text("Saved")).is_err(), "gone");
+}
+
+// U36b re-review, M3: "Dismiss" was read out with the message.
+#[test]
+fn a_toast_announces_its_message_and_not_its_button() {
+    let mut app = launch();
+    let mut live = LiveAnnouncements::default();
+    let mut spoken = |app: &HeadlessApp, now: u64| -> Vec<String> {
+        let snapshot = app.realized().snapshot();
+        let tree = AccessibilityTree::from_snapshot(snapshot);
+        let all: Vec<NodeId> = snapshot.nodes().map(|node| node.id).collect();
+        live.commit(&tree, snapshot, &all);
+        live.take_due(Duration::from_secs(now)).into_iter().map(|said| said.text).collect()
+    };
+    assert!(spoken(&app, 0).is_empty(), "the window opens");
+    for (now, text) in [(0, "Saved"), (2, "Sent")] {
+        stores().toast.set(Some(text.into()));
+        app.settle();
+        assert_eq!(spoken(&app, now), [text]);
+    }
+    app.advance(Duration::from_secs(5));
+    assert!(spoken(&app, 9).is_empty(), "it is gone");
+    stores().toast.set(Some("Sent".into()));
+    app.settle();
+    assert_eq!(spoken(&app, 9), ["Sent"], "it is back");
 }
 
 #[test]

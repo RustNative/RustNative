@@ -1766,9 +1766,13 @@ realized style at run time.
 - *Enforcement:* E3, conformance rows 11 and 22 **[Enforced]**.
 
 **A11Y-6 — Live changes are announced.** Status and live regions announce
-through the host.
-- *Enforcement:* E3, `native_uia_live_region_change_is_announced` and
-  equivalents **[Partial]**.
+through the host, also as they appear in what is already shown, the polite
+ones of a window at most three at a time and once a second, and the value a
+region comes to rest at is always announced (`LiveAnnouncements`, which every
+backend that announces uses).
+- *Enforcement:* E3, `native_uia_live_region_change_is_announced`,
+  `a_counter_at_60_hz_is_spoken_once_an_interval_and_its_last_value_always`,
+  `native_uia_regions_that_appear_are_announced_with_what_is_in_them`, and equivalents **[Partial]**.
 
 **A11Y-7 — A person verifies with real assistive technology.** Before a
 backend is called supported, a recorded pass with the host's own screen

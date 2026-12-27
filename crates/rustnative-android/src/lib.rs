@@ -51,6 +51,14 @@
 //! rustnative_android::export_main!(main);
 //! ```
 //!
+//! # Migration note (2026-12, `U36b`)
+//!
+//! A live region is announced by the backend, and its view's
+//! `getAccessibilityLiveRegion` is none: with it, the service would speak
+//! every change. An assertive one was spoken twice.
+//! `AccessibilityManager.interrupt()` is called once for the announcements
+//! made together, before the first assertive one.
+//!
 //! # Migration notes (2026-12, `U44`)
 //!
 //! - **A surface's taps arrive only through the application's own

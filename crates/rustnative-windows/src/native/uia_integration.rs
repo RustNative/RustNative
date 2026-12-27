@@ -37,7 +37,10 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::core::{Ref, implement};
 
+use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+
 use super::harness::NativeHarness;
+use super::uia::{ANNOUNCE_TIMER_ID, raise, release_window};
 
 type Log = Rc<RefCell<Vec<String>>>;
 
@@ -419,17 +422,17 @@ fn client_thread(
     unsafe { CoUninitialize() };
 }
 
-/// A live-region change is announced to a client listening for it.
-///
-/// Catches: notifications raised inside the runtime borrow (a reentrancy
-/// hazard this bridge is designed around) or never raised at all.
-#[test]
+/// Runs `act` with a client listening for live-region changes, and gives it
+/// the name each region it heard of had when it read it.
 #[allow(
     clippy::ref_as_ptr,
     clippy::inline_always,
     reason = "`windows::core::implement` generates the listener's COM plumbing"
 )]
-fn native_uia_live_region_change_is_announced() {
+fn hearing_live_regions<R>(
+    harness: &mut NativeHarness,
+    act: impl FnOnce(&mut NativeHarness, &Receiver<String>) -> R,
+) -> R {
     #[implement(IUIAutomationEventHandler)]
     struct Listener(std::sync::Mutex<Sender<String>>);
 
@@ -449,12 +452,7 @@ fn native_uia_live_region_change_is_announced() {
         }
     }
 
-    let log = Log::default();
-    let mut application = application(&log);
-    // SAFETY: `application` outlives `harness`.
-    let mut harness = unsafe { NativeHarness::attach(&mut application) };
     let top = harness.hwnd(WindowId::PRIMARY) as usize;
-
     let (events, heard) = channel::<String>();
     let (registered, is_registered) = channel::<()>();
     let (stop, should_stop) = channel::<()>();
@@ -485,10 +483,8 @@ fn native_uia_live_region_change_is_announced() {
             CoUninitialize();
         }
     });
-    pump_until(&mut harness, &is_registered, Duration::from_secs(30));
-
-    harness.click(WindowId::PRIMARY, "advance");
-    let announced = pump_until(&mut harness, &heard, Duration::from_secs(30));
+    pump_until(harness, &is_registered, Duration::from_secs(30));
+    let result = act(harness, &heard);
     stop.send(()).unwrap();
     // Keep pumping while the client unsubscribes: removing handlers calls
     // back into this apartment.
@@ -499,7 +495,191 @@ fn native_uia_live_region_change_is_announced() {
         std::thread::sleep(Duration::from_millis(2));
     }
     worker.join().unwrap();
+    result
+}
+
+/// A live-region change is announced to a client listening for it.
+///
+/// Catches: notifications raised inside the runtime borrow (a reentrancy
+/// hazard this bridge is designed around) or never raised at all.
+#[test]
+fn native_uia_live_region_change_is_announced() {
+    let log = Log::default();
+    let mut application = application(&log);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let announced = hearing_live_regions(&mut harness, |harness, heard| {
+        harness.click(WindowId::PRIMARY, "advance");
+        pump_until(harness, heard, Duration::from_secs(30))
+    });
     assert_eq!(announced, "Saved", "the live region is announced with its new text");
+}
+
+/// A status line that says how often its button was pressed.
+struct Counter {
+    pressed: u32,
+}
+
+impl Component for Counter {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { pressed: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [
+                Node::label("status", self.pressed.to_string()).with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::Status).live(LiveRegion::Polite),
+                ),
+                Node::button("more", "More"),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.pressed += 1;
+        }
+    }
+}
+
+/// L3.7.4: a region that changes with every click is announced once an
+/// interval, its last value when it rests, and then no timer is left.
+#[test]
+fn native_uia_a_busy_live_region_is_announced_once_an_interval() {
+    const PRESSES: usize = 30;
+    let mut application =
+        Application::new(Counter::new(()), Window::new("busy", Size::new(320, 200)));
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let waits = |harness: &mut NativeHarness| {
+        harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+            runtime.renderer.accessibility.uia_mut().announcement_waits()
+        })
+    };
+    let heard = hearing_live_regions(&mut harness, |harness, heard| {
+        for _ in 0..PRESSES {
+            harness.click(WindowId::PRIMARY, "more");
+        }
+        let mut texts = Vec::new();
+        while waits(harness) || texts.last().is_none_or(|text| text != "30") {
+            texts.push(pump_until(harness, heard, Duration::from_secs(30)));
+        }
+        texts
+    });
+    assert_eq!(heard.last().map(String::as_str), Some("30"), "{heard:?}");
+    // What was raised, not what was heard: a client reads a region some time
+    // after the event, so the first that it hears of may be the last value.
+    let announced = harness.with_runtime(WindowId::PRIMARY, |runtime| {
+        runtime.renderer.accessibility.uia().announced()
+    });
+    // Clicks as slow as three a second would still pass.
+    assert!(announced < PRESSES / 2, "{announced} announcements: {heard:?}");
+}
+
+/// L3.7.4: a window that closes while one of its regions waits.
+#[test]
+fn native_uia_nothing_waits_in_a_window_that_closed() {
+    let mut application =
+        Application::new(Counter::new(()), Window::new("closed", Size::new(320, 200)));
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let waits = |harness: &NativeHarness| {
+        harness.with_runtime(WindowId::PRIMARY, |runtime| {
+            runtime.renderer.accessibility.uia().announcement_waits()
+        })
+    };
+    harness.click(WindowId::PRIMARY, "more");
+    harness.click(WindowId::PRIMARY, "more");
+    assert!(waits(&harness), "the second value waits");
+    // Killing a timer says whether there was one.
+    let timer = |harness: &NativeHarness| {
+        let window = harness.hwnd(WindowId::PRIMARY);
+        // SAFETY: `window` is live; a timer that is not set is not killed.
+        unsafe { KillTimer(window, ANNOUNCE_TIMER_ID) != 0 }
+    };
+    assert!(timer(&harness), "the timer is set for it");
+    // Set again, as it was: far enough away not to fire here.
+    // SAFETY: `window` is live, and a null callback posts `WM_TIMER` to it.
+    unsafe { SetTimer(harness.hwnd(WindowId::PRIMARY), ANNOUNCE_TIMER_ID, 60_000, None) };
+    // What `WM_DESTROY` does first, on a window that can still be asked.
+    let ready = harness.with_runtime_mut(WindowId::PRIMARY, release_window);
+    raise(ready);
+    assert!(!timer(&harness), "the timer is gone with what it was for");
+    assert!(!waits(&harness), "nothing waits for a window that is gone");
+    harness.request_close(WindowId::PRIMARY);
+    assert!(!waits(&harness));
+}
+
+/// Shows an alarm, an error and a toast at the first press, and another
+/// toast at the second.
+struct Notices {
+    pressed: u32,
+}
+
+impl Component for Notices {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { pressed: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let live = |role, live| AccessibilityInfo::new(role).live(live);
+        let mut shown = vec![Node::button("next", "Next")];
+        if self.pressed > 0 {
+            let text = if self.pressed == 1 { "Saved" } else { "Sent" };
+            shown.extend([
+                Node::row("toast", [Node::label("message", text)])
+                    .with_accessibility(live(AccessibilityRole::Status, LiveRegion::Polite)),
+                Node::label("alarm", "Fire")
+                    .with_accessibility(live(AccessibilityRole::Alert, LiveRegion::Assertive)),
+                Node::label("error", "Too short")
+                    .with_accessibility(live(AccessibilityRole::Alert, LiveRegion::Assertive)),
+            ]);
+        }
+        Node::column("root", shown)
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.pressed += 1;
+        }
+    }
+}
+
+/// U36b review, L1, L2, L7: regions that appear with their text are heard,
+/// and one without a name by what is in it.
+#[test]
+fn native_uia_regions_that_appear_are_announced_with_what_is_in_them() {
+    let mut application =
+        Application::new(Notices::new(()), Window::new("notices", Size::new(320, 200)));
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let (mut first, then) = hearing_live_regions(&mut harness, |harness, heard| {
+        let hear = |harness: &mut NativeHarness, count: usize| -> Vec<String> {
+            harness.click(WindowId::PRIMARY, "next");
+            (0..count).map(|_| pump_until(harness, heard, Duration::from_secs(30))).collect()
+        };
+        let first = hear(harness, 3);
+        let mut then = hear(harness, 1);
+        // Time for whatever else was raised to be delivered: a client's
+        // whole round trip.
+        with_client(harness, |_| ());
+        then.extend(heard.try_iter());
+        (first, then)
+    });
+    // A client's threads may take events of one moment in another order.
+    first.sort();
+    assert_eq!(first, ["Fire", "Saved", "Too short"]);
+    assert_eq!(then, ["Sent"], "the toast alone changed");
 }
 
 /// Panics on any assistive-technology action.

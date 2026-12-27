@@ -341,3 +341,112 @@ pub(super) fn elements_keep_their_place_when_the_density_changes(
     }
     panic!("{before} wide, then {after}");
 }
+
+// L3.7.4: the status line changes with each action on the chart's bars.
+pub(super) fn a_busy_live_region_waits_its_turn_and_then_leaves_no_timer(
+    instrumentation: &Instrumentation,
+) {
+    launch_form();
+    let waits = || {
+        on_main(|| {
+            with_kept(|harness| {
+                harness.with_registry(|registry| {
+                    let runtime = &registry.windows[&rustnative_core::WindowId::PRIMARY];
+                    let renderer = runtime.renderer.as_ref().expect("its views");
+                    renderer.accessibility.announce.is_some()
+                })
+            })
+        })
+    };
+    assert!(!waits(), "nothing was announced yet, so nothing waits");
+    on_main(|| {
+        with_kept(|harness| {
+            let chart = harness.node("chart").expect("the chart");
+            for bar in ["bar-a", "bar-b"] {
+                harness.with_registry(|registry| {
+                    let event = Event::AccessibilityAction {
+                        target: chart,
+                        element: Some(NodeId::from_key(bar)),
+                        action: AccessibleAction::Invoke,
+                    };
+                    registry
+                        .dispatch(rustnative_core::WindowId::PRIMARY, event)
+                        .expect("dispatched");
+                });
+                harness.pump();
+            }
+        });
+    });
+    assert_eq!(label("status"), "Element bar-b");
+    assert!(waits(), "the second change waits out the first's interval");
+    instrumentation.wait_for("its announcement", Duration::from_secs(5), move || !waits());
+}
+
+/// Shows an alarm, an error and a toast at the first press, and another
+/// toast at the second.
+struct Notices {
+    pressed: u32,
+}
+
+impl Component for Notices {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { pressed: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let live = |role, live| AccessibilityInfo::new(role).live(live);
+        let mut shown = vec![Node::button("next", "Next")];
+        if self.pressed > 0 {
+            let text = if self.pressed == 1 { "Saved" } else { "Sent" };
+            shown.extend([
+                Node::row("toast", [Node::label("message", text)])
+                    .with_accessibility(live(AccessibilityRole::Status, LiveRegion::Polite)),
+                Node::label("alarm", "Fire")
+                    .with_accessibility(live(AccessibilityRole::Alert, LiveRegion::Assertive)),
+                Node::label("error", "Too short")
+                    .with_accessibility(live(AccessibilityRole::Alert, LiveRegion::Assertive)),
+            ]);
+        }
+        Node::column("root", shown)
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.pressed += 1;
+        }
+    }
+}
+
+// U36b review, L1, L2, L7: what a service hears, not what the rule says.
+pub(super) fn regions_that_appear_are_announced_with_what_is_in_them(
+    instrumentation: &Instrumentation,
+) {
+    on_main(|| {
+        keep(Harness::launch(Application::new(
+            Notices::new(()),
+            Window::new("Notices", Size::new(360, 700)),
+        )));
+    });
+    instrumentation.wait_idle();
+    instrumentation.hear_announcements();
+    for _ in 0..2 {
+        on_main(|| {
+            with_kept(|harness| {
+                harness.click("next");
+                harness.pump();
+            });
+        });
+    }
+    let texts = ["Fire", "Too short", "Saved", "Sent"];
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while instrumentation.announced().len() < texts.len() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Time for one too many to come.
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(instrumentation.announced(), texts, "each once, the assertive ones first");
+}

@@ -47,7 +47,7 @@ Each role below is asserted by the library's tests
 | `ProgressIndicator` | the host progress bar | a progress bar, determinate or not |
 | `Toolbar` | host buttons | a toolbar of command buttons |
 | `Dialog` | a container | a dialog; button order follows the host's idiom |
-| `Toast` | a label | a polite status that dismisses itself |
+| `Toast` | a label | its message is a polite status (its button is not read out); it dismisses itself |
 | `TabView` | a tab strip and a panel | a tab list and a tab panel |
 | `ListView` | a virtual list | a list, named by its `label`, with position-in-set and selection |
 | `SectionedView` | a virtual list of sections | headings, then a list per section |
@@ -316,6 +316,10 @@ renders every script (`TextProfile::full()`).
 - `rsx_mod!(pub inbox in "screens/mail")` declares a `.rsx` file in a
   directory under `src` (U36). The core's own changes of the same unit are in
   the migration notes of `rustnative_core`'s crate documentation.
+
+- The row of a `Toast` has no role any more, and its message label is the
+  polite status (U36b): a screen reader read the Dismiss button out with every
+  message. A test that looks for `AccessibilityRole::Status` finds the label.
 
 ## Further reading
 

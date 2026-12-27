@@ -18,7 +18,8 @@
 //! | focus | [`AccessibilityInfo::focusable`] |
 //! | virtualized children | [`AccessibilityInfo::position_in_set`], [`VirtualElement`] |
 //!
-//! plus live regions ([`LiveRegion`]) and stable automation ids.
+//! plus live regions ([`LiveRegion`], spoken by the rule of
+//! [`LiveAnnouncements`]) and stable automation ids.
 //!
 //! # Virtual elements
 //!
@@ -43,8 +44,10 @@
 //! the current tree is ignored, not an error: relationships are advisory
 //! metadata.
 
+mod live;
 mod tree;
 
+pub use live::{Announcement, LiveAnnouncements};
 pub use tree::{AccessibilityTree, AccessibleNode, Relation};
 
 pub use crate::semantics::{

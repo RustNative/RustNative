@@ -502,7 +502,8 @@ impl AccessibilityInfo {
     }
 
     /// Makes changes to this node's name or value announced (see
-    /// [`LiveRegion`]).
+    /// [`LiveRegion`]). A text field that is itself a live region has its
+    /// value spoken as the person types it, unless the field is masked.
     #[must_use]
     pub const fn live(mut self, live: LiveRegion) -> Self {
         self.live = live;

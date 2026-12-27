@@ -338,6 +338,49 @@ public class RnInstrumentation extends Instrumentation {
         }
     }
 
+    private final StringBuilder announced = new StringBuilder();
+
+    /**
+     * Keeps the text of each announcement a service is sent, for
+     * {@link #announced}. Returns once the application knows that one
+     * listens: before, it announces nothing.
+     */
+    void hearAnnouncements() {
+        final String ours = getTargetContext().getPackageName();
+        automation().setOnAccessibilityEventListener(
+            new android.app.UiAutomation.OnAccessibilityEventListener() {
+                @Override
+                public void onAccessibilityEvent(android.view.accessibility.AccessibilityEvent event) {
+                    if (event.getEventType()
+                            == android.view.accessibility.AccessibilityEvent.TYPE_ANNOUNCEMENT
+                        && ours.contentEquals(String.valueOf(event.getPackageName()))) {
+                        synchronized (announced) {
+                            for (CharSequence text : event.getText()) {
+                                announced.append(text).append('\n');
+                            }
+                        }
+                    }
+                }
+            });
+        android.view.accessibility.AccessibilityManager manager =
+            (android.view.accessibility.AccessibilityManager) getTargetContext()
+                .getSystemService(android.content.Context.ACCESSIBILITY_SERVICE);
+        long until = android.os.SystemClock.uptimeMillis() + 10_000;
+        while (!manager.isEnabled()) {
+            if (android.os.SystemClock.uptimeMillis() > until) {
+                throw new AssertionError("accessibility is not enabled after 10 s");
+            }
+            android.os.SystemClock.sleep(20);
+        }
+    }
+
+    /** The announcements since {@link #hearAnnouncements}, a line each. */
+    String announced() {
+        synchronized (announced) {
+            return announced.toString();
+        }
+    }
+
     /** Presses and releases a game controller's button (instrumentation thread). */
     void gamepadButton(int code) {
         long now = android.os.SystemClock.uptimeMillis();

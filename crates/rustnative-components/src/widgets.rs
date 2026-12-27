@@ -759,14 +759,22 @@ impl Component for Toast {
             });
         }
         match message {
-            Some(text) => Node::row(
-                "toast",
-                [Node::label("message", text), Node::button("dismiss", self.dismiss.clone())],
-            )
-            .with_class(classes!("bg-on-surface text-surface rounded p-2"))
-            .with_accessibility(
-                AccessibilityInfo::new(AccessibilityRole::Status).live(LiveRegion::Polite),
-            ),
+            Some(text) => {
+                // The message alone is announced, not the button. The row is
+                // structure: with a role it would hold the message, which
+                // would arrive with it and so not be spoken.
+                let status =
+                    AccessibilityInfo::new(AccessibilityRole::Status).live(LiveRegion::Polite);
+                Node::row(
+                    "toast",
+                    [
+                        Node::label("message", text).with_accessibility(status),
+                        Node::button("dismiss", self.dismiss.clone()),
+                    ],
+                )
+                .with_class(classes!("bg-on-surface text-surface rounded p-2"))
+                .with_accessibility(AccessibilityInfo::new(AccessibilityRole::None))
+            }
             None => Node::column("toast", []).hidden(true),
         }
     }

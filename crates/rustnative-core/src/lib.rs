@@ -419,6 +419,33 @@
 //! A container that is not a virtual list still ends at `i32::MAX` pixels:
 //! each of its children is realized, and that is some 89 million rows.
 //!
+//! # Migration note (2026-12, `U36b`)
+//!
+//! - The polite live regions of a window are announced together, at most
+//!   once per [`LiveAnnouncements::INTERVAL`] and
+//!   [`LiveAnnouncements::TOGETHER`] at a time, the one that has waited
+//!   longest first, each with what it says by then; an assertive one waits
+//!   for itself only.
+//! - A region that appears, is shown again, or becomes live after the
+//!   window's first render says its text. It said nothing before, so an
+//!   application that added a region empty and filled it a render later
+//!   need not. A polite one that comes with the container it is in (a tab's
+//!   page, a dialog) or as a row of a virtual list is taken as known: put the
+//!   live mode of an error that arrives in a container on that container, or
+//!   give it the role [`AccessibilityRole::Alert`].
+//! - A region without a name or value says the text of what is in it
+//!   ([`AccessibilityTree::live_name_of`]), and nothing of what a person
+//!   types there. To leave out part of it (a button), name the region, or
+//!   make the text alone the region, in a container that is there before it
+//!   or whose role is [`AccessibilityRole::None`]: the `Toast` of
+//!   `rustnative-components` does.
+//! - What a region last said is not said again until it has said something
+//!   else or was empty.
+//! - A backend that announces regions itself calls
+//!   [`LiveAnnouncements::commit`] after each render, has a timer for
+//!   [`LiveAnnouncements::next_deadline`], and starts with a new
+//!   `LiveAnnouncements` when it makes a window's native views again.
+//!
 //! # Migration note (2026-12, `U46`)
 //!
 //! [`StateStore::update`] is a new required method: see [`persistence`].
@@ -714,7 +741,9 @@ pub mod virtualization;
 pub mod window;
 pub mod wire;
 
-pub use accessibility::{AccessibilityTree, AccessibleNode, Relation};
+pub use accessibility::{
+    AccessibilityTree, AccessibleNode, Announcement, LiveAnnouncements, Relation,
+};
 pub use affinity::{ThreadAffinity, UiThread};
 pub use animation::{
     AnimatedOverrides, Finished, Frame, FrameClock, ManualFrameClock, MatchedGeometry,

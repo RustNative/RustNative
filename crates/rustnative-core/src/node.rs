@@ -898,12 +898,7 @@ impl Node {
     pub(crate) const fn is_text_control(&self) -> bool {
         match self {
             Self::TextInput(_) => true,
-            Self::Control(node) => matches!(
-                node.control,
-                Control::MultilineText { .. }
-                    | Control::Spinner { .. }
-                    | Control::DatePicker { .. }
-            ),
+            Self::Control(node) => node.control.is_typed_in(),
             _ => false,
         }
     }

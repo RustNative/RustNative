@@ -14,7 +14,7 @@
 //! | position in set | `CollectionItemInfo` |
 //! | labelled-by | `setLabeledBy` |
 //! | automation id | `setViewIdResourceName` (what UI Automator and Espresso find it by) |
-//! | live region | `accessibilityLiveRegion`, and an announcement for an assertive change |
+//! | live region | an announcement, as [`rustnative_core::LiveAnnouncements`] says; not `accessibilityLiveRegion`, whose every change the service speaks |
 //! | hidden | `IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS` |
 //! | virtual elements | an `AccessibilityNodeProvider`'s virtual views, explored by touch |
 //! | actions a service performs | `Event::AccessibilityAction`, or the native control's own action |
@@ -26,8 +26,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustnative_core::{
-    AccessibilityRole, AccessibleAction, AccessibleValue, CheckedState, LiveRegion, NodeId,
-    NodeKind, Rect, Scalar, VirtualElement,
+    AccessibilityRole, AccessibleAction, AccessibleValue, CheckedState, NodeId, NodeKind, Rect,
+    Scalar, VirtualElement,
 };
 
 // Flags (`RnAccess`).
@@ -179,10 +179,9 @@ const fn natural(kind: NodeKind) -> AccessibilityRole {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Applied {
     pub(crate) strings: [Option<String>; 7],
-    pub(crate) ints: [i32; 4],
+    pub(crate) ints: [i32; 3],
     pub(crate) floats: [f32; 3],
     pub(crate) labelled_by: Option<NodeId>,
-    pub(crate) live: LiveRegion,
 }
 
 /// The arguments for a node or element with `info`, whose name is `name`.
@@ -261,7 +260,6 @@ pub(crate) fn applied(
     let (index, size) = info.position().map_or((-1, 0), |(index, size)| {
         (i32::try_from(index).unwrap_or(i32::MAX), i32::try_from(size).unwrap_or(i32::MAX))
     });
-    let live = info.live_region();
     let pane = matches!(role, AccessibilityRole::Dialog).then(|| name.clone()).flatten();
     Applied {
         strings: [
@@ -273,18 +271,9 @@ pub(crate) fn applied(
             info.automation_id_hint().map(str::to_owned),
             pane,
         ],
-        ints: [flags, live_code(live), index, size],
+        ints: [flags, index, size],
         floats,
         labelled_by: info.labelled_by_node(),
-        live,
-    }
-}
-
-const fn live_code(live: LiveRegion) -> i32 {
-    match live {
-        LiveRegion::Polite => 1,
-        LiveRegion::Assertive => 2,
-        LiveRegion::Off => 0,
     }
 }
 
@@ -392,14 +381,34 @@ pub(crate) struct AccessibilityBridge {
     density: f32,
     /// The nodes re-read every commit (see `AccessibilityTree::touched`).
     watched: std::collections::HashSet<NodeId>,
+    /// The live regions, and which of them wait to be announced.
+    live: rustnative_core::LiveAnnouncements,
+    /// The timer of the next one that waits, and when it is due.
+    pub(crate) announce: Option<(i64, std::time::Duration)>,
+}
+
+/// Which of the announcements `due` together first cuts short what the
+/// service is saying: one alone, or it would cut short the one before it. It
+/// is one that `has_view`, for one without a view is not announced.
+#[cfg(any(test, target_os = "android"))]
+pub(crate) fn interrupts(
+    due: &[rustnative_core::Announcement],
+    has_view: impl Fn(NodeId) -> bool,
+) -> Option<usize> {
+    let assertive = rustnative_core::LiveRegion::Assertive;
+    due.iter().position(|said| said.live == assertive && has_view(said.node))
 }
 
 #[cfg(target_os = "android")]
-pub(crate) use platform::after_render;
+pub(crate) use platform::{after_render, announce};
 
 #[cfg(target_os = "android")]
 mod platform {
-    use rustnative_core::{AccessibilityTree, LiveRegion, TreeDiff, TreeSnapshot, WindowId};
+    use std::time::Duration;
+
+    use rustnative_core::{
+        AccessibilityTree, Clock, SystemClock, TreeDiff, TreeSnapshot, WindowId,
+    };
 
     use super::{AccessibilityBridge, Applied, applied};
     use crate::Error;
@@ -487,30 +496,12 @@ mod platform {
                             "applying accessibility properties failed ({error}); continuing"
                         ));
                     }
-                    // An assertive region speaks its change at once; a polite
-                    // one is read by the service when it gets to it.
-                    if next.live == LiveRegion::Assertive
-                        && previous.is_some_and(|previous| {
-                            previous.strings[2] != next.strings[2]
-                                || previous.strings[4] != next.strings[4]
-                        })
-                    {
-                        let text = next.strings[4]
-                            .clone()
-                            .or_else(|| next.strings[2].clone())
-                            .unwrap_or_default();
-                        crate::jni_host::best_effort(
-                            Class::Access,
-                            "announce",
-                            "(Landroid/view/View;Ljava/lang/String;)V",
-                            &[Arg::Obj(&view), Arg::Str(&text)],
-                        );
-                    }
                     self.applied.insert(node.id, next);
                     self.tags.insert(node.id, object.tag);
                 }
                 self.sync_elements(node, object, window_arg, density, fresh, &words);
             }
+            self.live.commit(&tree, snapshot, &candidates);
             self.tree = tree;
             // The bounds are pixels, and are declared in dp: they change with
             // the density though nothing about their node did.
@@ -564,7 +555,8 @@ mod platform {
             let spec = &element.applied;
             strings
                 .extend(spec.strings.iter().take(6).map(|text| text.clone().unwrap_or_default()));
-            ints.extend([spec.ints[0], spec.ints[2], spec.ints[3], element.id, element.parent]);
+            ints.extend(spec.ints);
+            ints.extend([element.id, element.parent]);
             let rect = element.bounds;
             bounds.extend([
                 to_px(rect.x, density),
@@ -616,17 +608,63 @@ mod platform {
         .map(|_| ())
     }
 
-    /// What follows a render for accessibility (nothing beyond the commit
-    /// the renderer makes; kept for the window-level announcements).
-    #[allow(
-        clippy::unnecessary_wraps,
-        reason = "the registry's after-render hooks all report failure the same way"
-    )]
+    /// What follows a render for accessibility: announces the live regions
+    /// whose turn it is, and sets the timer for the next one that waits.
     pub(crate) fn after_render(
-        _registry: &mut WindowRegistry,
-        _window: WindowId,
+        registry: &mut WindowRegistry,
+        window: WindowId,
     ) -> Result<(), Error> {
+        let renderer =
+            registry.windows.get_mut(&window).and_then(|runtime| runtime.renderer.as_mut());
+        let Some(renderer) = renderer else { return Ok(()) };
+        let (bridge, views) = (&mut renderer.accessibility, &renderer.registry);
+        let now = SystemClock.now();
+        let due = bridge.live.take_due(now);
+        let interrupts = super::interrupts(&due, |node| views.get(node).is_some());
+        for (index, said) in due.iter().enumerate() {
+            // An element is not a view: its node's view speaks for it.
+            let Some(object) = views.get(said.node) else { continue };
+            crate::jni_host::best_effort(
+                Class::Access,
+                "announce",
+                "(Landroid/view/View;Ljava/lang/String;Z)V",
+                &[
+                    Arg::Obj(&object.view),
+                    Arg::Str(&said.text),
+                    Arg::Bool(interrupts == Some(index)),
+                ],
+            );
+        }
+        // A timer already set for this time is left: a region that changes
+        // every frame would set one every frame.
+        let next = bridge.live.next_deadline();
+        if bridge.announce.map(|(_, due)| due) != next {
+            bridge.announce = None;
+            if let Some(due) = next {
+                let wait = due.saturating_sub(now).max(Duration::from_millis(1));
+                let timer = crate::timers::Timer::Announce(window);
+                bridge.announce = Some((crate::timers::schedule(timer, wait)?, due));
+            }
+        }
         Ok(())
+    }
+
+    /// The timer `token` fired.
+    pub(crate) fn announce(
+        registry: &mut WindowRegistry,
+        window: WindowId,
+        token: i64,
+    ) -> Result<(), Error> {
+        let renderer =
+            registry.windows.get_mut(&window).and_then(|runtime| runtime.renderer.as_mut());
+        let Some(renderer) = renderer else { return Ok(()) };
+        // One set for a region that has stopped waiting, or in views that
+        // are gone, says nothing.
+        if renderer.accessibility.announce.is_none_or(|(set, _)| set != token) {
+            return Ok(());
+        }
+        renderer.accessibility.announce = None;
+        after_render(registry, window)
     }
 }
 
@@ -674,13 +712,11 @@ mod tests {
             .required(true)
             .position_in_set(2, 5)
             .action(AccessibleActionKind::Invoke)
-            .automation_id("volume")
-            .live(LiveRegion::Assertive);
+            .automation_id("volume");
         let spec = applied(Some(NodeKind::Column), &info, Some("Volume".into()), false, &words);
         assert_eq!(spec.ints[0] & (RANGE | REQUIRED | INVOKE), RANGE | REQUIRED | INVOKE);
         assert_eq!(spec.floats.map(f32::to_bits), [0.0_f32, 10.0, 4.0].map(f32::to_bits));
-        assert_eq!(spec.ints[1], 2);
-        assert_eq!((spec.ints[2], spec.ints[3]), (2, 5));
+        assert_eq!((spec.ints[1], spec.ints[2]), (2, 5));
         assert_eq!(spec.strings[5].as_deref(), Some("volume"));
         let check = applied(
             None,
@@ -702,6 +738,29 @@ mod tests {
         );
         assert_eq!(action_of(8, Some("hi")), Some(AccessibleAction::SetValue("hi".into())));
         assert_eq!(action_of(99, None), None);
+    }
+
+    // U36b review, L3: each assertive text cut short the one before it.
+    #[test]
+    fn announcements_made_together_interrupt_the_service_once() {
+        use rustnative_core::{Announcement, LiveRegion};
+        let due = |lives: &[LiveRegion]| -> Vec<Announcement> {
+            let node = NodeId::from_key("region");
+            let said = |live: &LiveRegion| Announcement {
+                node,
+                element: None,
+                text: "said".into(),
+                live: *live,
+            };
+            lives.iter().map(said).collect()
+        };
+        let (polite, assertive) = (LiveRegion::Polite, LiveRegion::Assertive);
+        assert_eq!(interrupts(&due(&[assertive, assertive, polite]), |_| true), Some(0));
+        assert_eq!(interrupts(&due(&[polite, polite]), |_| true), None);
+        // U36b re-review, M6: the first had no view, and nothing was cut short.
+        let mut due = due(&[assertive, assertive]);
+        due[0].node = NodeId::from_key("gone");
+        assert_eq!(interrupts(&due, |node| node == NodeId::from_key("region")), Some(1));
     }
 
     // L6-F43 (7): "Partially checked" was English whatever the application.

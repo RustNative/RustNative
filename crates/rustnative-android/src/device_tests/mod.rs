@@ -308,6 +308,8 @@ const TESTS: &[(&str, Test)] = &[
     ("graphics::a_row_is_handed_on_with_nothing_of_the_last_one", graphics::a_row_is_handed_on_with_nothing_of_the_last_one),
     ("accessibility::an_action_on_an_element_that_is_gone_reaches_nothing", accessibility::an_action_on_an_element_that_is_gone_reaches_nothing),
     ("accessibility::elements_keep_their_place_when_the_density_changes", accessibility::elements_keep_their_place_when_the_density_changes),
+    ("accessibility::a_busy_live_region_waits_its_turn_and_then_leaves_no_timer", accessibility::a_busy_live_region_waits_its_turn_and_then_leaves_no_timer),
+    ("accessibility::regions_that_appear_are_announced_with_what_is_in_them", accessibility::regions_that_appear_are_announced_with_what_is_in_them),
     ("input::an_input_method_follows_the_caret_as_its_view_moves", input::an_input_method_follows_the_caret_as_its_view_moves),
     ("input::back_is_taken_only_while_an_application_is_there", input::back_is_taken_only_while_an_application_is_there),
     ("conformance::a_refused_close_keeps_the_window_and_the_looper_running", conformance::a_refused_close_keeps_the_window_and_the_looper_running),

@@ -264,7 +264,9 @@ fn virtual_elements_custom_actions_and_live_regions_reach_atspi() {
         )), "{:?}", log.borrow());
 
         // Invoke on a custom control is AT-SPI's "activate" action; the
-        // status line is a polite live region, announced when it changes.
+        // status line is a polite live region. The bar changed it just now,
+        // which was announced at once, so what a press makes of it waits for
+        // the interval to be over, and is announced then, once.
         let go = window.named("Go").expect("the custom button");
         let Answer::Actions(actions) =
             atspi_reader::ask(Request::Actions { bus: go.bus.clone(), path: go.path.clone() })
@@ -275,25 +277,201 @@ fn virtual_elements_custom_actions_and_live_regions_reach_atspi() {
             .iter()
             .position(|name| name == "activate")
             .unwrap_or_else(|| panic!("an activate action among {actions:?}"));
+        let waits = || {
+            harness.with_registry(|registry| {
+                registry.windows[&rustnative_core::WindowId::PRIMARY]
+                    .renderer
+                    .accessibility
+                    .announcement_waits()
+            })
+        };
+        assert!(!waits(), "a change at rest is announced at once");
+        let mut presses = 0;
         let announcements = atspi_reader::listen("Announcement", || {
-            let Answer::Done(done) = atspi_reader::ask(Request::DoAction {
-                bus: go.bus.clone(),
-                path: go.path.clone(),
-                index: i32::try_from(index).unwrap_or(0),
-            }) else {
-                unreachable!()
-            };
-            assert!(done, "the action ran");
-            harness.pump();
+            // The first press, unless this machine took an interval over it:
+            // then the interval begins again with what that press made.
+            while !waits() {
+                assert!(presses < 10, "no press had to wait for the interval");
+                let Answer::Done(done) = atspi_reader::ask(Request::DoAction {
+                    bus: go.bus.clone(),
+                    path: go.path.clone(),
+                    index: i32::try_from(index).unwrap_or(0),
+                }) else {
+                    unreachable!()
+                };
+                assert!(done, "the action ran");
+                harness.pump();
+                presses += 1;
+            }
+            super::testing::pump_until(
+                "the last announcement",
+                std::time::Duration::from_secs(10),
+                || !waits(),
+            );
         });
         assert!(log.borrow().iter().any(|event| matches!(
             event,
             Event::AccessibilityAction { target, element: None, action: AccessibleAction::Invoke } if *target == NodeId::from_key("go")
         )), "{:?}", log.borrow());
+        assert_eq!(announcements.len(), presses, "each value once: {announcements:?}");
+        let last = format!("{} clicks", presses + 1);
         assert!(
-            announcements.iter().any(|announcement| announcement.contains("clicks")),
-            "the live region was announced: {announcements:?}"
+            announcements.last().is_some_and(|announcement| announcement.contains(&last)),
+            "the value that waited is the last: {announcements:?}"
         );
+    });
+}
+
+/// A status line that says how often its button was pressed.
+struct Counter {
+    pressed: u32,
+}
+
+impl Component for Counter {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { pressed: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [
+                Node::label("status", format!("{} presses", self.pressed)).with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::Status)
+                        .live(rustnative_core::LiveRegion::Polite),
+                ),
+                Node::button("more", "More"),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.pressed += 1;
+        }
+    }
+}
+
+// L3.7.4
+#[test]
+fn a_busy_live_region_is_announced_once_an_interval() {
+    on_gtk(|| {
+        const PRESSES: usize = 30;
+        let mut application =
+            Application::new(Counter::new(()), Window::new("Busy", Size::new(320, 240)));
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let waits = || {
+            harness.with_registry(|registry| {
+                registry.windows[&rustnative_core::WindowId::PRIMARY]
+                    .renderer
+                    .accessibility
+                    .announcement_waits()
+            })
+        };
+        // The reader connects to the bus before the first press.
+        assert_eq!(atspi_reader::window("Busy").name, "Busy");
+        let heard = atspi_reader::listen("Announcement", || {
+            for _ in 0..PRESSES {
+                harness.click("more");
+                harness.pump();
+            }
+            super::testing::pump_until(
+                "the last announcement",
+                std::time::Duration::from_secs(10),
+                || !waits(),
+            );
+        });
+        assert!(
+            heard.last().is_some_and(|text| text.contains("30 presses")),
+            "the value it rests at is the last: {heard:?}"
+        );
+        // Presses as slow as two a second would still pass.
+        assert!(heard.len() < PRESSES / 2, "{} announcements: {heard:?}", heard.len());
+    });
+}
+
+/// Shows an alarm, an error and a toast at the first press, and another
+/// toast at the second.
+struct Notices {
+    pressed: u32,
+}
+
+impl Component for Notices {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { pressed: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let live = |role, live| AccessibilityInfo::new(role).live(live);
+        let mut shown = vec![Node::button("next", "Next")];
+        if self.pressed > 0 {
+            let text = if self.pressed == 1 { "Saved" } else { "Sent" };
+            shown.extend([
+                Node::row("toast", [Node::label("message", text)]).with_accessibility(live(
+                    AccessibilityRole::Status,
+                    rustnative_core::LiveRegion::Polite,
+                )),
+                Node::label("alarm", "Fire").with_accessibility(live(
+                    AccessibilityRole::Alert,
+                    rustnative_core::LiveRegion::Assertive,
+                )),
+                Node::label("error", "Too short").with_accessibility(live(
+                    AccessibilityRole::Alert,
+                    rustnative_core::LiveRegion::Assertive,
+                )),
+            ]);
+        }
+        Node::column("root", shown)
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.pressed += 1;
+        }
+    }
+}
+
+// U36b review, L1, L2, L7
+#[test]
+fn regions_that_appear_are_announced_with_what_is_in_them() {
+    on_gtk(|| {
+        let mut application =
+            Application::new(Notices::new(()), Window::new("Notices", Size::new(320, 240)));
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        assert_eq!(atspi_reader::window("Notices").name, "Notices");
+        let heard = atspi_reader::listen("Announcement", || {
+            for _ in 0..2 {
+                harness.click("next");
+                harness.pump();
+            }
+            super::testing::pump_until(
+                "the last announcement",
+                std::time::Duration::from_secs(10),
+                || {
+                    !harness.with_registry(|registry| {
+                        registry.windows[&rustnative_core::WindowId::PRIMARY]
+                            .renderer
+                            .accessibility
+                            .announcement_waits()
+                    })
+                },
+            );
+        });
+        let texts = ["Fire", "Too short", "Saved", "Sent"];
+        assert_eq!(heard.len(), texts.len(), "each once: {heard:?}");
+        for (heard, text) in heard.iter().zip(texts) {
+            assert!(heard.contains(text), "`{text}` in its place: {heard}");
+        }
     });
 }
 

@@ -208,6 +208,11 @@ fn float(value: i64) -> f32 {
 }
 
 impl Control {
+    /// Whether a person types in it.
+    pub(crate) const fn is_typed_in(&self) -> bool {
+        matches!(self, Self::MultilineText { .. } | Self::Spinner { .. } | Self::DatePicker { .. })
+    }
+
     /// This control with every number one a host can show: a range the
     /// right way round with the value inside it, a percentage of at most
     /// 100, and a choice that is in the list or none. A node's control is

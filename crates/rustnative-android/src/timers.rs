@@ -16,6 +16,8 @@ use crate::registry::WindowRegistry;
 pub(crate) enum Timer {
     /// A gesture recognizer's long-press deadline in a window.
     LongPress(WindowId),
+    /// A live region that waits to be announced in a window.
+    Announce(WindowId),
 }
 
 thread_local! {
@@ -43,6 +45,7 @@ pub(crate) fn fired(registry: &mut WindowRegistry, token: i64) -> Result<(), Err
         Some(Timer::LongPress(window)) => {
             crate::input::pointer::long_press(registry, window, token)
         }
+        Some(Timer::Announce(window)) => crate::accessibility::announce(registry, window, token),
         None => Ok(()),
     }
 }

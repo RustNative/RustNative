@@ -118,7 +118,12 @@ impl Target {
                 disabled: node.disabled,
                 masked: node.masked,
                 text: node.told_text().map(ToOwned::to_owned),
-                name: runtime.renderer.accessibility.tree().name_of(self.node),
+                // A client told that a live region changed reads its name.
+                name: runtime
+                    .renderer
+                    .accessibility
+                    .tree()
+                    .live_name_of(&runtime.renderer.snapshot, self.node),
                 screen_bounds: None,
             });
         };

@@ -378,6 +378,11 @@ impl WindowRegistry {
             }
             Work::FocusChanged(window) => self.focus_changed(window)?,
             Work::LongPress(window) => self.long_press(window)?,
+            Work::Announce(window) => {
+                if let Some(runtime) = self.windows.get_mut(&window) {
+                    runtime.renderer.accessibility.announce(window);
+                }
+            }
             Work::Frame(window) => self.animation_frame(window)?,
             Work::SurfaceAllocated(window, node) => self.surface_allocated(window, node)?,
             // Every native surface is told its new scale, as the surface

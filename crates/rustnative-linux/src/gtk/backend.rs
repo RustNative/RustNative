@@ -76,6 +76,8 @@ pub(crate) enum Work {
     FocusChanged(WindowId),
     /// A gesture recognizer's long-press deadline passed.
     LongPress(WindowId),
+    /// A live region that waited may be announced.
+    Announce(WindowId),
     /// The frame clock ticked while something animates.
     Frame(WindowId),
     /// A virtual list in a window scrolled.
@@ -111,6 +113,7 @@ impl std::fmt::Debug for Work {
             Self::Composition { window, .. } => write!(f, "Composition({window:?})"),
             Self::FocusChanged(window) => write!(f, "FocusChanged({window:?})"),
             Self::LongPress(window) => write!(f, "LongPress({window:?})"),
+            Self::Announce(window) => write!(f, "Announce({window:?})"),
             Self::Frame(window) => write!(f, "Frame({window:?})"),
             Self::ListScrolled(window) => write!(f, "ListScrolled({window:?})"),
             Self::ScaleChanged(window) => write!(f, "ScaleChanged({window:?})"),
@@ -486,6 +489,7 @@ impl Backend {
             | Work::Composition { window, .. }
             | Work::FocusChanged(window)
             | Work::LongPress(window)
+            | Work::Announce(window)
             | Work::Frame(window)
             | Work::ListScrolled(window)
             | Work::ClosePanicked(window)

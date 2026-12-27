@@ -87,7 +87,7 @@ pub(crate) struct Renderer {
     /// Set when every node must be restyled (a text-scale change).
     restyle_all: bool,
     /// The portable accessibility model, applied to the widgets.
-    accessibility: crate::gtk::accessibility::AccessibilityBridge,
+    pub(crate) accessibility: crate::gtk::accessibility::AccessibilityBridge,
     /// Per-frame animated values (`rustnative_core::AnimatedOverrides`).
     pub(super) animated: AnimatedOverrides,
     /// Transitions found, waiting for the window's timeline.
