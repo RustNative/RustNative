@@ -28,9 +28,16 @@
 //! columns, or none, or a column of no type (whose `1` and `'1'` are two
 //! keys). A table with neither, nothing naming one of its rows, is not
 //! served. A row whose key is `NULL` or a `BLOB` is listed without a link.
-//! [`Admin::hiding`] leaves out columns no one should read here. A table with
-//! a column named as a field of the forms' own (`_shown`, `_csrf`) is not
-//! served unless that column is hidden.
+//!
+//! A column whose name says that it holds a secret ([`SECRET_NAMES`]) is
+//! hidden until [`Admin::showing`] names it: it is never read from the
+//! database here, nor written, so no page, no digest, no address and no
+//! record has its value; the pages say its name, and that it is hidden. A
+//! row whose key is such a column is named by its row id, and a table without
+//! another name for its rows is not served.
+//! [`Admin::hiding`] leaves out other columns no one should read here. A table
+//! with a column named as a field of the forms' own (`_shown`, `_csrf`) is not
+//! served unless that column is left out.
 
 use std::sync::Arc;
 
@@ -51,11 +58,36 @@ use crate::response::{Html, IntoResponse, Redirect, Response, ServerError, perce
 use crate::security::CsrfToken;
 use crate::{ServerApp, get};
 
+/// What the name of a column that holds a secret has in it, as whole words
+/// between underscores, in capitals or not: `password_hash` and `API_TOKEN`
+/// are hidden, `hashtag` and `tokens_used` are not.
+pub const SECRET_NAMES: [&str; 9] =
+    ["password", "passwd", "secret", "token", "recovery", "api_key", "private_key", "otp", "hash"];
+
+/// Whether `column` is named as a secret is ([`SECRET_NAMES`]).
+fn is_secret(column: &str) -> bool {
+    let words = format!("_{}_", column.to_ascii_lowercase());
+    SECRET_NAMES.iter().any(|name| words.contains(&format!("_{name}_")))
+}
+
 /// The admin surface over `db`, described by `schema`.
 #[derive(Clone)]
 pub struct Admin {
     db: Db,
     schema: Arc<Schema>,
+    /// The columns shown though [`is_secret`] says no: table and name.
+    shown: Arc<Vec<(String, String)>>,
+}
+
+/// A table as it is served.
+struct Served<'a> {
+    name: &'a str,
+    /// The columns that are read and written.
+    columns: Vec<&'a Column>,
+    /// The names of those that are not, being secrets.
+    hidden: Vec<&'a str>,
+    /// What names one row, in SQL: its key, or its row id.
+    key: String,
 }
 
 fn page(title: &str, body: &Html) -> Response {
@@ -270,13 +302,22 @@ impl Admin {
     #[must_use]
     pub fn new(db: Db, mut schema: Schema) -> Self {
         schema.tables.retain(|name, _| !name.starts_with('_'));
-        Self { db, schema: Arc::new(schema) }
+        Self { db, schema: Arc::new(schema), shown: Arc::default() }
     }
 
-    /// Leaves the columns with these names out, of every table: a password
-    /// hash is for no one to read, or to write here. Neither the listing nor
-    /// a form shows them, and none sets them. A key's columns stay, for they
-    /// name the row.
+    /// Shows `column` of `table`, and lets it be changed, though its name is
+    /// a secret's ([`SECRET_NAMES`]): a `hash` that is a file's checksum. A
+    /// name the model does not have shows nothing.
+    #[must_use]
+    pub fn showing(mut self, table: &str, column: &str) -> Self {
+        Arc::make_mut(&mut self.shown).push((table.to_owned(), column.to_owned()));
+        self
+    }
+
+    /// Leaves the columns with these names out, of every table, besides those
+    /// whose names say that they are secrets. Neither the listing nor a form
+    /// shows them or says their names, and none sets them. A key's columns
+    /// stay, for they name the row.
     #[must_use]
     pub fn hiding(mut self, columns: &[&str]) -> Self {
         for table in Arc::make_mut(&mut self.schema).tables.values_mut() {
@@ -307,17 +348,28 @@ impl Admin {
         db.write(move |connection| Ok(work(&self, connection))).await?
     }
 
-    fn table(&self, connection: &Connection, name: &str) -> Result<(&str, &Table), ServerError> {
+    fn table(&self, connection: &Connection, name: &str) -> Result<Served<'_>, ServerError> {
         let (name, table) =
             self.schema.tables.get_key_value(name).ok_or_else(ServerError::not_found)?;
+        let is_hidden = |column: &Column| {
+            is_secret(&column.name)
+                && !self.shown.iter().any(|(of, shown)| {
+                    name.eq_ignore_ascii_case(of) && column.name.eq_ignore_ascii_case(shown)
+                })
+        };
         // Saved, the column would get the field's value.
         if table.columns.iter().any(|column| OURS.contains(&column.name.as_str())) {
             return Err(ServerError::bad_request(
                 "A column of this table has the name of a field that the forms here use, so it cannot be administered here unless that column is hidden",
             ));
         }
-        if Self::key(table).is_none() {
-            // Then `rowid` must be the row id, not a column, or nothing.
+        let key = Self::key(table).filter(|key| !is_hidden(key));
+        if key.is_none() {
+            // Then `rowid` must be the row id, not a column, or nothing; and
+            // not a key that is hidden, which an `INTEGER` one is.
+            let hidden = |one: &Column| {
+                one.primary_key && one.kind.eq_ignore_ascii_case("INTEGER") && is_hidden(one)
+            };
             let taken = connection
                 .query_row(
                     "SELECT EXISTS (SELECT 1 FROM pragma_table_list \
@@ -328,38 +380,42 @@ impl Admin {
                     |row| row.get::<_, bool>(0),
                 )
                 .map_err(failed)?;
-            if taken {
+            if taken || Self::key(table).is_some_and(hidden) {
                 return Err(ServerError::bad_request(
                     "Nothing names one row of this table, so it cannot be administered here",
                 ));
             }
         }
-        Ok((name.as_str(), table))
+        Ok(Served {
+            name,
+            columns: table.columns.iter().filter(|one| !is_hidden(one)).collect(),
+            hidden: table
+                .columns
+                .iter()
+                .filter(|one| is_hidden(one))
+                .map(|one| one.name.as_str())
+                .collect(),
+            key: column(name, key.map_or("rowid", |key| key.name.as_str())),
+        })
     }
 
     /// The one column that names a row, if there is one: not one of several
     /// (alone it could name many rows), nor one [`converts`] is false for.
-    fn key(table: &Table) -> Option<&str> {
+    fn key(table: &Table) -> Option<&Column> {
         let mut keys = table.columns.iter().filter(|column| column.primary_key);
         match (keys.next(), keys.next()) {
-            (Some(only), None) if converts(only) => Some(&only.name),
+            (Some(only), None) if converts(only) => Some(only),
             _ => None,
         }
-    }
-
-    /// What names one row of `name`, in SQL: its key, or its row id.
-    fn key_column(name: &str, table: &Table) -> String {
-        column(name, Self::key(table).unwrap_or("rowid"))
     }
 
     /// The key of the row `id` as the database holds it, and its values.
     fn row(
         connection: &Connection,
-        name: &str,
-        table: &Table,
+        table: &Served<'_>,
         id: &str,
     ) -> Result<(String, Vec<Value>), ServerError> {
-        let key = Self::key_column(name, table);
+        let Served { name, key, .. } = table;
         let columns = table.columns.iter().map(|one| column(name, &one.name));
         let selected = std::iter::once(key.clone()).chain(columns).collect::<Vec<_>>().join(", ");
         connection
@@ -399,16 +455,18 @@ impl Admin {
         name: &str,
         number: u32,
     ) -> Result<Response, ServerError> {
-        let (name, table) = self.table(connection, name)?;
-        let key = Self::key_column(name, table);
-        let columns = table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>();
-        let selected = columns.iter().map(|one| column(name, one)).collect::<Vec<_>>().join(", ");
+        let Served { name, columns, hidden, key } = self.table(connection, name)?;
+        let columns = columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>();
+        let selected = std::iter::once(key.clone())
+            .chain(columns.iter().map(|one| column(name, one)))
+            .collect::<Vec<_>>()
+            .join(", ");
         // One row more than the page, to know whether another follows.
         // ponytail: OFFSET reads the rows it skips; page by key if an
         // administrator ever needs the far end of a large table.
         let mut rows = connection
             .prepare(&format!(
-                "SELECT {key}, {selected} FROM {} ORDER BY {key} LIMIT ?1 OFFSET ?2",
+                "SELECT {selected} FROM {} ORDER BY {key} LIMIT ?1 OFFSET ?2",
                 quoted(name)
             ))
             .and_then(|mut statement| {
@@ -428,6 +486,9 @@ impl Admin {
             Html::trusted("<p><a href=\"").text(&here).and_trusted("/new\">New</a></p><table><tr>");
         for column in &columns {
             body = body.and_trusted("<th>").text(column).and_trusted("</th>");
+        }
+        for column in &hidden {
+            body = body.and_trusted("<th>").text(column).and_trusted(" (hidden)</th>");
         }
         body = body.and_trusted("</tr>");
         for row in rows {
@@ -473,9 +534,10 @@ impl Admin {
         id: Option<&str>,
         csrf: &str,
     ) -> Result<Response, ServerError> {
-        let (name, table) = self.table(connection, name)?;
+        let table = self.table(connection, name)?;
+        let name = table.name;
         let values: Vec<Value> = match id {
-            Some(id) => Self::row(connection, name, table, id)?.1,
+            Some(id) => Self::row(connection, &table, id)?.1,
             None => vec![Value::Null; table.columns.len()],
         };
         let mut body =
@@ -516,6 +578,9 @@ impl Admin {
                     "\"></label></p>"
                 });
         }
+        for column in &table.hidden {
+            body = body.and_trusted("<p>").text(column).and_trusted(" (hidden)</p>");
+        }
         body = body.and_trusted("<button>Save</button></form>");
         if let Some(id) = id {
             body = body
@@ -536,13 +601,14 @@ impl Admin {
         id: Option<&str>,
         fields: &[(String, String)],
     ) -> Result<Response, ServerError> {
-        let (name, table) = self.table(connection, name)?;
+        let table = self.table(connection, name)?;
+        let Served { name, ref key, .. } = table;
         // The write lock before the read: what is compared is what is there.
         let transaction =
             connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let (before, shown) = match id {
             Some(id) => {
-                let (key, values) = Self::row(&transaction, name, table, id)?;
+                let (key, values) = Self::row(&transaction, &table, id)?;
                 (Some(key), values)
             }
             None => (None, vec![Value::Null; table.columns.len()]),
@@ -574,7 +640,6 @@ impl Admin {
         if columns.is_empty() {
             return Ok(Redirect::see_other(visit.address(name, None)).into_response());
         }
-        let key = Self::key_column(name, table);
         let targets = columns.iter().map(|one| quoted(one)).collect::<Vec<_>>();
         let sql = if let Some(id) = id {
             let assignments = targets
@@ -610,8 +675,7 @@ impl Admin {
         name: &str,
         id: &str,
     ) -> Result<Response, ServerError> {
-        let (name, table) = self.table(connection, name)?;
-        let key = Self::key_column(name, table);
+        let Served { name, key, .. } = self.table(connection, name)?;
         write(
             connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?,
             visit,

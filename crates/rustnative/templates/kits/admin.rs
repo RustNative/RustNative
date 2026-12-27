@@ -47,14 +47,16 @@ impl Policy<Account> for Admins {
     }
 }
 
-/// Adds `/admin` over every table in `db`, without the password hashes, for
-/// [`Admins`]. Call it after
-/// the auth kit's `routes`, which sets up the sessions it reads.
+/// Adds `/admin` over every table in `db` for [`Admins`]. Call it after the
+/// auth kit's `routes`, which sets up the sessions it reads. A column whose
+/// name says that it holds a secret (`password_hash`, a `recovery_code` you
+/// add) is hidden; `Admin::showing` shows one, and `Admin::hiding` leaves out
+/// others.
 ///
 /// # Errors
 ///
 /// The database's tables cannot be read.
 pub fn routes(app: ServerApp, db: &Db) -> Result<ServerApp, DbError> {
     let schema = Schema::of(&*db.get()?)?;
-    Ok(app.admin::<Account, Admins>(Admin::new(db.clone(), schema).hiding(&["password_hash"])))
+    Ok(app.admin::<Account, Admins>(Admin::new(db.clone(), schema)))
 }

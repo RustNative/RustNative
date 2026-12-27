@@ -345,7 +345,7 @@ pub fn app(db: &Db, jobs: &Jobs, key: [u8; 32]) -> Result<ServerApp, DbError> {
             .csrf_exempt()
             .signed_in::<User>(),
         )
-        .admin::<User, Admins>(Admin::new(db.clone(), schema).hiding(&["password_hash"]))
+        .admin::<User, Admins>(Admin::new(db.clone(), schema))
         .inspection::<User, Admins>(jobs.clone())
         .resource("/sitemap.xml", || {
             let mut response = Sitemap::new("https://notes.example.com").page("/", None).xml().into_response();

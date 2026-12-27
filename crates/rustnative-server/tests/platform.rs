@@ -553,9 +553,9 @@ fn record(action: &str, table: &str, row: &str, columns: &str) -> (String, Strin
 async fn the_admin_surface_follows_its_prefix_and_records_each_change() {
     let desk = Desk::new(
         "admin-prefix",
-        "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL UNIQUE, secret TEXT);",
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL UNIQUE, motto TEXT);",
     );
-    let (status, location, _) = desk.ask("POST", "notes/new", "title=one&secret=hunter2").await;
+    let (status, location, _) = desk.ask("POST", "notes/new", "title=one&motto=hunter2").await;
     assert_eq!((status, location.as_str()), (StatusCode::SEE_OTHER, "/app/admin/notes"));
     let (_, _, list) = desk.ask("GET", "notes", "").await;
     assert!(list.contains("href=\"/app/admin/notes/1\""), "{list}");
@@ -576,7 +576,7 @@ async fn the_admin_surface_follows_its_prefix_and_records_each_change() {
     assert_eq!(
         desk.audit(),
         [
-            record("create", "notes", "1", "title, secret"),
+            record("create", "notes", "1", "title, motto"),
             record("update", "notes", "1", "title"),
             record("create", "notes", "2", "title"),
             record("delete", "notes", "1", ""),
@@ -804,6 +804,99 @@ async fn every_row_has_an_address_or_its_table_is_refused() {
     assert!(list.contains("a/b"), "a key is not hidden: {list}");
     desk.ask("POST", "tags/~YS9i", "note=n9&password_hash=mine").await;
     assert_eq!(desk.audit(), [record("update", "tags", "a/b", "note")]);
+}
+
+// L10-F6: a secret was shown because nobody had named its column.
+#[tokio::test]
+async fn a_column_named_as_a_secret_is_hidden_until_it_is_shown() {
+    let model =
+        "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT, password TEXT, old_passwd TEXT,
+             SECRET_word TEXT, api_token TEXT, recovery_code TEXT, stripe_api_key TEXT,
+             private_key_pem TEXT, otp TEXT, password_hash TEXT NOT NULL DEFAULT 'planted-0',
+             hashtag TEXT, author TEXT, api TEXT, key TEXT);
+         INSERT INTO people VALUES (1, 'ada', 'planted-1', 'planted-2', 'planted-3', 'planted-4',
+             'planted-5', 'planted-6', 'planted-7', 'planted-8', 'planted-9', 'seen-1', 'seen-2',
+             'seen-3', 'seen-4');
+         CREATE TABLE links (token TEXT PRIMARY KEY, note TEXT);
+         INSERT INTO links VALUES ('planted-a', 'n1');
+         CREATE TABLE codes (otp INTEGER PRIMARY KEY, note TEXT);
+         INSERT INTO codes VALUES (123456, 'n1');
+         CREATE TABLE seals (hash TEXT PRIMARY KEY, note TEXT) WITHOUT ROWID;
+         CREATE TABLE files (id INTEGER PRIMARY KEY, hash TEXT, secret TEXT);
+         INSERT INTO files VALUES (1, 'checksum', 'planted-b');";
+    let desk = Desk::new("admin-secrets", model);
+    let hidden = [
+        "password",
+        "old_passwd",
+        "SECRET_word",
+        "api_token",
+        "recovery_code",
+        "stripe_api_key",
+        "private_key_pem",
+        "otp",
+        "password_hash",
+    ];
+    for path in ["people", "people/1", "people/new"] {
+        let (status, _, page) = desk.ask("GET", path, "").await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(!page.contains("planted"), "{path}: {page}");
+        for column in hidden {
+            // Said by its name, so that nobody misses it, and no field.
+            assert!(page.contains(&format!(">{column} (hidden)<")), "{path} {column}: {page}");
+            assert!(!page.contains(&format!("name=\"{column}\"")), "{path} {column}: {page}");
+        }
+        for seen in ["hashtag", "author", "api", "key"] {
+            assert!(!page.contains(&format!(">{seen} (hidden)")), "{path} {seen}: {page}");
+        }
+        assert_eq!(page.matches("seen-").count(), if path == "people/new" { 0 } else { 4 });
+    }
+
+    // Nor is one written, or named in the record; and the digest of a form
+    // says nothing of it, for a short code could be guessed from it.
+    let digest = |page: String| {
+        page.split("name=\"_shown\" value=\"").nth(1).unwrap().get(..43).unwrap().to_owned()
+    };
+    let before = digest(desk.ask("GET", "people/1", "").await.2);
+    desk.db.writer().unwrap().execute("UPDATE people SET otp = 'planted-c'", []).unwrap();
+    assert_eq!(digest(desk.ask("GET", "people/1", "").await.2), before);
+    let sent = "name=lin&otp=mine&password_hash=mine";
+    assert_eq!(desk.ask("POST", "people/1", sent).await.0, StatusCode::SEE_OTHER);
+    assert_eq!(desk.ask("POST", "people/1", "otp=mine").await.0, StatusCode::BAD_REQUEST);
+    let kept: (String, String) = desk
+        .db
+        .get()
+        .unwrap()
+        .query_row("SELECT otp, password_hash FROM people", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(kept, ("planted-c".to_owned(), "planted-9".to_owned()));
+
+    // A key names its row in addresses and in the record: the row id does.
+    let (_, _, list) = desk.ask("GET", "links", "").await;
+    assert!(list.contains("/app/admin/links/1\"") && !list.contains("planted"), "{list}");
+    assert_eq!(desk.ask("POST", "links/1", "note=n2").await.0, StatusCode::SEE_OTHER);
+    assert_eq!(desk.ask("GET", "links/planted-a", "").await.0, StatusCode::NOT_FOUND);
+    for table in ["codes", "seals"] {
+        let (status, _, page) = desk.ask("GET", table, "").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{table}: {page}");
+        assert!(!page.contains("123456"), "{page}");
+    }
+    assert_eq!(
+        desk.audit(),
+        [record("update", "people", "1", "name"), record("update", "links", "1", "note")]
+    );
+
+    // Shown when the application says so, in that table alone.
+    let schema = Schema::of(&desk.db.get().unwrap()).unwrap();
+    let shown =
+        Admin::new(desk.db.clone(), schema).showing("files", "hash").showing("codes", "otp");
+    let desk = Desk::serving(desk.db, shown);
+    let (_, _, form) = desk.ask("GET", "files/1", "").await;
+    assert!(form.contains("name=\"hash\" type=\"text\" value=\"checksum\""), "{form}");
+    assert!(form.contains(">secret (hidden)<") && !form.contains("planted"), "{form}");
+    assert!(desk.ask("GET", "codes", "").await.2.contains("/app/admin/codes/123456\""));
+    assert!(desk.ask("GET", "people", "").await.2.contains(">otp (hidden)<"));
 }
 
 #[tokio::test]

@@ -153,8 +153,9 @@ and run `rustnative generate kit …` again, or make these edits by hand.
   `_ended_sessions`. `auth::routes` returns a `Result`, and the kit's own
   `signed_out` table is not used: drop it after the longest session has
   expired (12 hours). An old kit goes on working with its own.
-- **The admin kit** hides `password_hash`: call
-  `Admin::new(db.clone(), schema).hiding(&["password_hash"])`. Its
+- **The admin surface** hides `password_hash`, and each column whose name says
+  that it holds a secret (`docs/server.md`): `hiding(&["password_hash"])` can
+  go, and `Admin::showing` shows a column that is none. The admin kit's
   `admin::routes` returns a `Result`: add `?`. With a database it could not
   read, it served an admin surface with no tables.
 - **Rotate the session key** passed to `auth::routes` after upgrading.

@@ -378,9 +378,18 @@ removes or changes in other tables, and what a trigger writes.
   (`_shown`), from a script, is not checked.
 - A table with a column named `_shown` or `_csrf`, as the forms' own fields
   are, answers `400` unless `Admin::hiding` leaves that column out.
-- `Admin::hiding(&["password_hash"])` leaves columns out of every table. The
-  admin kit hides that one; an application that calls `Admin::new` names its
-  own.
+- A column whose name says that it holds a secret is hidden: its value is not
+  read, shown, written, or recorded, and the pages say its name with
+  "(hidden)". Such a name has one of these in it, as whole words between
+  underscores: `password`, `passwd`, `secret`, `token`, `recovery`, `api_key`,
+  `private_key`, `otp`, `hash` (`rustnative_server::admin::SECRET_NAMES`).
+  `password_hash` is hidden, `hashtag` and `tokens` are not.
+  `Admin::showing("files", "hash")` shows a column that is no secret.
+- A row whose key is a hidden column is named by its row id. A table where that
+  is the key itself (`otp INTEGER PRIMARY KEY`), or that has no row id, answers
+  `400` until the column is shown.
+- `Admin::hiding(&["salary"])` leaves other columns out of every table, and
+  their names too.
 - A row is named by its key, or by its row id if the key is several columns,
   or a column declared without a type. A table that then has no row id
   answers `400`. A row whose key is `NULL` or a `BLOB` is listed without a
