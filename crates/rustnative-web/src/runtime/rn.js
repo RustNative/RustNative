@@ -4291,15 +4291,18 @@ const UNACKNOWLEDGED = 128;
 const VALUES = ["text_changed", "value_changed", "toggled", "selection_changed", "tab_selected", "date_changed"];
 
 /// What the event of a number, slider or date field says is in it; `null`
-/// where that is no whole number both sides count exactly, or no date (yet):
+/// where that is no whole number both sides count exactly, one out of the
+/// control's range, or no date (yet):
 /// no event is sent of it. `undefined` for another control.
 /** @param {any} control */
-function said({ type, value }) {
+function said({ type, value, validity }) {
   if (type === "date") {
     const match = /^(\d{4,})-(\d{2})-(\d{2})$/.exec(value);
     return match && { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) };
   }
   if (type !== "number" && type !== "range") return undefined;
+  // The 1 of a 15, where 10 is the least, is not a value yet.
+  if (validity?.rangeUnderflow || validity?.rangeOverflow) return null;
   return /^-?\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
 }
 

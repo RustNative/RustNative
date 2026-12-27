@@ -7,8 +7,8 @@ target = "web"
 [budget]
 # The JavaScript the home route (one island) loads: the runtime and the
 # island's module. 140 until 2026-12: it follows the runtime's limit below
-# (the runtime and the home route's island are 143.06 KB).
-route_script_kb = { max = 143.5, tolerance = 0.05 }          # 143.06
+# (the runtime and the home route's island are 143.14 KB).
+route_script_kb = { max = 143.5, tolerance = 0.05 }          # 143.14
 # The browser runtime alone, as shipped: what every island page shares.
 # The limit is the next half KB above the measured size: one byte under a
 # limit, the next honest change would fail for nothing.
@@ -34,7 +34,7 @@ route_script_kb = { max = 143.5, tolerance = 0.05 }          # 143.06
 # and a press that ends without a click is over (U41b).
 # 142.5: a page names the version of the Live wire it speaks, says that a server
 # does not speak it, and tells of an event no component was given.
-runtime_js_kb = { max = 142.5, tolerance = 0 }               # 142.19
+runtime_js_kb = { max = 142.5, tolerance = 0 }               # 142.27
 # What a page with a WebAssembly subtree loads beside it (`rn-wasm.js`).
 # 10: it tells a module what the browser is like.
 runtime_wasm_js_kb = { max = 10, tolerance = 0 }             # 9.9

@@ -204,6 +204,16 @@ Application::new(RemoteView::new(client), window)
   does answer, though a control elsewhere, which invokes another component's
   "Delete", is disabled: disable the command itself.
 
+  A session also asks `ComponentTree::could_send` of each event: whether the
+  node it names, as last rendered, could have sent it. A read-only control
+  takes no new value, whoever writes the frame; a choice, a tab and a number
+  are ones the control has; a virtual list is asked for items it has, and for
+  4,096 besides its overscan at most; an accessibility action is one the
+  element declares. An event that fails is acknowledged and dropped, so an
+  honest client that was a moment late shows what the server has. (Migration,
+  2026-12: a virtual list that is not bounded by what it scrolls in, and so
+  shows more items than that, stays at its first ones.)
+
   This holds a client to what the interface offers, and no more. Whether this
   person may delete is still to be checked where the deleting is done.
 - **Reconnection.** The client reconnects with its session id and secret.

@@ -194,9 +194,10 @@ acknowledged, so no input is lost, and anything else (a click) is refused:
 the runtime dispatches `rn:live-refused` on the document, with
 `{island, event, target}` and never a value, and in development warns in the
 console. It does the same for an event the server took and gave to no component:
-one it could not read, or whose node was gone by then, as a late click's. Only of
-what a person did: the ranges a list tells and a composition without text are
-not told of. An event that a component was given and ignored is not refused.
+one it could not read, one whose node was gone by then, as a late click's, or one
+its node as rendered could not have sent, as text for a field that had become
+read-only. Only of what a person did: the ranges a list tells and a composition
+without text are not told of. An event that a component was given and ignored is not refused.
 Nothing on the screen says so by itself, so an application whose
 clicks matter should listen and show it. Within the grace period the session is still
 there. An id without its secret resumes nothing: the connection gets

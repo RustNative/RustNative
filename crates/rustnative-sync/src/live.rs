@@ -1740,12 +1740,17 @@ impl Refused {
 }
 
 /// The event a component of the session is given for `event`, whose keys are
-/// those of the tree it shows; or that there is none, and whether that is to
-/// be told (`true`: a person did it).
-fn accepted(event: Result<WireEvent, bool>, keys: &WireKeys) -> Result<Event, bool> {
+/// those of the `tree` it shows; or that there is none, as its node could not
+/// have sent it either, and whether that is to be told (`true`: a person did
+/// it).
+fn accepted(
+    event: Result<WireEvent, bool>,
+    keys: &WireKeys,
+    tree: &ComponentTree,
+) -> Result<Event, bool> {
     let event = event?;
     let done = event.is_done();
-    event.into_event(keys).ok_or(done)
+    event.into_event(keys).filter(|event| tree.could_send(event)).ok_or(done)
 }
 
 /// One session's thread: owns the tree, applies events, runs its tasks on
@@ -1841,10 +1846,11 @@ fn run_session<A: LiveApp>(
                             }
                         }
                     }
-                    // An event this side cannot read, or has no node or
-                    // action for, is acknowledged too, so the client stops
-                    // resending it and lets its control go.
-                    match accepted(event, &keys) {
+                    // An event this side cannot read, has no node or action
+                    // for, or whose node as rendered could not have sent it, is
+                    // acknowledged too, so the client stops resending it and
+                    // shows its control as it is here.
+                    match accepted(event, &keys, &tree) {
                         // A shortcut goes to its command, routed from focus,
                         // if one of the command's controls could be used; a
                         // key no command takes is an ordinary key event.
@@ -3670,6 +3676,9 @@ impl Component for Subtree {
         if still { Node::label("loading", "Loading…") } else { connected(seen.view) }
     }
 }
+
+#[cfg(test)]
+mod input_tests;
 
 #[cfg(test)]
 mod session_tests;

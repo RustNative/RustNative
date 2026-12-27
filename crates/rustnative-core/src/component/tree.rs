@@ -3080,6 +3080,7 @@ fn scope_component_node_ids(
 
 mod composition;
 mod inspection;
+mod offers;
 mod resilience;
 mod responsiveness;
 

@@ -2099,7 +2099,9 @@ fn a_number_no_event_can_say_is_sent_to_nobody_and_put_back() {
     let Some(site) = Site::start("a_number_no_event_can_say_is_sent_to_nobody_and_put_back") else {
         return;
     };
-    let page = live(&site);
+    // Its range goes on beyond what a browser counts exactly.
+    let count = rustnative_core::Node::spinner("count", 1, 0, i64::MAX);
+    let page = live_showing(&site, &rustnative_core::Node::column("root", vec![count]));
     page.eval(
         "welcome('one'); tree(0, null); globalThis.count = document.getElementById('i0-count'); \
          globalThis.put = (value) => { count.value = value; count.dispatchEvent(new Event('input', { bubbles: true })); }; null",

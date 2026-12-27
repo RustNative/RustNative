@@ -596,6 +596,12 @@ async fn what_a_person_did_and_no_component_was_given_is_told_by_its_number() {
         (json!({ "event": "folded", "target": "still" }), true),
         (json!({ "event": "value_changed", "target": "still", "value": 1e22 }), true),
         (json!({ "event": "visible_range_changed", "target": "still", "first": -1 }), false),
+        // Its node could not have sent it, as when the page had another there.
+        (json!({ "event": "text_changed", "target": "still", "value": "Ada" }), true),
+        (
+            json!({ "event": "visible_range_changed", "target": "still", "first": 0, "last_exclusive": 9 }),
+            false,
+        ),
     ] {
         sequence += 1;
         send(&mut socket, sequence, event.clone()).await;
@@ -611,7 +617,7 @@ async fn what_a_person_did_and_no_component_was_given_is_told_by_its_number() {
     });
     let mut socket = says(&url, hello).await;
     let again = answer(&mut socket, sequence).await;
-    assert_eq!(again["refused"], json!([4, 5, 6, 11, 12]));
+    assert_eq!(again["refused"], json!([4, 5, 6, 11, 12, 14]));
 }
 
 async fn until(what: &str, check: impl Fn() -> bool) {

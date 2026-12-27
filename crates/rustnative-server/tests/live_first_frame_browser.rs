@@ -127,6 +127,56 @@ component!(
     fn update(&mut self, _: Event) {}
 );
 
+// Two fields that take one word, and then are read-only or disabled, and a
+// number that is 10 at least.
+component!(
+    Word { words: [String; 2], number: i64, done: u32 },
+    fn render(&mut self, _: &mut ComponentContext<'_, ()>) -> Node {
+        let [fixed, off] = self.words.clone();
+        let info = AccessibilityInfo::new(AccessibilityRole::TextInput).name("Word");
+        let info = info.read_only(!fixed.is_empty());
+        Node::column(
+            "words",
+            [
+                Node::label("heard", format!("{fixed}, {off}, {}", self.number)),
+                Node::text_input("fixed", fixed).with_accessibility(info),
+                Node::text_input("off", off.clone()).disabled(!off.is_empty()),
+                Node::spinner("number", self.number.max(10), 10, 99),
+                Node::button("done", self.done.to_string()),
+            ],
+        )
+    },
+    fn update(&mut self, event: Event) {
+        let key = event.target().and_then(NodeId::local_key);
+        match event {
+            Event::TextChanged { value, .. } => {
+                self.words[usize::from(key.as_deref() == Some("off"))] = value;
+            }
+            Event::ValueChanged { value, .. } => self.number = value,
+            Event::Click { .. } => self.done += 1,
+            _ => {}
+        }
+    }
+);
+
+component!(
+    Form {},
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let words = LiveProps::server("/live-words", ());
+        context.child_with_props::<Live<Word>, _>("live", words, Live::new)
+    },
+    fn update(&mut self, _: Event) {}
+);
+
+struct Words;
+
+impl LiveApp for Words {
+    type Root = Word;
+    fn root(&self, _: Option<Value>) -> Word {
+        Word::new(())
+    }
+}
+
 /// Sessions that start when they are told to.
 struct Parts(Mutex<Receiver<()>>);
 
@@ -148,7 +198,12 @@ fn serve() -> (String, Sender<()>) {
         Page::new::<Around>(Head::new("Around", "A live subtree of components, for its tests."), ())
             .lang("en")
     };
-    let app = live.mount(ServerApp::new().route("/", get(page).public()), "/live");
+    let words = LiveServer::new(Words, Duration::from_secs(30));
+    words.set_browser_encoding(Arc::new(rustnative_web::live::encode));
+    let form =
+        || async { Page::new::<Form>(Head::new("Form", "Fields, for tests."), ()).lang("en") };
+    let app = ServerApp::new().route("/", get(page).public()).route("/words", get(form).public());
+    let app = words.mount(live.mount(app, "/live"), "/live-words");
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -207,4 +262,65 @@ fn a_first_frame_finds_the_elements_of_the_components_in_it() {
         page.eval("[of('counter').marked, of('count').marked]").unwrap(),
         json!([null, null])
     );
+}
+
+// A person types on while the server closes the field: what came too late is
+// not taken, and does not stay on the screen as if it were.
+#[test]
+fn a_field_closed_under_a_persons_hands_shows_what_the_server_has() {
+    let Some(browser) =
+        browser_or_skip("a_field_closed_under_a_persons_hands_shows_what_the_server_has")
+    else {
+        return;
+    };
+    let (address, _start) = serve();
+    let page = browser.page().unwrap();
+    page.goto(&format!("{address}words")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    page.eval(
+        "globalThis.of = (key) => document.querySelector(`[id$=\"${key}\"]`); \
+         globalThis.type = (key, value) => { const field = of(key); field.focus(); \
+           field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); }; \
+         of('done').click()",
+    )
+    .unwrap();
+    // The session is there: each value goes to it, and not only the last.
+    page.wait_until("of('done').textContent === '1'", WAIT).unwrap();
+    page.eval("for (const key of ['fixed', 'off']) { type(key, 'a'); type(key, 'ab'); } 0")
+        .unwrap();
+    page.wait_until("of('heard').textContent.startsWith('a, a, ')", WAIT).unwrap();
+    // Nothing more is on its way once a later click is answered.
+    page.eval("of('done').click()").unwrap();
+    page.wait_until("of('done').textContent === '2'", WAIT).unwrap();
+    let shown = page
+        .eval("[of('heard').textContent, of('fixed').value, of('fixed').readOnly, of('off').value, of('off').disabled]")
+        .unwrap();
+    assert_eq!(shown, json!(["a, a, 0", "a", true, "a", true]), "{:?}", page.console());
+}
+
+// The 1 of a 15 is no number of a field that begins at 10. It is not sent, and
+// is left to the person until they leave the field.
+#[test]
+fn a_number_is_sent_once_it_is_in_its_range() {
+    let Some(browser) = browser_or_skip("a_number_is_sent_once_it_is_in_its_range") else {
+        return;
+    };
+    let (address, _start) = serve();
+    let page = browser.page().unwrap();
+    page.goto(&format!("{address}words")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    page.eval(
+        "globalThis.of = (key) => document.querySelector(`[id$=\"${key}\"]`); \
+         globalThis.type = (value) => { const field = of('number'); field.focus(); \
+           field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); }; \
+         type('1'); of('done').click(); 0",
+    )
+    .unwrap();
+    page.wait_until("of('done').textContent === '1'", WAIT).unwrap();
+    let shown = "[of('heard').textContent, of('number').value]";
+    assert_eq!(page.eval(shown).unwrap(), json!([", , 0", "1"]), "{:?}", page.console());
+    page.eval("type('15')").unwrap();
+    page.wait_until("of('heard').textContent === ', , 15'", WAIT).unwrap();
+    page.eval("type('150'); of('number').blur()").unwrap();
+    page.wait_until("of('number').value === '15'", WAIT).unwrap();
 }
