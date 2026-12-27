@@ -55,6 +55,11 @@ pub enum Error {
 }
 
 impl Error {
+    /// What the command was given is wrong, as `error` says.
+    pub fn usage(error: impl fmt::Display) -> Self {
+        Self::Usage(error.to_string())
+    }
+
     /// The process exit code this error produces.
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
@@ -101,7 +106,19 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Config(error) => Some(error),
+            Self::Io { cause, .. } => Some(cause),
+            Self::NoBackend { .. }
+            | Self::ToolMissing { .. }
+            | Self::ToolFailed { .. }
+            | Self::Usage(_)
+            | Self::Failed(_) => None,
+        }
+    }
+}
 
 impl From<ConfigError> for Error {
     fn from(error: ConfigError) -> Self {

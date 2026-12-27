@@ -27,8 +27,8 @@ use rustnative_observe::metrics::MAX_SERIES;
 use rustnative_observe::server::{Caller, RequestSpan, middleware};
 use rustnative_observe::trace::MAX_TEXT;
 use rustnative_observe::{
-    Consent, Exporter, FileExporter, Flushed, Level, LogRecord, Metrics, OtlpExporter, SpanContext,
-    SpanKind, SpanRecord, StdoutExporter, Telemetry, TracedHttp, Tracer,
+    Consent, Exporter, FileExporter, Flushed, Level, LogRecord, Metrics, NotATraceparent,
+    OtlpExporter, SpanContext, SpanKind, SpanRecord, StdoutExporter, Telemetry, TracedHttp, Tracer,
 };
 use rustnative_server::local::InProcess;
 use rustnative_server::{RequestContext, ServerApp, ServerError, get, post};
@@ -541,6 +541,8 @@ fn traceparent_round_trips_and_rejects_garbage() {
     assert_eq!(stored, sent);
     assert_eq!(serde_json::from_value::<SpanContext>(stored).unwrap(), context);
     serde_json::from_value::<SpanContext>(MARKER.into()).unwrap_err();
+    let error: NotATraceparent = SpanContext::try_from(MARKER.to_owned()).unwrap_err();
+    assert_eq!(error.to_string(), "not a traceparent");
     let later = "cc-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-more";
     assert_eq!(SpanContext::from_traceparent(later), Some(context));
     for garbage in [

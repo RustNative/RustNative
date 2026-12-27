@@ -6,7 +6,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use rustnative_style::{SetKind, StyleProperty, StyleSupport};
+use rustnative_style::{SetKind, StyleErrors, StyleProperty, StyleSupport};
 
 use super::Application;
 use crate::component::ComponentTree;
@@ -127,11 +127,9 @@ impl Application {
     ///
     /// # Errors
     ///
-    /// The file does not parse.
-    pub fn apply_style_file(&mut self, css: &str) -> Result<usize, String> {
-        let vocabulary = rustnative_style::Vocabulary::with_style_file(css).map_err(|errors| {
-            errors.iter().map(|error| error.message.clone()).collect::<Vec<_>>().join("; ")
-        })?;
+    /// The file does not parse: everything that is wrong in it.
+    pub fn apply_style_file(&mut self, css: &str) -> Result<usize, StyleErrors> {
+        let vocabulary = rustnative_style::Vocabulary::with_style_file(css)?;
         let tokens = vocabulary.token_table();
         let count = vocabulary.token_names().count();
         let theme = self.theme().clone().with_tokens(tokens);
@@ -296,7 +294,7 @@ impl Application {
                     self.components_mut(id).map(|tree| tree.edit_component(path, field, value));
                 match edited {
                     None => Reply::Error("that window is not open".into()),
-                    Some(Err(error)) => Reply::Error(error),
+                    Some(Err(error)) => Reply::Error(error.to_string()),
                     Some(Ok(())) => {
                         let (component, field) = (path.clone(), field.clone());
                         self.trace_change(id, started, |pass| TraceKind::Edit {
@@ -381,7 +379,7 @@ impl Application {
             },
             Request::SetStyleFile { css } => match self.apply_style_file(css) {
                 Ok(tokens) => Reply::of(&tokens),
-                Err(error) => Reply::Error(error),
+                Err(errors) => Reply::Error(errors.to_string()),
             },
             Request::SetCatalogue { locale, ftl } => {
                 let Some(current) = self.services().catalogues().cloned() else {

@@ -657,7 +657,7 @@ pub(crate) fn release_native_window(window: *mut std::ffi::c_void) {
 pub(crate) fn guard<R: Default>(entry: &'static str, body: impl FnOnce() -> R) -> R {
     match rustnative_core::panic::guarded(entry, crate::backend::contains_panics(), body) {
         Ok(value) => value,
-        Err(message) => {
+        Err(rustnative_core::panic::Panicked { message, .. }) => {
             let place = format!("a panic reached the JNI boundary in {entry}");
             rustnative_core::log::error(&format!("{place}: {message}"));
             if !crate::backend::panicked(message) {

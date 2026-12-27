@@ -145,10 +145,11 @@ impl StateCache {
                 if self.unreadable.insert(key.to_owned()) {
                     self.report(
                         key,
-                        format!(
+                        ServiceError::new(format!(
                             "persisted state `{key}` could not be read, so its default is shown \
                              and writes to it are refused: {error}"
-                        ),
+                        ))
+                        .with_source(error),
                     );
                 }
                 None
@@ -161,7 +162,8 @@ impl StateCache {
     fn load_stored(&mut self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
         let Some(store) = self.store.clone() else { return Ok(None) };
         store.load_reporting(key, &mut |lost| {
-            self.report(key, format!("persisted state `{key}` lost its last change: {lost}"));
+            let said = format!("persisted state `{key}` lost its last change: {lost}");
+            self.report(key, ServiceError::new(said).with_source(lost));
         })
     }
 
@@ -186,7 +188,7 @@ impl StateCache {
         if let Some(why) = self.unpersisted.take() {
             // Not under the value's key, where the next report of the value
             // would replace it.
-            self.report(&why.clone(), why);
+            self.report(&why.clone(), ServiceError::new(why));
         }
     }
 
@@ -214,10 +216,10 @@ impl StateCache {
             }
             self.report(
                 key,
-                format!(
+                ServiceError::new(format!(
                     "a write to persisted state `{key}` was refused: what is stored could not be \
                      read, and the write would have replaced it unseen"
-                ),
+                )),
             );
             return;
         }
@@ -266,16 +268,19 @@ impl StateCache {
                 self.dirty.remove(key);
                 self.migrated.remove(key);
                 self.undecodable.remove(key);
-                format!("persisted state `{key}` {why}; it was set aside and the default applies")
+                ServiceError::new(format!(
+                    "persisted state `{key}` {why}; it was set aside and the default applies"
+                ))
             }
             Err(error) => {
                 self.undecodable.insert(key.to_owned());
                 self.dirty.remove(key);
                 self.migrated.remove(key);
-                format!(
+                ServiceError::new(format!(
                     "persisted state `{key}` {why}, and could not be set aside ({error}); \
                      writes to it are refused"
-                )
+                ))
+                .with_source(error)
             }
         };
         self.report(key, report);
@@ -295,8 +300,8 @@ impl StateCache {
         });
     }
 
-    fn report(&mut self, key: &str, problem: String) {
-        self.problems.insert(key.to_owned(), ServiceError::new(problem));
+    fn report(&mut self, key: &str, problem: ServiceError) {
+        self.problems.insert(key.to_owned(), problem);
     }
 
     /// Whether there are writes not yet known to be in the store.
@@ -407,9 +412,11 @@ impl StateCache {
     pub(crate) fn flush(&mut self) -> Result<(), ServiceError> {
         self.settle(true);
         let problems = std::mem::take(&mut self.problems);
-        let mut first_error = (!problems.is_empty()).then(|| {
-            let messages = problems.values().map(ToString::to_string).collect::<Vec<_>>();
-            ServiceError::new(messages.join("; "))
+        let messages = problems.values().map(ToString::to_string).collect::<Vec<_>>();
+        let mut first_error = problems.into_values().next().map(|first| match messages.len() {
+            1 => first,
+            // The first of them stands for the cause.
+            _ => ServiceError::new(messages.join("; ")).with_source(first),
         });
         let Some(store) = self.store.clone() else {
             // Nowhere to write to: the buffer *is* the storage.
@@ -440,7 +447,8 @@ impl StateCache {
                 migrated.as_ref().map_or(Ok(()), |(old_key, _)| store.remove(old_key))
             })
             .unwrap_or_else(|panic| {
-                Err(ServiceError::new(format!("the state store panicked: {panic}")))
+                Err(ServiceError::new(format!("the state store panicked: {panic}"))
+                    .with_source(panic))
             });
             if outcome.is_ok() {
                 self.migrated.remove(&key);
@@ -600,7 +608,10 @@ impl<T: Serialize + DeserializeOwned + Clone> Persisted<T> {
             Ok(bytes) => cache.write(&self.key, Some(bytes)),
             Err(error) => cache.report(
                 &self.key,
-                format!("persisted state `{}` could not be serialized: {error}", self.key),
+                ServiceError::new(format!(
+                    "persisted state `{}` could not be serialized: {error}",
+                    self.key
+                )),
             ),
         }
     }
@@ -1118,6 +1129,17 @@ mod tests {
         cache.borrow_mut().flush().unwrap();
         assert_eq!(store.keys(), ["main/list#scroll"], "moved, not copied");
         assert_eq!(store.load("main/list#scroll").unwrap().as_deref(), Some(&b"120"[..]));
+    }
+
+    // ERR-1
+    #[test]
+    fn a_load_that_failed_is_reported_with_the_stores_own_error() {
+        let store = UnreadableOnce { inner: MemoryStateStore::new(), failed: false.into() };
+        let cache = Rc::new(RefCell::new(StateCache::new(Some(Arc::new(store)))));
+        assert_eq!(Persisted::new("k".to_owned(), 0u8, Rc::clone(&cache)).get(), 0);
+        let error = cache.borrow_mut().flush().unwrap_err();
+        let cause = std::error::Error::source(&error).and_then(|cause| cause.downcast_ref());
+        assert_eq!(cause, Some(&ServiceError::new("the file is locked")), "{error}");
     }
 
     #[test]

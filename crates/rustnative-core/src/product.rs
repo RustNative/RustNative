@@ -385,8 +385,9 @@ mod tests {
     fn an_answer_that_is_not_json_is_not_quoted() {
         let flags = Flags::default();
         let refresh = flags.refresh(&Answer(200, "typed"), "https://flags.example/app");
-        let error = block_on_for_test(refresh).unwrap_err().to_string();
-        assert_eq!(error, "Syntax error at line 1, column 2");
+        let error = block_on_for_test(refresh).unwrap_err();
+        assert_eq!(error.to_string(), "Syntax error at line 1, column 2");
+        assert!(std::error::Error::source(&error).is_none(), "{error:?}");
     }
 
     // E.2: a lock of the core's was held while the application's code ran.

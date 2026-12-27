@@ -104,6 +104,13 @@
 //!   Only a margin can be negative ([`StyleProperty::is_signed`]).
 //! - A `calc()` that comes to a negative length is lowered to `0px` for
 //!   every property but a margin, as a browser computes it.
+//!
+//! ## Migration (2026-12, typed errors)
+//!
+//! - [`family::parse_families`] returns a [`StyleError`] like the other
+//!   parsers, and [`design_tokens::import`] a [`design_tokens::ImportError`].
+//! - A style file's errors are one value, [`StyleErrors`]: `errors()` has
+//!   each, and it prints a line for each.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -131,6 +138,6 @@ pub use model::{
     Fixed, Keyword, Length, Pointer, Scheme, SetKind, ShadowLayer, State, StyleProperty,
     StyleValue, ValueKind,
 };
-pub use sheet::StyleError;
+pub use sheet::{StyleError, StyleErrors};
 pub use token_table::TokenTable;
 pub use vocabulary::{DEFAULT_THEME, ProjectTheme, TAILWIND_VERSION, Vocabulary};

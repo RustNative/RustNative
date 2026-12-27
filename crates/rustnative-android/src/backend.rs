@@ -314,9 +314,9 @@ impl Backend {
                 self.finish(Some(error));
                 None
             }
-            Err(message) => {
+            Err(panicked) => {
                 self.busy.set(false);
-                self.panicked(window, message);
+                self.panicked(window, panicked.message);
                 None
             }
         }

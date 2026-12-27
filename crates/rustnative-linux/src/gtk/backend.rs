@@ -297,11 +297,12 @@ pub(crate) fn guarded<R>(
     ENTRY_ACTION.with(|slot| slot.set(outer));
     match outcome {
         Ok(value) => value,
-        Err(message) => {
+        Err(panicked) => {
             if let Some(backend) = backend {
                 match action {
                     PanicAction::Terminate => {
-                        backend.finish(Some(Error::ComponentPanicked { message }));
+                        backend
+                            .finish(Some(Error::ComponentPanicked { message: panicked.message }));
                     }
                     PanicAction::CloseWindow(target) => backend.close_after_panic(target),
                     _ => {}
@@ -538,8 +539,8 @@ impl Backend {
                 self.finish(Some(error));
                 None
             }
-            Err(message) => {
-                self.panicked(window, message);
+            Err(panicked) => {
+                self.panicked(window, panicked.message);
                 None
             }
         }

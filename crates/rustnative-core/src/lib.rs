@@ -104,6 +104,7 @@
 //! |---|---|
 //! | `env` | The environment variables the core reads, and the one release rule for them |
 //! | [`mod@log`] | Where the framework writes what went wrong, and what a line leaves out |
+//! | `error` | [`AppError`]: an error that is not this framework's, kept whole |
 //! | `lock` | The core's one lock, counted so that no callback runs under it |
 //! | [`fs`] | The files the framework keeps: written whole, and private where they must be |
 //! | [`mod@format`] | Which format a file says it is in, and the refusal of another |
@@ -670,6 +671,22 @@
 //!   is deeper, a server component answers `500` for it, and a Live session
 //!   says so in its log. A client used to refuse the whole answer.
 //!
+//! # Migration notes (2026-12, typed errors)
+//!
+//! No public function answers with a text for an error any more. Each says
+//! what it said, so a caller that only shows the error calls `to_string`.
+//!
+//! - **[`AppError`]** is an error of the application's own code, with its
+//!   type and its cause: `?` makes one of every error, `.into()` of a text.
+//!   It is no `Error` itself, so `?` does not turn one into a
+//!   `Box<dyn Error>`: let such a function (a `main`) return an `AppError`.
+//! - **[`ServiceError::with_source`]** and **[`ServiceError::from_error`]**
+//!   keep the error that a service's failure came from. Two are equal when their messages are, as before.
+//! - **[`app_id::check`]** answers an `AppIdError`,
+//!   **[`panic::guarded`]** a `Panicked` with the panic's `message`,
+//!   **[`Application::apply_style_file`]** the style crate's `StyleErrors`,
+//!   and **[`ComponentTree::edit_component`]** an [`EditError`].
+//!
 //! # Documentation coverage
 //!
 //! Every public item — including individual struct fields and enum
@@ -879,6 +896,7 @@ pub mod crash;
 pub mod dev;
 mod env;
 pub mod environment;
+mod error;
 pub mod event;
 mod extents;
 #[doc(hidden)]
@@ -942,8 +960,8 @@ pub use clock::{Clock, ManualClock, SystemClock};
 pub use command::{Command, CommandId, CommandRegistry, KeyNames, Shortcut};
 pub use component::{
     AnimationRequest, AnimationRequests, Callback, Component, ComponentContext, ComponentHost,
-    ComponentTree, Deferred, EffectCleanup, EffectContext, Failure, InputRequest, InputRequests,
-    Pure, PureComponent, RenderCause, RenderError, RenderRecord, WindowRequests,
+    ComponentTree, Deferred, EditError, EffectCleanup, EffectContext, Failure, InputRequest,
+    InputRequests, Pure, PureComponent, RenderCause, RenderError, RenderRecord, WindowRequests,
 };
 pub use contracts::{
     CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, Method, Redirects,
@@ -954,6 +972,7 @@ pub use environment::{
     Breakpoint, ColorScheme, Contrast, EnvKey, EnvValue, Environment, Locale, PointerPrecision,
     Posture, Preference, PreferenceKey, SizeClass, SizeClasses, WindowMode, keys,
 };
+pub use error::AppError;
 pub use event::{BackEdge, BackPhase, Event, SharedContent, SharedItem};
 pub use extents::{Axis, ExtentCache, ItemExtent, ScrollAnchor, VirtualListStyle, VirtualRange};
 pub use geometry::{

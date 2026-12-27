@@ -455,7 +455,8 @@ fn value(spans: &Spans, kind: ValueKind, text: &str) -> Result<StyleValue, Style
             // Read by the one family parser (fix round 4), which every
             // consumer reads the kept text with: escapes decoded, quoted
             // names kept whole, generic families told apart.
-            crate::family::parse_families(text).map_err(|reason| spans.error(text, reason))?;
+            crate::family::parse_families(text)
+                .map_err(|error| spans.error(text, error.message))?;
             Ok(StyleValue::Family(text.to_owned().into()))
         }
         ValueKind::Shadow => shadow(spans, text).map(|layers| StyleValue::Shadow(layers.into())),

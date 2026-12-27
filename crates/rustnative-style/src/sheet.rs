@@ -59,6 +59,38 @@ impl std::fmt::Display for StyleError {
 
 impl std::error::Error for StyleError {}
 
+/// Everything that is wrong in a style source, as one error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleErrors(Vec<StyleError>);
+
+impl StyleErrors {
+    /// Each of them, in the source's order.
+    #[must_use]
+    pub fn errors(&self) -> &[StyleError] {
+        &self.0
+    }
+}
+
+impl From<Vec<StyleError>> for StyleErrors {
+    fn from(errors: Vec<StyleError>) -> Self {
+        Self(errors)
+    }
+}
+
+impl std::fmt::Display for StyleErrors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, error) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str("; ")?;
+            }
+            error.fmt(f)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for StyleErrors {}
+
 /// One `--name: value` in a `@theme` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenDecl {

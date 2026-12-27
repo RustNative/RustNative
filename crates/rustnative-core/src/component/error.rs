@@ -206,3 +206,49 @@ impl fmt::Display for RenderError {
 }
 
 impl Error for RenderError {}
+
+/// Why [`crate::ComponentTree::edit_component`] changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EditError {
+    /// No component has this key path.
+    NoComponent {
+        /// The key path asked for.
+        path: String,
+    },
+    /// The component does not take this value for this field
+    /// ([`crate::Component::edit`]).
+    NotEditable {
+        /// The component's key path.
+        path: String,
+        /// The field asked for.
+        field: String,
+        /// The value it was to have.
+        value: serde_json::Value,
+    },
+    /// The component panicked over the value.
+    Panicked {
+        /// The component's key path.
+        path: String,
+        /// The field asked for.
+        field: String,
+        /// The panic's message.
+        message: String,
+    },
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoComponent { path } => write!(f, "no component at `{path}`"),
+            Self::NotEditable { path, field, value } => {
+                write!(f, "`{path}` does not make `{field}` editable to {value}")
+            }
+            Self::Panicked { path, field, message } => {
+                write!(f, "`{path}` failed to edit `{field}`: {message}")
+            }
+        }
+    }
+}
+
+impl Error for EditError {}

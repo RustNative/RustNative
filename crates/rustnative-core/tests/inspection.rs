@@ -21,8 +21,9 @@ use rustnative_core::style::decl::{
     Condition, ConditionalDeclaration, Declaration, Fixed, Length, StyleProperty,
 };
 use rustnative_core::{
-    Application, Color, Component, ComponentContext, DeclarationSet, DrawList, Event, LayoutStyle,
-    Node, NodeId, Paint, RectF, Size, SizeMode, StyleValue, Theme, VisualStyle, Window, classes,
+    Application, Color, Component, ComponentContext, ComponentTree, DeclarationSet, DrawList,
+    EditError, Event, LayoutStyle, Node, NodeId, Paint, RectF, Size, SizeMode, StyleValue, Theme,
+    VisualStyle, Window, classes,
 };
 use serde_json::{Value, json};
 
@@ -206,6 +207,15 @@ fn state_is_read_and_edited_through_a_message() {
         &NoBackend,
     );
     assert!(matches!(refused, Reply::Error(message) if message.contains("colour")));
+
+    // ERR-1: a caller tells the two reasons apart.
+    let mut tree = ComponentTree::new(Counter { count: 0 });
+    let root = tree.root_path().to_owned();
+    let nowhere = tree.edit_component("/nowhere", "count", &json!(1));
+    assert_eq!(nowhere, Err(EditError::NoComponent { path: "/nowhere".into() }));
+    let refused = tree.edit_component(&root, "colour", &json!(1)).unwrap_err();
+    assert!(matches!(&refused, EditError::NotEditable { field, .. } if field == "colour"));
+    assert_eq!(refused.to_string(), format!("`{root}` does not make `colour` editable to 1"));
 }
 
 #[test]
@@ -463,10 +473,15 @@ fn a_style_file_s_tokens_reach_the_running_application_and_quit_is_a_request() {
         Some(rustnative_core::StyleValue::Color(Color::rgb(0x10, 0x20, 0x30))),
         "the new token is resolvable without a rebuild"
     );
+    let unfinished = "@theme {";
     assert!(matches!(
-        app.inspect(&Request::SetStyleFile { css: "@theme {".into() }, &NoBackend),
+        app.inspect(&Request::SetStyleFile { css: unfinished.into() }, &NoBackend),
         Reply::Error(_)
     ));
+    // ERR-1: each error says where it is in the file.
+    let errors = app.apply_style_file(unfinished).unwrap_err();
+    assert_ne!(errors.errors(), []);
+    assert!(errors.errors().iter().all(|error| unfinished.get(error.range.clone()).is_some()));
 
     assert!(!app.take_quit_request());
     let _: bool = ask(&mut app, &Request::Quit);

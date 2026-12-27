@@ -55,6 +55,19 @@ pub struct SpanContext {
     sampled: bool,
 }
 
+/// A text that was to be a [`SpanContext`] is not a `traceparent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NotATraceparent;
+
+impl std::fmt::Display for NotATraceparent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not a traceparent")
+    }
+}
+
+impl std::error::Error for NotATraceparent {}
+
 impl From<SpanContext> for String {
     fn from(context: SpanContext) -> Self {
         context.traceparent()
@@ -62,9 +75,9 @@ impl From<SpanContext> for String {
 }
 
 impl TryFrom<String> for SpanContext {
-    type Error = &'static str;
+    type Error = NotATraceparent;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::from_traceparent(&value).ok_or("not a traceparent")
+        Self::from_traceparent(&value).ok_or(NotATraceparent)
     }
 }
 

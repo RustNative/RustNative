@@ -591,10 +591,10 @@ pub(crate) fn guarded<R>(
         rustnative_core::panic::entry_contains().unwrap_or_else(|| Runtime::contains_panics(hwnd));
     match rustnative_core::panic::guarded(entry, contains, f) {
         Ok(result) => result,
-        Err(message) => {
+        Err(panicked) => {
             // Resolved again: `WM_NCCREATE` may have published the
             // runtime during `f`.
-            poison_runtime_and_quit(hwnd, message);
+            poison_runtime_and_quit(hwnd, panicked.message);
             fallback()
         }
     }
@@ -610,8 +610,8 @@ pub(crate) fn start(contains: bool, registry: &super::runtime::OwnedRegistry) ->
     rustnative_core::panic::guarded("start", contains, || {
         registry.with(super::runtime::WindowRegistry::sync).ok_or(Error::Reentered)?
     })
-    .unwrap_or_else(|message| {
-        Err(Error::ComponentPanicked { message, context: NativeContext::none() })
+    .unwrap_or_else(|panicked| {
+        Err(Error::ComponentPanicked { message: panicked.message, context: NativeContext::none() })
     })
 }
 

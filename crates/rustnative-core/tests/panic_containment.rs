@@ -1798,7 +1798,7 @@ fn looking_at_an_application_never_fails_it() {
     assert_eq!(tree.inspect_components()[0].state, None);
     assert!(tree.inspected_states().is_empty());
     let refused = tree.edit_component(&path, "field", &serde_json::Value::Null).unwrap_err();
-    assert!(refused.ends_with("an edit failed on purpose"), "{refused}");
+    assert!(refused.to_string().ends_with("an edit failed on purpose"), "{refused}");
 
     let store = Store::inspectable("unreadable", Unreadable);
     let stores = rustnative_core::state::inspect_stores();

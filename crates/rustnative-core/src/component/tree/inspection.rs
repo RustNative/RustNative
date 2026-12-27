@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::super::context::QueuedMessage;
+use super::super::error::EditError;
 use super::ComponentTree;
 use crate::identity::{ComponentId, NodeId};
 use crate::inspect::{ComponentInfo, PassInfo, RenderInfo};
@@ -77,15 +78,22 @@ impl ComponentTree {
         path: &str,
         field: &str,
         value: &serde_json::Value,
-    ) -> Result<(), String> {
-        let id = self.component_at(path).ok_or_else(|| format!("no component at `{path}`"))?;
+    ) -> Result<(), EditError> {
+        let id = self
+            .component_at(path)
+            .ok_or_else(|| EditError::NoComponent { path: path.to_owned() })?;
         let edit = || self.components.get(&id)?.component.edit(field, value);
         let message = crate::panic::catch(true, edit)
-            .map_err(|payload| {
-                let message = crate::panic::spend(payload);
-                format!("`{path}` failed to edit `{field}`: {message}")
+            .map_err(|payload| EditError::Panicked {
+                path: path.to_owned(),
+                field: field.to_owned(),
+                message: crate::panic::spend(payload),
             })?
-            .ok_or_else(|| format!("`{path}` does not make `{field}` editable to {value}"))?;
+            .ok_or_else(|| EditError::NotEditable {
+                path: path.to_owned(),
+                field: field.to_owned(),
+                value: value.clone(),
+            })?;
         self.message_sink.borrow_mut().push_back(QueuedMessage {
             target: id,
             message: crate::panic::Kept::new("a message", message),

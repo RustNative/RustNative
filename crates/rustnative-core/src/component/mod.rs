@@ -25,7 +25,7 @@ pub use context::{
     WindowRequests,
 };
 pub use effects::{EffectCleanup, EffectContext};
-pub use error::RenderError;
+pub use error::{EditError, RenderError};
 pub use invalidation::{RenderCause, RenderRecord};
 pub use pure::{Pure, PureComponent};
 pub use tree::{ComponentTree, Deferred};

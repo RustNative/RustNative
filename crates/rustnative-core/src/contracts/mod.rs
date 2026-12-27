@@ -16,11 +16,17 @@ use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
+use crate::AppError;
+
 /// An error returned by a platform service implementation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Two are equal when their kinds and their messages are, whatever they came
+/// from.
+#[derive(Debug, Clone)]
 pub struct ServiceError {
     kind: ServiceErrorKind,
     message: String,
+    source: Option<AppError>,
 }
 
 /// What an application can tell apart about a [`ServiceError`].
@@ -40,13 +46,35 @@ impl ServiceError {
     /// Creates a service error carrying `message`, of the kind
     /// [`ServiceErrorKind::Other`].
     pub fn new(message: impl Into<String>) -> Self {
-        Self { kind: ServiceErrorKind::Other, message: message.into() }
+        Self { kind: ServiceErrorKind::Other, message: message.into(), source: None }
     }
 
     /// Creates the error of a service that is not there
     /// ([`ServiceErrorKind::Unavailable`]).
     pub fn unavailable(message: impl Into<String>) -> Self {
-        Self { kind: ServiceErrorKind::Unavailable, message: message.into() }
+        Self { kind: ServiceErrorKind::Unavailable, ..Self::new(message) }
+    }
+
+    /// An error that says what `source` says, and came from it
+    /// ([`Self::with_source`]). It has the kind of a `source` that is itself
+    /// a service's error, and [`ServiceErrorKind::Other`] of any other.
+    pub fn from_error(source: impl Into<AppError>) -> Self {
+        let source = source.into();
+        let kind = source.as_error().downcast_ref().map_or(ServiceErrorKind::Other, Self::kind);
+        Self { kind, ..Self::new(source.to_string()) }.with_source(source)
+    }
+
+    /// This error, which came from `source`: its [`Error::source`]. The kind
+    /// stays what it is, whatever `source` is: where the service is not there,
+    /// start from [`Self::unavailable`].
+    ///
+    /// Whoever shows or logs an error may walk its causes. Do not give one
+    /// here whose text holds what a person typed or a secret: a JSON error
+    /// (it quotes the value), an address with its query.
+    #[must_use]
+    pub fn with_source(mut self, source: impl Into<AppError>) -> Self {
+        self.source = Some(source.into());
+        self
     }
 
     /// What kind of failure this is.
@@ -56,13 +84,25 @@ impl ServiceError {
     }
 }
 
+impl PartialEq for ServiceError {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.message == other.message
+    }
+}
+
+impl Eq for ServiceError {}
+
 impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
     }
 }
 
-impl Error for ServiceError {}
+impl Error for ServiceError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.source.as_ref().map(|source| source.as_error() as _)
+    }
+}
 
 /// A validated HTTP method. `Other` covers verbs this enum doesn't name yet
 /// (e.g. `WebDAV` extensions); it is built only by [`Method::parse`], so it

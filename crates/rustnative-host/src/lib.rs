@@ -607,6 +607,8 @@ mod tests {
         for id in ["", "notes", "../x.y", r"C:\x.y", "con.example", "com..example", "a/b.c"] {
             let error = AppIdentity::new(id, "Host").unwrap_err();
             assert!(error.to_string().contains(&format!("{id:?}")), "{error}");
+            let reason = std::error::Error::source(&error).and_then(|reason| reason.downcast_ref());
+            assert_eq!(reason, rustnative_core::app_id::check(id).as_ref().err(), "{error}");
         }
         assert_eq!(identity("com.example.notes").id(), "com.example.notes");
     }

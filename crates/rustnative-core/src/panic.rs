@@ -170,8 +170,13 @@ pub(crate) fn settle_deferred(payload: &str, contained: bool) {
 /// The decision is final for the callback's extent: a containing catch
 /// around it (a task's poll that sent the message) does not make a panic
 /// it will not contain look contained.
-pub fn guarded<R>(entry: &'static str, contains: bool, f: impl FnOnce() -> R) -> Result<R, String> {
-    panicking::guarded(entry, Some(contains), f).map_err(|caught| spend(told(caught)))
+pub fn guarded<R>(
+    entry: &'static str,
+    contains: bool,
+    f: impl FnOnce() -> R,
+) -> Result<R, Panicked> {
+    panicking::guarded(entry, Some(contains), f)
+        .map_err(|caught| Panicked { message: spend(told(caught)) })
 }
 
 /// A value of the application's that the runtime holds — a component, a
@@ -333,6 +338,23 @@ impl<E: fmt::Display> Turns<E> {
         self.first_error.map_or(Ok(()), Err)
     }
 }
+
+/// A host callback panicked ([`guarded`]). Its `Display` is the panic's
+/// message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Panicked {
+    /// The panic's message ([`panic_message`]).
+    pub message: String,
+}
+
+impl std::fmt::Display for Panicked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Panicked {}
 
 /// The text of a panic payload.
 #[must_use]
@@ -642,7 +664,8 @@ mod tests {
         // would race the other tests of this process.
         let around = catch(true, || {
             let caught = guarded("inner", false, || -> () { panic!("a panic on purpose") });
-            (caught.is_err(), is_contained(), entry_contains())
+            let said = caught.map_err(|panicked| panicked.to_string());
+            (said == Err("a panic on purpose".to_owned()), is_contained(), entry_contains())
         });
         assert!(matches!(around, Ok((true, true, None))), "{around:?}");
         assert!(!is_contained());

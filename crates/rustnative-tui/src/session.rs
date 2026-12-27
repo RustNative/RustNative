@@ -146,7 +146,15 @@ impl std::fmt::Display for SessionError {
     }
 }
 
-impl std::error::Error for SessionError {}
+impl std::error::Error for SessionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Tree(error) => Some(error),
+            Self::ComponentPanicked(_) => None,
+        }
+    }
+}
 
 impl From<io::Error> for SessionError {
     fn from(error: io::Error) -> Self {
@@ -888,8 +896,8 @@ impl<T: Terminal> Session<T> {
         let contains = self.contains_panics_in(window);
         match rustnative_core::panic::guarded("the terminal loop", contains, || f(&mut *self)) {
             Ok(value) => Some(value),
-            Err(message) => {
-                self.panicked(window, message);
+            Err(panicked) => {
+                self.panicked(window, panicked.message);
                 None
             }
         }
@@ -1380,8 +1388,8 @@ impl<T: Terminal> Session<T> {
         let flushed =
             rustnative_core::panic::guarded("the final save", false, || self.app.flush_state());
         self.terminal.restore();
-        flushed.unwrap_or_else(|message| {
-            self.fail(SessionError::ComponentPanicked(message));
+        flushed.unwrap_or_else(|panicked| {
+            self.fail(SessionError::ComponentPanicked(panicked.message));
             Ok(())
         })
     }

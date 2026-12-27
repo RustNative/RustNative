@@ -92,9 +92,9 @@ impl FileStateStore {
     pub fn in_directory(directory: impl Into<PathBuf>) -> Result<Self, ServiceError> {
         let directory = directory.into();
         fs::create_dir_all(&directory)
-            .map_err(|error| io_error("create the state directory", &error))?;
+            .map_err(|error| io_error("create the state directory", error))?;
         crate::fs::sweep_abandoned(&directory)
-            .map_err(|error| io_error("list the state directory", &error))?;
+            .map_err(|error| io_error("list the state directory", error))?;
         Ok(Self { directory, writer: Arc::default() })
     }
 
@@ -129,7 +129,7 @@ impl FileStateStore {
                 Err(error) if error.kind() == io::ErrorKind::Unsupported && !needs_lock => {
                     break None;
                 }
-                Err(error) => return Err(io_error("lock the state directory", &error)),
+                Err(error) => return Err(io_error("lock the state directory", error)),
             }
         };
         write()
@@ -140,7 +140,7 @@ impl FileStateStore {
         match crate::fs::retry_sharing(|| fs::read(path)) {
             Ok(bytes) => Ok(decode(&bytes, key)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Read::Absent),
-            Err(error) => Err(io_error("read a state file", &error)),
+            Err(error) => Err(io_error("read a state file", error)),
         }
     }
 
@@ -152,14 +152,14 @@ impl FileStateStore {
         }
         let folder = self.directory.join(QUARANTINE);
         fs::create_dir_all(&folder)
-            .map_err(|error| io_error("create the quarantine directory", &error))?;
+            .map_err(|error| io_error("create the quarantine directory", error))?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let target = (0..=u32::MAX)
             .map(|count| folder.join(format!("{name}.{count}")))
             .find(|target| !target.exists())
             .unwrap_or_else(|| folder.join(name.as_ref()));
         crate::fs::retry_sharing(|| fs::rename(path, &target))
-            .map_err(|error| io_error("move a state file to quarantine", &error))?;
+            .map_err(|error| io_error("move a state file to quarantine", error))?;
         Ok(Some(target))
     }
 
@@ -221,13 +221,13 @@ impl FileStateStore {
         match crate::fs::rename(&target, &previous) {
             // A first save, or another writer moved it a moment ago.
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(io_error("keep the previous state file", &error));
+                return Err(io_error("keep the previous state file", error));
             }
             _ => {}
         }
         // Owner-only: state can hold what the person typed.
         crate::fs::write_atomic_private(&target, &encode(key, value))
-            .map_err(|error| io_error("write a state file", &error))
+            .map_err(|error| io_error("write a state file", error))
     }
 
     fn delete(&self, key: &str) -> Result<(), ServiceError> {
@@ -237,7 +237,7 @@ impl FileStateStore {
         for extension in [PREVIOUS, EXTENSION] {
             match crate::fs::retry_sharing(|| fs::remove_file(self.path_for(key, extension))) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(io_error("remove a state file", &error));
+                    return Err(io_error("remove a state file", error));
                 }
                 _ => {}
             }
@@ -362,8 +362,8 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
-fn io_error(what: &str, error: &std::io::Error) -> ServiceError {
-    ServiceError::new(format!("could not {what}: {error}"))
+fn io_error(what: &str, error: std::io::Error) -> ServiceError {
+    ServiceError::new(format!("could not {what}: {error}")).with_source(error)
 }
 
 #[cfg(test)]

@@ -620,7 +620,8 @@ impl Application {
                 let taken = writes.lock().take();
                 let Some(taken) = taken else { return };
                 let saved = crate::panic::guarded(WHEN, true, || taken.write());
-                let saved = saved.unwrap_or_else(|panic| Err(crate::ServiceError::new(panic)));
+                let saved =
+                    saved.unwrap_or_else(|panic| Err(crate::ServiceError::from_error(panic)));
                 if let Err(error) = saved {
                     crate::log::error(&format!("{WHEN}: {error}; it is tried again"));
                 }

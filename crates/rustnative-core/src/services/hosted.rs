@@ -170,7 +170,8 @@ fn in_file<T>(
 ) -> Result<T, ServiceError> {
     #[cfg(test)]
     tests::WORKED_HERE.set(true);
-    work(location).map_err(|error| ServiceError::new(format!("{location}: {error}")))
+    work(location)
+        .map_err(|error| ServiceError::new(format!("{location}: {error}")).with_source(error))
 }
 
 /// Runs blocking file work on a thread of its own and awaits it.
@@ -188,7 +189,9 @@ async fn off_thread<T: Send + 'static>(
             )]
             let _ = sender.send(work());
         })
-        .map_err(|error| ServiceError::new(format!("could not start a file thread: {error}")))?;
+        .map_err(|error| {
+            ServiceError::new(format!("could not start a file thread: {error}")).with_source(error)
+        })?;
     receiver.await.map_err(|_| ServiceError::new("the file thread stopped without answering"))?
 }
 
@@ -253,5 +256,15 @@ mod tests {
             reason = "best-effort cleanup: the path may already be gone"
         )]
         let _ = std::fs::remove_file(path);
+    }
+
+    // ERR-1
+    #[test]
+    fn a_document_that_is_not_there_says_so_as_a_kind() {
+        let path = std::env::temp_dir().join("rustnative-documents-none").join("none.txt");
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let error = runtime.block_on(FileDocuments.read(path.display().to_string())).unwrap_err();
+        let cause = std::error::Error::source(&error).and_then(|cause| cause.downcast_ref());
+        assert_eq!(cause.map(std::io::Error::kind), Some(std::io::ErrorKind::NotFound), "{error}");
     }
 }

@@ -89,6 +89,11 @@
 //! - **A second `FileExporter`** on a file that one has open is an error,
 //!   whichever process has it open. Give each process that runs at the same
 //!   time a file of its own. An empty file stays beside a log, `<log>.lock`.
+//!
+//! # Migration (2026-12, typed errors)
+//!
+//! `SpanContext::try_from` returns a [`NotATraceparent`] instead of a
+//! `&'static str`.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -105,6 +110,6 @@ pub mod trace;
 pub use export::{Exporter, FileExporter, Flushed, OtlpExporter, StdoutExporter};
 pub use metrics::{Counter, Histogram, MetricError, Metrics};
 pub use trace::{
-    ActiveSpan, Consent, Level, LogRecord, SpanContext, SpanKind, SpanRecord, Telemetry,
-    TracedHttp, Tracer,
+    ActiveSpan, Consent, Level, LogRecord, NotATraceparent, SpanContext, SpanKind, SpanRecord,
+    Telemetry, TracedHttp, Tracer,
 };

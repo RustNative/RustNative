@@ -19,7 +19,9 @@
 
 use std::fmt;
 
+use crate::StyleError;
 use crate::scan::split_scanned;
+use crate::value::Spans;
 use crate::web::css_string;
 
 /// The generic font families, written as keywords.
@@ -105,13 +107,17 @@ pub fn families_css(list: &[FontFamily]) -> String {
 /// Anything unbalanced (a string never closed, a stray bracket), an empty
 /// family, text after a quoted name, an unquoted character that is not part
 /// of a CSS name (`:`, `;`, `#`, …), or a CSS-wide keyword written as a
-/// family.
-pub fn parse_families(list: &str) -> Result<Vec<FontFamily>, String> {
+/// family; with the range of the family that is wrong.
+pub fn parse_families(list: &str) -> Result<Vec<FontFamily>, StyleError> {
     let (parts, scan) = split_scanned(list, b',');
     if let Some(error) = scan.errors.into_iter().next() {
-        return Err(error.message);
+        return Err(error);
     }
-    parts.into_iter().map(family).collect()
+    let spans = Spans::of(list);
+    let read = |part: &str| {
+        family(part).map_err(|message| spans.error(part.trim_matches(is_space), message))
+    };
+    parts.into_iter().map(read).collect()
 }
 
 /// The first family of `list` — what every backend looks its font up by
@@ -353,6 +359,16 @@ mod tests {
                 parse_families(text)
             );
         }
+    }
+
+    // ERR-1
+    #[test]
+    fn an_error_says_which_family_is_wrong() {
+        let list = "Inter,  A;B , serif";
+        let error = parse_families(list).unwrap_err();
+        assert_eq!(list.get(error.range), Some("A;B"), "{}", error.message);
+        let error = parse_families("Inter, 'open").unwrap_err();
+        assert_eq!(error.range.start, 7, "{}", error.message);
     }
 
     /// Round trip: whatever list the Web writer writes, this parser reads

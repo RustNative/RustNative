@@ -11,11 +11,50 @@
 //! `new`, which take any text, and to `crash::install`, which takes any plain
 //! folder name. `rustnative_host` gives them an identity's id.
 
+use std::error::Error;
+use std::fmt;
+
 /// The longest id: a folder name on every file system the backends use,
 /// and short enough for the longest name built from it — the Windows
 /// single-instance listener's window class, `RustNative.DeepLink.<id>`, an
 /// atom of at most 255 characters (`GlobalAddAtomW` refuses 256), so 235.
 pub const MAX_LEN: usize = 235;
+
+/// What is wrong with an application id: a predicate, for a message that
+/// names the id before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AppIdError {
+    /// It is longer than [`MAX_LEN`] bytes.
+    TooLong,
+    /// It has fewer than two parts, or an empty one.
+    NotReverseDomain,
+    /// A part does not start with a letter, or holds a character that an id
+    /// does not.
+    BadPart,
+    /// It starts with a name Windows reserves for a device.
+    DeviceName,
+}
+
+impl fmt::Display for AppIdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLong => write!(f, "is longer than {MAX_LEN} bytes"),
+            Self::NotReverseDomain => {
+                f.write_str("is not a reverse domain name like `com.example.app`")
+            }
+            Self::BadPart => f.write_str(
+                "has a part that does not start with a letter or holds a character other than \
+                 ASCII letters, digits, `-`, and `_`",
+            ),
+            Self::DeviceName => f.write_str(
+                "starts with a name Windows reserves for a device (`con`, `nul`, `com1`, …)",
+            ),
+        }
+    }
+}
+
+impl Error for AppIdError {}
 
 /// Whether `id` is a reverse domain name an application can be keyed by:
 /// at most [`MAX_LEN`] bytes, two or more `.`-separated parts, each a
@@ -24,42 +63,46 @@ pub const MAX_LEN: usize = 235;
 ///
 /// # Errors
 ///
-/// What is wrong with `id`, for a message that names it.
-pub fn check(id: &str) -> Result<(), &'static str> {
+/// What is wrong with `id`.
+pub fn check(id: &str) -> Result<(), AppIdError> {
     if id.len() > MAX_LEN {
-        return Err("is longer than 235 bytes");
+        return Err(AppIdError::TooLong);
     }
     let parts: Vec<&str> = id.split('.').collect();
     if parts.len() < 2 || parts.iter().any(|part| part.is_empty()) {
-        return Err("is not a reverse domain name like `com.example.app`");
+        return Err(AppIdError::NotReverseDomain);
     }
     if !parts.iter().all(|part| {
         part.starts_with(|c: char| c.is_ascii_alphabetic())
             && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
     }) {
-        return Err("has a part that does not start with a letter or holds a character other \
-                    than ASCII letters, digits, `-`, and `_`");
+        return Err(AppIdError::BadPart);
     }
     if crate::crash::is_device_name(id) {
-        return Err("starts with a name Windows reserves for a device (`con`, `nul`, `com1`, …)");
+        return Err(AppIdError::DeviceName);
     }
     Ok(())
 }
 
-/// An application id that [`check`] refused, and why.
+/// An application id that [`check`] refused. Why, an [`AppIdError`], is its
+/// [`source`](Error::source).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidAppId {
     id: String,
-    reason: &'static str,
+    reason: AppIdError,
 }
 
-impl std::fmt::Display for InvalidAppId {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for InvalidAppId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "the application id {:?} {}", self.id, self.reason)
     }
 }
 
-impl std::error::Error for InvalidAppId {}
+impl Error for InvalidAppId {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.reason)
+    }
+}
 
 /// `id`, if [`check`] accepts it: how everything that is given an
 /// application id takes it.
@@ -107,6 +150,20 @@ mod tests {
         for id in ["com.example.notes", "RustNative.DataDemo", "dev.rustnative.i18n-demo", "a.b_c"]
         {
             assert_eq!(check(id), Ok(()), "{id:?}");
+        }
+    }
+
+    // ERR-1
+    #[test]
+    fn a_refused_id_says_which_rule_it_breaks() {
+        for (id, error, said) in [
+            ("a.".to_owned() + &"b".repeat(MAX_LEN), AppIdError::TooLong, "235 bytes"),
+            ("notes".to_owned(), AppIdError::NotReverseDomain, "reverse domain name"),
+            ("com.1example".to_owned(), AppIdError::BadPart, "start with a letter"),
+            ("con.example".to_owned(), AppIdError::DeviceName, "a device"),
+        ] {
+            assert_eq!(check(&id), Err(error), "{id:?}");
+            assert!(error.to_string().contains(said), "{error}");
         }
     }
 
