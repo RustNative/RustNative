@@ -66,13 +66,16 @@ fn child_panics() {
     crash::record_tree(|| {
         r#"{"kind":"Column","children":[{"kind":"Button","text":"Save"}]}"#.to_owned()
     });
-    break_the_save_button();
+    the_save_button_breaks();
 }
 
-/// The frame the report must name: a function of its own that an optimized
-/// build keeps, as it need not keep the test's.
+/// A frame of its own in the backtrace, also in an optimized build. That makes
+/// one of a function and what calls it, and without debug information Windows
+/// knows only the names a linker sees: any other frame gets a neighbour's.
 #[inline(never)]
-fn break_the_save_button() {
+// SAFETY: no other symbol of this program has the name.
+#[unsafe(no_mangle)]
+extern "C-unwind" fn the_save_button_breaks() {
     panic!("the save button broke");
 }
 
@@ -116,7 +119,7 @@ fn a_panic_leaves_a_report_with_the_tree_and_a_dump() {
         "the tree at failure is kept"
     );
     assert!(
-        report.backtrace.contains("break_the_save_button"),
+        report.backtrace.contains("the_save_button_breaks"),
         "symbolicated in process: {}",
         report.backtrace
     );
