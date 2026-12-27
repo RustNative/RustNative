@@ -228,6 +228,14 @@ async fn a_cross_site_page_cannot_redirect_the_deployment() {
         )
         .await;
     assert_eq!(fetched.status(), http::StatusCode::FORBIDDEN);
+    // Every line counts, and one that is no text is not a missing one.
+    for lines in [[&b"none"[..], b"cross-site"], [b"none", b"\xff"]] {
+        let request = lines.iter().fold(from_the_cli("GET", "/status"), |request, line| {
+            request.header("sec-fetch-site", http::HeaderValue::from_bytes(line).unwrap())
+        });
+        let answer = control.handle(request.body(Bytes::new()).unwrap(), None).await;
+        assert_eq!(answer.status(), http::StatusCode::FORBIDDEN, "{lines:?}");
+    }
     assert_eq!(adapter.status(), rustnative_server::deploy::DeploymentStatus::default());
 }
 

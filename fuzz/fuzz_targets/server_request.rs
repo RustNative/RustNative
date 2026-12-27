@@ -43,8 +43,8 @@ fn headers(name: &'static str, text: &[u8]) -> HeaderMap {
 /// are dropped (RFC 6265 § 5.4's `cookie-string`).
 fn cookie<'a>(map: &'a HeaderMap, name: &str) -> Option<&'a str> {
     for header in map.get_all("cookie") {
-        let Ok(text) = header.to_str() else { continue };
-        for pair in text.split(';') {
+        for pair in header.as_bytes().split(|&byte| byte == b';') {
+            let Ok(pair) = std::str::from_utf8(pair) else { continue };
             let pair = pair.trim_matches([' ', '\t']);
             if let Some(value) = pair.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')) {
                 return Some(value);

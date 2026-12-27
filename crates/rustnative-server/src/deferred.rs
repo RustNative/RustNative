@@ -582,26 +582,23 @@ pub(crate) fn derive_key_for(secret: &Secret<[u8; 32]>, purpose: &[u8]) -> Secre
 pub(crate) fn owner(request: &RequestContext, fallback: &Secret<[u8; 32]>) -> String {
     let session = request.value::<crate::auth::session::Session>();
     let who = if let Some(TokenPrincipal(principal)) = request.value() {
-        format!("principal:{principal}")
+        format!("principal:{principal}").into_bytes()
     } else if let Some(session) = session {
         session
             .get::<serde_json::Value>(crate::auth::PRINCIPAL_KEY)
             .map_or_else(|| "signed out".to_owned(), |principal| format!("principal:{principal}"))
+            .into_bytes()
     } else {
         let csrf = format!("{}=", crate::security::cookie_name(crate::security::CSRF_COOKIE));
-        let mut cookies: Vec<&str> = request
-            .header("cookie")
-            .unwrap_or_default()
-            .split(';')
-            .map(str::trim)
-            .filter(|pair| !pair.is_empty() && !pair.starts_with(&csrf))
+        let mut cookies: Vec<&[u8]> = crate::request::cookies(request.headers())
+            .filter(|cookie| !cookie.is_empty() && !cookie.starts_with(csrf.as_bytes()))
             .collect();
         cookies.sort_unstable();
-        format!("cookies:{}", cookies.join("; "))
+        [&b"cookies:"[..], &cookies.join(&b"; "[..])].concat()
     };
     let key = request.value::<OwnerKey>().map_or(fallback, |key| &key.0);
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key.expose()) else { return String::new() };
-    mac.update(who.as_bytes());
+    mac.update(&who);
     crate::security::hex(&mac.finalize().into_bytes()[..16])
 }
 

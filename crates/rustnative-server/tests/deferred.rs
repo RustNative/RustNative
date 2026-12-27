@@ -158,6 +158,26 @@ async fn a_write_queued_under_one_owner_never_runs_for_another() {
 }
 
 #[tokio::test]
+async fn every_cookie_of_every_line_tells_one_owner_from_another() {
+    let service = app(&Counter(Arc::default()));
+    let owner = async |lines: &[&[u8]]| {
+        let request = lines.iter().fold(Request::get("/personal"), |request, line| {
+            request.header("cookie", HeaderValue::from_bytes(line).unwrap())
+        });
+        let answer = service.handle(request.body(Bytes::new()).unwrap(), None).await;
+        answer.headers()["x-rn-owner"].clone()
+    };
+    let alice = owner(&[b"theme=dark; user=alice"]).await;
+    // HTTP/2 may give each cookie its own line, in any order.
+    assert_eq!(owner(&[b"theme=dark", b"user=alice"]).await, alice);
+    assert_eq!(owner(&[b"user=alice", b"__Host-csrf=t", b"theme=dark"]).await, alice);
+    assert_ne!(owner(&[b"theme=dark", b"user=bob"]).await, alice);
+    // Bytes that are no text tell people apart as others do.
+    assert_ne!(owner(&[b"a=\xff; user=alice"]).await, owner(&[b"a=\xff; user=bob"]).await);
+    assert_ne!(owner(&[b"user=\xc3\xa9"]).await, owner(&[b"user=\xc3\xa8"]).await);
+}
+
+#[tokio::test]
 async fn an_unusable_idempotency_key_is_refused() {
     let counter = Counter(Arc::default());
     let service = app(&counter);

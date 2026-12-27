@@ -235,6 +235,41 @@ async fn a_bearer_header_beside_any_cookie_is_checked_for_forgery() {
     }
 }
 
+// A cookie that is no text, which any script of the page may set, dropped its
+// whole line: over HTTP/1.1 every cookie, so the person was signed out and
+// could write nothing.
+#[tokio::test]
+async fn a_cookie_is_read_beside_any_other_and_only_under_its_own_name() {
+    let token: (&str, &[u8]) = ("x-csrf-token", b"t");
+    let read: [&[&[u8]]; 7] = [
+        &[b"__Host-csrf=t"],
+        &[b"a=b;\t__Host-csrf=t ;c"],
+        &[b"a=\xc3\xa9; __Host-csrf=t"],
+        &[b"__Host-csrf=t; a=\xff"],
+        &[b"a=\xff", b"__Host-csrf=t"],
+        &[b"a=b", b"c=d; __Host-csrf=t"],
+        &[b"", b"__Host-csrf=t"],
+    ];
+    // A browser holds only the exact name to its `__Host-` prefix, so a site
+    // beside this one can set each of these.
+    let another: [&[&[u8]]; 5] = [
+        &[b"\xc2\xa0__Host-csrf=t"],
+        &[b"\xe2\x80\x80__Host-csrf=t"],
+        &[b"\xc2\x85__Host-csrf=t"],
+        &[b"__Host-csrf\xc2\xa0=t"],
+        &[b"\xff__Host-csrf=t"],
+    ];
+    for (lines, answer) in read
+        .iter()
+        .map(|lines| (lines, StatusCode::CREATED))
+        .chain(another.iter().map(|lines| (lines, StatusCode::FORBIDDEN)))
+    {
+        let headers: Vec<_> =
+            std::iter::once(token).chain(lines.iter().map(|line| ("cookie", *line))).collect();
+        assert_eq!(noted(&headers).await, answer, "{lines:?}");
+    }
+}
+
 #[tokio::test]
 async fn every_response_carries_the_security_headers() {
     let service = app(&counter());

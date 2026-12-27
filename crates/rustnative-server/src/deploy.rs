@@ -552,7 +552,7 @@ fn admit_control(
         ));
     }
     let from_a_page = request.headers().contains_key(http::header::ORIGIN)
-        || request.header("sec-fetch-site").is_some_and(|site| site != "none");
+        || request.headers().get_all("sec-fetch-site").iter().any(|site| site != "none");
     if from_a_page {
         return Err(ServerError::new(
             http::StatusCode::FORBIDDEN,

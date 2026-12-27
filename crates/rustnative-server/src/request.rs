@@ -296,14 +296,24 @@ fn pairs_to<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> Result<T, Serv
         .map_err(|error| ServerError::bad_request(format!("Invalid input: {error}")))
 }
 
+/// Every cookie in `headers`, `name=value`: of each `Cookie` line, since
+/// HTTP/2 may give a cookie its own, and as bytes, since one cookie that is
+/// no text says nothing of its neighbours.
+///
+/// Only spaces and tabs around one are dropped. Any other space is part of
+/// its name to a browser, which lets any site beside this one set such a
+/// cookie: without the space it would be one of the `__Host-` cookies.
+pub(crate) fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &[u8]> {
+    let lines = headers.get_all(http::header::COOKIE).iter();
+    lines.flat_map(|line| line.as_bytes().split(|byte| *byte == b';')).map(<[u8]>::trim_ascii)
+}
+
 /// Cookie `name`'s value in `headers`' `Cookie` lines.
 pub(crate) fn cookie_in<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let name = crate::security::cookie_name(name);
-    headers.get_all(http::header::COOKIE).iter().find_map(|value| {
-        value.to_str().ok()?.split(';').find_map(|pair| {
-            let (key, value) = pair.trim().split_once('=')?;
-            (key == name).then_some(value)
-        })
+    cookies(headers).find_map(|cookie| {
+        let (key, value) = std::str::from_utf8(cookie).ok()?.split_once('=')?;
+        (key == name).then_some(value)
     })
 }
 
