@@ -7,8 +7,8 @@ target = "web"
 [budget]
 # The JavaScript the home route (one island) loads: the runtime and the
 # island's module. 140 until 2026-12: it follows the runtime's limit below
-# (the runtime and the home route's island are 148.34 KB).
-route_script_kb = { max = 148.5, tolerance = 0.05 }          # 148.34
+# (the runtime and the home route's island are 148.51 KB).
+route_script_kb = { max = 149, tolerance = 0.05 }            # 148.51
 # The browser runtime alone, as shipped: what every island page shares.
 # The limit is the next half KB above the measured size: one byte under a
 # limit, the next honest change would fail for nothing.
@@ -25,7 +25,8 @@ route_script_kb = { max = 148.5, tolerance = 0.05 }          # 148.34
 # tasks, and a worker's view is sent once the page has drawn the last (U51).
 # 147.5: what only a page of a development run needs is a script of its own
 # (`rebuild.js`, U51).
-runtime_js_kb = { max = 147.5, tolerance = 0 }               # 147.47
+# 148: an editor in focus is told of that, for its hidden field (U20c, U41b).
+runtime_js_kb = { max = 148, tolerance = 0 }                 # 147.64
 # What ten unrelated routes with a heavy module add to it: nothing, since
 # each route loads only its own modules.
 unrelated_routes_script_growth_kb = { max = 0, tolerance = 0 }  # 0

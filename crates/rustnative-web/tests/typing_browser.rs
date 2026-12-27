@@ -7,7 +7,9 @@
 
 use std::time::Duration;
 
-use rustnative_web_testing::{Browser, Page, Response, StaticServer, browser_or_skip};
+use rustnative_web_testing::{
+    Browser, Page, Response, StaticServer, browser_or_skip, browser_with_or_skip,
+};
 use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -228,6 +230,182 @@ fn a_letter_does_not_scroll_an_editor_sideways() {
                 ))
                 .unwrap();
             assert_eq!(lies, json!([to, true]), "{direction} at {to}");
+        }
+    }
+}
+
+// U41b's editors with U20c's rule for what stops scrolling: nothing moves an
+// editor that a person types or composes in, however it or the window changes,
+// for as long as it scrolls. What stops it, as the window gets another size,
+// puts it at its start; its hidden field stayed behind, and the next letter
+// scrolled it back there, where nobody could scroll it.
+#[test]
+fn an_editor_that_is_typed_in_moves_only_when_it_stops_scrolling() {
+    const NAME: &str = "an_editor_that_is_typed_in_moves_only_when_it_stops_scrolling";
+    let needs = ["Emulation.setDeviceMetricsOverride", "Input.imeSetComposition"];
+    let Some(browser) = browser_with_or_skip(NAME, &needs) else { return };
+    let (_server, page) = editors(&browser);
+    let size = |width: u32, height: u32| {
+        let metrics =
+            json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": false });
+        page.call("Emulation.setDeviceMetricsOverride", metrics).unwrap();
+        page.eval("settled()").unwrap();
+    };
+    let types = |text: &str| {
+        page.call("Input.insertText", json!({ "text": text })).unwrap();
+        page.eval("settled()").unwrap();
+    };
+    let composes = |text: &str| {
+        let end = text.chars().count();
+        let word = json!({ "text": text, "selectionStart": end, "selectionEnd": end });
+        page.call("Input.imeSetComposition", word).unwrap();
+        page.eval("settled()").unwrap();
+    };
+    page.eval(
+        "(() => { \
+           const sheet = new CSSStyleSheet(); \
+           sheet.replaceSync('#i0-e0 { height: 100px; flex: none; overflow: auto } \
+             #i0-e0 > * { white-space: pre-wrap; flex: none; line-height: 20px } \
+             @media (max-width: 500px) { #i0-e0 { overflow: hidden } } \
+             @media (min-width: 1200px) { #i0-e0 { overflow: visible } }'); \
+           document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; \
+           globalThis.settled = async () => { \
+             for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame); \
+             await new Promise((done) => setTimeout(done, 5)); }; \
+           globalThis.tall = async (height) => { editor.style.height = height; await settled(); }; \
+           globalThis.lines = async (count) => { await shows('x\\n'.repeat(count)); await settled(); }; \
+           globalThis.begin = async (caret) => { \
+             document.activeElement.blur(); await lines(200); \
+             host.carets = new Map(caret === null ? [] : [['e0', [0, caret, 1, 20]]]); \
+             editor.focus({ preventScroll: true }); editor.scrollTop = 1000; await settled(); }; \
+         })()",
+    )
+    .unwrap();
+    // How far the editor and the page are scrolled, how far down in the editor
+    // the field is that is typed in, whether the focus is the editor's still,
+    // and what was typed.
+    let seen = || {
+        page.eval(
+            "(() => { \
+               const at = (element) => element.getBoundingClientRect().top; \
+               const { text: [text], composed: [composed] } = host.state; \
+               return [editor.scrollTop, scrollY, \
+                 Math.round(at(editor.shadowRoot.firstChild) - at(editor)), \
+                 document.activeElement === editor, text.replaceAll('x\\n', '') + '|' + composed]; })()",
+        )
+        .unwrap()
+    };
+    // The caret the component names, or none: the field is at the first of the
+    // editor that can be seen then.
+    for (caret, field) in [(Some(40), 40), (None, 0)] {
+        let is = |scrolled: i64, typed: &str, when: &str| {
+            assert_eq!(seen(), json!([scrolled, 0, field, true, typed]), "{caret:?}: {when}");
+        };
+        let begin = || page.eval(&format!("begin({})", json!(caret))).unwrap();
+        size(800, 700);
+        begin();
+        types("a");
+        is(1000, "a|", "typed");
+        composes("に");
+        is(1000, "a|に", "composing");
+        page.eval("tall('160px')").unwrap();
+        is(1000, "a|に", "higher");
+        page.eval("tall('60px')").unwrap();
+        is(1000, "a|に", "lower");
+        size(600, 400);
+        is(1000, "a|に", "in a smaller window");
+        composes("にほ");
+        is(1000, "a|にほ", "composing on");
+        types("日本");
+        is(1000, "a日本|", "committed");
+        for count in [100, 300] {
+            page.eval(&format!("lines({count})")).unwrap();
+            is(1000, "|", "other text");
+        }
+        page.eval("tall('')").unwrap();
+        for width in [400, 1300] {
+            for word in [false, true] {
+                size(800, 700);
+                begin();
+                types("a");
+                if word {
+                    composes("に");
+                }
+                is(1000, if word { "a|に" } else { "a|" }, "before it stops");
+                size(width, 700);
+                is(0, if word { "a|に" } else { "a|" }, "stopped");
+                if word {
+                    composes("にほ");
+                    is(0, "a|にほ", "stopped, composing on");
+                    types("日本");
+                    is(0, "a日本|", "stopped, committed");
+                } else {
+                    types("b");
+                    is(0, "ab|", "stopped, typed on");
+                }
+                size(800, 700);
+                types("c");
+                is(0, if word { "a日本c|" } else { "abc|" }, "scrolls again");
+            }
+        }
+    }
+}
+
+// The same with a box around the editor, which stops scrolling for it: the
+// field of an editor whose caret is not known lay at the first of it that was
+// seen. In the page, and in a shadow root that is not the runtime's.
+#[test]
+fn an_editor_is_typed_in_at_the_start_of_a_box_that_stopped_scrolling() {
+    const NAME: &str = "an_editor_is_typed_in_at_the_start_of_a_box_that_stopped_scrolling";
+    let needs = ["Emulation.setDeviceMetricsOverride"];
+    let Some(browser) = browser_with_or_skip(NAME, &needs) else { return };
+    let (_server, page) = editors(&browser);
+    let size = |width: u32| {
+        let metrics =
+            json!({ "width": width, "height": 700, "deviceScaleFactor": 1, "mobile": false });
+        page.call("Emulation.setDeviceMetricsOverride", metrics).unwrap();
+        page.eval("settled()").unwrap();
+    };
+    page.eval(
+        "(async () => { \
+           const sheet = new CSSStyleSheet(); \
+           sheet.replaceSync('.box { height: 200px; flex: none; overflow: auto } \
+             @media (max-width: 500px) { .box { overflow: hidden } } \
+             @media (min-width: 1200px) { .box { overflow: visible } }'); \
+           document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; \
+           globalThis.settled = async () => { \
+             for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame); \
+             await new Promise((done) => setTimeout(done, 5)); }; \
+           const rn = await import('/rn.js'); \
+           await rn.defineElement('x-ed', (await import('/m.js')).default, structuredClone(host.state)); \
+           globalThis.begin = async (shadow) => { \
+             globalThis.box?.remove(); \
+             globalThis.box = document.createElement('div'); \
+             box.className = 'box'; document.body.prepend(box); \
+             const own = document.createElement('x-ed'); \
+             if (shadow) box.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }).append(own); \
+             else box.append(own); \
+             await settled(); \
+             globalThis.typed = own.querySelector('[role=textbox]'); \
+             typed.style.cssText = 'position:relative;flex:none;height:3000px'; \
+             typed.focus({ preventScroll: true }); box.scrollTop = 1000; \
+             await settled(); own.island.edit(); }; })()",
+    )
+    .unwrap();
+    let types = |text: &str| {
+        page.call("Input.insertText", json!({ "text": text })).unwrap();
+        page.eval("settled()").unwrap();
+        page.eval("[box.scrollTop, scrollY, typed.textContent]").unwrap()
+    };
+    for shadow in [false, true] {
+        for width in [400, 1300] {
+            size(800);
+            page.eval(&format!("begin({shadow})")).unwrap();
+            assert_eq!(types("a"), json!([1000, 0, "a"]), "{shadow}, scrolled");
+            size(width);
+            assert_eq!(types("b"), json!([0, 0, "ab"]), "{shadow}, stopped at {width}");
+            size(800);
+            assert_eq!(types("c"), json!([0, 0, "abc"]), "{shadow}, scrolls again");
         }
     }
 }

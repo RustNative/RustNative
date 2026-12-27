@@ -3043,6 +3043,7 @@ class Host {
       this.drop(event.target);
     });
     this.on("focusin", () => { this.pressed = null; this.edit(); });
+    this.on("rn:size", () => this.edit());
     this.on("compositionstart", (/** @type {any} */ { target }) => this.compositionBegan(target));
     // The second look forgets what a node that takes no text was composed,
     // which stays in the field until the word is over.
@@ -4942,7 +4943,14 @@ function navigation() {
   document.addEventListener("scroll", ({ target }) => saw(target), { capture: true, passive: true });
   // The style sheet may stop a box as well: of all it goes by, a page hears
   // of the window's size alone.
-  window.addEventListener("resize", () => { for (const [box, did] of scrolled) follow(box, did); });
+  window.addEventListener("resize", () => {
+    for (const [box, did] of scrolled) follow(box, did);
+    // The editor in focus has its hidden field where it was before that: the
+    // next letter would scroll back what is at its start now.
+    /** @type {any} */
+    let at = document;
+    while (at = (at.shadowRoot ?? at).activeElement) at.dispatchEvent(new Event("rn:size", { bubbles: true }));
+  });
   window.addEventListener("pagehide", saveEntry);
   document.addEventListener("visibilitychange", () => {
     const value = document.visibilityState === "hidden" ? "Suspending" : "Resuming";
