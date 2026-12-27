@@ -486,6 +486,10 @@ impl Application {
         // A menu item bound to a command invokes it, for whatever the
         // person was working in when they opened the menu.
         if let Event::MenuAction { item, .. } = &event {
+            // Disabled while the choice was on its way (L3-F12).
+            if entry.window.menu().is_some_and(|menu| menu.refuses(*item)) {
+                return false;
+            }
             let command = entry
                 .window
                 .menu()

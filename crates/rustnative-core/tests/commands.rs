@@ -539,3 +539,71 @@ fn a_control_is_disabled_with_the_declaration_it_invokes() {
         }
     }
 }
+
+/// Counts the menu choices it hears.
+struct Chosen(u32);
+
+impl Component for Chosen {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("chosen", self.0.to_string())
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::MenuAction { .. }) {
+            self.0 += 1;
+        }
+    }
+}
+
+// L3-F12: a click that was under way chose an item that was disabled.
+#[test]
+fn a_disabled_menu_item_is_not_heard() {
+    let menu = MenuBar::new([
+        MenuItem::action("help", "Help").enabled(false),
+        MenuItem::submenu(
+            "file",
+            "File",
+            [
+                MenuItem::action("open", "Open"),
+                MenuItem::action("delete", "Delete").enabled(false),
+                MenuItem::submenu("export", "Export", [MenuItem::action("pdf", "PDF")])
+                    .enabled(false),
+            ],
+        ),
+    ]);
+    let window = Window::new("Files", Size::new(300, 200)).with_menu(menu);
+    let mut application = Application::new(Chosen::new(()), window);
+    let mut choose = |item: &str| {
+        let item = NodeId::from_key(item);
+        application.dispatch(Event::MenuAction { window: WindowId::PRIMARY, item });
+        saves(&application)
+    };
+    assert_eq!(choose("open"), "1");
+    for refused in ["help", "delete", "pdf"] {
+        assert_eq!(choose(refused), "1", "{refused}");
+    }
+    assert_eq!(choose("open"), "2");
+}
+
+// A bound item is as its command is, which is what every host shows.
+#[test]
+fn a_menu_item_bound_to_a_command_is_enabled_by_the_command() {
+    let menu = MenuBar::new([MenuItem::submenu(
+        "edit",
+        "Edit",
+        [MenuItem::command("edit-copy", "Copy", COPY).enabled(false)],
+    )]);
+    let window = Window::new("Pane", Size::new(300, 200)).with_menu(menu);
+    let mut application = Application::new(Pane::new(()), window);
+    let item = NodeId::from_key("edit-copy");
+    application.dispatch(Event::MenuAction { window: WindowId::PRIMARY, item });
+    assert_eq!(copies(&application), ["1"]);
+}

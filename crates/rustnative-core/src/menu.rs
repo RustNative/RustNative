@@ -72,7 +72,10 @@ impl MenuItem {
         }
     }
 
-    /// Sets whether the item is enabled (selectable).
+    /// Sets whether the item is enabled (selectable). One that is not is not
+    /// heard of either, nor is anything in a disabled submenu, even when a
+    /// click was under way as it was disabled. An item bound to a command
+    /// ([`Self::command`]) is enabled by the command instead.
     #[must_use]
     pub const fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
@@ -124,6 +127,17 @@ impl MenuItem {
             .chain(self.children.iter().filter_map(|child| child.offers(command)))
             .max()
             .map(|offered| offered && self.enabled)
+    }
+
+    /// Whether a person can choose the item `id` of this item or its
+    /// submenus; `None` when it is not here. Nothing in a disabled submenu
+    /// can be, and an item bound to a command is as its command is.
+    fn offers_item(&self, id: NodeId) -> Option<bool> {
+        if self.id == id && !self.separator {
+            return Some(self.enabled || self.command.is_some());
+        }
+        let offered = self.children.iter().find_map(|child| child.offers_item(id))?;
+        Some(offered && self.enabled)
     }
 
     /// Returns the item's identity.
@@ -224,6 +238,11 @@ impl MenuBar {
     /// can be chosen: `None` where none is bound.
     pub(crate) fn offers(&self, command: crate::command::CommandId) -> Option<bool> {
         self.items.iter().filter_map(|item| item.offers(command)).max()
+    }
+
+    /// Whether the item `id` is in the menu bar and cannot be chosen.
+    pub(crate) fn refuses(&self, id: NodeId) -> bool {
+        self.items.iter().find_map(|item| item.offers_item(id)) == Some(false)
     }
 }
 
