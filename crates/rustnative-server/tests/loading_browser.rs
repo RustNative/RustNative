@@ -82,7 +82,9 @@ impl Component for Gallery {
                     "spacer",
                     "",
                     rustnative_core::LayoutStyle::new()
-                        .height(rustnative_core::SizeMode::Fixed(3000)),
+                        // Past what a browser fetches ahead on a connection it does not
+                        // know yet (3000 in Chromium).
+                        .height(rustnative_core::SizeMode::Fixed(9000)),
                 ),
                 Node::image("below", picture(640, 320, 200)),
             ],

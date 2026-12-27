@@ -12,7 +12,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, target_os = "linux"))]
 use notes_shared::{CreateNote, Credentials, ListNotes, NewNote, SignIn};
+#[cfg(any(windows, target_os = "linux"))]
 use rustnative_core::server_fn::call;
 use rustnative_core::{Component, Services, Size, Theme, Window};
 use rustnative_headless::{HeadlessApp, Query};

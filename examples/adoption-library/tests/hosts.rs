@@ -11,9 +11,12 @@
     reason = "test helpers: a failure is the test failing"
 )]
 
+#[cfg(any(windows, target_os = "linux"))]
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, target_os = "linux"))]
 use std::process::Command;
 
+#[cfg(any(windows, target_os = "linux"))]
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -24,6 +27,7 @@ fn workspace() -> PathBuf {
 
 /// Builds the DLL (a no-op when the workspace build already has) and
 /// returns the directory holding it and its import library.
+#[cfg(any(windows, target_os = "linux"))]
 fn build_library() -> PathBuf {
     let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .current_dir(workspace())
@@ -39,6 +43,7 @@ fn build_library() -> PathBuf {
     directory
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn scratch(name: &str) -> PathBuf {
     let directory = workspace().join("target").join("adoption-library").join(name);
     #[expect(
@@ -50,6 +55,7 @@ fn scratch(name: &str) -> PathBuf {
     directory
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn generate(directory: &Path) {
     let source =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("counter.ril")).unwrap();
@@ -59,6 +65,7 @@ fn generate(directory: &Path) {
         .unwrap();
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn run(program: &Path) {
     let output = Command::new(program).output().expect("the host runs");
     let stdout = String::from_utf8_lossy(&output.stdout);

@@ -93,7 +93,8 @@ fn a_disabled_command_disables_every_node_bound_to_it() {
     assert!(!button_disabled(&application));
     let state = application.command_state(WindowId::PRIMARY, SAVE, None).expect("declared");
     assert!(state.is_enabled());
-    assert_eq!(state.shortcut_label().as_deref(), Some("Ctrl+S"));
+    let label = if cfg!(target_vendor = "apple") { "⌃S" } else { "Ctrl+S" };
+    assert_eq!(state.shortcut_label().as_deref(), Some(label));
 }
 
 #[test]

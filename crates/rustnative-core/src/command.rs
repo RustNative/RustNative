@@ -24,7 +24,8 @@
 //! let save = Command::new(SAVE, "Save")
 //!     .shortcut(Shortcut::new(KeyCode::Character('s'), KeyModifiers { ctrl: true, ..KeyModifiers::default() }))
 //!     .enabled(true);
-//! assert_eq!(save.shortcut_label().as_deref(), Some("Ctrl+S"));
+//! let label = if cfg!(target_vendor = "apple") { "⌃S" } else { "Ctrl+S" };
+//! assert_eq!(save.shortcut_label().as_deref(), Some(label));
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -503,7 +504,8 @@ mod tests {
             KeyCode::Character('s'),
             KeyModifiers { ctrl: true, shift: true, ..KeyModifiers::default() },
         );
-        assert_eq!(shortcut.label(), "Ctrl+Shift+S");
+        assert_eq!(shortcut.label_on("windows"), "Ctrl+Shift+S");
+        assert_eq!(shortcut.label(), shortcut.label_on(std::env::consts::OS));
         assert_eq!(Shortcut::new(KeyCode::Function(5), KeyModifiers::default()).label(), "F5");
         // L3-F47: the label named the Windows key on every host.
         let every = KeyModifiers { shift: true, ctrl: true, alt: true, meta: true };

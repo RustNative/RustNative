@@ -619,7 +619,10 @@ mod tests {
         let error =
             measure(command, "brief", Duration::from_secs(30), &csv, &mut usage).unwrap_err();
         assert!(error.to_string().contains("the brief scenario exited"), "{error}");
-        std::fs::remove_file(csv).unwrap();
+        // Seen to exit before its round was read, it measured nothing.
+        if csv.exists() {
+            std::fs::remove_file(csv).unwrap();
+        }
     }
 
     #[test]

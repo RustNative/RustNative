@@ -123,7 +123,9 @@ pub(super) fn a_leafs_padding_insets_its_text_and_widens_it(_: &Instrumentation)
         let density = harness.density();
         let (plain, padded) = (harness.placed("badge"), harness.placed("padded"));
         let (plain, padded) = (plain.expect("badge placed"), padded.expect("padded placed"));
-        assert_eq!(padded.width, plain.width + 16, "the box reserves the padding");
+        // The two share what the row has left, and one of them its odd dp.
+        let wider = padded.width - plain.width;
+        assert!((15..=17).contains(&wider), "the box reserves the padding: {wider} dp wider");
         // Left and right padding in pixels, against start and end in dp.
         let inset = |key: &str, (left, right): (i32, i32)| {
             let style = style_of(&harness, key);

@@ -90,16 +90,25 @@ impl Timed {
     }
 }
 
+/// macOS refuses a timeout on a connection shut both ways. Nothing blocks on
+/// one, and the read or write itself says what is left of it.
+fn unless_shut(set: io::Result<()>) -> io::Result<()> {
+    set.or_else(|error| match error.kind() {
+        io::ErrorKind::InvalidInput => Ok(()),
+        _ => Err(error),
+    })
+}
+
 impl Read for Timed {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(self.left()?)?;
+        unless_shut(self.stream.set_read_timeout(self.left()?))?;
         self.stream.read(buffer)
     }
 }
 
 impl Write for Timed {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(self.left()?)?;
+        unless_shut(self.stream.set_write_timeout(self.left()?))?;
         self.stream.write(bytes)
     }
 

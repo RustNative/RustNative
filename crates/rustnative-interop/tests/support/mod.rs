@@ -47,6 +47,7 @@ pub fn check_snapshots(stem: &str) {
 /// and `unit.c`: `prelude` (headers whose macros the generated names must
 /// survive), then the generated header, then a `main` returning
 /// `RN_<LIBRARY>_OK`.
+#[cfg(any(windows, target_os = "linux"))]
 pub fn scratch(name: &str, stem: &str, prelude: &str) -> PathBuf {
     // Cargo's own scratch folder for integration tests (`target/tmp`).
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("interop-bindings").join(name);
