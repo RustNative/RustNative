@@ -283,7 +283,10 @@ async fn a_crash_loop_is_parked_and_does_not_stop_other_executions() {
     let Some(Status::Parked(why)) = engine.status("bad").unwrap() else {
         panic!("{:?}", engine.status("bad").unwrap())
     };
-    assert!(why.contains("5 times"), "{why}");
+    assert_eq!(
+        why,
+        "it stopped without an outcome in 5 runs; the last reason noted: interrupted: it panicked"
+    );
     assert!(engine.resume("bad").unwrap());
     engine.run_until_idle().await;
     assert_eq!(runs.load(Ordering::SeqCst), 6, "resumed by a person");
@@ -1371,5 +1374,378 @@ async fn an_answer_that_cannot_be_stored_parks_the_execution() {
             );
             assert_eq!(released.load(Ordering::SeqCst), 0, "way {way}, {what}: undone");
         }
+    }
+}
+
+/// Reserves (undone by releasing), and charges with no patience: the first
+/// `silent` charges never answer, and the workflow stops waiting for them.
+struct Impatient {
+    silent: usize,
+    keys: Arc<Mutex<Vec<String>>>,
+    released: Arc<AtomicU32>,
+    told: Arc<AtomicU32>,
+    goes_on: bool,
+}
+
+#[async_trait::async_trait]
+impl Workflow for Impatient {
+    const KIND: &'static str = "impatient";
+    type Input = ();
+    type Output = bool;
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<bool, WorkflowError> {
+        context.step("reserve", |_| async { Ok(()) }).await?;
+        let released = Arc::clone(&self.released);
+        context.compensate("release", move |_| async move {
+            released.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        let (keys, silent) = (Arc::clone(&self.keys), self.silent);
+        let charge = context.step("charge", |key| async move {
+            let is_silent = {
+                let mut keys = keys.lock().unwrap();
+                keys.push(key);
+                keys.len() <= silent
+            };
+            if is_silent {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        });
+        let charged = match tokio::time::timeout(Duration::from_secs(5), charge).await {
+            Ok(answer) => answer.map(|()| true)?,
+            Err(_) if self.goes_on => false,
+            Err(_) => return Err(WorkflowError::Failed("the bank is slow".into())),
+        };
+        let told = Arc::clone(&self.told);
+        context
+            .step("tell", |_| async move {
+                told.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .await?;
+        Ok(charged)
+    }
+}
+
+// L9-F52: a workflow that put a time limit around a step took a charge that
+// may have been made for one that was not, and undid the rest or went on.
+#[tokio::test(start_paused = true)]
+async fn a_step_nobody_waited_for_has_not_failed() {
+    for goes_on in [false, true] {
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let db = Db::memory(&format!("workflow-impatient-{goes_on}"), 2).unwrap();
+        let (keys, released, told) = (Arc::default(), Arc::default(), Arc::default());
+        let engine = LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register(
+            Impatient {
+                silent: 1,
+                keys: Arc::clone(&keys),
+                released: Arc::clone(&released),
+                told: Arc::clone(&told),
+                goes_on,
+            },
+        );
+        engine.start::<Impatient>("p", &()).unwrap();
+        engine.run_until_idle().await;
+        assert_eq!(engine.status("p").unwrap(), Some(Status::Running), "goes on: {goes_on}");
+        assert_eq!(released.load(Ordering::SeqCst), 0, "goes on: {goes_on}: undone");
+        assert_eq!(told.load(Ordering::SeqCst), 0, "goes on: {goes_on}: another step ran");
+        let steps: i64 = db
+            .get()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM _workflow_steps", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(steps, 1, "goes on: {goes_on}: only the reservation is recorded");
+        clock.fetch_add(3_600_000, Ordering::SeqCst);
+        engine.run_until_idle().await;
+        let status = engine.status("p").unwrap();
+        assert_eq!(status, Some(Status::Completed("true".into())), "goes on: {goes_on}");
+        // It ran again, by the key its bank has seen.
+        assert_eq!(*keys.lock().unwrap(), ["p:2", "p:2"], "goes on: {goes_on}");
+        assert_eq!(released.load(Ordering::SeqCst), 0, "goes on: {goes_on}");
+    }
+}
+
+// L9-F52: a time limit that is always too short does not run the step for
+// ever. Each run counts and waits longer, and then a person decides.
+#[tokio::test(start_paused = true)]
+async fn a_step_that_is_never_waited_for_long_enough_is_parked_and_undoes_nothing() {
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-always-impatient", 2).unwrap();
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let (released, told) = (Arc::new(AtomicU32::new(0)), Arc::default());
+    let engine = LocalEngine::new(db).unwrap().with_clock(Arc::clone(&clock)).register(Impatient {
+        silent: usize::MAX,
+        keys: Arc::clone(&keys),
+        released: Arc::clone(&released),
+        told,
+        goes_on: false,
+    });
+    engine.start::<Impatient>("p", &()).unwrap();
+    // The second of each run, a second at a time.
+    let mut runs = Vec::new();
+    for second in 0..200 {
+        engine.run_until_idle().await;
+        if keys.lock().unwrap().len() > runs.len() {
+            runs.push(second);
+        }
+        clock.fetch_add(1_000, Ordering::SeqCst);
+    }
+    assert_eq!(runs, [0, 2, 6, 14, 30], "2, 4, 8 and 16 seconds apart, and no sixth");
+    assert!(keys.lock().unwrap().iter().all(|key| key == "p:2"), "one key");
+    let status = engine.status("p").unwrap();
+    assert!(
+        matches!(&status, Some(Status::Parked(why)) if why.contains("5 runs")
+            && why.contains("step 2, `charge`") && why.contains("whether it was done is unknown")),
+        "{status:?}"
+    );
+    assert_eq!(released.load(Ordering::SeqCst), 0, "undone");
+}
+
+/// Reserves (undone by releasing), and charges in a transaction whose work
+/// panics the first time, which the workflow takes for a declined charge.
+struct Catches {
+    charges: Arc<AtomicU32>,
+    released: Arc<AtomicU32>,
+}
+
+#[async_trait::async_trait]
+impl Workflow for Catches {
+    const KIND: &'static str = "catches";
+    type Input = ();
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
+        context.step("reserve", |_| async { Ok(()) }).await?;
+        let released = Arc::clone(&self.released);
+        context.compensate("release", move |_| async move {
+            released.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        let charged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            context.transactional_step("charge", |_| {
+                let earlier = self.charges.fetch_add(1, Ordering::SeqCst);
+                assert!(earlier > 0, "a bug in the first charge");
+                Ok(())
+            })
+        }));
+        charged.unwrap_or_else(|_| Err(WorkflowError::Failed("declined".into())))
+    }
+}
+
+// L9-F52, one step beside: nor has a transactional step whose panic the
+// workflow caught. No journal says that it failed.
+#[tokio::test]
+async fn a_step_whose_panic_was_caught_has_not_failed() {
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-caught-panic", 2).unwrap();
+    let (charges, released) = (Arc::default(), Arc::default());
+    let engine = LocalEngine::new(db)
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(Catches { charges: Arc::clone(&charges), released: Arc::clone(&released) });
+    engine.start::<Catches>("p", &()).unwrap();
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("p").unwrap(), Some(Status::Running));
+    clock.fetch_add(3_600_000, Ordering::SeqCst);
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("p").unwrap(), Some(Status::Completed("null".into())));
+    assert_eq!(charges.load(Ordering::SeqCst), 2);
+    assert_eq!(released.load(Ordering::SeqCst), 0);
+}
+
+/// What a version of [`Trip`] does about a courier that refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    /// It fails, and the trip is undone.
+    Fails,
+    /// It ends all the same.
+    Ends,
+    /// It tells somebody, and ends.
+    Tells,
+    /// It fails before it does anything.
+    FailsAtOnce,
+    /// It ends all the same, but only a trip begun since that change.
+    EndsNewTrips,
+}
+
+/// Reserves, charges, and finds that the courier refuses. `stuck` is the
+/// undo that fails; `done` is what was undone, and who was told.
+struct Trip {
+    refused: Refused,
+    stuck: Option<&'static str>,
+    done: Arc<Mutex<Vec<&'static str>>>,
+}
+
+#[async_trait::async_trait]
+impl Workflow for Trip {
+    const KIND: &'static str = "trip";
+    type Input = ();
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
+        if self.refused == Refused::FailsAtOnce {
+            return Err(WorkflowError::Failed("no trips today".into()));
+        }
+        for (step, undo) in [("reserve", "release"), ("charge", "refund")] {
+            context.step(step, |_| async { Ok(()) }).await?;
+            let (stuck, done) = (self.stuck == Some(undo), Arc::clone(&self.done));
+            context.compensate(undo, move |_| async move {
+                if stuck {
+                    return Err(format!("{undo} is out of order"));
+                }
+                done.lock().unwrap().push(undo);
+                Ok(())
+            });
+        }
+        let shipped = context
+            .step("ship", |_| async { Err::<(), _>("the courier refused".to_owned()) })
+            .await;
+        match self.refused {
+            Refused::Ends => return Ok(()),
+            Refused::Tells => {
+                let done = Arc::clone(&self.done);
+                context
+                    .step("tell", |_| async move {
+                        done.lock().unwrap().push("tell");
+                        Ok(())
+                    })
+                    .await?;
+            }
+            Refused::EndsNewTrips => {
+                if context.version("refusals", 1, 2)? == 2 {
+                    return Ok(());
+                }
+            }
+            Refused::Fails | Refused::FailsAtOnce => {}
+        }
+        shipped
+    }
+}
+
+// L9-F39: an execution parked while it was undone became, resumed with code
+// that takes the failure for an answer, a completed one, though some of its
+// steps had been undone; or one that failed with the rest never undone.
+#[tokio::test]
+async fn an_execution_that_is_half_undone_never_completes() {
+    for (stuck, undone) in [("release", vec!["refund"]), ("refund", vec![])] {
+        for refused in [Refused::Ends, Refused::Tells, Refused::FailsAtOnce] {
+            let case = format!("{stuck} is stuck, then {refused:?}");
+            let clock = Arc::new(AtomicU64::new(1_000_000));
+            let db = Db::memory(&format!("workflow-half-undone-{stuck}-{refused:?}"), 2).unwrap();
+            let done = Arc::new(Mutex::new(Vec::new()));
+            let version = |refused, stuck| {
+                LocalEngine::new(db.clone())
+                    .unwrap()
+                    .with_clock(Arc::clone(&clock))
+                    .register(Trip { refused, stuck, done: Arc::clone(&done) })
+            };
+            let old = version(Refused::Fails, Some(stuck));
+            old.start::<Trip>("t", &()).unwrap();
+            for _ in 0..10 {
+                old.run_until_idle().await;
+                clock.fetch_add(7_200_000, Ordering::SeqCst);
+            }
+            let status = old.status("t").unwrap();
+            assert!(matches!(status, Some(Status::Parked(_))), "{case}: {status:?}");
+            assert_eq!(*done.lock().unwrap(), undone, "{case}");
+
+            let new = version(refused, None);
+            assert!(new.resume("t").unwrap(), "{case}");
+            new.run_until_idle().await;
+            let status = new.status("t").unwrap();
+            assert!(matches!(status, Some(Status::Parked(_))), "{case}: {status:?}");
+            assert_eq!(*done.lock().unwrap(), undone, "{case}: neither undone nor told more");
+
+            // The code that failed, its undo mended, undoes the rest.
+            let mended = version(Refused::Fails, None);
+            assert!(mended.resume("t").unwrap(), "{case}");
+            mended.run_until_idle().await;
+            let status = mended.status("t").unwrap();
+            assert_eq!(status, Some(Status::Failed("the courier refused".into())), "{case}");
+            assert_eq!(*done.lock().unwrap(), ["refund", "release"], "{case}: each once");
+        }
+    }
+}
+
+// L9-F39, one step beside: nothing is recorded behind the failure while the
+// first undo is stuck, so a change was taken for older than the execution.
+#[tokio::test]
+async fn an_execution_that_is_undone_keeps_the_version_it_failed_with() {
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-undone-version", 2).unwrap();
+    let done = Arc::new(Mutex::new(Vec::new()));
+    let version = |refused, stuck| {
+        LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register(Trip {
+            refused,
+            stuck,
+            done: Arc::clone(&done),
+        })
+    };
+    let old = version(Refused::Fails, Some("refund"));
+    old.start::<Trip>("t", &()).unwrap();
+    old.run_until_idle().await;
+    assert!(matches!(old.status("t").unwrap(), Some(Status::Compensating(_))));
+    clock.fetch_add(7_200_000, Ordering::SeqCst);
+    let new = version(Refused::EndsNewTrips, None);
+    new.start::<Trip>("new", &()).unwrap();
+    new.run_until_idle().await;
+    let status = new.status("t").unwrap();
+    assert_eq!(status, Some(Status::Failed("the courier refused".into())));
+    assert_eq!(*done.lock().unwrap(), ["refund", "release"]);
+    assert_eq!(new.status("new").unwrap(), Some(Status::Completed("null".into())));
+}
+
+/// [`Priced`] after a change that ends it behind its first step.
+struct Shortened {
+    released: Arc<AtomicU32>,
+    fails: bool,
+}
+
+#[async_trait::async_trait]
+impl Workflow for Shortened {
+    const KIND: &'static str = "priced";
+    type Input = u32;
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, _: u32) -> Result<(), WorkflowError> {
+        context.step("reserve", |_| async { Ok(()) }).await?;
+        let released = Arc::clone(&self.released);
+        context.compensate("release", move |_| async move {
+            released.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        if self.fails { Err(WorkflowError::Failed("sold out".into())) } else { Ok(()) }
+    }
+}
+
+// L9-F52, one step beside: a version that ended before the last recorded
+// step completed, or was undone, with a charge that nothing mentioned.
+#[tokio::test]
+async fn an_end_before_the_last_recorded_step_is_a_divergence() {
+    for fails in [false, true] {
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let db = Db::memory(&format!("workflow-shortened-{fails}"), 2).unwrap();
+        let released = Arc::new(AtomicU32::new(0));
+        let engine = || LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock));
+        let old = engine()
+            .register(Priced::<u32> { released: Arc::clone(&released), handled: ways()[0] });
+        old.start::<Priced<u32>>("p", &7).unwrap();
+        old.run_until_idle().await;
+        clock.fetch_add(3_600_000, Ordering::SeqCst);
+        let new = engine().register(Shortened { released: Arc::clone(&released), fails });
+        new.run_until_idle().await;
+        let status = new.status("p").unwrap();
+        assert!(
+            matches!(&status, Some(Status::Parked(why)) if why.contains("`charge`")),
+            "fails: {fails}: {status:?}"
+        );
+        // Nothing was undone, so the version before goes on where it was.
+        old.signal("p", "decide", &7_u32).unwrap();
+        assert!(old.resume("p").unwrap());
+        old.run_until_idle().await;
+        let status = old.status("p").unwrap();
+        assert_eq!(status, Some(Status::Completed("null".into())), "fails: {fails}");
+        assert_eq!(released.load(Ordering::SeqCst), 0, "fails: {fails}: undone");
     }
 }

@@ -46,6 +46,13 @@ engine.signal("order-42", "approve", &true)?;
     whatever the engine does: a step whose work ran and whose result was not
     recorded (a crash, a lost lease, a busy database) runs its work again.
     The system it calls has to do the work of one key once.
+  - A time limit belongs inside the step's work, where running out of it is
+    a recorded failure. Around the step (`tokio::time::timeout`, `select!`)
+    it stops the work at a point nobody knows: the run is over, nothing is
+    undone, and the step runs again later with the same key. A limit that
+    is always too short does not go on for ever: each run counts as an
+    attempt and waits longer, and after five the execution is parked, with
+    the step whose end is unknown in its reason, and still nothing undone.
   - A compensation gets such a key too (`execution:position:undo`), the
     same on every attempt and never a step's: pass it on, so that a refund
     whose runner died before the record is not made twice.
@@ -67,7 +74,9 @@ engine.signal("order-42", "approve", &true)?;
   and it is retried with backoff (2, 4, 8 … seconds, at most an hour);
   once it succeeds the execution is `Failed`. A compensation that fails on
   five attempts parks the execution (`Status::Parked`, with its error);
-  `LocalEngine::resume` runs the compensations again.
+  `LocalEngine::resume` runs the compensations again. An execution whose
+  undoing has begun can only end as `Failed`: code that completes, or runs
+  another step, where it had failed is parked again, also after `resume`.
 - **One runner at a time.** Several runners may share one database: a
   clone of the engine, a second server instance, a timer beside a "run
   now" call. A runner claims an execution with a lease (60 seconds,
@@ -89,8 +98,10 @@ engine.signal("order-42", "approve", &true)?;
 - **Crashes.** A workflow that panics, or whose run is interrupted, is
   retried with backoff. Each claim counts as an attempt before the run
   starts, so one that keeps killing its runner is parked after five
-  attempts (`Status::Parked`) instead of looping.
-- **Divergence parks.** A replay that disagrees with the journal parks the
+  attempts (`Status::Parked`, with the last reason noted) instead of
+  looping.
+- **Divergence parks.** A replay that disagrees with the journal (another
+  step than the recorded one, or an end before the last one) parks the
   execution: nothing is compensated for what is a deploy bug. Fix the
   code, then `LocalEngine::resume(id)` replays it.
 - **So does what the code cannot read.** A new version that reads an input,
@@ -133,7 +144,15 @@ Migrating code (breaking, 2026-12): `WorkflowContext::compensate` takes a
 closure that gets an idempotency key: `|| refund()` is now `|key| refund(key)`,
 or `|_| refund()` where a refund made twice does no harm. `WorkflowError`
 gained `Unreadable`: an input, a step's result, or a signal that does not
-decode parks the execution, where it failed and compensated it before.
+decode parks the execution, where it failed and compensated it before. A
+time limit around a step (`timeout(limit, context.step(…))`) ends the run,
+which starts again later, where the workflow went on as it liked: move the
+limit into the step's work. Two kinds of execution from before stay parked
+after each `resume`, and a person has to settle them, by what their steps in
+`_workflow_steps` say: one that was being undone because such a limit ran
+out (its code asks for the step that was never recorded), and one that
+crashed or diverged while it was undone (its undos are recorded, but not
+that it was being undone).
 
 ### Determinism
 

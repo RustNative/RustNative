@@ -38,13 +38,15 @@
 //! [`WorkflowError::Divergence`] ([`Status::Parked`]): nothing is undone,
 //! and [`LocalEngine::resume`] runs it again once the code is fixed. A
 //! workflow diverges when a step's name differs from the one recorded at
-//! its position. One whose stored input, step result or signal the code no
+//! its position, or when it ends before the last step recorded. One whose stored input, step result or signal the code no
 //! longer reads ([`WorkflowError::Unreadable`]) is parked the same way.
 //!
 //! **What a workflow may handle** is a failed step, and nothing else. Any
 //! other error of the context ends the run: every later call answers it
 //! without doing anything, and the run is settled by it whatever the
-//! workflow returns, a success too, or a panic.
+//! workflow returns, a success too, or a panic. So does a step that the
+//! workflow stopped waiting for (a time limit around it): whether its work
+//! was done is open, which is no failure.
 //! `docs/durable.md` gives the `clippy.toml` that forbids the
 //! standard library's clock and randomness in workflow modules.
 //!
@@ -161,6 +163,9 @@ pub struct WorkflowContext {
     now: u64,
     /// Why this run is over, whatever the workflow makes of it.
     over: Option<WorkflowError>,
+    /// Whether an earlier run failed and began to undo the steps: this one
+    /// only replays up to that failure, so no work may run.
+    undoing: bool,
 }
 
 fn as_i64(value: u64) -> i64 {
@@ -239,6 +244,15 @@ fn encode<T: Serialize>(value: &T, what: impl FnOnce() -> String) -> Result<Stri
     })
 }
 
+/// What ends the run when a step's work was begun and did not end: the
+/// workflow dropped it, or caught its panic. Nobody knows then whether it was
+/// done, so it is not a failure to undo the other steps for (`L9-F52`).
+fn unfinished(position: u64, name: &str) -> WorkflowError {
+    WorkflowError::Interrupted(format!(
+        "the work of step {position}, `{name}`, was stopped before it ended, so whether it was done is unknown"
+    ))
+}
+
 impl WorkflowContext {
     /// The execution's id.
     #[must_use]
@@ -278,7 +292,33 @@ impl WorkflowContext {
                 recorded: recorded_name,
                 requested: name.to_owned(),
             }),
+            // It had failed before it came to this.
+            None if self.undoing => Err(WorkflowError::Divergence {
+                position: self.position,
+                recorded: "its failure".into(),
+                requested: name.to_owned(),
+            }),
             None => Ok((self.position, None)),
+        }
+    }
+
+    /// An error if the journal goes on where the workflow ended: what was
+    /// recorded behind that would be neither in its answer nor undone.
+    fn at_its_end(&self) -> Result<(), WorkflowError> {
+        let next = self.db.get()?.query_row(
+            "SELECT position, name FROM _workflow_steps WHERE workflow = ?1 AND position > ?2
+             ORDER BY position LIMIT 1",
+            rusqlite::params![self.id, as_i64(self.position)],
+            |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)),
+        );
+        match next {
+            Ok((position, recorded)) => Err(WorkflowError::Divergence {
+                position: position.unsigned_abs(),
+                recorded,
+                requested: "the end".into(),
+            }),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(()),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -305,6 +345,10 @@ impl WorkflowContext {
     /// database was busy, or the result cannot be stored. So whatever it
     /// calls must do the work of one key once. Use
     /// [`Self::transactional_step`] where the work is this database's.
+    ///
+    /// A time limit belongs inside `work`, where running out of it is a
+    /// failure like any other. Around the step it stops `work` at a point
+    /// nobody knows, so the run is over and starts again later.
     ///
     /// # Errors
     ///
@@ -333,7 +377,12 @@ impl WorkflowContext {
         if let Some(entry) = entry {
             return self.replayed(name, entry);
         }
-        match work(format!("{}:{position}", self.id)).await {
+        // Noted first, and withdrawn by its end: a workflow that drops this
+        // future comes back to no other place.
+        self.over = Some(unfinished(position, name));
+        let ended = work(format!("{}:{position}", self.id)).await;
+        self.over = None;
+        match ended {
             Ok(value) => {
                 let text = encode(&value, || format!("the result of step {position}, `{name}`"))?;
                 record(&*self.db.writer()?, self, position, name, &text, true)?;
@@ -377,7 +426,11 @@ impl WorkflowContext {
         // at once if another process wrote in between.
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        match work(&transaction) {
+        // As in `run_step`: `work` may panic, and the workflow catch it.
+        self.over = Some(unfinished(position, name));
+        let ended = work(&transaction);
+        self.over = None;
+        match ended {
             Ok(value) => {
                 let text = encode(&value, || format!("the result of step {position}, `{name}`"))?;
                 record(&transaction, self, position, name, &text, true)?;
@@ -576,13 +629,14 @@ impl WorkflowContext {
             Err(error) => return Err(error.into()),
         }
         // Steps recorded beyond this point mean the execution ran this code
-        // before the change existed.
+        // before the change existed. So did one that failed and is being
+        // undone, though nothing may be recorded behind its failure.
         let later: i64 = connection.query_row(
             "SELECT COUNT(*) FROM _workflow_steps WHERE workflow = ?1 AND position > ?2",
             rusqlite::params![self.id, as_i64(self.position)],
             |row| row.get(0),
         )?;
-        let version = if later > 0 { oldest } else { newest };
+        let version = if later > 0 || self.undoing { oldest } else { newest };
         let written = self.db.writer()?.execute(
             "INSERT OR IGNORE INTO _workflow_versions (workflow, change, version)
              SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM _workflows WHERE id = ?1 AND lease = ?4)",
@@ -805,17 +859,23 @@ impl LocalEngine {
     }
 
     /// Runs a parked execution again (after its code is fixed): it replays
-    /// from its journal as if it had never stopped. Returns whether `id`
-    /// was parked.
+    /// from its journal as if it had never stopped. One that was parked
+    /// while its steps were undone goes on undoing them: its code has to
+    /// come to the same failure, and is parked again if it does not. Returns
+    /// whether `id` was parked.
     ///
     /// # Errors
     ///
     /// SQLite refused.
     pub fn resume(&self, id: &str) -> Result<bool, WorkflowError> {
         let resumed = self.db.writer()?.execute(
-            "UPDATE _workflows SET status = 'running', output = NULL, crashes = 0, retries = 0,
-                last_error = NULL, wake_at = 0
-             WHERE id = ?1 AND status = 'parked'",
+            // One parked by a version that did not note the undoing counted
+            // its failed compensations.
+            "UPDATE _workflows SET
+                status = CASE WHEN status = 'parked-undoing' OR retries > 0
+                    THEN 'compensating' ELSE 'running' END,
+                output = NULL, crashes = 0, retries = 0, last_error = NULL, wake_at = 0
+             WHERE id = ?1 AND status IN ('parked', 'parked-undoing')",
             [id],
         )?;
         Ok(resumed == 1)
@@ -826,9 +886,9 @@ impl LocalEngine {
     }
 
     /// Claims `id` with a fresh lease, counting the attempt before it runs.
-    /// Returns the lease and the attempt, or `None` if another runner holds
-    /// it or it is not due.
-    fn claim(&self, id: &str) -> Result<Option<(String, u32)>, DbError> {
+    /// Returns the lease, the attempt, and whether its steps are being
+    /// undone, or `None` if another runner holds it or it is not due.
+    fn claim(&self, id: &str) -> Result<Option<(String, u32, bool)>, DbError> {
         let lease = rustnative_server::random_token(16);
         let mut connection = self.db.writer()?;
         let transaction =
@@ -844,12 +904,13 @@ impl LocalEngine {
         if claimed == 0 {
             return Ok(None);
         }
-        let crashes: u32 =
-            transaction.query_row("SELECT crashes FROM _workflows WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })?;
+        let (crashes, undoing) = transaction.query_row(
+            "SELECT crashes, status = 'compensating' FROM _workflows WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         transaction.commit()?;
-        Ok(Some((lease, crashes)))
+        Ok(Some((lease, crashes, undoing)))
     }
 
     /// A status change, if the runner still holds the lease (one of the
@@ -860,9 +921,16 @@ impl LocalEngine {
 
     async fn run_one(&self, id: String, kind: String, input: String) -> Result<(), DbError> {
         let Some(workflow) = self.workflows.get(kind.as_str()) else { return Ok(()) };
-        let Some((lease, attempt)) = self.claim(&id)? else { return Ok(()) };
+        let Some((lease, attempt, undoing)) = self.claim(&id)? else { return Ok(()) };
         if attempt > self.crash_limit {
-            let why = format!("its runner stopped without an outcome {} times", attempt - 1);
+            let noted: Option<String> = self.db.get()?.query_row(
+                "SELECT last_error FROM _workflows WHERE id = ?1",
+                [&id],
+                |row| row.get(0),
+            )?;
+            let noted =
+                noted.map_or_else(String::new, |why| format!("; the last reason noted: {why}"));
+            let why = format!("it stopped without an outcome in {} runs{noted}", attempt - 1);
             self.settle(PARK, rusqlite::params![id, lease, why])?;
             return Ok(());
         }
@@ -874,6 +942,7 @@ impl LocalEngine {
             compensations: Vec::new(),
             now: self.now(),
             over: None,
+            undoing,
         };
         // On the reserved connection: the workflow may hold the whole pool.
         let (db, clock, renewing, token, length) =
@@ -891,7 +960,13 @@ impl LocalEngine {
         // The undo too: it calls out as the steps do, and may take as long.
         let run = async {
             let (mut context, result) = workflow(context, input).await;
-            match context.over.take().map_or(result, Err) {
+            let mut result = context.over.take().map_or(result, Err);
+            // Before anything is undone or completed. (Behind the failure
+            // of one that is being undone are the undos made so far.)
+            if !undoing && matches!(result, Ok(_) | Err(WorkflowError::Failed(_))) {
+                result = context.at_its_end().and(result);
+            }
+            match result {
                 Err(WorkflowError::Failed(error)) => {
                     self.compensate(&mut context, &error, attempt).await.map(|()| None)
                 }
@@ -907,7 +982,8 @@ impl LocalEngine {
             rustnative_core::log::error(&format!(
                 "rustnative-durable: workflows: {id}: the lease ran out before it could be renewed; stopped its run"
             ));
-            self.settle(RETRY, rusqlite::params![id, lease, retry])?;
+            let why = "the lease ran out before it could be renewed";
+            self.settle(RETRY, rusqlite::params![id, lease, retry, why])?;
             return Ok(());
         };
         match ended? {
@@ -933,8 +1009,11 @@ impl LocalEngine {
             // Interrupted, or it panicked (a failure was undone above). The
             // attempt stays counted: an execution that keeps stopping its
             // runner is parked at the limit instead of looping.
-            Some(Err(WorkflowError::Interrupted(_) | WorkflowError::Failed(_))) => {
-                self.settle(RETRY, rusqlite::params![id, lease, retry])?;
+            Some(Err(error @ (WorkflowError::Interrupted(_) | WorkflowError::Failed(_)))) => {
+                rustnative_core::log::error(&format!(
+                    "rustnative-durable: workflows: {id}: {error}; it runs again later"
+                ));
+                self.settle(RETRY, rusqlite::params![id, lease, retry, error.to_string()])?;
             }
         }
         Ok(())
@@ -955,6 +1034,8 @@ impl LocalEngine {
         if !self.settle(COMPENSATING, rusqlite::params![id, lease, error])? {
             return Ok(());
         }
+        // From here on the undos run, and are recorded.
+        context.undoing = false;
         let mut compensations = std::mem::take(&mut context.compensations);
         compensations.reverse();
         for (name, undo) in compensations {
@@ -983,20 +1064,33 @@ impl LocalEngine {
                     )?;
                     return Ok(());
                 }
-                Err(fault @ (WorkflowError::Divergence { .. } | WorkflowError::Unreadable(_))) => {
-                    self.settle(PARK, rusqlite::params![id, lease, fault.to_string()])?;
-                    return Ok(());
-                }
-                Err(_) => {
-                    // Lost the lease, or the journal failed: retried later.
-                    let wake = self.now().saturating_add(ms(Jobs::backoff(attempt)));
-                    self.settle(RETRY, rusqlite::params![id, lease, as_i64(wake)])?;
-                    return Ok(());
-                }
+                Err(fault) => return self.undo_stopped(&id, &lease, &fault, attempt),
             }
+        }
+        if let Err(fault) = context.at_its_end() {
+            return self.undo_stopped(&id, &lease, &fault, attempt);
         }
         let now = as_i64(self.now());
         self.settle(FAIL, rusqlite::params![id, lease, error, now])?;
+        Ok(())
+    }
+
+    /// Leaves an execution that `fault` stopped while it was undone: parked
+    /// if its code does not fit its journal, else (the lease was lost, or
+    /// the journal failed) to be tried again.
+    fn undo_stopped(
+        &self,
+        id: &str,
+        lease: &str,
+        fault: &WorkflowError,
+        attempt: u32,
+    ) -> Result<(), DbError> {
+        if matches!(fault, WorkflowError::Divergence { .. } | WorkflowError::Unreadable(_)) {
+            self.settle(PARK, rusqlite::params![id, lease, fault.to_string()])?;
+        } else {
+            let wake = self.now().saturating_add(ms(Jobs::backoff(attempt)));
+            self.settle(RETRY, rusqlite::params![id, lease, as_i64(wake), fault.to_string()])?;
+        }
         Ok(())
     }
 
@@ -1038,18 +1132,25 @@ impl LocalEngine {
 // (`?1` the id, `?2` the lease).
 const COMPLETE: &str = "UPDATE _workflows SET status = 'completed', output = ?3, finished_at = ?4,
     lease = NULL, lease_until = 0, crashes = 0 WHERE id = ?1 AND lease = ?2 AND status = 'running'";
-const COMPENSATING: &str = "UPDATE _workflows SET status = 'compensating', output = ?3
+// `last_error` is why the last run stopped, and once the execution is undone,
+// why the last compensation failed.
+const COMPENSATING: &str = "UPDATE _workflows SET status = 'compensating', output = ?3,
+    last_error = CASE status WHEN 'running' THEN NULL ELSE last_error END
     WHERE id = ?1 AND lease = ?2 AND status IN ('running', 'compensating')";
 const COMPENSATION_FAILED: &str = "UPDATE _workflows SET lease = NULL, lease_until = 0,
     crashes = 0, retries = retries + 1, last_error = ?3, wake_at = ?4 WHERE id = ?1 AND lease = ?2";
 const FAIL: &str = "UPDATE _workflows SET status = 'failed', output = ?3, finished_at = ?4,
     last_error = NULL, lease = NULL, lease_until = 0, crashes = 0, retries = 0
     WHERE id = ?1 AND lease = ?2 AND status = 'compensating'";
-const PARK: &str = "UPDATE _workflows SET status = 'parked', output = ?3, lease = NULL,
-    lease_until = 0 WHERE id = ?1 AND lease = ?2";
+// One parked while it was undone says so: `resume` must go on undoing it.
+const PARK: &str = "UPDATE _workflows SET
+    status = CASE status WHEN 'compensating' THEN 'parked-undoing' ELSE 'parked' END,
+    output = ?3, lease = NULL, lease_until = 0 WHERE id = ?1 AND lease = ?2";
 const RELEASE: &str =
-    "UPDATE _workflows SET lease = NULL, lease_until = 0, crashes = 0 WHERE id = ?1 AND lease = ?2";
-const RETRY: &str = "UPDATE _workflows SET lease = NULL, lease_until = 0, wake_at = ?3
+    "UPDATE _workflows SET lease = NULL, lease_until = 0, crashes = 0,
+    last_error = CASE status WHEN 'running' THEN NULL ELSE last_error END WHERE id = ?1 AND lease = ?2";
+const RETRY: &str = "UPDATE _workflows SET lease = NULL, lease_until = 0, wake_at = ?3,
+    last_error = CASE status WHEN 'running' THEN ?4 ELSE last_error END
     WHERE id = ?1 AND lease = ?2";
 
 #[async_trait::async_trait]
@@ -1097,7 +1198,7 @@ impl WorkflowEngine for LocalEngine {
             match status.as_str() {
                 "completed" => Status::Completed(output),
                 "failed" => Status::Failed(output),
-                "parked" => Status::Parked(output),
+                "parked" | "parked-undoing" => Status::Parked(output),
                 "compensating" => Status::Compensating(match last_error {
                     Some(error) => format!("{output}; compensation {error}"),
                     None => output,
