@@ -1113,7 +1113,9 @@ impl Application {
 
     /// Offers a key press to window `id`'s command shortcuts before it is
     /// delivered as an ordinary key event. Returns whether a command took
-    /// it — in which case the backend must not deliver it further.
+    /// it — in which case the backend must not deliver it further. One whose
+    /// controls, in the window and its menu, are all disabled or hidden takes
+    /// none (see [`crate::command`]).
     pub fn handle_shortcut(
         &mut self,
         id: WindowId,
@@ -1121,8 +1123,10 @@ impl Application {
         modifiers: crate::event::KeyModifiers,
         focused: Option<crate::identity::NodeId>,
     ) -> bool {
+        let covered = self.windows.values().any(|entry| entry.state.modal_parent() == Some(id));
         let Some(entry) = self.windows.get_mut(&id) else { return false };
-        let handled = entry.components.handle_shortcut(key, modifiers, focused);
+        let menu = entry.window.menu();
+        let handled = entry.components.handle_shortcut_in(key, modifiers, focused, menu, covered);
         self.apply_queued_window_commands();
         handled
     }

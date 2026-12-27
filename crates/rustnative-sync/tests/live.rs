@@ -717,6 +717,98 @@ async fn a_click_at_a_disabled_or_hidden_node_never_reaches_update() {
     assert_eq!(label(&client, "clicks").as_deref(), Some("ok"));
 }
 
+const DELETE: rustnative_core::CommandId = rustnative_core::CommandId::new("live.delete");
+
+/// Delete on Ctrl+D, an enabled command, with the controls `buttons` makes;
+/// the label counts how often it ran.
+struct Deleting {
+    buttons: fn() -> Vec<Node>,
+    ran: u32,
+}
+
+impl Component for Deleting {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { buttons: Vec::new, ran: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let mut children = (self.buttons)();
+        children.push(Node::text_input("name", ""));
+        children.push(Node::label("ran", self.ran.to_string()));
+        Node::column("deleting", children)
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        let key = rustnative_core::KeyCode::Character('d');
+        let shortcut = rustnative_core::Shortcut::ctrl(key);
+        context.command(rustnative_core::Command::new(DELETE, "Delete").shortcut(shortcut));
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Command { id } if id == DELETE) {
+            self.ran += 1;
+        }
+    }
+}
+
+/// What an application shows of a command, at each render.
+type Buttons = fn() -> Vec<Node>;
+
+struct DeletingApp(Buttons);
+
+impl LiveApp for DeletingApp {
+    type Root = Deleting;
+    fn root(&self, _: Option<Value>) -> Deleting {
+        Deleting { buttons: self.0, ran: 0 }
+    }
+}
+
+// L9-F3: a client that writes its own frames ran the command of a button it
+// was not to press, by its shortcut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shortcut_frame_never_runs_what_no_button_offers() {
+    fn button() -> Node {
+        Node::button("delete", "Delete").with_command(DELETE)
+    }
+    let cases: [(&str, Buttons, bool); 6] = [
+        ("usable", || vec![button()], true),
+        ("disabled", || vec![button().disabled(true)], false),
+        ("hidden", || vec![button().hidden(true)], false),
+        ("in a disabled row", || vec![Node::row("row", [button()]).disabled(true)], false),
+        ("in a hidden row", || vec![Node::row("row", [button()]).hidden(true)], false),
+        ("without a button", Vec::new, true),
+    ];
+    for (shown, buttons, runs) in cases {
+        let (_server, url) = server_for(DeletingApp(buttons), Duration::from_secs(30)).await;
+        let mut socket = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+        // What the browser is to keep for the session: no key that does nothing.
+        let shortcuts = next_frame(&mut socket, "shortcuts").await.unwrap();
+        assert_eq!(shortcuts["keys"].as_array().unwrap().len(), usize::from(runs), "{shown}");
+        let mut ran = 0;
+        let targets = [Value::Null, json!("name"), json!("delete")];
+        for (sequence, target) in (1..).zip(targets) {
+            // A key it was never sent names nothing.
+            let known = target != "delete" || shown != "without a button";
+            let key = json!({
+                "event": "key_down", "target": target, "key": { "Character": "d" },
+                "modifiers": { "shift": false, "ctrl": true, "alt": false, "meta": false },
+            });
+            send(&mut socket, sequence, key).await;
+            let answered = |frame: &Value| frame["acknowledged"].as_u64() == Some(sequence);
+            let frame = frame_where(&mut socket, answered).await.expect("each is answered");
+            ran += u32::from(runs && known);
+            let expected = (runs && known).then(|| ran.to_string());
+            // No tree: nothing changed.
+            let shows = (frame["frame"] == "tree").then(|| frame_text(&frame, "ran")).flatten();
+            assert_eq!(shows, expected, "{shown}, the focus at {target}");
+        }
+    }
+}
+
 // L9-F48: a resume while the old socket is still open leaves the new
 // socket attached.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

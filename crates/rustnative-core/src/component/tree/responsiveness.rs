@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::{Above, ComponentTree, RenderError, node_at};
+use super::{Above, Bound, ComponentTree, RenderError, node_at};
 use crate::identity::ComponentId;
 use crate::node::Node;
 use crate::scheduler::TaskHandle;
@@ -194,7 +194,7 @@ impl ComponentTree {
         let mut placed: Vec<(ComponentId, Above)> = Vec::new();
         // The commands bound above each node, as a chain of links: a node
         // with a command adds one, every other shares its parent's.
-        let mut links: Vec<(Option<usize>, crate::command::CommandId)> = Vec::new();
+        let mut links: Vec<(Option<usize>, Bound)> = Vec::new();
         let mut top = None;
         for id in &above.commands {
             links.push((top, *id));
@@ -213,7 +213,8 @@ impl ComponentTree {
             crate::perf::visit(1);
             let hidden = parent_hidden || imposed || node.is_hidden();
             let inert = parent_inert || hidden || node.is_disabled();
-            if let Some((owner, _)) = self.node_owners.get(&node.id()) {
+            let owned = self.node_owners.get(&node.id());
+            if let Some((owner, _)) = owned {
                 authored.insert(*owner);
                 if let Some(command) = node.command() {
                     let path = path_of(step, &steps, &above.path);
@@ -262,7 +263,7 @@ impl ComponentTree {
             }
             let chain = match node.command() {
                 Some(id) => {
-                    links.push((chain, id));
+                    links.push((chain, (owned.map_or(ComponentId::ROOT, |(owner, _)| *owner), id)));
                     Some(links.len() - 1)
                 }
                 None => chain,

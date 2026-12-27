@@ -15,7 +15,37 @@
 //! ancestors, then (if none of them declares it) the first declarer in
 //! tree order — where its output sits in the window's view, so a parent
 //! before its descendants and siblings as they appear — whichever
-//! rendered last.
+//! rendered last. A control bound to a command shows the state of the
+//! declaration it invokes, and no other's.
+//!
+//! A shortcut is one more way to do what a control does, never a way round
+//! it (`L9-F3`). The declaration a key press reaches answers its shortcut
+//!
+//! - while one of the controls that invoke it could be used now, where
+//!   there are any: a node bound to it that is neither disabled nor hidden
+//!   ([`crate::Node::hidden`]), itself or through a container, or an enabled
+//!   item of the window's menu; and none can while another window is modal to
+//!   theirs. A style that hides a control (`hidden md:flex`) is about the
+//!   room there is, not about what may be done, and does not count;
+//! - by its own [`Command::enabled`] alone, where no control invokes it,
+//!   also if one that invokes another component's declaration of the same
+//!   command is disabled.
+//!
+//! That keeps a person, or a client that sends what it likes, to what the
+//! interface offers. Whether they may do it at all is still for the code
+//! that does it to check.
+//!
+//! # Migration notes (2026-12, `L9-F3`)
+//!
+//! - A shortcut used to ask its command alone. A menu of the application's
+//!   own that is closed with [`crate::Node::hidden`] now takes the shortcuts
+//!   of its items with it, unless something else that is shown invokes them:
+//!   leave the closed menu out of the view instead.
+//! - A control is disabled with the declaration it invokes, where it was
+//!   with the first in the window.
+//! - `CommandRegistry::for_shortcut` is gone: it could not know the
+//!   controls. Use [`crate::ComponentTree::handle_shortcut`], or
+//!   [`crate::ComponentTree::shortcuts`] to list what a key can invoke.
 //!
 //! ```
 //! use rustnative_core::{Command, CommandId, KeyCode, KeyModifiers, Shortcut};
@@ -330,6 +360,8 @@ pub struct CommandRegistry {
     /// The components that declared since the last [`Self::order_by`]:
     /// their place is not known yet.
     unplaced: Vec<ComponentId>,
+    /// How many declarations are disabled: a render asks whether any is.
+    disabled: usize,
 }
 
 /// Where a declarer goes before it is placed: after every placed one.
@@ -340,7 +372,8 @@ impl CommandRegistry {
         for id in self.owned.remove(&owner).unwrap_or_default() {
             crate::perf::visit(1);
             let Some(declarations) = self.declared.get_mut(&id) else { continue };
-            if let Some((place, _)) = declarations.by_owner.remove(&owner) {
+            if let Some((place, command)) = declarations.by_owner.remove(&owner) {
+                self.disabled -= usize::from(!command.enabled);
                 declarations.in_order.remove(&(place, owner));
             }
             if declarations.by_owner.is_empty() {
@@ -356,9 +389,11 @@ impl CommandRegistry {
     pub(crate) fn declare(&mut self, owner: ComponentId, command: Command) {
         crate::perf::visit(1);
         let id = command.id;
+        self.disabled += usize::from(!command.enabled);
         let declarations = self.declared.entry(id).or_default();
         if let Some((_, declared)) = declarations.by_owner.get_mut(&owner) {
             // Declared twice in one render: the last declaration counts.
+            self.disabled -= usize::from(!declared.enabled);
             *declared = command;
             return;
         }
@@ -427,19 +462,39 @@ impl CommandRegistry {
             })
     }
 
-    /// The command a shortcut invokes, if any is declared and enabled.
-    #[must_use]
-    pub fn for_shortcut(
+    /// The command a shortcut invokes, if any is declared, enabled, and
+    /// `offered` by the declaration the key press reaches: whether one of
+    /// its controls could be used, which the tree knows
+    /// ([`crate::ComponentTree::handle_shortcut`]).
+    pub(crate) fn for_shortcut(
         &self,
         key: KeyCode,
         modifiers: KeyModifiers,
         focus_chain: &[ComponentId],
-    ) -> Option<(ComponentId, &Command)> {
-        self.order.values().find_map(|id| {
-            let (owner, command) = self.resolve(*id, focus_chain)?;
-            let matches = command.shortcut.is_some_and(|shortcut| shortcut.matches(key, modifiers));
-            (matches && command.enabled).then_some((owner, command))
+        offered: impl Fn(ComponentId, CommandId) -> bool,
+    ) -> Option<CommandId> {
+        self.order.values().copied().find(|id| {
+            self.resolve(*id, focus_chain).is_some_and(|(owner, command)| {
+                command.shortcut.is_some_and(|shortcut| shortcut.matches(key, modifiers))
+                    && command.enabled
+                    && offered(owner, *id)
+            })
         })
+    }
+
+    /// Every declaration, by command in first-declaration order and then in
+    /// tree order.
+    pub(crate) fn declarations(&self) -> impl Iterator<Item = (ComponentId, &Command)> {
+        self.order.values().filter_map(|id| self.declared.get(id)).flat_map(|declarations| {
+            declarations.in_order.iter().filter_map(|(_, owner)| {
+                declarations.by_owner.get(owner).map(|(_, command)| (*owner, command))
+            })
+        })
+    }
+
+    /// Whether any declaration is disabled.
+    pub(crate) const fn any_disabled(&self) -> bool {
+        self.disabled > 0
     }
 
     /// The command `id` as the focus chain sees it — what a menu item or a
@@ -490,12 +545,15 @@ mod tests {
             Command::new(COPY, "Copy").shortcut(shortcut).enabled(false),
         );
         let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
-        assert!(registry.for_shortcut(KeyCode::Character('C'), ctrl, &[]).is_none());
+        let any = |_, _| true;
+        assert!(registry.for_shortcut(KeyCode::Character('C'), ctrl, &[], any).is_none());
         registry.declare(ComponentId::ROOT, Command::new(COPY, "Copy").shortcut(shortcut));
-        assert!(registry.for_shortcut(KeyCode::Character('C'), ctrl, &[]).is_some());
-        assert!(
-            registry.for_shortcut(KeyCode::Character('c'), KeyModifiers::default(), &[]).is_none()
-        );
+        assert!(registry.for_shortcut(KeyCode::Character('C'), ctrl, &[], any).is_some());
+        let none = KeyModifiers::default();
+        assert!(registry.for_shortcut(KeyCode::Character('c'), none, &[], any).is_none());
+        assert!(!registry.any_disabled(), "the first declaration counts no more");
+        // Nor one whose controls cannot be used.
+        assert!(registry.for_shortcut(KeyCode::Character('c'), ctrl, &[], |_, _| false).is_none());
     }
 
     #[test]

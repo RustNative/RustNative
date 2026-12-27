@@ -1002,18 +1002,39 @@ impl ComponentTree {
         // Known per component as each renders, so a window styled without
         // declarations is not walked to find that out (L3-F30).
         if self.declaring.is_empty() {
-            apply_command_states(&self.commands, &self.binders, &mut root);
+            self.apply_command_states(&mut root);
             self.unresolved_root = None;
             self.root_view = Some(root);
             return;
         }
         let mut resolved = self.resolved_output(ComponentId::ROOT).unwrap_or_else(|| root.clone());
-        apply_command_states(&self.commands, &self.binders, &mut root);
-        apply_command_states(&self.commands, &self.binders, &mut resolved);
+        self.apply_command_states(&mut root);
+        self.apply_command_states(&mut resolved);
         // Kept whenever anything is styled: besides conditions, a length
         // in `rem` follows the text scale.
         self.unresolved_root = Some(root);
         self.root_view = Some(resolved);
+    }
+
+    /// Folds each disabled command's state into an assembled view, at the
+    /// nodes bound to one alone, found by the paths the visibility walk
+    /// recorded (most windows bind none, and then nothing is walked): the
+    /// view is assembled from the components' own outputs, which carry no
+    /// command state (L3-F30).
+    fn apply_command_states(&self, root: &mut Node) {
+        if self.binders.is_empty() || !self.commands.any_disabled() {
+            return;
+        }
+        for (owner, bound) in &self.binders {
+            for (command, path) in bound {
+                crate::perf::visit(1);
+                if self.is_command_disabled((*owner, *command)) {
+                    if let Some(at) = node_at_mut(root, path) {
+                        at.disable_for_command();
+                    }
+                }
+            }
+        }
     }
 
     /// Re-resolves the last render's output after an environment change
@@ -1236,14 +1257,64 @@ impl ComponentTree {
     /// its ancestors — the order commands are routed in.
     #[must_use]
     pub fn focus_chain(&self, focused: Option<NodeId>) -> Vec<ComponentId> {
-        let mut chain = Vec::new();
-        let mut current =
-            focused.and_then(|node| self.node_owners.get(&node)).map(|(owner, _)| *owner);
-        while let Some(owner) = current {
-            chain.push(owner);
-            current = self.parents.get(&owner).copied();
+        let owner = focused.and_then(|node| self.node_owners.get(&node)).map(|(owner, _)| *owner);
+        self.chain_from(owner)
+    }
+
+    /// `owner`, then its ancestors.
+    fn chain_from(&self, owner: Option<ComponentId>) -> Vec<ComponentId> {
+        std::iter::successors(owner, |owner| self.parents.get(owner).copied()).collect()
+    }
+
+    /// Whether a control bound so is disabled with its command: by the
+    /// declaration that using it would invoke ([`Self::invoke_command`]), and
+    /// not by that of another component that declares the same command.
+    fn is_command_disabled(&self, (owner, command): Bound) -> bool {
+        self.commands
+            .state(command, &self.chain_from(Some(owner)))
+            .is_some_and(|command| !command.is_enabled())
+    }
+
+    /// For each declaration that a control of a command `of` says invokes,
+    /// whether one of those controls could be used now. Asked of the controls
+    /// alone, which the visibility walk recorded: the tree is not walked.
+    fn usable_controls(
+        &self,
+        of: impl Fn(crate::command::CommandId) -> bool,
+    ) -> HashMap<Bound, bool> {
+        let mut found = HashMap::new();
+        for (owner, bound) in &self.binders {
+            let mut bound = bound.iter().filter(|(id, _)| of(*id)).peekable();
+            if bound.peek().is_none() {
+                continue;
+            }
+            let chain = self.chain_from(Some(*owner));
+            for (id, path) in bound {
+                if let Some((declarer, _)) = self.commands.resolve(*id, &chain) {
+                    let usable = found.entry((declarer, *id)).or_insert(false);
+                    *usable = *usable || self.is_usable(path);
+                }
+            }
         }
-        chain
+        found
+    }
+
+    /// Whether [`Self::dispatch`] would let a person use the node at `path`:
+    /// neither it nor a container of it is disabled or hidden. Read before
+    /// styles are resolved, as there: a style that hides a node is decided
+    /// where it is shown, and says nothing about what may be done.
+    fn is_usable(&self, path: &[usize]) -> bool {
+        let mut node = self.unresolved_root.as_ref().or(self.root_view.as_ref());
+        let mut path = path.iter();
+        while let Some(at) = node {
+            crate::perf::visit(1);
+            if at.is_disabled() || at.is_hidden() {
+                return false;
+            }
+            let Some(index) = path.next() else { return true };
+            node = at.child_nodes().get(*index);
+        }
+        false
     }
 
     /// Invokes command `id` as the focus chain from `focused` routes it,
@@ -1288,19 +1359,56 @@ impl ComponentTree {
     }
 
     /// Invokes the command whose shortcut is `key` with `modifiers`, if an
-    /// enabled one is declared. Returns whether one was.
+    /// enabled one is declared and one of its controls could be used now, or
+    /// none shows it (see [`crate::command`]). Returns whether one was.
     pub fn handle_shortcut(
         &mut self,
         key: crate::event::KeyCode,
         modifiers: crate::event::KeyModifiers,
         focused: Option<NodeId>,
     ) -> bool {
+        self.handle_shortcut_in(key, modifiers, focused, None, false)
+    }
+
+    /// [`Self::handle_shortcut`] in a window with `menu`, whose items are
+    /// controls too, and which is `covered` by one that is modal to it, so
+    /// that none of its controls can be used.
+    pub(crate) fn handle_shortcut_in(
+        &mut self,
+        key: crate::event::KeyCode,
+        modifiers: crate::event::KeyModifiers,
+        focused: Option<NodeId>,
+        menu: Option<&crate::menu::MenuBar>,
+        covered: bool,
+    ) -> bool {
         let chain = self.focus_chain(focused);
-        let Some((_, command)) = self.commands.for_shortcut(key, modifiers, &chain) else {
+        let offered = |declarer, id| {
+            let nodes = self.usable_controls(|of| of == id).get(&(declarer, id)).copied();
+            let items = menu.and_then(|menu| menu.offers(id));
+            nodes.max(items).is_none_or(|usable| usable && !covered)
+        };
+        let Some(id) = self.commands.for_shortcut(key, modifiers, &chain, offered) else {
             return false;
         };
-        let id = command.id();
         self.invoke_command(id, focused)
+    }
+
+    /// The shortcuts a key press can invoke now, each once: with the focus in
+    /// the right place, where several components declare one. For a host that
+    /// has to know them before a key is pressed.
+    #[must_use]
+    pub fn shortcuts(&self) -> Vec<crate::command::Shortcut> {
+        let usable = self.usable_controls(|_| true);
+        let mut shortcuts = Vec::new();
+        for (declarer, command) in self.commands.declarations() {
+            let offered = usable.get(&(declarer, command.id())).is_none_or(|usable| *usable);
+            if let Some(shortcut) = command.shortcut_key().filter(|_| command.is_enabled()) {
+                if offered && !shortcuts.contains(&shortcut) {
+                    shortcuts.push(shortcut);
+                }
+            }
+        }
+        shortcuts
     }
 
     /// The value of `key` in this window's root environment.
@@ -1600,10 +1708,10 @@ impl ComponentTree {
         // above it, rather than from the root: an event costs its target's
         // component, not the tree (L3-F30). A command's disabled state is
         // folded in here as the render folds it into the assembled view.
-        let commands = &self.commands;
         let disabled_command = |node: &Node| {
             node.command().is_some_and(|id| {
-                commands.state(id, &[]).is_some_and(|command| !command.is_enabled())
+                let owner = self.node_owners.get(&node.id()).map(|(owner, _)| *owner);
+                self.is_command_disabled((owner.unwrap_or(ComponentId::ROOT), id))
             })
         };
         let start = self.node_owners.get(&global).and_then(|(owner, _)| {
@@ -1611,9 +1719,7 @@ impl ComponentTree {
             let above = self.above.get(owner).is_some_and(|above| {
                 above.inert
                     || above.imposed
-                    || above.commands.iter().any(|id| {
-                        commands.state(*id, &[]).is_some_and(|command| !command.is_enabled())
-                    })
+                    || above.commands.iter().any(|bound| self.is_command_disabled(*bound))
             });
             Some((view, above))
         });
@@ -2571,6 +2677,9 @@ const fn acts_on_target(event: &Event) -> bool {
     )
 }
 
+/// A command a node is bound to, and the component that node is of.
+pub(crate) type Bound = (ComponentId, crate::command::CommandId);
+
 /// Where a component's output sits in its ancestors' outputs: whether a
 /// node above its root hides it, whether one is hidden or disabled,
 /// whether its parent's placement hides its root, the commands the nodes
@@ -2582,7 +2691,7 @@ pub(crate) struct Above {
     pub(crate) hidden: bool,
     pub(crate) inert: bool,
     pub(crate) imposed: bool,
-    pub(crate) commands: Vec<crate::command::CommandId>,
+    pub(crate) commands: Vec<Bound>,
     /// The child indices from the window's root to this component's root.
     pub(crate) path: Vec<usize>,
 }
@@ -2591,29 +2700,6 @@ pub(crate) struct Above {
 mod incremental_oracle_tests;
 #[cfg(test)]
 mod tests;
-
-/// Folds each disabled command's state into an assembled view, at the
-/// nodes bound to one alone, found by the paths the visibility walk
-/// recorded (most windows bind none, and then nothing is walked): the
-/// view is assembled from the components' own outputs, which carry no
-/// command state (L3-F30).
-fn apply_command_states(
-    commands: &crate::command::CommandRegistry,
-    binders: &HashMap<ComponentId, Vec<(crate::command::CommandId, Vec<usize>)>>,
-    root: &mut Node,
-) {
-    if !commands.commands().any(|command| !command.is_enabled()) {
-        return;
-    }
-    for (command, path) in binders.values().flatten() {
-        crate::perf::visit(1);
-        if commands.state(*command, &[]).is_some_and(|state| !state.is_enabled()) {
-            if let Some(at) = node_at_mut(root, path) {
-                at.disable_for_command();
-            }
-        }
-    }
-}
 
 /// The environment keys a declaration resolves against (see
 /// `ComponentTree::style_env`).

@@ -165,7 +165,17 @@ Application::new(RemoteView::new(client), window)
   that is disabled, hidden (itself or through a container), or absent from
   the session's tree, in `ComponentTree::dispatch`: one place for every
   backend and wire, so a client naming a disabled "Delete" never reaches
-  `update`.
+  `update`. Nor does it by the command's shortcut. In
+  `ComponentTree::handle_shortcut`, which every host uses, the declaration a
+  key press reaches answers only while one of the controls that invoke it
+  could be pressed: not disabled, not hidden, and in a window no other is
+  modal to. One that no control invokes answers by its own `enabled`. So a
+  component that declares an enabled "Delete" and shows no control for it
+  does answer, though a control elsewhere, which invokes another component's
+  "Delete", is disabled: disable the command itself.
+
+  This holds a client to what the interface offers, and no more. Whether this
+  person may delete is still to be checked where the deleting is done.
 - **Reconnection.** The client reconnects with its session id and secret.
   Within the grace period the tree is still there, and nothing is lost. A
   client that was on another instance meanwhile brings that one's newer

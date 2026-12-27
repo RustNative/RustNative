@@ -156,10 +156,12 @@ fn inert_from_the_root(tree: &ComponentTree, target: NodeId) -> bool {
         }
         node.child_nodes().iter().find_map(|child| inert(child, target, here, disabled))
     }
-    let commands = &tree.commands;
+    // By the declaration that a click there would invoke.
     let disabled = |node: &Node| {
-        node.command()
-            .is_some_and(|id| commands.state(id, &[]).is_some_and(|command| !command.is_enabled()))
+        let chain = tree.focus_chain(Some(node.id()));
+        node.command().is_some_and(|id| {
+            tree.commands.state(id, &chain).is_some_and(|command| !command.is_enabled())
+        })
     };
     tree.root_view.as_ref().and_then(|root| inert(root, target, false, &disabled)).unwrap_or(true)
 }
@@ -246,6 +248,19 @@ fn check(tree: &ComponentTree, backgrounded: bool) -> Result<(), TestCaseError> 
                 "inertness of {:?}",
                 id
             );
+        }
+    }
+    // L9-F3: what a shortcut asks of a control is what a click there would be
+    // told, at the place the visibility walk recorded.
+    for (command, path) in tree.binders.values().flatten() {
+        let mut at = tree.root_view.as_ref();
+        for index in path {
+            at = at.and_then(|node| node.child_nodes().get(*index));
+        }
+        prop_assert!(at.is_some(), "nothing at {:?}", path);
+        if let Some(node) = at {
+            prop_assert_eq!(node.command(), Some(*command));
+            prop_assert_eq!(tree.is_usable(path), !tree.is_inert(node.id()), "at {:?}", path);
         }
     }
     prop_assert_eq!(incremental, full);

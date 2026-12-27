@@ -145,6 +145,62 @@ fn a_shortcut_reaches_its_command_from_a_focused_field() {
     assert!(app.find(&Query::text("saves 1")).is_ok(), "{}", app.golden());
 }
 
+/// Declares Save, enabled, and shows it by a button as its state says; the
+/// label has what it heard.
+struct Offered {
+    offered: bool,
+    heard: Vec<&'static str>,
+}
+
+impl Component for Offered {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { offered: false, heard: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [
+                Node::checkbox("offer", "Offer", self.offered),
+                Node::button("save", "Save").with_command(SAVE).disabled(!self.offered),
+                Node::label("heard", format!("heard {}", self.heard.join(","))),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Command { id } if id == SAVE => self.heard.push("save"),
+            Event::KeyDown { .. } => self.heard.push("key"),
+            Event::Toggled { on, .. } => self.offered = on,
+            _ => {}
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context
+            .command(Command::new(SAVE, "Save").shortcut(Shortcut::ctrl(KeyCode::Character('s'))));
+        self.view()
+    }
+}
+
+// L9-F3: with every button of a command disabled its shortcut is a key like
+// any other, and with one enabled again it is the command's.
+#[test]
+fn a_shortcut_goes_with_the_buttons_of_its_command() {
+    let mut app =
+        HeadlessApp::launch(Window::new("offered", Size::new(300, 200)), || Offered::new(()));
+    let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
+    app.press(KeyCode::Character('s'), ctrl);
+    assert!(app.find(&Query::text("heard key")).is_ok(), "{}", app.golden());
+    app.toggle(&Query::key("offer")).expect("the box takes a click");
+    app.press(KeyCode::Character('s'), ctrl);
+    assert!(app.find(&Query::text("heard key,save")).is_ok(), "{}", app.golden());
+}
+
 /// The headless backend is a model: it answers every style property
 /// "realized", and its unit mapping is one logical pixel per unit
 /// (`PLAN.md` Milestone 58).

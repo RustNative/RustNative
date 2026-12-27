@@ -1535,8 +1535,9 @@ fn run_session<A: LiveApp>(
                         }
                     }
                     match event {
-                        // A shortcut goes to its command, routed from focus;
-                        // a key no command takes is an ordinary key event.
+                        // A shortcut goes to its command, routed from focus,
+                        // if one of the command's controls could be used; a
+                        // key no command takes is an ordinary key event.
                         Some(Event::KeyDown { target, key, modifiers })
                             if tree.handle_shortcut(key, modifiers, target) => {}
                         Some(event) => {
@@ -1677,12 +1678,10 @@ fn run_session<A: LiveApp>(
                 }
             }
         }
-        // The shortcuts the enabled commands answer, when they change.
+        // The shortcuts a key press can invoke, when they change.
         let shortcuts: Vec<_> = tree
-            .commands()
-            .commands()
-            .filter(|command| command.is_enabled())
-            .filter_map(rustnative_core::command::Command::shortcut_key)
+            .shortcuts()
+            .into_iter()
             .map(|shortcut| (shortcut.key, shortcut.modifiers))
             .collect();
         if shortcuts_sent.as_ref() != Some(&shortcuts) {

@@ -116,6 +116,16 @@ impl MenuItem {
         self.children.iter().find_map(|child| child.find(id))
     }
 
+    /// Whether this item, or one in its submenus, is bound to `command`, and
+    /// then whether one that is can be chosen: `None` where none is bound.
+    fn offers(&self, command: crate::command::CommandId) -> Option<bool> {
+        let own = (self.command == Some(command)).then_some(true);
+        own.into_iter()
+            .chain(self.children.iter().filter_map(|child| child.offers(command)))
+            .max()
+            .map(|offered| offered && self.enabled)
+    }
+
     /// Returns the item's identity.
     #[must_use]
     pub fn id(&self) -> NodeId {
@@ -208,6 +218,12 @@ impl MenuBar {
     #[must_use]
     pub fn find(&self, id: NodeId) -> Option<&MenuItem> {
         self.items.iter().find_map(|item| item.find(id))
+    }
+
+    /// Whether an item is bound to `command`, and then whether one that is
+    /// can be chosen: `None` where none is bound.
+    pub(crate) fn offers(&self, command: crate::command::CommandId) -> Option<bool> {
+        self.items.iter().filter_map(|item| item.offers(command)).max()
     }
 }
 
