@@ -348,7 +348,9 @@ fn webassembly_subtrees_in_a_browser() {
         let pair = browser.page().unwrap();
         pair.goto(&format!("{origin}/{path}")).unwrap();
         pair.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
-        pair.eval("globalThis.of = (key) => document.querySelectorAll(`[id$='~${key}']`); of('add')[1].click(); of('add')[1].click()")
+        // One expression: the page's policy refuses a list of statements to
+        // Safari's driver.
+        pair.eval("(() => { globalThis.of = (key) => document.querySelectorAll(`[id$='~${key}']`); of('add')[1].click(); of('add')[1].click(); })()")
             .unwrap();
         let counts = "[...of('count')].map((it) => it.textContent).join()";
         let heard = pair.wait_until(&format!("{counts} === 'Count: 0,Count: 2'"), WAIT);

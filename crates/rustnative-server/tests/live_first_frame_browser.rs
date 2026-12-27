@@ -174,13 +174,15 @@ fn a_first_frame_finds_the_elements_of_the_components_in_it() {
     page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
     let marked = page
         .eval(
-            "globalThis.part = document.querySelector('[data-rn-i]'); \
+            // One expression: Safari's driver gives a list of statements to
+            // the page's own `eval`, which its policy refuses.
+            "(() => { globalThis.part = document.querySelector('[data-rn-i]'); \
              globalThis.all = () => [...document.querySelectorAll('[data-rn-i], [data-rn-i] *')]; \
              globalThis.of = (key) => all().find((it) => it.id.endsWith(`~${key}`)); \
              for (const it of all()) it.marked = true; \
              globalThis.field = of('field'); field.focus(); field.value = 'Ada'; \
              field.dispatchEvent(new Event('input', { bubbles: true })); \
-             [all().length > 6, document.getElementById(field.getAttribute('aria-labelledby'))?.textContent]",
+             return [all().length > 6, document.getElementById(field.getAttribute('aria-labelledby'))?.textContent]; })()",
         )
         .unwrap();
     assert_eq!(marked, json!([true, "Name"]), "the page's own markup");
