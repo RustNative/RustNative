@@ -13,7 +13,98 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use rustnative_core::{Component, ComponentContext, Event, ImageData, Node};
 use rustnative_server::{Path, ServerApp, get};
-use rustnative_web::{Head, Page, Strategy, pending};
+use rustnative_web::{Head, Page, Strategy, pending, request};
+
+/// Shows what its request has, by the way it is asked for.
+struct Reads(&'static str);
+
+impl Component for Reads {
+    type Props = &'static str;
+    type Message = ();
+    fn new(what: &'static str) -> Self {
+        Self(what)
+    }
+    fn props(&self) -> &&'static str {
+        &self.0
+    }
+    fn set_props(&mut self, what: &'static str) {
+        self.0 = what;
+    }
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let request = request(context).unwrap();
+        let read = match self.0 {
+            "path" => Some(request.path.clone()),
+            "language" => request.header("Accept-Language").map(str::to_owned),
+            "header" => request.header("x-forwarded-user").map(str::to_owned),
+            "headers" => request.headers.iter().map(|(_, value)| value.clone()).next_back(),
+            "owner" => Some(request.owner.to_string()),
+            "nobody" => panic!("a component that does not render"),
+            _ => None,
+        };
+        Node::label("read", read.unwrap_or_default())
+    }
+}
+
+/// Whether the answer to `GET path` of somebody a proxy signed in says that
+/// the browser may keep it.
+async fn kept(service: &rustnative_server::AppService, path: &str) -> bool {
+    let request = http::Request::get(path)
+        .header("accept-language", "en")
+        .header("x-forwarded-user", "ada")
+        .body(Bytes::new())
+        .unwrap();
+    let response = service.handle(request, None).await;
+    assert_eq!(response.status(), 200, "{path}");
+    response.headers().get("x-rn-offline").is_some_and(|value| value == "keep")
+}
+
+// L7-F7: the handler read nothing personal, but a component of the page did,
+// and the next person offline at that browser was shown the first one's page.
+#[tokio::test]
+async fn a_page_whose_render_read_who_asks_is_not_kept_for_offline_use() {
+    let mut app = app();
+    for (what, whole, streamed) in [
+        ("nothing", "/nothing", "/nothing-streamed"),
+        ("path", "/path", "/path-streamed"),
+        ("language", "/language", "/language-streamed"),
+        ("header", "/header", "/header-streamed"),
+        ("headers", "/headers", "/headers-streamed"),
+        ("owner", "/owner", "/owner-streamed"),
+    ] {
+        let page = move || Page::new::<Reads>(head(), what);
+        app = app.route(whole, get(move || async move { page() }).public()).route(
+            streamed,
+            get(move || async move { page().strategy(Strategy::Streamed) }).public(),
+        );
+    }
+    let service = app.into_service();
+    for (what, keeps) in [
+        ("nothing", true),
+        ("path", true),
+        ("language", true),
+        ("header", false),
+        ("headers", false),
+        ("owner", false),
+    ] {
+        assert_eq!(kept(&service, &format!("/{what}")).await, keeps, "{what}");
+        assert_eq!(kept(&service, &format!("/{what}-streamed")).await, keeps, "{what}, streamed");
+    }
+    assert!(kept(&service, "/whole").await, "it waits for data, and reads nothing personal");
+    assert!(!kept(&service, "/stream").await, "its head goes before the rest is known");
+}
+
+// It was a `200` whose body ended at once: its head went before the render.
+#[tokio::test]
+async fn a_streamed_page_whose_first_part_does_not_render_is_an_error() {
+    let page = || async { Page::new::<Reads>(head(), "nobody").strategy(Strategy::Streamed) };
+    let service = app().route("/breaks", get(page).public()).into_service();
+    let request = http::Request::get("/breaks").body(Bytes::new()).unwrap();
+    assert_eq!(service.handle(request, None).await.status(), 500);
+}
 
 struct Slow {
     notes: Option<Vec<String>>,

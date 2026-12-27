@@ -8,6 +8,7 @@
 
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -18,6 +19,61 @@ use rustnative_core::ComponentContext;
 
 use crate::client::ServerRender;
 
+/// A part of a request that tells one person from another. That it was read is
+/// noted, on every copy of the request, for a page that it may have shaped is
+/// nobody else's: a browser keeps none of those for offline use
+/// ([`RequestInfo::is_personal`], `L7-F7`).
+///
+/// It is read as the value it holds, and made from one with `into`.
+#[derive(Clone, Default)]
+pub struct Personal<T> {
+    value: T,
+    read: Arc<AtomicBool>,
+}
+
+impl<T> Personal<T> {
+    /// The value, for what is no reading of it by the page.
+    pub(crate) const fn peek(&self) -> &T {
+        &self.value
+    }
+
+    fn note(&self) {
+        self.read.store(true, Ordering::SeqCst);
+    }
+}
+
+impl<T> From<T> for Personal<T> {
+    fn from(value: T) -> Self {
+        Self { value, read: Arc::default() }
+    }
+}
+
+impl<T> std::ops::Deref for Personal<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.note();
+        &self.value
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Personal<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.value.fmt(f)
+    }
+}
+
+impl<T: PartialEq> PartialEq for Personal<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl<T: Eq> Eq for Personal<T> {}
+
+/// The headers that say nothing of who asks: what the browser takes, which is
+/// the same for whoever is at it.
+const OF_THE_BROWSER: [&str; 2] = ["accept", "accept-language"];
+
 /// The request a page answers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestInfo {
@@ -25,8 +81,10 @@ pub struct RequestInfo {
     pub path: String,
     /// The query string, without `?`.
     pub query: String,
-    /// The request headers a page may read, lower-case names.
-    pub headers: Vec<(String, String)>,
+    /// The request headers a page may read, lower-case names. A proxy that
+    /// signs people in names them in one. Migration (2026-12, `L7-F7`): a
+    /// [`Personal`], as `owner` is; give a struct literal `headers.into()`.
+    pub headers: Personal<Vec<(String, String)>>,
     /// The route's parameters.
     pub params: Vec<(String, String)>,
     /// The request-forgery token forms and server calls carry.
@@ -40,7 +98,7 @@ pub struct RequestInfo {
     /// island's kept state by, so the next person on a shared browser does
     /// not start from the previous one's (`L7-F9`). Migration (2026-12):
     /// new; struct literals name it (`..RequestInfo::default()` covers it).
-    pub owner: String,
+    pub owner: Personal<String>,
 }
 
 impl RequestInfo {
@@ -51,10 +109,29 @@ impl RequestInfo {
         Self { path: path.to_owned(), query: query.to_owned(), ..Self::default() }
     }
 
+    /// Whether the page may be one person's: its render read the headers
+    /// (other than `Accept` and `Accept-Language`, by [`Self::header`]) or the
+    /// owner, or has parts to come that may. A browser then keeps no copy of
+    /// it for offline use.
+    #[must_use]
+    pub fn is_personal(&self) -> bool {
+        self.headers.read.load(Ordering::SeqCst) || self.owner.read.load(Ordering::SeqCst)
+    }
+
+    /// Parts of the page are still to come, and nobody knows yet what they
+    /// read.
+    pub(crate) fn note_more_to_come(&self) {
+        self.headers.note();
+    }
+
     /// Header `name` (any case), if sent.
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
+        if !OF_THE_BROWSER.iter().any(|known| name.eq_ignore_ascii_case(known)) {
+            self.headers.note();
+        }
         self.headers
+            .peek()
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())

@@ -412,7 +412,7 @@ pub(crate) fn request_info(
     owner: &str,
 ) -> RequestInfo {
     // The headers a page may read: never the cookie or authorization.
-    let headers = context
+    let headers: Vec<_> = context
         .headers
         .iter()
         .filter(|(name, _)| {
@@ -430,12 +430,12 @@ pub(crate) fn request_info(
     RequestInfo {
         path: context.path.clone(),
         query: context.query.clone(),
-        headers,
+        headers: headers.into(),
         params,
         csrf: csrf.to_owned(),
         nonce: nonce.to_owned(),
         limits: context.value::<rustnative_web::HostLimits>().cloned().unwrap_or_default(),
-        owner: owner.to_owned(),
+        owner: owner.to_owned().into(),
     }
 }
 
@@ -478,7 +478,9 @@ pub(crate) async fn render_pending(
     }
     cx.fonts.clone_from(&web.fonts.lock().unwrap_or_else(PoisonError::into_inner));
     let status = StatusCode::from_u16(page.response_status()).unwrap_or(StatusCode::OK);
-    let keep = shared.is_some();
+    // Kept for offline use where neither the handler nor the render read what
+    // tells one person from another: asked once the page is rendered.
+    let shareable = shared.is_some();
     let web = Arc::clone(web);
     if page.render_strategy() == Strategy::Streamed {
         let shell = if page.is_partial() {
@@ -517,21 +519,32 @@ pub(crate) async fn render_pending(
             web.remember(&rendered.modules);
             let mut response = Response::new(Bytes::from(html));
             *response.status_mut() = status;
-            html_headers(&mut response, keep);
+            html_headers(&mut response, shareable && !request.is_personal());
             return response;
         }
         let mut head = Response::new(Bytes::new());
         *head.status_mut() = status;
-        html_headers(&mut head, keep);
-        let (response, chunks) = crate::body::streamed(head);
+        let (mut response, chunks) = crate::body::streamed(head);
+        // The head waits for the page's first part, which nothing holds up.
+        let (began, begins) = tokio::sync::oneshot::channel();
+        let mut began = Some(began);
         let render = move || {
             let rendered = page::render_streamed(page, &cx, shell.as_deref(), &mut |chunk| {
+                if let Some(began) = began.take() {
+                    if began.send(shareable && !request.is_personal()).is_err() {
+                        return false;
+                    }
+                }
                 // A client that left stops the render (`L9-F8`).
                 chunks.send_blocking(chunk)
             });
             web.remember(&rendered.modules);
         };
         tokio::task::spawn_blocking(move || catch(false, render));
+        let Ok(keep) = begins.await else {
+            return crate::ServerError::unanswered("the page did not render");
+        };
+        html_headers(&mut response, keep);
         return response;
     }
     let rendered = blocking(move || page::render(page, &cx)).await;
@@ -541,7 +554,7 @@ pub(crate) async fn render_pending(
     web.remember(&rendered.modules);
     let mut response = Response::new(Bytes::from(rendered.html));
     *response.status_mut() = status;
-    html_headers(&mut response, keep);
+    html_headers(&mut response, shareable && !request.is_personal());
     if rendered.wasm {
         response.extensions_mut().insert(crate::security::WasmPage);
     }
@@ -593,8 +606,9 @@ fn html_headers(response: &mut Response, keep: bool) {
     // A page carries the request's nonce and token: never shared.
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if keep {
-        // Nothing personal shaped it: the service worker may keep it for
-        // offline use; it keeps no other page (`L7-F7`).
+        // Nothing personal shaped it, neither the handler nor the render: the
+        // service worker may keep it for offline use; it keeps no other page
+        // (`L7-F7`).
         response.headers_mut().insert(OFFLINE_KEEP, HeaderValue::from_static("keep"));
     }
 }

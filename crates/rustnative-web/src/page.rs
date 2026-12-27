@@ -709,7 +709,7 @@ fn document_end(out: &mut String, cx: &PageContext, specs: &[Value]) {
                 "base": cx.base,
                 "assets": cx.assets,
                 "version": cx.version,
-                "owner": cx.request.as_ref().map(|request| request.owner.as_str()),
+                "owner": cx.request.as_ref().map(|request| request.owner.peek().as_str()),
                 "sw": cx.pwa.as_ref().map(|_| format!("{}{}", cx.base, crate::pwa::SERVICE_WORKER)),
                 "dev": cx.dev,
             },
@@ -850,7 +850,9 @@ pub fn prerender_shell(page: &Page, cx: &PageContext) -> Shell {
 /// partially prerendered route's cached shell is sent instead of rendering
 /// one, and the request's render fills its holes. `emit` returns whether
 /// the reader is still there: once it says no, rendering stops (migration,
-/// 2026-11: `emit` returned nothing).
+/// 2026-11: `emit` returned nothing). When it is first called, the request
+/// says whether the page may be one person's ([`RequestInfo::is_personal`]):
+/// with a boundary still open it may.
 pub fn render_streamed(
     page: Page,
     cx: &PageContext,
@@ -903,6 +905,9 @@ pub fn render_streamed(
         wasm: false,
         stylesheet: None,
     };
+    if let (Some(request), false) = (&cx.request, open.is_empty()) {
+        request.note_more_to_come();
+    }
     if !emit(first) {
         return gone(status);
     }
