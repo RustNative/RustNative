@@ -67,8 +67,46 @@ pub type Before = Arc<dyn Fn(&mut RequestContext) -> Result<(), ServerError> + S
 /// included. A deferred write is settled by what leaves here, not by what
 /// its handler returned (`crate::deferred`).
 ///
+/// A sign-out waits here for its turn to write. If that takes longer than
+/// the deadline once more, the answer is a `503` and the middleware behind
+/// it does not run; the person is still signed in.
+///
 /// Migration, 2026-12: it ran only after a handler had answered.
 pub type After = Arc<dyn Fn(&RequestContext, &mut Response) + Send + Sync>;
+
+/// What an [`After`] of the framework's own has still to wait for, and what it
+/// does to the answer then. [`AppService::leave`] awaits it before the next
+/// middleware, so waiting (for a turn to write) holds no thread.
+#[derive(Clone)]
+pub(crate) struct Later(Arc<std::sync::Mutex<Option<Waiting>>>);
+
+type Waiting = Pin<Box<dyn Future<Output = Change> + Send>>;
+type Change = Box<dyn FnOnce(&mut Response) + Send>;
+
+impl Later {
+    /// Has `response` wait for `work`, then changed by what that answers.
+    /// Once for each middleware: a second one takes the place of the first.
+    pub(crate) fn on<C: FnOnce(&mut Response) + Send + 'static>(
+        response: &mut Response,
+        work: impl Future<Output = C> + Send + 'static,
+    ) {
+        let work: Waiting = Box::pin(async move { Box::new(work.await) as Change });
+        response.extensions_mut().insert(Self(Arc::new(std::sync::Mutex::new(Some(work)))));
+    }
+
+    async fn take_place(response: &mut Response) -> Result<(), ServerError> {
+        let Some(Self(waiting)) = response.extensions_mut().remove() else { return Ok(()) };
+        let waiting = waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let Some(waiting) = waiting else { return Ok(()) };
+        let change = catch_async(waiting)
+            .await
+            .map_err(|_| ServerError::internal("a middleware panicked"))?;
+        caught(|| {
+            change(response);
+            Ok(())
+        })
+    }
+}
 
 /// How a request was answered, for [`After`] middleware
 /// ([`RequestContext::outcome`]).
@@ -776,7 +814,7 @@ impl AppService {
             }
         };
         let Some(mut context) = context else { return self.refusal(&error) };
-        self.leave(&mut context, error.render(false), Exit::plain(Outcome::Interrupted))
+        self.leave(&mut context, error.render(false), Exit::plain(Outcome::Interrupted)).await
     }
 
     /// Answers the request `context` describes.
@@ -793,12 +831,17 @@ impl AppService {
             // deferred write counts as cut short, unless it failed.
             return response;
         }
-        self.leave(&mut context, response, exit)
+        self.leave(&mut context, response, exit).await
     }
 
     /// The one way out: every answer passes here once. After-middleware in
     /// the order it was added, then what the server itself says on it.
-    fn leave(&self, context: &mut RequestContext, mut response: Response, exit: Exit) -> Response {
+    async fn leave(
+        &self,
+        context: &mut RequestContext,
+        mut response: Response,
+        exit: Exit,
+    ) -> Response {
         let app = &self.0.app;
         context.outcome = Some(exit.outcome);
         let mut own_headers = exit.own_headers;
@@ -808,6 +851,10 @@ impl AppService {
                 middleware(context, &mut response);
                 Ok(())
             });
+            let ran = match ran {
+                Ok(()) => Later::take_place(&mut response).await,
+                refused => refused,
+            };
             if let Err(error) = ran {
                 response = error.render(false);
                 own_headers = false;

@@ -1594,11 +1594,12 @@ struct Unsure {
     ended: MemoryEnded,
 }
 
+#[async_trait::async_trait]
 impl EndedSessions for Unsure {
-    fn end(&self, key: &str, until: u64) -> Result<(), rustnative_server::ServerError> {
+    async fn end(&self, key: &str, until: u64) -> Result<(), rustnative_server::ServerError> {
         let fails = self.fails.swap(false, Ordering::SeqCst);
         if !fails || self.records {
-            self.ended.end(key, until)?;
+            self.ended.end(key, until).await?;
         }
         if fails { Err(rustnative_server::ServerError::internal("down")) } else { Ok(()) }
     }

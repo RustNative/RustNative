@@ -327,6 +327,8 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   it has ended.
 - `EndedSessions`: an error of `has_ended` is the answer to the request, on
   public routes too, and the cookie stays. It is not taken as nobody being signed in.
+  `end` is async, and an answer that ends a session waits for it: a store of
+  your own needs `#[async_trait::async_trait]` and `async fn end` (`L9-F40`).
 - A write repeated with its `Idempotency-Key` gets `409` instead of the first
   answer when that one set a cookie on a success, was a redirect, or had been
   made a `5xx` by `after`. Decide by `x-rn-first-status`, not by the body's

@@ -316,15 +316,17 @@ impl Session {
 /// Remembers which sessions have ended, until no cookie of theirs is left
 /// (see the module documentation). Instances that share sessions must share
 /// one.
+#[async_trait::async_trait]
 pub trait EndedSessions: Send + Sync {
     /// Remembers until `until` (seconds since the Unix epoch) that `key`
-    /// has ended.
+    /// has ended. The answer waits for it, and no other request does
+    /// (migration, 2026-12: it was not async).
     ///
     /// # Errors
     ///
     /// It could not be recorded: the request that signed out answers this
     /// error, so no one is told they are signed out when they may not be.
-    fn end(&self, key: &str, until: u64) -> Result<(), ServerError>;
+    async fn end(&self, key: &str, until: u64) -> Result<(), ServerError>;
 
     /// Whether `key` has ended.
     ///
@@ -344,8 +346,9 @@ pub trait EndedSessions: Send + Sync {
 #[derive(Debug, Default)]
 pub struct MemoryEnded(Mutex<(HashMap<String, u64>, usize)>);
 
+#[async_trait::async_trait]
 impl EndedSessions for MemoryEnded {
-    fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
+    async fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (ended, sweep_at) = &mut *held;
         if ended.len() >= *sweep_at {
@@ -379,7 +382,8 @@ const ENDED: crate::db::OwnTables = crate::db::OwnTables {
 
 #[cfg(feature = "db")]
 impl DatabaseEnded {
-    /// Remembers them in `db`.
+    /// Remembers them in `db`. Call it once, at the start: it waits for its
+    /// turn to write on the calling thread.
     ///
     /// # Errors
     ///
@@ -396,22 +400,24 @@ impl DatabaseEnded {
 }
 
 #[cfg(feature = "db")]
+#[async_trait::async_trait]
 impl EndedSessions for DatabaseEnded {
-    fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
-        let connection = self.0.blocking_writer()?;
+    async fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
+        let key = key.to_owned();
         let until = i64::try_from(until).unwrap_or(i64::MAX);
-        let now = i64::try_from(now().unwrap_or_default()).unwrap_or_default();
-        connection
-            .execute(
+        // Recorded also when the request that asked has ended.
+        let scope = crate::RequestScope::default();
+        let ended = self.0.transaction(&scope, move |transaction| {
+            transaction.execute(
                 "INSERT INTO _ended_sessions (key, until) VALUES (?1, ?2) \
                  ON CONFLICT (key) DO UPDATE SET until = max(until, excluded.until)",
                 (key, until),
-            )
-            .and_then(|_| {
-                connection.execute("DELETE FROM _ended_sessions WHERE until <= ?1", [now])
-            })
-            .map_err(crate::db::DbError::from)?;
-        Ok(())
+            )?;
+            let now = i64::try_from(now().unwrap_or_default()).unwrap_or_default();
+            transaction.execute("DELETE FROM _ended_sessions WHERE until <= ?1", [now])?;
+            Ok(())
+        });
+        Ok(ended.await?)
     }
 
     fn has_ended(&self, key: &str) -> Result<bool, ServerError> {
@@ -678,7 +684,7 @@ impl Sessions {
     }
 
     /// The cookie to send for `state`: `Ok(None)` for none.
-    fn answer(&self, state: State) -> Result<Option<Cookie>, ServerError> {
+    async fn answer(&self, state: State) -> Result<Option<Cookie>, ServerError> {
         if !state.changed && !state.reseal {
             return Ok(None);
         }
@@ -693,7 +699,7 @@ impl Sessions {
         if let Some((opened, name)) = state.ended() {
             // Another answer may have sent a cookie of it that lasts from now.
             let latest = now().map_or(u64::MAX, |now| now.saturating_add(self.lifetime.as_secs()));
-            self.ended.end(&name, latest.max(opened.expires))?;
+            self.ended.end(&name, latest.max(opened.expires)).await?;
         }
         let removal = Ok(Cookie::removal(COOKIE).ok());
         if state.data.values.is_empty() {
@@ -737,19 +743,25 @@ impl Sessions {
             request.insert(crate::deferred::OwnerKey(reader.owner_key.clone()));
             Ok(())
         });
+        let sessions = Arc::new(self);
         let after: crate::app::After =
             Arc::new(move |request: &RequestContext, response: &mut Response| {
                 let Some(session) = request.value::<Session>() else { return };
-                let state = session.state().clone();
-                let cookie = self.answer(state).unwrap_or_else(|error| {
-                    *response = error.render(false);
-                    None
+                let (sessions, state) = (Arc::clone(&sessions), session.state().clone());
+                crate::app::Later::on(response, async move {
+                    let answer = sessions.answer(state).await;
+                    move |response: &mut Response| {
+                        let cookie = answer.unwrap_or_else(|error| {
+                            *response = error.render(false);
+                            None
+                        });
+                        if let Some(value) = cookie
+                            .and_then(|cookie| HeaderValue::from_str(&cookie.to_string()).ok())
+                        {
+                            response.headers_mut().append(header::SET_COOKIE, value);
+                        }
+                    }
                 });
-                if let Some(value) =
-                    cookie.and_then(|cookie| HeaderValue::from_str(&cookie.to_string()).ok())
-                {
-                    response.headers_mut().append(header::SET_COOKIE, value);
-                }
             });
         (before, after)
     }
@@ -815,9 +827,14 @@ mod tests {
         Sessions::new(&Secret::new([5; 32]), Duration::from_secs(3600))
     }
 
+    fn answer(sessions: &Sessions, session: &Session) -> Result<Option<Cookie>, ServerError> {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(sessions.answer(session.state().clone()))
+    }
+
     /// The cookie's value `sessions` answers with for `session`.
     fn answered(sessions: &Sessions, session: &Session) -> Option<String> {
-        let cookie = sessions.answer(session.state().clone()).unwrap()?.to_string();
+        let cookie = answer(sessions, session).unwrap()?.to_string();
         let value = cookie.split(';').next()?.strip_prefix(COOKIE)?.strip_prefix('=')?;
         Some(value.to_owned())
     }
@@ -900,8 +917,9 @@ mod tests {
     #[test]
     fn a_sign_out_that_cannot_be_recorded_is_an_error() {
         struct Down;
+        #[async_trait::async_trait]
         impl EndedSessions for Down {
-            fn end(&self, _: &str, _: u64) -> Result<(), ServerError> {
+            async fn end(&self, _: &str, _: u64) -> Result<(), ServerError> {
                 Err(ServerError::internal("down"))
             }
             fn has_ended(&self, _: &str) -> Result<bool, ServerError> {
@@ -912,7 +930,7 @@ mod tests {
         let session = opened(&sessions(), &cookie).unwrap();
         session.clear();
         let down = sessions().with_ended(Arc::new(Down));
-        assert!(down.answer(session.state().clone()).is_err());
+        assert!(answer(&down, &session).is_err());
         // Re-review R9: it opened as no session, and so as signed out.
         assert!(down.open(&cookie).is_err(), "one that cannot be asked about is an error");
     }
@@ -923,9 +941,10 @@ mod tests {
     fn a_renewal_the_store_fails_half_way_leaves_the_session_as_it_was() {
         #[derive(Default)]
         struct Half(MemoryEnded, std::sync::atomic::AtomicBool);
+        #[async_trait::async_trait]
         impl EndedSessions for Half {
-            fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
-                self.0.end(key, until)
+            async fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
+                self.0.end(key, until).await
             }
             fn has_ended(&self, key: &str) -> Result<bool, ServerError> {
                 if self.1.load(std::sync::atomic::Ordering::SeqCst) {
@@ -940,7 +959,7 @@ mod tests {
         let session = opened(&sessions, &cookie).unwrap();
         session.renew();
         store.1.store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(sessions.answer(session.state().clone()).is_err());
+        assert!(answer(&sessions, &session).is_err());
         store.1.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(opened(&sessions, &cookie).is_some(), "signed out by a renewal that failed");
     }

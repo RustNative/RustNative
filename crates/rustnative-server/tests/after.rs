@@ -16,9 +16,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{HeaderValue, Request, StatusCode};
 use rustnative_server::app::{After, Before, Outcome};
-use rustnative_server::auth::session::{EndedSessions, MemoryEnded, Session, Sessions};
+use rustnative_server::auth::session::{
+    DatabaseEnded, EndedSessions, MemoryEnded, Session, Sessions,
+};
 use rustnative_server::auth::{Authentication, PRINCIPAL_KEY};
 use rustnative_server::config::Secret;
+use rustnative_server::db::Db;
 use rustnative_server::{
     AppService, RequestContext, Response, Security, ServerApp, ServerError, get, post,
 };
@@ -511,12 +514,13 @@ struct Failing {
     writes: AtomicBool,
 }
 
+#[async_trait::async_trait]
 impl EndedSessions for Failing {
-    fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
+    async fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
         if self.writes.load(Ordering::SeqCst) {
             return Err(ServerError::internal("down"));
         }
-        self.ended.end(key, until)
+        self.ended.end(key, until).await
     }
 
     fn has_ended(&self, key: &str) -> Result<bool, ServerError> {
@@ -529,7 +533,11 @@ impl EndedSessions for Failing {
 
 /// Writes that sign in and out, and how often signing out ran.
 fn with_failing(store: &Arc<Failing>) -> (AppService, Arc<AtomicU32>) {
-    let (before, after) = sessions(1).with_ended(Arc::clone(store) as _).middleware();
+    signs_in_and_out(Arc::clone(store) as _)
+}
+
+fn signs_in_and_out(store: Arc<dyn EndedSessions>) -> (AppService, Arc<AtomicU32>) {
+    let (before, after) = sessions(1).with_ended(store).middleware();
     let ran = Arc::new(AtomicU32::new(0));
     let runs = Arc::clone(&ran);
     let service = ServerApp::new()
@@ -619,4 +627,42 @@ async fn a_session_that_cannot_be_checked_is_an_error_not_a_sign_out() {
     store.reads.store(false, Ordering::SeqCst);
     let back = service.handle(request("GET", "/mine", &[("cookie", sealed.as_str())]), None).await;
     assert_eq!(back.status(), StatusCode::OK);
+}
+
+// L9-F40: a sign-out waited for the database's writer on the runtime's
+// thread, and every other request of that thread with it.
+#[tokio::test]
+async fn a_sign_out_that_waits_to_write_holds_up_no_other_request() {
+    let db = Db::memory("after-sign-out-waits", 2).unwrap();
+    let (service, _) = signs_in_and_out(Arc::new(DatabaseEnded::new(db.clone()).unwrap()));
+    let signed_in = service.handle(request("POST", "/in", &[]), None).await;
+    let sealed = format!("__Host-session={}", cookie(&signed_in).expect("signed in"));
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (say, holds) = std::sync::mpsc::channel();
+    let writes = db.clone();
+    let holder = std::thread::spawn(move || {
+        let _held = writes.blocking_writer().unwrap();
+        say.send(()).unwrap();
+        released.recv().unwrap_err();
+    });
+    holds.recv().unwrap();
+    let signs_out = {
+        let (service, sealed) = (service.clone(), sealed.clone());
+        tokio::spawn(async move {
+            service.handle(request("POST", "/out", &[("cookie", sealed.as_str())]), None).await
+        })
+    };
+    while db.writers_waiting() == 0 {
+        assert!(!signs_out.is_finished(), "it did not wait for the writer");
+        tokio::task::yield_now().await;
+    }
+    let other = service.handle(request("GET", "/mine", &[("cookie", sealed.as_str())]), None).await;
+    assert_eq!(other.status(), StatusCode::OK, "answered meanwhile, and still signed in");
+    drop(release);
+    holder.join().unwrap();
+    let out = signs_out.await.unwrap();
+    assert_eq!(out.status(), StatusCode::OK);
+    assert_eq!(cookie(&out).as_deref(), Some(""));
+    let copy = service.handle(request("GET", "/mine", &[("cookie", sealed.as_str())]), None).await;
+    assert_eq!(copy.status(), StatusCode::UNAUTHORIZED);
 }

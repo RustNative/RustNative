@@ -111,9 +111,10 @@ struct Store {
     down: AtomicBool,
 }
 
+#[async_trait::async_trait]
 impl EndedSessions for Store {
-    fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
-        self.ended.end(key, until)
+    async fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
+        self.ended.end(key, until).await
     }
     fn has_ended(&self, key: &str) -> Result<bool, ServerError> {
         if self.down.load(Ordering::SeqCst) {
