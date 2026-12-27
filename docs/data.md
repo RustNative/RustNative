@@ -229,14 +229,17 @@ client.mutate(
   closed one left.
 - **Two processes on one store** share its queue, and neither loses what the
   other writes. The one that sends a mutation claims it in the store for 30
-  seconds, and renews that every ten. The other sends the mutation again,
-  under the same key, when that process ends or does not renew its claim in
-  time (it is suspended, or cannot write to the store), and when the system
-  clock is set by more than half a minute. A server that ignores the key can
+  seconds, and renews that every ten. It begins no request on a claim that
+  has lapsed: after the computer slept, say, it claims the mutation again, or
+  leaves it to the other.
+- **The other sends the mutation again**, under the same key, when the process
+  that claimed it ends, or does not renew its claim in time while its request
+  is on its way: it is suspended, cannot write to the store, or the system
+  clock is set by more than ten seconds. A server that ignores the key can
   then see that write twice.
 - **Two machines on one store** are not supported, even where the file system
   shares its locks between them. A claim is judged by the system clock: when
-  one machine's clock is half a minute or more off the other's, both send
+  one machine's clock is more than ten seconds off the other's, both can send
   the same mutation. Give each machine a store of its own.
 - **Conflicts** follow the client's `ConflictPolicy`:
   - `ServerWins`: roll back.

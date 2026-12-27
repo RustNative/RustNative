@@ -9,10 +9,21 @@
 //! in: those end and begin at any point too, two at a time, and once one is
 //! open and the network up, a run that did not crash has nothing left to send.
 //!
-//! Time is the scheduler's, which only moves when a test waits: the store
-//! shows the clients its times that much earlier, so a claim lapses and a
-//! mutation expires in virtual time. A mutation that expired before it was
+//! Time is the scheduler's, which only moves when a test waits, and the
+//! processes' clocks are moved with it, or set without it: a claim lapses and
+//! a mutation expires in virtual time. A mutation that expired before it was
 //! run, or was given up, need not run.
+//!
+//! What may be sent again, and what never:
+//!
+//! - A request begins only while its mutation is in the store under a live
+//!   claim of the process that begins it: never after its answer was stored,
+//!   or the person gave it up in any window, and never on a claim that lapsed
+//!   before it began.
+//! - So two requests for one mutation are on their way at once only when the
+//!   first one's claim lapsed after it began, by a leap of the clock: the
+//!   computer slept, or the clock was set. Never two of one process.
+//! - Each repeat is under the same key, so the server runs it once.
 //!
 //! A server's half — running a key's write once — is
 //! `rustnative-server/tests/deferred.rs`; a write torn half way through is
@@ -27,7 +38,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -63,39 +73,71 @@ impl Fuse {
 
 const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
+/// How far the clock is set, in seconds: an hour, as for summer time.
+const SET_BY: i64 = 60 * 60;
 
-/// The seconds that have passed, in this run and the one before it.
+/// The computer's clock, which every process on it reads, in this run and the
+/// one before it.
 #[derive(Clone, Default)]
-struct Clock(Arc<AtomicU64>);
+struct Clock(Arc<Mutex<Time>>);
+
+#[derive(Default)]
+struct Time {
+    /// In seconds ahead of the real time.
+    now: i64,
+    /// How often it went on by more than a claim lasts, or was set.
+    leaps: usize,
+    processes: Vec<Arc<ProcessId>>,
+}
 
 impl Clock {
-    fn now(&self) -> u64 {
-        self.0.load(Ordering::SeqCst)
+    fn now(&self) -> i64 {
+        self.0.lock().now
+    }
+    fn leaps(&self) -> usize {
+        self.0.lock().leaps
     }
     fn pass(&self, seconds: u64) {
-        self.0.fetch_add(seconds, Ordering::SeqCst);
+        self.move_by(i64::try_from(seconds).unwrap(), seconds >= 30);
     }
-}
-
-/// A stored queue with its times moved.
-fn moved(queue: &[u8], move_by: impl Fn(u64) -> u64) -> Vec<u8> {
-    let mut queue: serde_json::Value = serde_json::from_slice(queue).unwrap();
-    for entry in queue["mutations"].as_array_mut().unwrap() {
-        for time in ["/expires", "/claim/until"] {
-            if let Some(time) = entry.pointer_mut(time) {
-                *time = move_by(time.as_u64().unwrap()).into();
-            }
+    /// Sets it forward, or back, while no time passes.
+    fn set(&self, by: i64) {
+        self.move_by(by, true);
+    }
+    fn move_by(&self, seconds: i64, leaps: bool) {
+        let mut time = self.0.lock();
+        time.now += seconds;
+        time.leaps += usize::from(leaps);
+        for process in &time.processes {
+            process.set_clock_ahead(time.now);
         }
     }
-    serde_json::to_vec(&queue).unwrap()
+    /// Another process, on this clock.
+    fn process(&self) -> Arc<ProcessId> {
+        let mut time = self.0.lock();
+        let process = ProcessId::another();
+        process.set_clock_ahead(time.now);
+        time.processes.push(Arc::clone(&process));
+        process
+    }
 }
 
-/// The store on disk: a crashed process writes nothing more. Its times are as
-/// late as the clients' own, which are real, and what has passed.
+/// Whether `process` has a live claim on the mutation `key` in `files`.
+fn has_claimed(process: &ProcessId, key: &str, files: &MemoryStateStore) -> bool {
+    let stored = files.load(rustnative_data::mutation::OFFLINE_QUEUE_KEY).unwrap();
+    let queue = stored.map(|queue| serde_json::from_slice::<serde_json::Value>(&queue).unwrap());
+    let entries = queue.iter().flat_map(|queue| queue["mutations"].as_array().unwrap());
+    let mut claims = entries.filter(|entry| entry["key"] == key).map(|entry| &entry["claim"]);
+    claims.any(|claim| {
+        claim["by"] == process.id()
+            && claim["until"].as_u64().is_some_and(|until| process.now() < until)
+    })
+}
+
+/// The store on disk: a crashed process writes nothing more.
 struct Disk {
     files: MemoryStateStore,
     fuse: Arc<Fuse>,
-    clock: Clock,
 }
 
 impl StateStore for Disk {
@@ -114,21 +156,12 @@ impl StateStore for Disk {
         change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
     ) -> Result<(), ServiceError> {
         let mut dead = Ok(());
-        let passed = self.clock.now() * 1000;
-        self.files.update(key, &mut |stored| {
-            let stored = stored.map(|queue| moved(queue, |time| time.saturating_sub(passed)));
-            match change(stored.as_deref()) {
-                StateChange::Keep => StateChange::Keep,
-                write if self.fuse.step() => match write {
-                    StateChange::Save(queue) => {
-                        StateChange::Save(moved(&queue, |time| time + passed))
-                    }
-                    other => other,
-                },
-                _ => {
-                    dead = Err(ServiceError::new("dead"));
-                    StateChange::Keep
-                }
+        self.files.update(key, &mut |stored| match change(stored) {
+            StateChange::Keep => StateChange::Keep,
+            write if self.fuse.step() => write,
+            _ => {
+                dead = Err(ServiceError::new("dead"));
+                StateChange::Keep
             }
         })?;
         dead
@@ -179,28 +212,38 @@ struct Server {
     /// Every key each mutation was sent under, and as whom.
     keys: BTreeMap<(Id, bool), BTreeSet<String>>,
     owners: BTreeMap<Id, BTreeSet<Option<String>>>,
-    /// The requests not answered yet: whose, of which mutation, since when.
-    running: Vec<(usize, Id, u64)>,
-    /// The mutations that two clients were sending at once, with neither
-    /// claim old enough to have lapsed.
+    /// The requests not answered yet.
+    running: Vec<Request>,
+    /// The mutations a request was begun for without a claim to it.
+    unclaimed: Vec<Id>,
+    /// The mutations that were on their way twice at once, where the first
+    /// one's claim cannot have lapsed since it began.
     twice: Vec<Id>,
 }
 
+/// Which process began a request, of which mutation, and when.
+#[derive(Clone, PartialEq, Eq)]
+struct Request {
+    process: String,
+    id: Id,
+    /// How often the clock had leapt when it began.
+    leaps: usize,
+}
+
 /// A request on its way, until it is answered or given up.
-struct Running(Arc<Mutex<Server>>, (usize, Id, u64));
+struct Running(Arc<Mutex<Server>>, Request);
 
 impl Running {
-    fn start(server: &Arc<Mutex<Server>>, client: usize, id: Id, now: u64) -> Self {
-        let one = (client, id, now);
+    fn start(server: &Arc<Mutex<Server>>, one: Request, claimed: bool) -> Self {
         let mut running = server.lock();
-        let beside = running
-            .running
-            .iter()
-            .any(|(by, other, since)| *by != client && *other == id && now - since < 30);
-        if beside {
-            running.twice.push(id);
+        let mut beside = running.running.iter().filter(|other| other.id == one.id);
+        if beside.any(|other| other.process == one.process || other.leaps == one.leaps) {
+            running.twice.push(one.id);
         }
-        running.running.push(one);
+        if !claimed {
+            running.unclaimed.push(one.id);
+        }
+        running.running.push(one.clone());
         drop(running);
         Self(Arc::clone(server), one)
     }
@@ -291,21 +334,26 @@ impl Process {
         apart: bool,
     ) -> Self {
         // A run is another process than the one before it.
-        let process = ProcessId::another();
-        let clients = [0, 1].map(|by| {
-            let process = if apart { ProcessId::another() } else { Arc::clone(&process) };
-            let disk = Disk { files: files.clone(), fuse: Arc::clone(fuse), clock: clock.clone() };
+        let process = clock.process();
+        let clients = [(); 2].map(|()| {
+            let process = if apart { clock.process() } else { Arc::clone(&process) };
+            let disk = Disk { files: files.clone(), fuse: Arc::clone(fuse) };
             let client = QueryClient::new()
-                .in_process(process)
+                .in_process(Arc::clone(&process))
                 .with_offline_queue(Arc::new(disk), ConflictPolicy::ClientWins);
             let (server, fuse, clock) = (Arc::clone(server), Arc::clone(fuse), clock.clone());
+            let files = files.clone();
             client.register_mutation("add", move |request| {
                 let (server, fuse, clock) = (Arc::clone(&server), Arc::clone(&fuse), clock.clone());
+                let (process, files) = (Arc::clone(&process), files.clone());
                 async move {
-                    let _running = Running::start(&server, by, item(&request).0, clock.now());
                     if !fuse.step() {
                         std::future::pending::<()>().await;
                     }
+                    let (id, leaps) = (item(&request).0, clock.leaps());
+                    let one = Request { process: process.id().to_owned(), id, leaps };
+                    let claimed = has_claimed(&process, &request.key, &files);
+                    let _running = Running::start(&server, one, claimed);
                     let (network, answer) = {
                         let mut server = server.lock();
                         let arrives = !matches!(server.network, Network::Down | Network::Busy);
@@ -397,6 +445,8 @@ enum Op {
     Settle,
     /// So many seconds pass at once, as while a computer sleeps.
     Wait(u64),
+    /// The clock is set forward, or back.
+    SetClock(i64),
     /// The person gives up the oldest mutation a client shows.
     Discard(usize),
 }
@@ -416,7 +466,7 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
     let mut makers = BTreeMap::new();
     // Made in a living process by who is signed in at the end, and when, and
     // neither given up nor expired since.
-    let mut kept = BTreeMap::new();
+    let mut kept = BTreeMap::<Id, (Kind, i64)>::new();
     let mut process = Process::start(&files, &server, &fuse, &clock, owner, apart);
     let finish = [
         Op::Network(Network::Up),
@@ -461,15 +511,8 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
             Op::Close(window) => drop(process.trees[window].take()),
             Op::Step => process.step(),
             Op::Settle => process.settle(),
-            Op::Wait(seconds) => {
-                process.wait(seconds);
-                let server = server.lock();
-                kept.retain(|id, (kind, made)| {
-                    let age = clock.now() - *made + NEXT_RUN.iter().sum::<u64>();
-                    let refused = *kind == Kind::Refused && server.keys.contains_key(&(*id, false));
-                    age < DAY || refused || server.effects.contains(id)
-                });
-            }
+            Op::Wait(seconds) => process.wait(seconds),
+            Op::SetClock(by) => clock.set(by),
             Op::Discard(client) => {
                 let client = &process.clients[client];
                 if let Some(oldest) = client.queued_mutations().first() {
@@ -478,6 +521,15 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
                     assert!(client.discard(&oldest.key), "it was shown");
                 }
             }
+        }
+        {
+            let server = server.lock();
+            kept.retain(|id, (kind, made)| {
+                let age =
+                    clock.now() - *made + i64::try_from(NEXT_RUN.iter().sum::<u64>()).unwrap();
+                let refused = *kind == Kind::Refused && server.keys.contains_key(&(*id, false));
+                age < i64::try_from(DAY).unwrap() || refused || server.effects.contains(id)
+            });
         }
         if !fuse.crashed() {
             process.check_held_up();
@@ -502,6 +554,7 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
     let left = left.filter(|queued| queued.owner == person(owner)).collect::<Vec<_>>();
     assert_eq!(left, [], "everything left is sent (step {steps})");
     let server = server.lock();
+    assert_eq!(server.unclaimed, [], "a request begins on a claim to it (step {steps})");
     assert_eq!(server.twice, [], "each is sent by one client at a time (step {steps})");
     for maker in 0..2 {
         let places = server.effects.iter().filter(|(by, _)| *by == maker);
@@ -668,6 +721,93 @@ fn an_expired_mutation_whose_sending_was_cut_off_makes_way_for_the_next() {
     assert_eq!(client.queued_mutations(), []);
 }
 
+#[test]
+fn a_mutation_claimed_before_the_computer_slept_is_claimed_again_before_it_is_sent() {
+    // The seed in `offline_model.proptest-regressions`: the request was begun
+    // on a claim that had lapsed an hour before, and the other process,
+    // rightly, sent it too.
+    crash_everywhere(&[
+        Op::Mutate(1, Kind::Fine),
+        Op::Online(0, false),
+        Op::Network(Network::Hangs),
+        Op::Wait(HOUR),
+    ]);
+}
+
+#[test]
+fn a_mutation_claimed_before_the_clock_was_set_is_claimed_again_before_it_is_sent() {
+    for by in [SET_BY, -SET_BY] {
+        crash_everywhere(&[
+            Op::Mutate(1, Kind::Conflicting),
+            Op::Online(0, false),
+            Op::Network(Network::Hangs),
+            Op::SetClock(by),
+            Op::Settle,
+        ]);
+        // Set back again, once the other has taken the mutation over: the
+        // claim it was taken from has not lapsed by this clock.
+        crash_everywhere(&[
+            Op::Mutate(1, Kind::Fine),
+            Op::SetClock(by),
+            Op::Mutate(0, Kind::Fine),
+            Op::SetClock(-by),
+        ]);
+    }
+}
+
+#[test]
+fn a_mutation_given_up_in_one_process_is_not_begun_in_the_other() {
+    crash_everywhere(&[
+        Op::Mutate(1, Kind::Fine),
+        Op::Mutate(0, Kind::Fine),
+        Op::Discard(0),
+        Op::Step,
+    ]);
+}
+
+#[test]
+fn a_mutation_taken_over_before_its_request_began_is_left_to_who_has_it() {
+    // The process was suspended after it claimed the mutation: before it
+    // turned to it, or once the request was its executor's to run.
+    for handed_over in [false, true] {
+        let (files, server) = (MemoryStateStore::new(), Arc::new(Mutex::new(Server::default())));
+        let (fuse, clock) = (Fuse::new(usize::MAX), Clock::default());
+        let [mut slept, mut awake] =
+            [(); 2].map(|()| Process::start(&files, &server, &fuse, &clock, 0, false));
+        server.lock().network = Network::Hangs;
+        awake.clients[0].set_online(false);
+        slept.clients[0]
+            .mutate(Mutation::new("add", Item { maker: 0, place: 0, kind: Kind::Fine }));
+        if handed_over {
+            for tree in slept.trees.iter_mut().flatten() {
+                tree.pump_tasks();
+            }
+        }
+        clock.pass(60);
+        awake.clients[0].set_online(true);
+        awake.settle();
+        assert_eq!(server.lock().running.len(), 1, "it is taken over");
+        slept.settle();
+        assert_eq!(server.lock().running.len(), 1, "and sent by one of them");
+
+        // It goes when the other has sent it.
+        server.lock().network = Network::Up;
+        for _ in 0..20 {
+            clock.pass(20);
+            for process in [&mut slept, &mut awake] {
+                process.executor.advance(Duration::from_secs(20));
+                process.settle();
+            }
+        }
+        let server = server.lock();
+        assert_eq!((&server.effects, &server.twice), (&vec![(0, 0)], &vec![]));
+        assert_eq!(server.unclaimed, []);
+        for process in [&slept, &awake] {
+            assert_eq!(process.clients[0].queued_mutations(), []);
+        }
+    }
+}
+
 fn op() -> impl Strategy<Value = Op> {
     let client = || 0..2_usize;
     let kind = prop::sample::select(vec![Kind::Fine, Kind::Fine, Kind::Refused, Kind::Conflicting]);
@@ -687,11 +827,26 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// Apart from [`op`], whose seeds would stand for other operations.
+fn op_or_set_clock() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        8 => op(),
+        2 => prop::sample::select(vec![-SET_BY, -20, 20, SET_BY]).prop_map(Op::SetClock),
+    ]
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
     #[test]
     fn no_run_of_operations_loses_or_repeats_a_mutation(ops in prop::collection::vec(op(), 1..12)) {
+        crash_everywhere(&ops);
+    }
+
+    #[test]
+    fn no_setting_of_the_clock_loses_or_repeats_a_mutation(
+        ops in prop::collection::vec(op_or_set_clock(), 1..12)
+    ) {
         crash_everywhere(&ops);
     }
 }

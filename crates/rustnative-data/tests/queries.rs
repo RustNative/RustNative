@@ -2935,6 +2935,68 @@ fn a_claim_is_renewed_while_the_mutation_is_sent() {
     assert!(until(&store)["until"].as_u64().unwrap() > aged + 5_000, "{}", until(&store));
 }
 
+#[test]
+fn a_mutation_whose_claim_lapsed_is_not_sent_before_the_store_has_a_new_one() {
+    // Claimed, and then the computer slept: another process may have taken it
+    // over, which a store that cannot be reached does not say.
+    let process = rustnative_data::mutation::Process::another();
+    let inner = MemoryStateStore::new();
+    let flaky = Arc::new(FlakyStore { inner, failures: AtomicU32::new(0) });
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client()
+        .in_process(Arc::clone(&process))
+        .with_offline_queue(flaky.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    let (sent, open) = gated(&client);
+    drop(open); // answered at once
+    client.mutate(Mutation::new("add", "slept on"));
+    process.set_clock_ahead(60);
+    flaky.failures.store(1000, Ordering::SeqCst);
+    app.settle();
+    assert_eq!(sent.load(Ordering::SeqCst), 0, "its handler is not even called");
+    assert_eq!(client.queued_mutations().len(), 1);
+    assert!(status(&client).unsaved);
+
+    flaky.failures.store(0, Ordering::SeqCst);
+    app.advance(Duration::from_secs(5));
+    assert_eq!((sent.load(Ordering::SeqCst), client.queued_mutations()), (1, vec![]));
+}
+
+#[test]
+fn a_claim_that_ends_before_its_renewal_is_renewed_before_the_request_begins() {
+    let process = rustnative_data::mutation::Process::another();
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client()
+        .in_process(Arc::clone(&process))
+        .with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    let (sent, _open) = gated(&client);
+    client.mutate(Mutation::new("add", "nearly late"));
+    process.set_clock_ahead(25);
+    app.settle();
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+    let queue: serde_json::Value = serde_json::from_str(&stored(&store)).unwrap();
+    let until = queue["mutations"][0]["claim"]["until"].as_u64().unwrap();
+    assert!(until >= millis_after_made(&store, 50), "five seconds were left: {queue}");
+}
+
+#[test]
+fn a_mutation_that_no_store_ever_had_is_sent_without_one() {
+    // Nobody else can know of it, so there is no claim to wait for.
+    let inner = MemoryStateStore::new();
+    let locked = Arc::new(FlakyStore { inner, failures: AtomicU32::new(1000) });
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(locked, ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    let (sent, open) = gated(&client);
+    drop(open); // answered at once
+    client.mutate(Mutation::new("add", "never stored"));
+    app.settle();
+    assert_eq!((sent.load(Ordering::SeqCst), client.queued_mutations()), (1, vec![]));
+    assert!(status(&client).unsaved);
+}
+
 const PROCESS: &str = "RUSTNATIVE_QUEUE_CHILD";
 
 /// This test binary again, running only the test `name`, as another process

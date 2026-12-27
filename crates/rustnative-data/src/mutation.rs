@@ -98,14 +98,18 @@
 //! **Two processes** on one store share its queue: either sends the oldest
 //! mutation, one at a time between them. In the step that picks a mutation, a
 //! process claims it for 30 s ([`StateStore::update`] shows it to one of
-//! them only), and renews the claim every 10 s while it sends. A claim that
-//! lapsed, its process having ended, may be taken over, so the mutation is
-//! sent again under the same key. That is also so for a process that did not
-//! renew its claim in time while it was sending (it was suspended, or could
-//! not write to the store), and when the system clock is set by more than
-//! half a minute: both have then sent it. A server that honours the key runs
-//! it once; **one that ignores keys can see that write twice**, as it can
-//! after a lost answer.
+//! them only), and renews the claim every 10 s while it sends. **A request
+//! begins only on a claim that has not lapsed**: a process that was suspended
+//! after it claimed a mutation, and before it sent it, claims it again, or
+//! leaves it to the one that has it by then.
+//!
+//! A claim that lapsed, its process having ended, may be taken over, so the
+//! mutation is sent again under the same key. That is also so for a process
+//! that did not renew its claim in time while its request was on its way: it
+//! was suspended, could not write to the store, or the system clock was set
+//! by more than ten seconds. Both have then sent it. A server that honours
+//! the key runs it once; **one that ignores keys can see that write twice**,
+//! as it can after a lost answer.
 //!
 //! A claim is judged by the system clock, so **a store that two machines
 //! share is not supported**: where their clocks differ, both send. Give each
@@ -174,7 +178,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -426,7 +430,9 @@ pub struct QueuedMutation {
 type Apply = Rc<dyn Fn(Option<&Erased>) -> Option<Erased>>;
 /// What a handler answered, or the message of its panic.
 type Handled = Result<Result<(), MutationError>, String>;
-type Handler = Rc<dyn Fn(MutationRequest) -> LocalFuture<Handled>>;
+/// `None`: the request was not begun, as it was no longer this process's to
+/// begin ([`Turn::has_come`]).
+type Handler = Rc<dyn Fn(MutationRequest, Turn) -> LocalFuture<Option<Handled>>>;
 
 /// A change to send; see the [module documentation](self).
 pub struct Mutation {
@@ -502,6 +508,44 @@ impl Claim {
     /// not, as clocks are also corrected by a little.
     fn is_live(&self, now: u64) -> bool {
         now < self.until && self.until <= now.saturating_add(2 * millis(LEASE))
+    }
+}
+
+/// Asked at the last moment before a request of the mutation `key` begins.
+/// The mutation is claimed before that, and the computer may have slept since,
+/// or the clock been set: another process may have it by then. Only the store
+/// knows; what this process remembers of its claim can look live again when
+/// the clock is set back.
+#[derive(Clone)]
+struct Turn {
+    process: Arc<Process>,
+    store: Option<Arc<dyn StateStore>>,
+    key: String,
+    /// [`Mutations::alone`]
+    alone: Arc<AtomicBool>,
+}
+
+impl Turn {
+    /// Whether the request may begin now: the store has a live claim of this
+    /// process on the mutation, which will not end before it is renewed.
+    fn has_come(&self) -> bool {
+        let Some(store) = &self.store else { return true };
+        let stored = store.load(OFFLINE_QUEUE_KEY).ok();
+        let queue = stored.and_then(|stored| match stored {
+            Some(queue) => decode_queue(&queue).ok(),
+            None => Some(Vec::new()),
+        });
+        let queue = queue.unwrap_or_default();
+        let Some(known) = queue.iter().find(|entry| entry.is(&self.key)).and_then(Entry::known)
+        else {
+            return self.alone.load(Ordering::SeqCst);
+        };
+        let now = self.process.now();
+        known.claim.as_ref().is_some_and(|claim| {
+            claim.by == self.process.id
+                && claim.is_live(now)
+                && claim.until > now.saturating_add(millis(RENEW))
+        })
     }
 }
 
@@ -593,7 +637,7 @@ enum Change {
 
 impl Change {
     /// Makes it for `process`.
-    fn apply(&self, queue: &mut Vec<Entry>, process: &str) {
+    fn apply(&self, queue: &mut Vec<Entry>, process: &Process) {
         match self {
             Self::Add(queued) => {
                 if !queue.iter().any(|entry| entry.is(&queued.key)) {
@@ -601,10 +645,12 @@ impl Change {
                 }
             }
             Self::Replace(key, with) => {
-                let now = now_millis();
+                let now = process.now();
                 for entry in queue {
                     if let Entry::Known(known) = entry {
-                        if known.mutation.key == *key && !known.is_claimed_elsewhere(process, now) {
+                        if known.mutation.key == *key
+                            && !known.is_claimed_elsewhere(&process.id, now)
+                        {
                             known.mutation = with.clone();
                         }
                     }
@@ -639,13 +685,34 @@ pub struct Process {
     /// clients of a process do so one after the other, on whatever threads
     /// they are.
     held: Mutex<BTreeMap<String, u64>>,
+    /// How far its clock is ahead of the system's, in milliseconds: nothing,
+    /// but in a test.
+    ahead: AtomicI64,
 }
 
 impl Process {
     /// Another process than any so far.
     #[must_use]
     pub fn another() -> Arc<Self> {
-        Arc::new(Self { id: fresh_key(), held: Mutex::default() })
+        Arc::new(Self { id: fresh_key(), held: Mutex::default(), ahead: AtomicI64::new(0) })
+    }
+
+    /// Its name in the claims it makes.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Sets its clock so many seconds ahead of the system's, or behind it.
+    pub fn set_clock_ahead(&self, seconds: i64) {
+        self.ahead.store(seconds.saturating_mul(1000), Ordering::SeqCst);
+    }
+
+    /// Now, in milliseconds since the Unix epoch.
+    #[must_use]
+    pub fn now(&self) -> u64 {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, millis);
+        now.saturating_add_signed(self.ahead.load(Ordering::SeqCst))
     }
 
     /// The one that this runs in: one for all, unless a test harness restarts
@@ -783,6 +850,9 @@ pub(crate) struct Mutations {
     /// The updates of every unsettled mutation, in the order they were made.
     optimistic: Vec<Update>,
     busy: Option<Busy>,
+    /// Whether the store has never had the mutation being sent, so that nobody
+    /// else can send it. Another one for each sending.
+    alone: Arc<AtomicBool>,
     sends: u64,
     limit: Duration,
     /// Each alarm that is set, and its delay.
@@ -813,6 +883,7 @@ impl Default for Mutations {
             made: HashSet::new(),
             optimistic: Vec::new(),
             busy: None,
+            alone: Arc::default(),
             sends: 0,
             limit: SEND_LIMIT,
             alarms: BTreeMap::new(),
@@ -887,7 +958,7 @@ impl Mutations {
 
     /// Makes `change` to the queue in memory; the store is owed it.
     fn owe(&mut self, change: Change) {
-        change.apply(&mut self.queue, &self.process.id);
+        change.apply(&mut self.queue, &self.process);
         let owed = &mut self.owed;
         match &change {
             // What the store never had is not added first.
@@ -918,6 +989,13 @@ impl Mutations {
     /// else can send it.
     fn is_ours_alone(&self, key: &str) -> bool {
         self.owed.iter().any(|one| matches!(one, Change::Add(queued) if queued.key == key))
+    }
+
+    /// Whether this process has the claim on the mutation `key`, as far as the
+    /// last step on the store told.
+    fn has_claimed(&self, key: &str) -> bool {
+        let mut queue = self.queue.iter().filter(|entry| entry.is(key)).filter_map(Entry::known);
+        queue.any(|known| known.claim.as_ref().is_some_and(|claim| claim.by == self.process.id))
     }
 
     /// Whether the queue may send a mutation now.
@@ -984,10 +1062,10 @@ impl Mutations {
         let saved = if let Some(store) = self.store.clone() {
             let mut read = Vec::new();
             let saved = stored::change(&*store, OFFLINE_QUEUE_KEY, decode_queue, |stored| {
-                now = now_millis();
+                now = process.now();
                 read = stored.unwrap_or_default();
                 for change in &self.owed {
-                    change.apply(&mut read, &process.id);
+                    change.apply(&mut read, &process);
                 }
                 let stored = read.len();
                 done.expired = self.expire(&mut read, now);
@@ -1001,7 +1079,7 @@ impl Mutations {
             if saved.is_ok() {
                 queue = read;
             } else {
-                now = now_millis();
+                now = process.now();
                 done.expired = 0;
                 // Not one that is stored: it could not be claimed.
                 let next = if ready { self.next(&queue, &held, now) } else { None };
@@ -1009,7 +1087,7 @@ impl Mutations {
             }
             saved.is_ok()
         } else {
-            now = now_millis();
+            now = process.now();
             done.expired = self.expire(&mut queue, now);
             done.next = if ready { self.next(&queue, &held, now) } else { None };
             true
@@ -1020,6 +1098,10 @@ impl Mutations {
         // So that it does not expire while it is sent, saved or not.
         let sending = done.next.as_ref().map(|next| next.key.as_str()).or(self.sending());
         if let Some(key) = sending.map(str::to_owned) {
+            if done.next.is_some() {
+                self.alone = Arc::default();
+            }
+            self.alone.store(!saved && self.is_ours_alone(&key), Ordering::SeqCst);
             claim(&mut self.queue, &key, &process.id, now);
         }
         let waits = self.front(&self.queue, &held, now).is_some_and(|front| {
@@ -1123,11 +1205,6 @@ fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Now, in milliseconds since the Unix epoch.
-fn now_millis() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, millis)
-}
-
 /// The delay after `times` failures in a row: doubled for each, up to
 /// [`NOT_YET_MOST`].
 fn growing(times: u32) -> Duration {
@@ -1201,7 +1278,9 @@ impl QueryClient {
     /// [`Endpoint::write`](crate::Endpoint::write) or
     /// [`Endpoint::call`](crate::Endpoint::call) carries the mutation's
     /// idempotency key and owner; one it sends another way must carry
-    /// [`MutationRequest::key`] itself, or it can run twice.
+    /// [`MutationRequest::key`] itself, or it can run twice. Send from the
+    /// future, not before returning it: one that another process has the
+    /// mutation of by then is dropped unpolled.
     ///
     /// A handler that panics rejects its mutation. One that has not answered
     /// within the [send limit](Self::with_send_limit) is cancelled, and its
@@ -1213,23 +1292,30 @@ impl QueryClient {
     {
         // Weak: the handler lives in the client, and must not keep it alive.
         let client = Rc::downgrade(&self.inner);
-        let handler: Handler = Rc::new(move |request| {
+        let handler: Handler = Rc::new(move |request, turn| {
             let background = client.upgrade().and_then(|inner| QueryClient { inner }.background());
             let Some(background) = background else {
                 let detached = MutationError::NotSent("the client is not attached".into());
-                return Box::pin(std::future::ready(Ok(Err(detached))));
+                return Box::pin(std::future::ready(Some(Ok(Err(detached)))));
             };
+            if !turn.has_come() {
+                return Box::pin(std::future::ready(None));
+            }
             let (key, owner) = (request.key.clone(), request.owner.clone());
             match rustnative_core::panic::catch(true, || send(request)) {
                 // Its panics are caught inside, so that one out here is not
                 // the handler's.
                 Ok(sending) => {
                     let sending = Carrying::new(key, owner, sending);
-                    Box::pin(background.offload(caught(move || sending)))
+                    let sending = caught(move || sending);
+                    // Again, as the executor may come to it much later.
+                    Box::pin(background.offload(async move {
+                        if turn.has_come() { Some(sending.await) } else { None }
+                    }))
                 }
                 Err(panic) => {
                     let panic = rustnative_core::panic::panic_message(&*panic);
-                    Box::pin(std::future::ready(Err(panic)))
+                    Box::pin(std::future::ready(Some(Err(panic))))
                 }
             }
         });
@@ -1562,7 +1648,7 @@ impl QueryClient {
                 invalidates,
                 key: made,
                 owner: mutations.owner.clone(),
-                expires: now_millis().saturating_add(millis(QUEUE_LIFETIME)),
+                expires: mutations.process.now().saturating_add(millis(QUEUE_LIFETIME)),
                 force: false,
             };
             if queued.owner == Owner::Unknown {
@@ -1633,9 +1719,15 @@ impl QueryClient {
     /// Sends `queued`, and what a conflict makes of it.
     async fn deliver(self, id: u64, mut queued: QueuedMutation) -> (QueuedMutation, Outcome) {
         // Looked up when it is first polled: after the turn that started it.
-        let (handler, policy) = {
+        let (handler, policy, mut turn) = {
             let mutations = self.inner.mutations.borrow();
-            (mutations.handlers.get(&queued.kind).cloned(), mutations.conflict)
+            let turn = Turn {
+                process: Arc::clone(&mutations.process),
+                store: mutations.store.clone(),
+                key: queued.key.clone(),
+                alone: Arc::clone(&mutations.alone),
+            };
+            (mutations.handlers.get(&queued.kind).cloned(), mutations.conflict, turn)
         };
         let Some(handler) = handler else {
             rustnative_core::log::error(&format!(
@@ -1655,8 +1747,19 @@ impl QueryClient {
                     Owner::Unknown | Owner::SignedOut => None,
                 },
             };
-            let answer = match caught(|| handler(request)).await {
-                Ok(answer) => answer,
+            let answer = match caught(|| handler(request, turn.clone())).await {
+                Ok(Some(answer)) => answer,
+                // Its claim lapsed before it began: this renews it, unless
+                // another process has taken the mutation over.
+                Ok(None) => {
+                    self.advance();
+                    if turn.has_come() {
+                        continue;
+                    }
+                    let ours = self.inner.mutations.borrow().has_claimed(&queued.key);
+                    let why = "the store could not be asked whether it is still ours to send";
+                    return (queued, if ours { Outcome::Later(why.into()) } else { Outcome::Gone });
+                }
                 // The work was dropped unfinished: the tree it was sent from
                 // ended, and its executor with it. It says nothing about the
                 // mutation.
@@ -1732,6 +1835,7 @@ impl QueryClient {
             if !self.supersede(id, &queued.key, &forced) {
                 return (queued, Outcome::Gone);
             }
+            turn.key.clone_from(&forced.key);
             queued = forced;
         }
     }
@@ -1748,10 +1852,7 @@ impl QueryClient {
             mutations.owe(Change::Replace(key.to_owned(), with.clone()));
         }
         self.advance();
-        let mutations = self.inner.mutations.borrow();
-        let ours = |claim: &Claim| claim.by == mutations.process.id;
-        let mut queue = mutations.queue.iter().filter_map(Entry::known);
-        queue.any(|known| known.mutation.key == with.key && known.claim.as_ref().is_some_and(ours))
+        self.inner.mutations.borrow().has_claimed(&with.key)
     }
 
     /// The sending `id` of `queued` came to `outcome`.
