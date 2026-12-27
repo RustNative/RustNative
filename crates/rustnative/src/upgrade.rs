@@ -7,8 +7,8 @@
 //! file, markup and macro bodies included, finds exactly the constructs a
 //! change affected, and edits those spans in place — the rest of the file,
 //! its formatting and comments, is left byte for byte. A type is the
-//! framework's because the file says so (its path, or what it imports), not
-//! because of its name. What a codemod cannot rewrite with certainty it
+//! framework's because the file says so (its path, or what the scope it is in
+//! imports or defines), not because of its name. What a codemod cannot rewrite with certainty it
 //! reports with its position instead of guessing.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,36 +79,54 @@ enum Whose {
     Unknown,
 }
 
-/// What the names in one module mean, as far as the file says.
+/// What one name means in a scope, as far as the file says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Meaning {
+    /// The framework's `EdgeInsets`.
+    Insets,
+    /// It may be that: an `EdgeInsets` from elsewhere, or a name with more
+    /// than one meaning here (under a `cfg`).
+    Unsure,
+    /// Something this file defines.
+    Own,
+    /// A module of this file that defines an `EdgeInsets` of its own.
+    Defining,
+    /// Something else, imported from this crate.
+    From(String),
+}
+
+/// What the names in one scope (a module, or a block) mean.
 #[derive(Debug, Clone, Default)]
 struct Names {
-    /// Names for the framework's type (`use … as Insets` included).
-    ours: BTreeSet<String>,
-    /// Whether the module defines an `EdgeInsets` of its own.
-    defines: bool,
-    /// Whether it imports everything from the framework.
+    known: BTreeMap<String, Meaning>,
+    /// Whether it imports everything from a module of the framework's.
     glob: bool,
+    /// Whether it imports everything from somewhere this file does not show.
+    others: bool,
     /// Whether it imports everything from the module around it.
     inherits: bool,
-    /// The crate each imported module comes from.
-    modules: BTreeMap<String, String>,
-    /// Modules in this file that define an `EdgeInsets` of their own.
-    defining: BTreeSet<String>,
 }
 
 impl Names {
-    fn of(items: &[syn::Item]) -> Self {
+    fn of<'a>(items: impl Iterator<Item = &'a syn::Item> + Clone) -> Self {
         let mut names = Self::default();
-        for item in items {
+        for item in items.clone() {
             match item {
                 syn::Item::Use(import) => names.import(&import.tree, &mut Vec::new()),
-                syn::Item::Struct(item) if item.ident == INSETS => names.defines = true,
-                syn::Item::Enum(item) if item.ident == INSETS => names.defines = true,
+                syn::Item::ExternCrate(item) => {
+                    let shown = item.rename.as_ref().map_or(&item.ident, |(_, shown)| shown);
+                    names.know(shown.to_string(), Meaning::From(item.ident.to_string()));
+                }
+                syn::Item::Struct(item) => names.know(item.ident.to_string(), Meaning::Own),
+                syn::Item::Enum(item) => names.know(item.ident.to_string(), Meaning::Own),
+                syn::Item::Union(item) => names.know(item.ident.to_string(), Meaning::Own),
+                syn::Item::Trait(item) => names.know(item.ident.to_string(), Meaning::Own),
                 syn::Item::Mod(item) => {
-                    let inner = item.content.as_ref().map(|(_, items)| Self::of(items));
-                    if inner.is_some_and(|inner| inner.defines) {
-                        names.defining.insert(item.ident.to_string());
-                    }
+                    let inner = item.content.as_ref().map(|(_, items)| Self::of(items.iter()));
+                    let defines =
+                        inner.is_some_and(|it| it.known.get(INSETS) == Some(&Meaning::Own));
+                    let meaning = if defines { Meaning::Defining } else { Meaning::Own };
+                    names.know(item.ident.to_string(), meaning);
                 }
                 _ => {}
             }
@@ -116,14 +134,57 @@ impl Names {
         // After the imports, which an alias can come before.
         for item in items {
             if let syn::Item::Type(alias) = item {
-                if let syn::Type::Path(path) = &*alias.ty {
-                    if names.whose(&segments(&path.path)) == Whose::Framework {
-                        names.ours.insert(alias.ident.to_string());
-                    }
-                }
+                let whose = match &*alias.ty {
+                    syn::Type::Path(path) => names.whose(&segments(&path.path)),
+                    _ => Whose::Other,
+                };
+                let meaning = match whose {
+                    Whose::Framework => Meaning::Insets,
+                    Whose::Unknown => Meaning::Unsure,
+                    Whose::Other => Meaning::Own,
+                };
+                names.know(alias.ident.to_string(), meaning);
             }
         }
         names
+    }
+
+    fn know(&mut self, name: String, meaning: Meaning) {
+        self.known
+            .entry(name)
+            .and_modify(|known| {
+                if *known != meaning {
+                    *known = Meaning::Unsure;
+                }
+            })
+            .or_insert(meaning);
+    }
+
+    /// These, in a module whose `use super::*` is of `outer`: what a module
+    /// names itself goes before what a glob brings.
+    fn inheriting(mut self, outer: &Self) -> Self {
+        for (name, meaning) in &outer.known {
+            self.known.entry(name.clone()).or_insert_with(|| meaning.clone());
+        }
+        self.glob |= outer.glob;
+        self.others |= outer.others;
+        self
+    }
+
+    /// These, in a block inside `outer`, all of whose names it sees.
+    fn within(mut self, outer: &Self) -> Self {
+        // What a glob of the block's own brings goes before what is outside,
+        // and this file does not say whether it brings an `EdgeInsets`.
+        self.others |= self.inherits;
+        let shadowed = match outer.known.get(INSETS) {
+            None => false,
+            Some(Meaning::Insets) => self.others,
+            Some(_) => self.others || self.glob,
+        };
+        if shadowed {
+            self.known.entry(INSETS.to_owned()).or_insert(Meaning::Unsure);
+        }
+        self.inheriting(outer)
     }
 
     fn import(&mut self, tree: &syn::UseTree, before: &mut Vec<String>) {
@@ -139,10 +200,12 @@ impl Names {
             syn::UseTree::Rename(name) => {
                 self.imported(&name.ident.to_string(), &name.rename.to_string(), before);
             }
-            syn::UseTree::Glob(_) => {
-                self.glob |= before.first().is_some_and(|name| is_framework(name));
-                self.inherits |= *before == ["super"];
-            }
+            syn::UseTree::Glob(_) => match before.first().map(String::as_str) {
+                Some(name) if is_framework(name) => self.glob = true,
+                Some("std" | "core" | "alloc") => {}
+                Some("super") if before.len() == 1 => self.inherits = true,
+                _ => self.others = true,
+            },
             syn::UseTree::Group(group) => {
                 for tree in &group.items {
                     self.import(tree, before);
@@ -154,38 +217,53 @@ impl Names {
     /// `use before::name as shown;`
     fn imported(&mut self, name: &str, shown: &str, before: &[String]) {
         let from = before.first().map_or(name, String::as_str);
-        if name == INSETS && is_framework(from) {
-            self.ours.insert(shown.to_owned());
-        } else {
-            // `use a::b::{self}` is `b`.
-            let shown =
-                if shown == "self" { before.last().map_or(from, String::as_str) } else { shown };
-            self.modules.insert(shown.to_owned(), from.to_owned());
-        }
+        // `use a::b::{self}` is `b`.
+        let shown =
+            if shown == "self" { before.last().map_or(from, String::as_str) } else { shown };
+        let meaning = match (name == INSETS, is_framework(from)) {
+            (true, true) => Meaning::Insets,
+            // Its definition is elsewhere: it may be the framework's, passed on.
+            (true, false) => Meaning::Unsure,
+            (false, _) => Meaning::From(from.to_owned()),
+        };
+        self.know(shown.to_owned(), meaning);
     }
 
-    /// Whose type `path` names here.
+    /// Whose type `path` names here. Of a name that may be the framework's
+    /// and may not, `Unknown`.
     fn whose(&self, path: &[String]) -> Whose {
         let (Some(first), Some(last)) = (path.first(), path.last()) else { return Whose::Other };
+        let meaning = self.known.get(first);
         if path.len() == 1 {
-            return if self.ours.contains(last) {
-                Whose::Framework
-            } else if last != INSETS || self.defines {
-                Whose::Other
-            } else if self.glob && !self.modules.contains_key(last) {
-                Whose::Framework
-            } else {
-                Whose::Unknown
+            return match meaning {
+                Some(Meaning::Insets) => Whose::Framework,
+                Some(Meaning::Unsure) => Whose::Unknown,
+                Some(Meaning::From(_)) | None if last == INSETS => {
+                    // From a glob, if there is only one it can be from.
+                    let sure = meaning.is_none() && self.glob && !self.others;
+                    if sure { Whose::Framework } else { Whose::Unknown }
+                }
+                _ => Whose::Other,
             };
         }
-        if last != INSETS || self.defining.contains(first) {
-            Whose::Other
-        } else if is_framework(self.modules.get(first).unwrap_or(first)) {
-            Whose::Framework
-        } else {
-            Whose::Unknown
+        if last != INSETS {
+            return Whose::Other;
+        }
+        match meaning {
+            Some(Meaning::Defining) if path.len() == 2 => Whose::Other,
+            Some(Meaning::From(from)) if is_framework(from) => Whose::Framework,
+            None if is_framework(first) => Whose::Framework,
+            _ => Whose::Unknown,
         }
     }
+}
+
+/// The items among a block's statements.
+fn items(statements: &[syn::Stmt]) -> impl Iterator<Item = &syn::Item> + Clone {
+    statements.iter().filter_map(|statement| match statement {
+        syn::Stmt::Item(item) => Some(item),
+        _ => None,
+    })
 }
 
 fn segments(path: &syn::Path) -> Vec<String> {
@@ -229,10 +307,11 @@ impl Insets {
                 }
             }
         }
-        if !idents
-            .iter()
-            .any(|ident| *ident == INSETS || self.names.ours.contains(&ident.to_string()))
-        {
+        let may_be = |ident: &proc_macro2::Ident| {
+            let meaning = self.names.known.get(&ident.to_string());
+            *ident == INSETS || matches!(meaning, Some(Meaning::Insets | Meaning::Unsure))
+        };
+        if !idents.iter().any(may_be) {
             return;
         }
         let name = segments(&mac.path).join("::");
@@ -250,13 +329,9 @@ impl Insets {
 impl<'ast> Visit<'ast> for Insets {
     fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
         let Some((_, items)) = &node.content else { return };
-        let mut inner = Names::of(items);
+        let mut inner = Names::of(items.iter());
         if inner.inherits {
-            inner.ours.extend(self.names.ours.iter().cloned());
-            inner.glob |= self.names.glob;
-            for (module, from) in &self.names.modules {
-                inner.modules.entry(module.clone()).or_insert_with(|| from.clone());
-            }
+            inner = inner.inheriting(&self.names);
         }
         let outer = std::mem::replace(&mut self.names, inner);
         syn::visit::visit_item_mod(self, node);
@@ -264,13 +339,9 @@ impl<'ast> Visit<'ast> for Insets {
     }
 
     fn visit_block(&mut self, node: &'ast syn::Block) {
-        // A block's own imports, for as long as it lasts.
-        let outer = self.names.clone();
-        for statement in &node.stmts {
-            if let syn::Stmt::Item(syn::Item::Use(import)) = statement {
-                self.names.import(&import.tree, &mut Vec::new());
-            }
-        }
+        // A block's own items and imports, for as long as it lasts.
+        let inner = Names::of(items(&node.stmts)).within(&self.names);
+        let outer = std::mem::replace(&mut self.names, inner);
         syn::visit::visit_block(self, node);
         self.names = outer;
     }
@@ -361,7 +432,8 @@ impl<'ast> Visit<'ast> for Insets {
         };
         // Parsed here, so it does not live as long as the file: read by a
         // visitor of its own.
-        let mut inner = Self { names: self.names.clone(), ..Self::default() };
+        let names = Names::of(items(&statements)).within(&self.names);
+        let mut inner = Self { names, ..Self::default() };
         for statement in &statements {
             inner.visit_stmt(statement);
         }
@@ -399,7 +471,10 @@ fn logical_insets(text: &str, path: &Path, src_root: &Path) -> Rewrite {
             );
         }
     };
-    let mut visitor = Insets { names: Names::of(&file.items), ..Insets::default() };
+    let mut names = Names::of(file.items.iter());
+    // The module around the file is in another one.
+    names.others |= names.inherits;
+    let mut visitor = Insets { names, ..Insets::default() };
     visitor.visit_file(&file);
 
     let mut manual = visitor.manual;
@@ -552,6 +627,53 @@ mod tests {
         ] {
             let done = rust(&format!("{imports}\nfn f() {{ {value}; }}\n"));
             assert_eq!((done.edits, done.manual.len()), (edits, manual), "{imports} {done:?}");
+        }
+    }
+
+    // L10-F14: a name means what the nearest scope that has it says, and one
+    // that may mean either is left alone and reported.
+    #[test]
+    fn a_name_means_what_the_nearest_scope_says() {
+        const OURS: &str = "use rustnative_core::EdgeInsets;";
+        const OWN: &str = "struct EdgeInsets { left: i32 }";
+        const VALUE: &str = "fn f() { EdgeInsets { left: 1 }; }";
+        for (source, edits, manual) in [
+            (format!("{OURS} mod tests {{ use super::*; {VALUE} }}"), 1, 0),
+            (format!("{OURS} mod tests {{ use super::*; {OWN} {VALUE} }}"), 0, 0),
+            (format!("{OWN} mod tests {{ use super::*; {OURS} {VALUE} }}"), 1, 0),
+            (
+                format!("{OURS} mod tests {{ use super::*; use crate::geo::EdgeInsets; {VALUE} }}"),
+                0,
+                1,
+            ),
+            (
+                format!(
+                    "{OURS} fn g() {{ use crate::geo::EdgeInsets; EdgeInsets {{ left: 1 }}; }}"
+                ),
+                0,
+                1,
+            ),
+            // Only in the function that has its own.
+            (format!("{OURS} fn g() {{ {OWN} EdgeInsets {{ left: 1 }}; }} {VALUE}"), 1, 0),
+            (format!("{OURS} fn g() {{ any!({{ {OWN} EdgeInsets {{ left: 1 }} }}); }}"), 0, 0),
+            (format!("{OURS} fn g() {{ any!({OWN} EdgeInsets {{ left: 1 }};); }}"), 0, 0),
+            (format!("use rustnative_core::*; type EdgeInsets = crate::Edges; {VALUE}"), 0, 0),
+            (
+                "use rustnative_core::layout as geo; mod a { use super::*; mod geo; fn f() { geo::EdgeInsets { left: 1 }; } }".into(),
+                0,
+                1,
+            ),
+            // Either glob may be the one that brings it.
+            (format!("use rustnative_core::services::*; use crate::geo::*; {VALUE}"), 0, 1),
+            (format!("use super::*; use rustnative_core::*; {VALUE}"), 0, 1),
+            (format!("{OWN} fn g() {{ use rustnative_core::*; EdgeInsets {{ left: 1 }}; }}"), 0, 1),
+            (format!("{OURS} fn g() {{ use crate::geo::*; EdgeInsets {{ left: 1 }}; }}"), 0, 1),
+            (format!("use rustnative_core::*; use std::collections::*; {VALUE}"), 1, 0),
+            (format!("#[cfg(a)] {OURS} #[cfg(not(a))] {OWN} {VALUE}"), 0, 1),
+            ("use crate::geo::EdgeInsets as Insets; fn f() { Insets { left: 1 }; }".into(), 0, 1),
+        ] {
+            let done = rust(&source);
+            assert_eq!((done.edits, done.manual.len()), (edits, manual), "{source}: {done:?}");
         }
     }
 
