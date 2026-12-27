@@ -630,6 +630,9 @@ impl SyncServer {
     /// The database refused: nothing of the push was stored, and it can be
     /// sent again. In memory it does not fail. Nothing is stored either way
     /// when a merge or an upgrade of the application's panics.
+    ///
+    /// With a database it waits for its turn to write on the calling thread:
+    /// in async code, call it on the blocking pool, as `http::mount` does.
     pub fn push(&mut self, principal: &str, push: Push) -> Result<PushReply, SyncError> {
         let limit =
             self.clock.now().wall.saturating_add(
@@ -872,7 +875,8 @@ impl Settling<'_> {
 }
 
 /// A transport to a server in the same process, acting as one principal,
-/// which can be taken offline (for tests and examples).
+/// which can be taken offline (for tests and examples). It answers on the
+/// thread that asks, also when the server keeps its records in a database.
 #[derive(Clone)]
 pub struct InMemory {
     server: Arc<Mutex<SyncServer>>,

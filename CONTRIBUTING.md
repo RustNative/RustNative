@@ -81,6 +81,9 @@ must not share the Windows build's target directory.
   runs each by its name with 100 000 cases, cannot name, or that does not
   follow `PROPTEST_CASES`. A `proptest!` block of `#[test]` functions does
   both, with any `proptest_config`.
+- `tools/ratchets/writers.py` fails when a function outside its list calls
+  `Db::blocking_writer`, which holds the thread until its turn to write, or
+  an `async fn` does.
 - `tools/ratchets/quarantine.toml` lists the tests CI skips and the CI jobs
   that do not block, each with an owner, an expiry and a reason.
   `quarantine.py` fails once an entry expires, and when a job is

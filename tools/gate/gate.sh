@@ -10,6 +10,7 @@
 #   lint    (or `quick`) fmt, clippy (and release clippy for the crates with
 #           debug-only code), the ratchets and quarantine, the documents'
 #           claims, the public-API ratchets' self-test, the scripts' modes,
+#           the functions that hold a thread to write to the database,
 #           the crates' publish order and package lists, pinned actions,
 #           and the claimed-targets list — what CI's `lint` job runs
 #   notest  lint, then rustdoc, the MSRV build, and cargo-deny
@@ -219,6 +220,12 @@ publishable() {
     "$PYTHON" -I tools/release/publish.py --self-test && "$PYTHON" -I tools/release/publish.py --check
 }
 
+# No function waits for the database's writer on a thread of the runtime
+# (L9-F40).
+writers() {
+    "$PYTHON" -I tools/ratchets/writers.py --self-test && "$PYTHON" -I tools/ratchets/writers.py
+}
+
 quarantine() {
     "$PYTHON" -I tools/ratchets/quarantine.py --self-test &&
         "$PYTHON" -I tools/ratchets/quarantine.py &&
@@ -304,6 +311,7 @@ step claims claims
 step sealing sealing
 step modes modes
 step property property
+step writers writers
 step publishable publishable
 step pinned-actions workflows 6 pinned_actions
 step toolchains workflows 4 toolchains_agree

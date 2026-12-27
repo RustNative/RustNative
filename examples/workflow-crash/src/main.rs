@@ -13,7 +13,7 @@ use workflow_crash::{Fulfil, Order, schema};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args().nth(1).unwrap_or_else(|| "orders.db".into());
     let db = Db::open(&path, 1)?;
-    schema(&*db.blocking_writer()?)?;
+    db.write(|connection| Ok(schema(connection)?)).await?;
     // A killed run holds its lease until it expires; then this one
     // resumes the order. A worker would poll like this on a timer.
     let engine = LocalEngine::new(db)?.with_lease(Duration::from_secs(1)).register(Fulfil);
